@@ -18,6 +18,8 @@ import { PrivacyGuard } from "../src/privacy";
 import { SANDBOX_JOB_MAX_CONCURRENT, SandboxJobManager, type JobActor } from "../src/sandbox/jobs";
 import { headTail, historyFilters, mayReadRun, runOriginOf } from "../src/sandbox/records";
 import { SandboxRunner } from "../src/sandbox/runner";
+import { JobScheduler } from "../src/scheduler/jobs";
+import { TaskTracker } from "../src/util/tasks";
 import { scopeFromKey } from "../src/scope";
 import { RuntimeSettings } from "../src/settings";
 import { createToolExecutor } from "../src/tools";
@@ -646,12 +648,38 @@ describe("stored tasks and the restart (DT-1, P6)", () => {
     const sandbox = new SandboxRunner({ dataDir: tempDir(), settings: () => settings.values, ...(launcher ? { launcher } : {}) });
     const jobs = new SandboxJobManager({ runner: sandbox, tasks: repos.durableTasks, runs: repos.sandboxRuns, port, log: silentLog });
     cleanup.push(() => jobs.shutdown());
+    // The scheduler of the process after the restart, once a test made one.
+    const scheduled: { current?: JobScheduler } = {};
     const recovery = new TaskRecovery({
       tasks: repos.durableTasks, runs: repos.sandboxRuns, settings: repos.settings, port, actions,
       owners: services.owners, auth: services.auth, background, jobs, services: () => services, log: silentLog,
+      scheduled: { rerunOneShot: (id, where) => scheduled.current?.rerunOneShot(id, where) ?? false },
     });
     cleanup.push(recovery.register());
-    return { repos, fake, background, services, actions, recovery, prompts, settings, jobs };
+    const jobRuns: string[] = [];
+    const tracker = new TaskTracker();
+    /** A scheduler over the same database; `cut` makes every run end the way a stop ends it. */
+    const newScheduler = (cut: boolean): JobScheduler => {
+      const stopping = new AbortController();
+      const scheduler = new JobScheduler({
+        repos,
+        runner: {
+          run: async (job) => {
+            if (cut) {
+              stopping.abort();
+              throw new Error("aborted");
+            }
+            jobRuns.push(job.id);
+            return { status: "done", detail: "ok" };
+          },
+        },
+        port, tasks: tracker, timeZone: "Asia/Shanghai", owners: services.owners, shutdown: stopping.signal, log: silentLog,
+      });
+      cleanup.push(() => scheduler.stop());
+      scheduler.start();
+      return scheduler;
+    };
+    return { repos, fake, background, services, actions, recovery, prompts, settings, jobs, scheduled, jobRuns, tracker, newScheduler };
   }
 
   /** The "Run again" token of the last notice in `scopeKey`. */
@@ -823,5 +851,97 @@ describe("stored tasks and the restart (DT-1, P6)", () => {
     expect(repos.durableTasks.get(id)?.status).toBe("running");
     expect(repos.durableTasks.markInterruptedRunning().map((t) => t.id)).toContain(id);
     void background;
+  });
+
+  test("a one-time scheduled job cut by a restart is not run again on its own: its creator may run it again, with live capabilities", async () => {
+    const { repos, fake, actions, recovery, services, scheduled, jobRuns, tracker, newScheduler } = recoveryFixture();
+    const before = newScheduler(true);
+    const job = before.create({
+      title: "Send the report", scopeKey: GROUP_SCOPE, jobKind: "agent", cronExpr: null, runAt: Date.now() + 3_600_000,
+      instructionPrompt: "Send it.", allowedTools: [], params: {}, createdBy: "7",
+    });
+    before.runNow(job.id);
+    await tracker.idle(2000);
+    before.stop();
+    expect(repos.jobs.get(job.id)?.enabled).toBe(false);
+
+    // The next start.
+    const [task] = recovery.markInterrupted();
+    expect(task).toMatchObject({ kind: "scheduled_job", status: "interrupted", payload: { jobId: job.id }, caller: { id: "7", isOwner: false } });
+    expect(rerunnable(task!)).toBe(true);
+    scheduled.current = newScheduler(false);
+    await tracker.idle(2000);
+    expect(jobRuns).toEqual([]);
+    await recovery.deliverPending();
+    const locale = services.port.localeOf(GROUP_SCOPE);
+    const notice = fake.sentTexts.find((text) => text.includes(task!.id));
+    expect(notice).toContain("Send the report");
+    expect(notice).toContain(t(locale, "chat.task.kind.scheduled"));
+    const token = actions.get(rerunButton(fake, "-100123"))!;
+    expect(token.allowedUserId).toBe("7");
+
+    // Somebody else, then the creator after losing `task`: nothing runs.
+    await token.run(scopeFromKey(GROUP_SCOPE), "8");
+    repos.acl.revoke(GROUP_SCOPE, "user", "7");
+    repos.acl.grant(GROUP_SCOPE, "user", "7", ["chat"], "owner");
+    await token.run(scopeFromKey(GROUP_SCOPE), "7");
+    await tracker.idle(2000);
+    expect(jobRuns).toEqual([]);
+    expect(repos.jobs.get(job.id)?.enabled).toBe(false);
+
+    repos.acl.grant(GROUP_SCOPE, "user", "7", ["chat", "task"], "owner");
+    await token.run(scopeFromKey(GROUP_SCOPE), "7");
+    await tracker.idle(2000);
+    expect(jobRuns).toEqual([job.id]);
+    expect(repos.jobs.get(job.id)).toMatchObject({ enabled: false, state: {} });
+    // A second press does not run it twice.
+    await token.run(scopeFromKey(GROUP_SCOPE), "7");
+    await tracker.idle(2000);
+    expect(jobRuns).toEqual([job.id]);
+    expect(fake.sentTexts).toContain(t(locale, "chat.task.rerun.already"));
+  });
+
+  test("a one-time job of a former owner, of the console, or one that is gone does not run again", async () => {
+    const { repos, fake, actions, recovery, services, scheduled, jobRuns, tracker, newScheduler } = recoveryFixture();
+    scheduled.current = newScheduler(false);
+    const job = repos.jobs.create({
+      title: "Old job", scopeKey: GROUP_SCOPE, jobKind: "agent", cronExpr: null, runAt: Date.now() - 86_400_000,
+      instructionPrompt: "x", allowedTools: [], params: {}, createdBy: "7",
+    });
+    repos.jobs.setEnabled(job.id, false);
+    const stored = (id: string, caller: { id: string | null; isOwner: boolean }, jobId: string) => repos.durableTasks.insert({
+      id, kind: "scheduled_job", scopeKey: GROUP_SCOPE, instanceId: "main", chatId: "-100123", title: "Old job",
+      payload: { jobId }, caller: { ...caller, name: "", caps: [] }, status: "running",
+    });
+    // Its creator was an owner then and is a member with `chat` and `task` now.
+    stored("sj-former", { id: "7", isOwner: true }, job.id);
+    recovery.markInterrupted();
+    await recovery.deliverPending();
+    const former = actions.get(rerunButton(fake, "-100123"))!;
+    expect(former.requiredCaps).toBe("owner");
+    await former.run(scopeFromKey(GROUP_SCOPE), "7");
+    await tracker.idle(2000);
+    expect(jobRuns).toEqual([]);
+
+    // Made in the console: nobody to bind a button to.
+    const buttonsBefore = fake.sent.filter((m) => m.opts?.buttons).length;
+    stored("sj-console", { id: null, isOwner: false }, job.id);
+    recovery.markInterrupted();
+    await recovery.deliverPending();
+    expect(fake.sentTexts.some((text) => text.includes("sj-console"))).toBe(true);
+    expect(fake.sent.filter((m) => m.opts?.buttons).length).toBe(buttonsBefore);
+
+    // The job is another person's now, or moved to another conversation: the press of the first creator runs nothing.
+    expect(scheduled.current.rerunOneShot(job.id, { scopeKey: GROUP_SCOPE, createdBy: "8" })).toBe(false);
+    expect(scheduled.current.rerunOneShot(job.id, { scopeKey: groupScope("-100999"), createdBy: "7" })).toBe(false);
+
+    // The job was deleted meanwhile.
+    stored("sj-gone", { id: "7", isOwner: false }, "no-such-job");
+    recovery.markInterrupted();
+    await recovery.deliverPending();
+    await actions.get(rerunButton(fake, "-100123"))!.run(scopeFromKey(GROUP_SCOPE), "7");
+    const denied = t(services.port.localeOf(GROUP_SCOPE), "chat.task.rerun.denied", { title: "Old job" });
+    expect(fake.sentTexts.filter((text) => text.includes(denied.slice(0, 8))).length).toBeGreaterThanOrEqual(2);
+    expect(jobRuns).toEqual([]);
   });
 });

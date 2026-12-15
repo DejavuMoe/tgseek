@@ -32,6 +32,7 @@ export const jobs = messages(
     "jobs.curfew.unlockNotice": "☀️ 宵禁结束，大家可以正常发言了。",
     // Stored run errors and the owner notice of a paused job.
     "jobs.run.missed": "错过了执行时间（机器人当时不在线）",
+    "jobs.run.interrupted": "执行到一半时服务重启，没有再次执行",
     "jobs.run.unschedulable": "无法调度：{error}",
     "jobs.pause.repeated": "连续失败 {n} 次，最近一次：{error}",
     "jobs.pause.notice": "⚠️ 定时任务「{title}」已自动暂停\n<code>{id}</code>\n原因：{reason}",
@@ -101,6 +102,7 @@ export const jobs = messages(
     "jobs.curfew.lockNotice": "🌙 The night curfew has started; everyone can talk again at {end}. Good night~",
     "jobs.curfew.unlockNotice": "☀️ The curfew is over; everyone can talk again.",
     "jobs.run.missed": "Missed its run time (the bot was offline then)",
+    "jobs.run.interrupted": "The service restarted in the middle of its run; it was not run again",
     "jobs.run.unschedulable": "Could not be scheduled: {error}",
     "jobs.pause.repeated": "Failed {n} times in a row; the last error: {error}",
     "jobs.pause.notice": "⚠️ The scheduled job \"{title}\" was paused automatically\n<code>{id}</code>\nReason: {reason}",
