@@ -35,7 +35,7 @@ The program runs in its own directory `/data/mcp-work/<id>`, with a short enviro
 2. Open **Extensions → MCP servers** and choose **Add MCP server**.
 3. Set **Transport** to **Streamable HTTP**, and enter the **Server URL**.
 4. If the server needs a credential, pick or create a **Secret** and set the **Header name** and **Prefix** (for example `Authorization` and `Bearer`). Saving releases the secret to `mcp:<id>` only. Never put a credential into **Extra headers**.
-5. If the server runs on the same Docker network as tgseek and has a private address, turn on **Allow private network**. Keep it off for every other server. Private addresses are reached directly, never through the proxy.
+5. If the server runs on the same Docker network as tgseek and has a private address, turn on **Allow private network**. Keep it off for every other server. Private addresses are reached directly, never through the proxy; the switch does not exempt a public address, which still follows the proxy policy.
 6. Use HTTPS whenever the connection leaves your own private network. The console help text asks for an HTTPS address.
 7. Save. tgseek connects and fetches the tool list.
 

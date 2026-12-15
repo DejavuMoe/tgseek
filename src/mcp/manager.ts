@@ -326,9 +326,17 @@ export class McpManager {
     const readApproved = tool.readOnly &&
       (server.trusted || server.allowedReadTools === null || server.allowedReadTools.includes(tool.remoteName));
     const writeAllowed = readApproved || server.allowedWriteTools.includes(tool.remoteName) || server.allowedDestructiveTools.includes(tool.remoteName);
-    const destructiveAllowed = !tool.destructive ||
+    const destructiveAllowed = !this.isDestructive(server, tool) ||
       (server.allowedDestructiveTools.includes(tool.remoteName) && this.dangerousAllowed() && server.ownerDmOnly);
     return { enabled, writeAllowed, destructiveAllowed, registered: server.enabled && enabled && writeAllowed && destructiveAllowed };
+  }
+
+  /**
+   * A tool the operator approved as destructive stays destructive whatever the server says now: the hint is the
+   * server's claim, and dropping it must not lift the dangerous switch or the owner's direct chat.
+   */
+  private isDestructive(server: McpServerConfig, tool: Pick<McpToolView, "destructive" | "remoteName">): boolean {
+    return tool.destructive || server.allowedDestructiveTools.includes(tool.remoteName);
   }
 
   private allowed(server: McpServerConfig, tool: McpToolView): boolean {
@@ -422,7 +430,7 @@ export class McpManager {
         execute: async (args: Record<string, unknown>, ctx) => {
           const current = this.servers.get(id);
           if (current !== server || this.running.get(id) !== running ||
-              !this.allowed(current, view) || (view.destructive && !ctx.isOwnerDm)) {
+              !this.allowed(current, view) || (this.isDestructive(current, view) && !ctx.isOwnerDm)) {
             throw new ToolError("MCP tool is no longer authorized.");
           }
           const { chat_id, scope_key, chatId, scopeKey, ...safeArgs } = args;

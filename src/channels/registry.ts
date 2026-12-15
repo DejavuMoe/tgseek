@@ -4,7 +4,7 @@
  * connect, or a handler throwing for one event, never affects the others. An
  * empty registry is a normal state (a fresh install has no channel yet).
  */
-import type { Logger } from "../logger";
+import { redact, type Logger } from "../logger";
 import { isValidInstanceId, type PlatformId } from "../scope";
 import type { ChannelAdapter, ChannelPort, InboundEvent } from "./types";
 
@@ -42,7 +42,8 @@ export class ChannelUnavailableError extends Error {
 }
 
 function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err);
+  // Shown in the console and to `sys_status`: a platform error may quote a request address with a token in it.
+  return redact(err instanceof Error ? err.message : String(err));
 }
 
 interface Entry {

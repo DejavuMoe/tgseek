@@ -22,7 +22,8 @@ import { z } from "zod";
 import { redact } from "../logger";
 import type { SecretsVault } from "../secrets/vault";
 import { BRIDGE_ERROR_HEADER } from "../web/socks";
-import { pinPublicDestination } from "../web/ssrf";
+import { isIP } from "node:net";
+import { isPublicIp, pinPublicDestination, privateDestination, type LookupFn } from "../web/ssrf";
 import { mcpToolSchema, type McpServerConfig } from "./types";
 
 export const MCP_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] as const;
@@ -138,11 +139,28 @@ export function clean(value: unknown, secrets: readonly string[] = []): unknown 
  * the connection (proxy CONNECT included): returns the URL to fetch plus the
  * `Host` header and TLS server name of the original host.
  */
-export async function pinDestination(endpoint: URL, allowPrivateNetwork: boolean, signal: AbortSignal):
-  Promise<{ url: URL; host?: string; serverName: string }> {
-  if (allowPrivateNetwork) return { url: new URL(endpoint), serverName: endpoint.hostname.replace(/^\[|\]$/g, "") };
+export async function pinDestination(endpoint: URL, allowPrivateNetwork: boolean, signal: AbortSignal, lookup?: LookupFn):
+  Promise<{ url: URL; host?: string; serverName: string; direct: boolean }> {
+  if (allowPrivateNetwork) {
+    // The switch allows a private address; it is not a way around the proxy. Only a destination that really is
+    // private is reached directly, at the private address that was seen; a public one is treated like any other.
+    const seen = await privateDestination(endpoint, lookup);
+    signal.throwIfAborted();
+    if (seen.private) {
+      const serverName = endpoint.hostname.replace(/^\[|\]$/g, "");
+      const url = new URL(endpoint);
+      const inside = seen.addresses.filter((address) => !isPublicIp(address));
+      const address = inside.find((ip) => isIP(ip) === 4) ?? inside[0];
+      if (isIP(serverName)) return { url, serverName, direct: true };
+      // No private address was seen (the name did not resolve, or an internal name resolved outside): connecting
+      // by name would let a second lookup choose the address, with no proxy in between.
+      if (!address) throw new Error("MCP destination is blocked or could not be resolved.");
+      url.hostname = isIP(address) === 6 ? `[${address}]` : address;
+      return { url, host: endpoint.host, serverName, direct: true };
+    }
+  }
   try {
-    return await pinPublicDestination(endpoint, signal);
+    return { ...(await pinPublicDestination(endpoint, signal)), direct: false };
   } catch {
     throw new Error("MCP destination is blocked or could not be resolved.");
   }
@@ -162,8 +180,9 @@ export function credentialHeaders(config: McpServerConfig, options: McpClientOpt
 }
 
 /** The proxy option of one HTTP request; private-network servers are always reached directly. */
-export function proxyFor(config: McpServerConfig, options: McpClientOptions): Bun.FetchProxyOption {
-  if (config.allowPrivateNetwork) return false;
+export function proxyFor(config: McpServerConfig, options: McpClientOptions, direct: boolean): Bun.FetchProxyOption {
+  // `direct` comes from `pinDestination`: true only for a destination on the operator's own network.
+  if (direct) return false;
   if (options.egress) {
     try {
       return options.egress(config.proxyMode).proxy ?? false;
@@ -317,9 +336,9 @@ export class StreamableHttpTransport implements McpTransport {
    * The checked destination and the headers every request of the session carries: the operator's headers, the
    * vault credential, the pinned `Host`, the session id and the negotiated protocol version.
    */
-  private async prepare(signal: AbortSignal): Promise<{ url: URL; headers: Headers; serverName: string; session: string | null }> {
+  private async prepare(signal: AbortSignal): Promise<{ url: URL; headers: Headers; serverName: string; session: string | null; direct: boolean }> {
     const endpoint = new URL(this.config.url ?? "");
-    const { url, host, serverName } = await pinDestination(endpoint, this.config.allowPrivateNetwork, signal);
+    const { url, host, serverName, direct } = await pinDestination(endpoint, this.config.allowPrivateNetwork, signal);
     signal.throwIfAborted();
     const { headers, secret } = credentialHeaders(this.config, this.options, this.config.url ?? "");
     if (secret && !this.secrets.includes(secret)) this.secrets.push(secret);
@@ -327,19 +346,19 @@ export class StreamableHttpTransport implements McpTransport {
     const session = this.sessionId;
     if (session) headers.set("Mcp-Session-Id", session);
     if (this.protocolVersion) headers.set("MCP-Protocol-Version", this.protocolVersion);
-    return { url, headers, serverName, session };
+    return { url, headers, serverName, session, direct };
   }
 
   private async send(method: string, params: object | undefined, deadline: AbortSignal, notification: boolean, maxBytes?: number): Promise<unknown> {
     const signal = AbortSignal.any([this.abort.signal, deadline]);
     try {
-      const { url, headers, serverName, session } = await this.prepare(signal);
+      const { url, headers, serverName, session, direct } = await this.prepare(signal);
       headers.set("Content-Type", "application/json");
       headers.set("Accept", "application/json, text/event-stream");
       const id = ++this.nextId;
       const response = await fetch(url, {
         method: "POST", headers, signal, redirect: "manual",
-        proxy: proxyFor(this.config, this.options),
+        proxy: proxyFor(this.config, this.options, direct),
         tls: { serverName },
         body: JSON.stringify({ jsonrpc: "2.0", ...(!notification && { id }), method, ...(params !== undefined ? { params } : {}) }),
       });
@@ -374,10 +393,10 @@ export class StreamableHttpTransport implements McpTransport {
 
   private async stream(): Promise<void> {
     const signal = this.abort.signal;
-    const { url, headers, serverName } = await this.prepare(signal);
+    const { url, headers, serverName, direct } = await this.prepare(signal);
     headers.set("Accept", "text/event-stream");
     const response = await fetch(url, {
-      method: "GET", headers, signal, redirect: "manual", proxy: proxyFor(this.config, this.options), tls: { serverName },
+      method: "GET", headers, signal, redirect: "manual", proxy: proxyFor(this.config, this.options, direct), tls: { serverName },
     });
     const mime = response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase();
     if (!response.ok || response.headers.has(BRIDGE_ERROR_HEADER) || mime !== "text/event-stream" || !response.body) {

@@ -16,8 +16,9 @@ let sink: (line: string) => void = (line) => {
 
 /** [pattern, log replacement, keeps capture group 1 as a prefix] */
 const CREDENTIAL_PATTERNS: Array<[RegExp, string, boolean]> = [
-  // Telegram bot token: <bot id>:<35 char secret>
-  [/\b\d{6,12}:[A-Za-z0-9_-]{30,}\b/g, "<redacted:bot-token>", false],
+  // Telegram bot token: <bot id>:<35 char secret>. In a request address it follows "bot" with nothing between
+  // (`/bot<id>:<secret>/getMe`), so the id may follow a letter; only another digit before it rules a match out.
+  [/(?<![0-9])\d{6,12}:[A-Za-z0-9_-]{30,}(?![A-Za-z0-9_-])/g, "<redacted:bot-token>", false],
   // Authorization headers
   [/(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, "$1<redacted>", true],
   // Common API key shapes (sk-..., sk-ant-..., oc_sk_..., AIza...)

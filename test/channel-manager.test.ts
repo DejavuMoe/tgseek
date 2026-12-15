@@ -172,6 +172,33 @@ describe("ChannelManager", () => {
     expect(manager.get("alpha")).toMatchObject({ state: "running" });
   });
 
+  test("a credential in what a driver reports is masked before it is stored or shown (DU-80)", async () => {
+    const { channels, drivers, manager, registration, contexts, repos } = harness();
+    await channels.startAll(() => undefined);
+    drivers.register(registration);
+    await manager.create({ id: "alpha", platform: "multi", name: "A", config: { token: "aaa" }, enabled: true });
+    const token = "123456789:" + "A".repeat(35);
+    contexts.get("alpha")!.reportStatus({
+      state: "error", lastError: `request to https://api.example/bot${token}/getMe failed`,
+      problems: [{ code: "net", message: `Authorization: Bearer ${"b".repeat(24)}` }],
+    });
+    const stored = JSON.stringify(repos.channels.get("alpha")?.status);
+    expect(stored).not.toContain(token);
+    expect(stored).not.toContain("b".repeat(24));
+    expect(stored).toContain("getMe failed");
+    expect(JSON.stringify(manager.get("alpha"))).not.toContain(token);
+
+    // An error thrown while starting takes another road to the console (the registry's health) and is masked too.
+    const create = registration.driver.createInstance.bind(registration.driver);
+    registration.driver.createInstance = (ctx: ChannelInstanceContext) => ({
+      ...create(ctx), async start() { throw new Error(`request to https://api.example/bot${token}/getMe failed`); },
+    });
+    await manager.create({ id: "beta", platform: "multi", name: "B", config: { token: "bbb" }, enabled: true }).catch(() => undefined);
+    const shown = JSON.stringify(manager.get("beta"));
+    expect(shown).toContain("getMe failed");
+    expect(shown).not.toContain(token);
+  });
+
   test("what a driver reports while it starts is kept, not replaced by a bare running", async () => {
     const { channels, drivers, manager, registration } = harness();
     await channels.startAll(() => undefined);

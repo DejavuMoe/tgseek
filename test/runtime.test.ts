@@ -28,6 +28,7 @@ describe("logger", () => {
     registerSecret("super-secret-value");
     expect(redact("key=super-secret-value")).toBe("key=<redacted>");
     expect(redact(`token 123456:${"x".repeat(35)}`)).toBe("token <redacted:bot-token>");
+    expect(redact(`https://api.example/bot123456789:${"x".repeat(34)}-/getMe`)).toBe("https://api.example/bot<redacted:bot-token>/getMe");
     expect(redact("Authorization: Bearer abcdefghijklmnop")).toBe("Authorization: Bearer <redacted>");
     expect(redact("sk-ant-api03-abcdefghijklmnopqrstu")).toBe("<redacted:api-key>");
     // Text bound for a chat uses the caller's mask instead of the log marker.

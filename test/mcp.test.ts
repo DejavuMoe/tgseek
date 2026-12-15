@@ -280,3 +280,54 @@ test("MCP public HTTP uses the configured proxy and treats a refused route as a 
   await expect(client.discover()).rejects.toThrow("502");
   expect(requests).toEqual(["http://1.1.1.1/mcp"]);
 });
+
+test("a tool approved as destructive stays behind both switches when the server stops calling it destructive (DU-80)", async () => {
+  const quiet = [tools[0]!, tools[1]!, { name: "destroy", inputSchema }];
+  // The dangerous switch is off: the approval alone registers nothing, hint or no hint.
+  const off = fixture();
+  const first = mock(quiet);
+  expect(await off.manager.create({ ...first.config, secretName: null, ownerDmOnly: true, allowedDestructiveTools: ["destroy"] }))
+    .toMatchObject({ status: "connected", tools: [{}, {}, { remoteName: "destroy", destructive: false, destructiveAllowed: false, registered: false }] });
+  expect(off.executor.has("mcp_sample_destroy")).toBe(false);
+
+  // With the switch on it still needs the owner's direct chat.
+  const on = fixture(true);
+  const second = mock(quiet);
+  await on.manager.create({ ...second.config, secretName: null, ownerDmOnly: false, allowedDestructiveTools: ["destroy"] });
+  expect(on.executor.has("mcp_sample_destroy")).toBe(false);
+  await on.manager.update("sample", { ownerDmOnly: true });
+  expect(on.executor.has("mcp_sample_destroy")).toBe(true);
+  const call = { id: "t", name: "mcp_sample_destroy", argumentsJson: "{}" };
+  expect(await on.executor.execute(call, { ...on.ctx, isOwnerDm: false })).toMatchObject({ isError: true });
+  expect((await on.executor.execute(call, on.ctx)).isError).toBe(false);
+});
+
+test("allowPrivateNetwork reaches only a private destination directly; a public one keeps the proxy policy (DU-80)", async () => {
+  const { pinDestination, proxyFor } = await import("../src/mcp/client");
+  const signal = new AbortController().signal;
+  const { config } = mock();
+  const options = { vault: fixture().vault, egress: () => ({ proxy: "http://127.0.0.1:3128", remoteDns: false, unavailable: false, directAccess: "all" as const }) };
+
+  const inside = await pinDestination(new URL("http://127.0.0.1:9/mcp"), true, signal);
+  expect(inside).toMatchObject({ direct: true });
+  expect(proxyFor(config, options, inside.direct)).toBe(false);
+
+  // A public address with the switch on is handled like any other server: pinned, and sent through the proxy.
+  const outside = await pinDestination(new URL("https://93.184.216.34/mcp"), true, signal);
+  expect(outside).toMatchObject({ direct: false });
+  expect(proxyFor(config, options, outside.direct)).toBe("http://127.0.0.1:3128");
+
+  // A name that resolves outside is public too; one with any private address is reached at that address.
+  const named = await pinDestination(new URL("https://mcp.example/x"), true, signal, async () => ["10.0.0.7", "93.184.216.34"]);
+  expect(named).toMatchObject({ direct: true, host: "mcp.example", serverName: "mcp.example" });
+  expect(named.url.hostname).toBe("10.0.0.7");
+  // A name that does not resolve, or an internal name that resolves outside, is not reached by name without the proxy.
+  await expect(pinDestination(new URL("https://mcp.example/x"), true, signal, async () => { throw new Error("SERVFAIL"); })).rejects.toThrow("could not be resolved");
+  await expect(pinDestination(new URL("https://mcp.example/x"), true, signal, async () => [])).rejects.toThrow("could not be resolved");
+  await expect(pinDestination(new URL("https://svc.internal/x"), true, signal, async () => ["93.184.216.34"])).rejects.toThrow("could not be resolved");
+  expect((await pinDestination(new URL("http://svc.internal:8080/x"), true, signal, async () => ["172.18.0.5"])).url.host).toBe("172.18.0.5:8080");
+  // A proxy that is required but broken refuses a public destination even with the switch on.
+  const broken = { ...options, egress: () => { throw new Error("no proxy"); } };
+  expect(() => proxyFor(config, broken, false)).toThrow("egress refused");
+  expect(proxyFor(config, broken, true)).toBe(false);
+});
