@@ -172,6 +172,22 @@ describe("ChannelManager", () => {
     expect(manager.get("alpha")).toMatchObject({ state: "running" });
   });
 
+  test("what a driver reports while it starts is kept, not replaced by a bare running", async () => {
+    const { channels, drivers, manager, registration } = harness();
+    await channels.startAll(() => undefined);
+    const create = registration.driver.createInstance.bind(registration.driver);
+    registration.driver.createInstance = (ctx: ChannelInstanceContext) => {
+      const adapter = create(ctx);
+      return { ...adapter, async start() { ctx.reportStatus({ state: "connected", account: "@bot", problems: [{ code: "group_privacy", message: "Group privacy mode is on." }] }); } };
+    };
+    drivers.register(registration);
+    await manager.create({ id: "alpha", platform: "multi", name: "A", config: { token: "aaa" }, enabled: true });
+    expect(manager.get("alpha")).toMatchObject({ status: { state: "connected", account: "@bot", problems: [{ code: "group_privacy" }] } });
+    // A restart goes the same way.
+    await manager.restart("alpha");
+    expect(manager.get("alpha")).toMatchObject({ status: { state: "connected", problems: [{ code: "group_privacy" }] } });
+  });
+
   test("instance HTTP follows the proxy router: per-instance mode, fail closed, only the plugin's hosts", async () => {
     const seen: { url: string; proxy: unknown }[] = [];
     let proxyWorking = true;
