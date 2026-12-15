@@ -2,6 +2,7 @@
   import Badge from "../components/Badge.svelte";
   import Empty from "../components/Empty.svelte";
   import Icon from "../components/Icon.svelte";
+  import HoldButton from "../components/HoldButton.svelte";
   import Notice from "../components/Notice.svelte";
   import OwnerPanel from "../components/OwnerPanel.svelte";
   import PageHeader from "../components/PageHeader.svelte";
@@ -113,19 +114,7 @@
     }
   }
 
-  async function remove(channel: ChannelInstance) {
-    if (!(await confirmAction({ title: t("chan.deleteTitle", { name: channel.name }), body: t("chan.deleteBody"), confirmLabel: t("common.delete"), danger: true }))) return;
-    busyId = channel.id;
-    try {
-      await api("channels/" + enc(channel.id), "DELETE");
-      toast(t("chan.deleted", { name: channel.name }));
-    } catch (err) {
-      toast(errorText(err), "danger");
-    } finally {
-      busyId = "";
-    }
-    await load();
-  }
+  const remove = (channel: ChannelInstance) => api("channels/" + enc(channel.id), "DELETE");
 
   const open = (instance: ChannelInstance | null, platform: string) => {
     drawer = { instance: instance ? $state.snapshot(instance) : null, platform };
@@ -235,7 +224,8 @@
         <button class="btn ghost sm" type="button" disabled={busy || !channel.driverAvailable} onclick={() => lifecycle(channel, "start")}><Icon name="play" size={13} />{t("common.start")}</button>
       {/if}
       <button class="btn ghost sm" type="button" aria-label={t("common.editNamed", { name: channel.name })} onclick={() => open(channel, channel.platform)}><Icon name="edit" size={13} />{t("common.edit")}</button>
-      <button class="btn ghost icon sm danger-fg" type="button" disabled={busy} title={t("common.deleteNamed", { name: channel.name })} aria-label={t("common.deleteNamed", { name: channel.name })} onclick={() => remove(channel)}><Icon name="trash" size={14} /></button>
+      <HoldButton class="btn ghost icon sm danger-fg" icon="trash" iconOnly label={t("common.deleteNamed", { name: channel.name })} hint={t("common.deleteNamed", { name: channel.name }) + " · " + t("chan.deleteBody")} disabled={busy}
+        action={() => remove(channel)} ondone={() => void load()} />
     </div>
   </div>
 {/snippet}
