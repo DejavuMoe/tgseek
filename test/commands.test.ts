@@ -1339,15 +1339,16 @@ describe("a command after a mention of the assistant (DU-60)", () => {
     let before = p.fake.sentTexts.length;
     await p.deliver("@Seek Bot /help@other_bot", alice, { ...group, messageId: "2", mentionsSelf: true, textAfterMention: "/help@other_bot" });
     expect(p.fake.sentTexts.slice(before).some((x) => x.includes(title))).toBe(false);
+    expect(p.llm.calls).toHaveLength(0);
     // Forwarded words are not the forwarder's command: an ordinary message that mentions the assistant.
     before = p.fake.sentTexts.length;
-    const calls = p.llm.calls.length;
     await p.deliver("@Seek Bot /help", alice, { ...group, messageId: "3", mentionsSelf: true, textAfterMention: "/help", forwardedFrom: { kind: "user", userId: BOB, name: "Bob" } });
     expect(p.fake.sentTexts.slice(before).some((x) => x.includes(title))).toBe(false);
+    expect(p.llm.calls).toHaveLength(1);
     // The same text without the field: the core does not guess, the mention starts a turn.
     await p.deliver("@Seek Bot /help", alice, { ...group, messageId: "4", mentionsSelf: true });
     expect(p.fake.sentTexts.slice(before).some((x) => x.includes(title))).toBe(false);
-    expect(p.llm.calls.length).toBeGreaterThan(calls);
+    expect(p.llm.calls).toHaveLength(2);
     p.shutdown.abort();
   });
 });
