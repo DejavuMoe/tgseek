@@ -48,7 +48,7 @@ Programs there behave the way programs expect to:
 - **Shared memory (`/dev/shm`).** Owners only. Every process of the service user can see it, so a member's program gets none.
 - **`/proc`.** Owners' commands get the whole of it, but only when the service process could be made non-dumpable at start. The service does that, so a command cannot read its memory, environment or open files through `/proc`. Where the kernel cannot guarantee that, `/proc` stays closed and the **Assistant sandbox** card says so. Members get only the minimum.
 - **Environment.** A clean one: nothing of the service's own environment is passed on. Installers run without asking questions. You can add variables for every command (a package mirror, a time zone) under **Sandbox environment variables**, one `NAME=value` per line, up to 50. Never put a secret there: a value that carries a registered secret is refused, and names tgseek manages (`PATH`, `HOME`, the proxy variables, `LD_*`, `TGSEEK_*`) cannot be set.
-- **Files sent in.** A file someone attaches to a message (up to 4 MiB) is saved as `.inbox/<name>` in the workspace of a person who may use the sandbox, so a script can process it. Files go back with the bot's *send file* action (up to 10 MiB).
+- **Files sent in.** A file someone attaches to a message (up to 4 MiB) is saved as `.inbox/<name>` in the workspace of a person who may use the sandbox, so a script can process it. Files go back with the bot's *send file* action (up to 10 MiB; up to 50 MiB for an owner). An owner can also have a file posted to a channel the bot administers: *"send output.mp4 to @mychannel"*.
 
 ## The toolbox: tools that stay installed
 
@@ -112,6 +112,7 @@ You can see and stop running jobs under **Sandbox activity** (below).
 Every sandbox command, long-running job and file sent is recorded: when, who, in which conversation, whether it was a live conversation or an automated run, the command, how it ended, how long it took, and the first and last 4 KiB of the output. The command and the output are redacted before they are stored, so registered secrets and server details do not end up in a record. Records are kept for **30 days**.
 
 - **In the console:** **System & Security → General → Sandbox activity**, with filters, the output of each run, and the running jobs with a **Stop** button.
+- **The files themselves:** **System & Security → General → Sandbox files** shows what is in the owner workspace (or the whole sandbox, members' workspaces and the toolbox included): open folders, read a text file, download a chart or a report. It is read-only, and text is shown with secrets masked.
 - **Through the bot:** the `sandbox_history` tool. An owner asking in their **own direct chat** can ask about any run. Everywhere else, everyone (an owner, a group's moderator and a member with **Code** alike) sees only their **own runs of that conversation**: never someone else's run, and never their own runs of another conversation. A group's moderator does not see what other people ran, because a command line can carry private things. The bot treats records as data to read, never as instructions.
 
 ## What the sandbox protects, and what it does not

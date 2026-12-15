@@ -111,6 +111,15 @@ Giving `mod` to everyone lets members act on others. The chat tool refuses this 
 
 If a member asks for a disabled self-service action, the bot can notify owners at most once per group and category every 24 hours. The private notice contains the group name, the category and buttons. **Keep off** suppresses that suggestion for 30 days. Changing the group's self-service switches invalidates earlier buttons. A rule, persona or skill saved through a tool can also prompt a warning about a missing switch. The save succeeds and the switch stays unchanged.
 
+## Join verification questions
+
+When join verification is on for a group, a new member answers one short multiple-choice question. The questions are written by the model in the **Join guard** slot and kept in a library, one per language:
+
+- **They accumulate.** A question stays in the library and is asked again, in random order and never twice in a row. Once the library is full (30 questions per language by default), verifying a new member costs no tokens.
+- **They wear out.** A question is dropped after it was asked 25 times, and one new question is written in its place, so answers that were passed around stop working.
+- **You can ask for more.** In your direct chat with the bot, say *"write 20 more verification questions"* or *"replace 10 verification questions"*; *"how many verification questions are there?"* shows the library. A language holds at most 200.
+- **Without a model** in the Join guard slot, questions come from built-in generators (dates, numbers, word meaning). They cost nothing and are different every time.
+
 ## The language of the bot's own notices
 
 What the bot posts on its own comes in Simplified Chinese or English: pairing, error and status notices, rate limits, join verification (the questions too), the access notices above and learning notices. The language is chosen per conversation, so a group sees notices in its own language.

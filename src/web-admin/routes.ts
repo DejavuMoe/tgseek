@@ -55,7 +55,7 @@ import {
   type GrantableCapability,
   type RoleSubject,
 } from "../scope";
-import type { SandboxRunner } from "../sandbox/runner";
+import { SANDBOX_VIEW_AREAS, SandboxError, type SandboxRunner } from "../sandbox/runner";
 import { ToolboxError } from "../sandbox/toolbox";
 import { runtimeSettingsSchema, RuntimeSettingsError, type RuntimeSettings, type RuntimeSettingsValues } from "../settings";
 import { MAX_JOBS_TOTAL } from "../tools/jobs";
@@ -151,7 +151,7 @@ export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "kbIndex" | "kbI
   secrets: Pick<SecretsVault, "configured" | "list" | "set" | "delete">;
   mcp?: McpManager;
   /** Owner sandbox workspace (`<DATA_DIR>/sandbox`) and what the kernel enforces for it. */
-  sandbox?: Pick<SandboxRunner, "resetWorkspace"> & Partial<Pick<SandboxRunner, "environment" | "currentEnvironment" | "tools">>;
+  sandbox?: Pick<SandboxRunner, "resetWorkspace"> & Partial<Pick<SandboxRunner, "environment" | "currentEnvironment" | "tools" | "browse" | "peek" | "fetchFile">>;
 }
 
 /** Preview through the normal collector without delivering or advancing the stored baseline. */
@@ -284,6 +284,7 @@ function checkedLimits(deps: Pick<WebAdminDeps, "tools">, granted: readonly Gran
 }
 const presets = { viewer: ["chat"], moderator: ["chat", "mod"], automation: ["chat", "task"], admin: ["chat", "mod", "task", "acl"] } as const;
 const jsonObject = z.record(z.string(), z.unknown());
+const sandboxFileQuery = z.object({ area: z.enum(SANDBOX_VIEW_AREAS).default("owner"), path: z.string().max(1024).default("") });
 const enabledPatch = z.object({ enabled: z.boolean(), confirmSelfDisable: z.boolean().optional() });
 const memoryPatch = z.object({
   fact: z.string().trim().min(1).max(16_000),
@@ -849,6 +850,31 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         if (err.code === "dependents") throw new ApiError(409, msg("api.sandbox.toolboxDependents", { names: err.dependents.join(", ") }), "TOOLBOX_DEPENDENTS");
         throw new ApiError(400, msg("api.sandbox.toolboxProtected"));
       }
+    }
+    throw new ApiError(404, msg("api.common.pageNotFound"));
+  }
+
+  // The read-only file view (SB-9): directories, a redacted text preview and a download. Nothing here writes.
+  if (resource === "sandbox" && id === "files" && method === "GET") {
+    const sandbox = available(deps.sandbox);
+    const q = sandboxFileQuery.parse(Object.fromEntries(query));
+    try {
+      if (!action) return json(available(sandbox.browse).call(sandbox, q.area, q.path || "."));
+      if (action === "preview") return json(available(sandbox.peek).call(sandbox, q.area, q.path));
+      if (action === "download") {
+        const file = available(sandbox.fetchFile).call(sandbox, q.area, q.path);
+        return new Response(new Uint8Array(file.bytes), {
+          headers: {
+            "content-type": "application/octet-stream",
+            "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(file.name)}`,
+            "x-content-type-options": "nosniff",
+            "cache-control": "no-store",
+          },
+        });
+      }
+    } catch (err) {
+      if (err instanceof SandboxError) throw new ApiError(/not found/i.test(err.message) ? 404 : 400, msg("api.sandbox.fileUnavailable"));
+      throw err;
     }
     throw new ApiError(404, msg("api.common.pageNotFound"));
   }

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
@@ -15,6 +15,7 @@ import { ChannelRegistry } from "../src/channels/registry";
 import { ActionTokenStore } from "../src/format/action-tokens";
 import { createKernel, definePlugin, PluginManager } from "../src/kernel";
 import { Logger, registerSecret } from "../src/logger";
+import { SandboxRunner } from "../src/sandbox/runner";
 import { DEFAULT_PERSONA_LAYERS, personaFor } from "../src/llm/persona";
 import { FallbackManager, parseModelList } from "../src/llm/fallback";
 import { Playground } from "../src/llm/playground";
@@ -865,6 +866,57 @@ describe("web admin management API", () => {
     expect(runtimeSettings.values.webProxy).toBeNull();
     expect(maskProxyPassword("http://user@host:8080")).toBe("http://user@host:8080");
     expect(maskProxyPassword(null)).toBeNull();
+  });
+
+  test("the sandbox file view is read-only, redacted and stays inside the sandbox", async () => {
+    const { deps, repos } = fixture();
+    const dataDir = mkdtempSync(join(tmpdir(), "tgseek-sbx-files-"));
+    try {
+      // Off: the view still works, and an empty tree is an empty listing.
+      const off = new RuntimeSettings(repos.settings);
+      const sandbox = new SandboxRunner({ dataDir, settings: () => off.values });
+      deps.sandbox = sandbox;
+      const browser = client(serve(deps).base);
+      expect((await browser.call("sandbox/files")).status).toBe(401);
+      await browser.login();
+      expect(await (await browser.call("sandbox/files")).json()).toEqual({ path: ".", entries: [], truncated: false });
+
+      const secret = "sbx-view-secret-9931";
+      registerSecret(secret);
+      const root = sandbox.ensureRoot();
+      mkdirSync(join(root, "out"));
+      writeFileSync(join(root, "out", "report.txt"), `total ${secret}`);
+      writeFileSync(join(root, "out", "image.bin"), Buffer.from([0, 1, 2, 3]));
+      writeFileSync(join(dataDir, ".secret_key"), "k".repeat(64));
+      writeFileSync(join(dataDir, "outside.txt"), "private");
+
+      const listed = await (await browser.call("sandbox/files?path=out")).json();
+      expect(listed.path).toBe("out");
+      expect(listed.entries.map((e: { name: string; type: string; size: number }) => [e.name, e.type, e.size])).toEqual([["image.bin", "file", 4], ["report.txt", "file", 26]]);
+      const preview = await (await browser.call("sandbox/files/preview?path=out/report.txt")).json();
+      expect(preview).toMatchObject({ path: "out/report.txt", content: "total <redacted>", binary: false, truncated: false });
+      expect(await (await browser.call("sandbox/files/preview?path=out/image.bin")).json()).toMatchObject({ binary: true, content: "" });
+      const download = await browser.call("sandbox/files/download?path=out/report.txt");
+      expect(download.headers.get("content-disposition")).toContain("attachment");
+      expect(download.headers.get("x-content-type-options")).toBe("nosniff");
+      expect(await download.text()).toBe("total <redacted>");
+      // The whole tree shows the owner workspace as one of its folders.
+      const all = await (await browser.call("sandbox/files?area=all")).json();
+      expect(all.entries.some((e: { type: string }) => e.type === "dir")).toBe(true);
+      // Nothing outside the sandbox, by path or by area.
+      for (const bad of ["sandbox/files?path=../..", "sandbox/files/preview?path=../../outside.txt", "sandbox/files/preview?path=../../.secret_key",
+        "sandbox/files/download?area=all&path=../.secret_key", "sandbox/files?area=data", "sandbox/files/preview?path=out/missing.txt"]) {
+        const res = await browser.call(bad);
+        expect([bad, res.status >= 400 && res.status < 500]).toEqual([bad, true]);
+        expect(await res.text()).not.toContain("private");
+      }
+      // Reading is all there is.
+      expect((await browser.call("sandbox/files?path=out", "DELETE")).status).toBeGreaterThanOrEqual(400);
+      expect((await browser.call("sandbox/files/preview?path=out/report.txt", "POST", {})).status).toBeGreaterThanOrEqual(400);
+      expect(readFileSync(join(root, "out", "report.txt"), "utf8")).toBe(`total ${secret}`);
+    } finally {
+      rmSync(dataDir, { recursive: true, force: true });
+    }
   });
 
   test("sandbox settings are hot-applied and the workspace reset needs a session and CSRF", async () => {

@@ -55,7 +55,7 @@ import { chunkLabel } from "../kb/index";
 import { ContextCompactor, type CompactionBudget } from "../memory/compaction";
 import type { SessionEvent, SessionTurn } from "../db/repo/session-events";
 import { estimateTokens, isContextOverflowError, nextTokenRatio } from "../llm/tokens";
-import { looksLikeMemberActionClaim, looksLikeUnperformedActionClaim } from "../llm/guards";
+import { looksLikeMemberActionClaim, looksLikeOwnActionClaim, looksLikeUnperformedActionClaim } from "../llm/guards";
 import { afterWatermark, chatBudget, fitHistory, HISTORY_FETCH_LIMIT, MIN_CONTEXT_BUDGET, type ContextBudgetPreset } from "./context";
 import {
   authorityOf, coversAuthority, foldLaneNote, laneDigests, lastEventId, renderLaneNote, renderTurnDigest, splitLaneTurns, TurnTranscript,
@@ -547,6 +547,9 @@ interface TurnInput {
   caller: PromptInput["caller"];
 }
 
+/** How many lanes keep the entry of their last reply for `/stop`. */
+const LIVE_STREAMS_MAX = 500;
+
 /**
  * What a mention of the assistant may look like in a message's text: its username, and in a message the platform
  * itself marked as mentioning the assistant also its platform id (a mention written as `<@id>`) and, on a platform
@@ -585,6 +588,8 @@ export class InboundPipeline {
   private readonly lastRandomAt = new Map<string, number>();
   /** Who the bot last answered in each group thread: their next messages may wake it (engagement mode `followup`). */
   private readonly followups = new FollowupTracker();
+  /** The reply being written in each lane, for `/stop`. */
+  private readonly live = new Map<string, ReplyStream>();
   /** The messages acted on most recently (`<scopeKey>\n<messageId>`), so that a redelivery is not acted on again. */
   private readonly delivered = new Set<string>();
   /** When each rate-limited caller may be told again (`<scopeKey>:<userId>` → epoch ms). */
@@ -741,12 +746,17 @@ export class InboundPipeline {
     // Nor is what they forward, or the name of another account that happens to contain the word.
     if (wake === "keyword" && scope.type === "chat" && msg.kind !== "media" && !addressesOther && !SLASH_COMMAND.test(msg.text)) this.followups.addressed(scope.key, msg.threadId, uid);
     if (command) {
+      // `/stop` means the answer on screen now: one that starts while the command is being checked is not it.
+      const lane = turnQueueKey(scope, uid, msg.threadId);
+      const aimed = this.live.get(lane);
       const commandAccess = dmAccess ?? await auth.accessFor(uid, scope);
       const caps = commandAccess.caps;
       // Someone the bot does not serve here gets no command either; the message goes on as ordinary text.
       if (caps.has("chat")) {
         const isOwner = auth.isOwner(scope.instanceId, uid);
-        const verdict = this.scheduler.admit(scope.key, uid === null ? null : `${scope.instanceId}:${uid}`, isOwner);
+        // Stopping an answer costs nothing and must not be held back by the limit the answer itself used up.
+        const stopping = command.kind === "core" && command.name === "stop";
+        const verdict = stopping ? { allowed: true as const, retryAfterMs: 0 } : this.scheduler.admit(scope.key, uid === null ? null : `${scope.instanceId}:${uid}`, isOwner);
         if (!verdict.allowed) {
           this.noticeRateLimited(scope.key, uid, msg.messageId, msg.threadId, verdict.retryAfterMs, this.now());
           return;
@@ -762,6 +772,7 @@ export class InboundPipeline {
           caller: { id: uid, name: sender.name, isOwner, isAdmin, caps, ...(limitedTools.length ? { tools: limitedTools } : {}), ...(bounds ? { bounds } : {}) },
           messageId: msg.messageId,
           ...(msg.threadId ? { threadId: msg.threadId } : {}),
+          stop: () => aimed !== undefined && this.live.get(lane) === aimed && aimed.stop(),
         }), "command");
         return;
       }
@@ -1105,8 +1116,19 @@ export class InboundPipeline {
       ...deps.streamTiming,
     });
     stream.start();
+    // `/stop` reaches the turn of its own lane through here.
+    this.live.delete(lane);
+    this.live.set(lane, stream);
+    // The entry goes when the turn ends; the bound is for turns that are all still running.
+    while (this.live.size > LIVE_STREAMS_MAX) this.live.delete(this.live.keys().next().value!);
     const turnSignal = AbortSignal.any([deps.shutdown, stream.signal]);
+    toolCtx.cancelled = () => turnSignal.aborted;
     let toolsRan = 0;
+    // A tool that changes something ran without an error: only then may an unfinished answer say that it did.
+    let acted = false;
+    // Every tool call the loop made, as the loop itself counts them for its check of a claimed action.
+    let toolCalls = 0;
+    const toolRunner = t.wake === "random" ? undefined : deps.executor.runner(toolCtx, undefined, { lane });
     // What this turn's tools did, for the memory write path (context only; facts come from the user's message).
     const toolNotes: string[] = [];
     const ranTools: Array<{ name: string; isError: boolean }> = [];
@@ -1139,16 +1161,18 @@ export class InboundPipeline {
           model: cfg.modelOverride,
           locale: chatLocale(this.deps.repos.settings, scope.key),
           messages: promptFor(c),
-          tools: t.wake === "random" ? undefined : deps.executor.runner(toolCtx, undefined, { lane }),
+          tools: toolRunner,
           stream: stream.sink,
           signal: turnSignal,
           timeoutMs,
           maxIterations: deps.chatMaxIterations?.(),
           noMemberActions,
           onToolRun: (call, outcome) => {
+            toolCalls++;
             // Attaching a group of tools is not work of the turn: it is not counted, recorded or learned from.
             if (call.name === TOOL_LOAD || call.name === "access_report") return;
             toolsRan++;
+            if (!outcome.isError && !toolRunner?.readOnly?.(call.name)) acted = true;
             ranTools.push({ name: call.name, isError: outcome.isError });
             if (call.name === "skill_read" && !outcome.isError) {
               const id = skillIdOf(call.argumentsJson);
@@ -1175,8 +1199,9 @@ export class InboundPipeline {
         context = await this.assembleContext({
           scope, threadId: msg.threadId, budget: smaller, lane: laneState, transcript, level: "hard", fullDigests: 0,
         });
-        // Whatever the refused attempt wrote is not part of the answer.
+        // Whatever the refused attempt wrote is not part of the answer, and the new attempt has called no tool yet.
         stream.sink?.reset();
+        toolCalls = 0;
         // The retry runs on what is left of the turn's time: one reply time limit covers both attempts.
         outcome = await runTurn(context, Math.max(RETRY_MIN_TIMEOUT_MS, turnTimeoutMs - (this.now() - turnStartedAt)));
       }
@@ -1186,6 +1211,8 @@ export class InboundPipeline {
       const reply = sources ? `${outcome.reply}\n\n${sources}` : outcome.reply;
       if (images.length === 0 && pdfParts.length === 0) this.calibrate(result.firstCall, outcome.promptEstimate);
       transcript.assistant(reply);
+      // The answer is written: there is nothing left for `/stop` to end.
+      this.live.delete(lane);
       let replyMessageIds: string[] = [];
       if (reply) {
         // Opened as the answer begins to go out, in order with the messages that arrive meanwhile.
@@ -1213,14 +1240,18 @@ export class InboundPipeline {
       });
       return { ...ended, ok: true, guardFired: result.guardFired, memberActionRefused: result.memberActionRefused };
     } catch (err) {
+      this.live.delete(lane);
       // Read before aborting the preview below: only a preview cancelled earlier silences the notice.
       const cancelled = stream.signal.aborted;
       // The reader stopped the draft: what was written so far is the reply.
       const written = stream.stopped ? stream.partial() : "";
       // The check for a claimed action runs on a finished answer; a stopped one that claims what no tool did is not kept.
       const unsafe = (noMemberActions && looksLikeMemberActionClaim(written))
-        || (toolsRan === 0 && looksLikeUnperformedActionClaim(written));
-      const partial = unsafe ? "" : written;
+        // The same question a finished answer is asked: after tools that only read, a claim of the assistant's own.
+        || (!acted && (toolCalls > 0 ? looksLikeOwnActionClaim(written) : looksLikeUnperformedActionClaim(written)));
+      // The marks a kept answer carries name their documents, as in a finished one.
+      const partialSources = unsafe || !written ? null : citations.footer(written);
+      const partial = unsafe ? "" : partialSources ? `${written}\n\n${partialSources}` : written;
       if (partial) {
         transcript.assistant(partial);
         this.openFollowup(t);
@@ -1231,7 +1262,8 @@ export class InboundPipeline {
         return { ...ended, ok: true, guardFired: false };
       }
       stream.abort();
-      turnLog.error("chat turn failed", { wake: t.wake, err });
+      if (stream.stopped) turnLog.info("chat turn stopped by the reader before an answer", { wake: t.wake });
+      else turnLog.error("chat turn failed", { wake: t.wake, err });
       finished(err instanceof TurnTimeoutError ? "timeout" : cancelled || deps.shutdown.aborted ? "stopped" : "failed");
       if (err instanceof BudgetExhaustedError) {
         // The budget ran out while the turn was working: the same notices as for a turn that never started.
@@ -1243,10 +1275,21 @@ export class InboundPipeline {
         const notice = this.text(scope.key, err instanceof TurnTimeoutError ? TURN_TIMEOUT_HTML : MODEL_UNAVAILABLE_HTML);
         await stream.notice(notice).catch(() => undefined);
       } else {
-        await stream.discard();
+        // A stopped preview that is not kept as the reply (refused, or reset by the loop while still on screen) must
+        // not stay readable where it cannot be deleted.
+        await stream.discard(stream.stopped ? this.text(scope.key, "chat.command.stop.done") : undefined);
       }
       return { ...ended, ok: false, guardFired: false, error: err };
     }
+  }
+
+  /**
+   * Ends the reply being written for this caller in this conversation and topic (`/stop`). Only the caller's own
+   * lane: nobody stops an answer meant for someone else. What was written so far is kept as the reply. False when
+   * nothing is being written.
+   */
+  stopTurn(scope: Scope, callerId: string | null, threadId?: string): boolean {
+    return this.live.get(turnQueueKey(scope, callerId, threadId))?.stop() ?? false;
   }
 
   /** Tells the observer a turn ended; an observer that throws never reaches the pipeline. */
