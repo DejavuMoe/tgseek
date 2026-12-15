@@ -294,6 +294,52 @@ describe("recording sandbox commands (SB-8)", () => {
     expect(bg!.stdoutTail.trim()).toEndWith("line-500-abcdefghijklmnopqrstuvwxyz");
   });
 
+  test("a command's record lists the files it created or changed; the model's result and other records do not", async () => {
+    const { repos, executor, services, sandbox } = fixture("owner_anywhere");
+    const owner = toolCtx(services);
+    const made = await executor.execute(call("sandbox_exec", { command: "echo hello > report.txt" }), owner);
+    expect(made.isError).toBe(false);
+    expect(made.content).not.toContain("changes");
+    expect(made.content).not.toContain("report.txt");
+    await Bun.sleep(20);
+    await executor.execute(call("sandbox_exec", { command: "echo more >> report.txt" }), owner);
+    await executor.execute(call("sandbox_exec", { command: SH.echo("nothing written") }), owner);
+    const [quiet, grown, created] = repos.sandboxRuns.list();
+    expect(created!.changes).toMatchObject({ files: [{ path: "report.txt", change: "created" }], more: 0 });
+    expect(created!.changes!.files[0]!.bytes).toBeGreaterThan(0);
+    expect(grown!.changes).toMatchObject({ files: [{ path: "report.txt", change: "changed" }], more: 0 });
+    expect(grown!.changes!.files[0]!.bytes).toBeGreaterThan(created!.changes!.files[0]!.bytes);
+    expect(quiet!.changes).toEqual({ files: [], more: 0 });
+    // sandbox_history carries the list with the record, framed like the rest of it.
+    const history = await executor.execute(call("sandbox_history", { limit: 5 }), owner);
+    expect(history.content).toContain('"changedFiles"');
+    expect(history.content).toContain("report.txt");
+    // A file sent is a record without the comparison.
+    void sandbox;
+    expect(repos.sandboxRuns.record({ kind: "artifact", scopeKey: OWNER_DM, callerId: OWNER_ID, callerIsOwner: true, runOrigin: "live", command: "", status: "done", artifactPath: "report.txt", artifactBytes: 6 }).changes).toBeNull();
+  });
+
+  test("a changed file's name is redacted and bounded like the rest of the record, and the list is capped", () => {
+    const { repos } = fixture();
+    const files = Array.from({ length: 60 }, (_, i) => ({ path: `out/${String(i).padStart(2, "0")}.txt`, bytes: i, change: "created" as "created" | "changed" }));
+    files[0] = { path: `keys/${SECRET}.pem`, bytes: 10, change: "changed" };
+    files[1] = { path: "x".repeat(2000), bytes: 1.6, change: "created" };
+    const run = repos.sandboxRuns.record({
+      kind: "command", scopeKey: OWNER_DM, callerId: OWNER_ID, callerIsOwner: true, runOrigin: "live", command: "make", status: "done",
+      changes: { files, more: 3 },
+    });
+    expect(JSON.stringify(run.changes)).not.toContain(SECRET);
+    expect(run.changes!.files).toHaveLength(50);
+    expect(run.changes!.more).toBe(13);
+    expect(run.changes!.files[1]).toEqual({ path: "x".repeat(512), bytes: 2, change: "created" });
+    expect(repos.sandboxRuns.get(run.id)!.changes).toEqual(run.changes);
+    const unknown = repos.sandboxRuns.record({
+      kind: "command", scopeKey: OWNER_DM, callerId: OWNER_ID, callerIsOwner: true, runOrigin: "live", command: "make", status: "done",
+      changes: { files: [], more: 0, unknown: true },
+    });
+    expect(unknown.changes).toEqual({ files: [], more: 0, unknown: true });
+  });
+
   test("a command the caller stopped is recorded as cancelled, with what it printed until then", async () => {
     const { repos, executor, services } = fixture("owner_anywhere");
     const stop = new AbortController();

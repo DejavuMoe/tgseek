@@ -2,7 +2,8 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, opendirSync, readdirSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { containsRegisteredSecret, redact, unfinishedSecretHead, unfinishedSecretTail } from "../logger";
-import { capBytes, capBytesEnd } from "../db/repo/sandbox-runs";
+import { capBytes, capBytesEnd, type SandboxRunChanges } from "../db/repo/sandbox-runs";
+import { listWorkspace, workspaceChanges } from "./changes";
 import { globalSubjectId, type Capability, type Scope } from "../scope";
 import { DEFAULT_RUNTIME_SETTINGS, SANDBOX_CODE_OUTPUT_MAX_BYTES, SANDBOX_CODE_TIMEOUT_MAX_SEC, SANDBOX_TIMEOUT_MAX_SEC, sandboxEnvKeyReserved, type RuntimeSettingsValues } from "../settings";
 import { ChatRateLimiter } from "../util/ratelimit";
@@ -165,6 +166,8 @@ export interface ExecResult {
    * `RECORD_TAIL_RAW_BYTES` raw bytes, redacted before any cut), for the record only, never shown to the model.
    */
   recordTail?: { stdout: string; stderr: string };
+  /** The files the command created or changed in its workspace (DU-51), for the record only, never shown to the model. */
+  changes?: SandboxRunChanges;
   /** The command was stopped for passing this limit. */
   limitExceeded?: SandboxLimit;
   /** Something the caller should know about how the command ran (a passed limit, a closed network route). */
@@ -642,7 +645,10 @@ export class SandboxRunner {
       const { argv, env, report, notice } = await this.plan({ command, root, mount, member, network, limits, settings, actor, isolated });
       // Aborted while the command was being prepared: nothing is started.
       opts.signal?.throwIfAborted();
-      const result = await this.run(argv, cwd, env, timeoutSec, maxOutput, isolated, opts.signal, report);
+      // DU-51: the workspace is listed before and after, so the record can say what the command left behind.
+      const before = listWorkspace(root);
+      const ran = await this.run(argv, cwd, env, timeoutSec, maxOutput, isolated, opts.signal, report);
+      const result: ExecResult = { ...ran, changes: workspaceChanges(before, before ? listWorkspace(root) : null) };
       if (opts.signal?.aborted) {
         try {
           opts.onStopped?.(result);

@@ -115,7 +115,7 @@ test("the real service upgrades v0.5.9 (schema 5) and preserves stored settings"
   }
 }, 40_000);
 
-test("v0.6.5 to v0.6.6: real boot upgrades schema 10 to 11 without losing earlier work", async () => {
+test("v0.6.5 to today: real boot upgrades schema 10 to the latest without losing earlier work", async () => {
   const dir = mkdtempSync(join(tmpdir(), "tgseek-upgrade-"));
   dirs.push(dir);
   const path = join(dir, DB_FILE_NAME);
@@ -165,7 +165,10 @@ test("v0.6.5 to v0.6.6: real boot upgrades schema 10 to 11 without losing earlie
   }
   const upgraded = openDatabase(path);
   try {
-    expect(currentSchemaVersion(upgraded)).toBe(11);
+    expect(currentSchemaVersion(upgraded)).toBe(LATEST_SCHEMA_VERSION);
+    // v12: the new columns are there and empty.
+    expect(upgraded.query("SELECT count(*) AS n FROM sandbox_runs WHERE changes_json <> '{}'").get()).toEqual({ n: 0 });
+    expect(upgraded.query("SELECT count(*) AS n FROM goals WHERE settings_json <> '{}'").get()).toEqual({ n: 0 });
     expect(snapshot(upgraded)).toEqual(fixtures.map(([, , defaults], i) => ({ ...before[i], ...defaults })));
     for (const table of ["durable_tasks", "sandbox_runs", "episode_embeddings", "lesson_embeddings"]) {
       expect(upgraded.query(`SELECT count(*) AS n FROM ${table}`).get()).toEqual({ n: 0 });

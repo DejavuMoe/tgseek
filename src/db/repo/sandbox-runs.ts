@@ -15,8 +15,27 @@ export type SandboxRunStatus = (typeof SANDBOX_RUN_STATUSES)[number];
 export const SANDBOX_RUN_OUTPUT_BYTES = 4096;
 /** The command line kept, in characters. */
 export const SANDBOX_RUN_COMMAND_CHARS = 2048;
+/** DU-51: the files a command created or changed that a record lists; the rest is counted. */
+export const SANDBOX_RUN_CHANGED_FILES = 50;
+/** A listed file's path, in characters. */
+export const SANDBOX_RUN_PATH_CHARS = 512;
 /** D14: records are kept 30 days. */
 export const SANDBOX_RUN_RETENTION_MS = 30 * 86_400_000;
+
+/** One file a command left behind: where (relative to the workspace), how big, and whether it is new. */
+export interface SandboxFileChange {
+  path: string;
+  bytes: number;
+  change: "created" | "changed";
+}
+
+/** DU-51: what a command created or changed in its workspace. `unknown`: the workspace held too many files to compare. */
+export interface SandboxRunChanges {
+  files: SandboxFileChange[];
+  /** Changed files beyond the listed ones. */
+  more: number;
+  unknown?: boolean;
+}
 
 export interface SandboxRun {
   id: number;
@@ -37,6 +56,8 @@ export interface SandboxRun {
   artifactPath: string | null;
   artifactBytes: number | null;
   jobId: string | null;
+  /** Null for a record without the comparison: a job, a file sent, a record made before schema v12. */
+  changes: SandboxRunChanges | null;
   createdAt: number;
 }
 
@@ -62,6 +83,7 @@ export interface NewSandboxRun {
   artifactPath?: string | null;
   artifactBytes?: number | null;
   jobId?: string | null;
+  changes?: SandboxRunChanges | null;
 }
 
 export type SandboxRunPatch = Partial<Pick<NewSandboxRun, "exitCode" | "status" | "limitExceeded" | "durationMs" | "stdoutHead" | "stdoutTail" | "stderrHead" | "stderrTail">>;
@@ -98,6 +120,7 @@ interface Row {
   artifact_path: string | null;
   artifact_bytes: number | null;
   job_id: string | null;
+  changes_json: string;
   created_at: number;
 }
 
@@ -125,6 +148,37 @@ const out = (text: string | undefined) => capBytes(redact(text ?? ""), SANDBOX_R
 const outEnd = (text: string | undefined) => capBytesEnd(redact(text ?? ""), SANDBOX_RUN_OUTPUT_BYTES);
 const pick = <T extends string>(value: string, allowed: readonly T[], fallback: T): T => (allowed as readonly string[]).includes(value) ? value as T : fallback;
 
+/** The stored form of a record's changes: paths redacted and bounded, the list bounded, nothing else kept. */
+function changesJson(changes: SandboxRunChanges | null | undefined): string {
+  if (!changes) return "{}";
+  const files = changes.files.slice(0, SANDBOX_RUN_CHANGED_FILES).map((f) => ({
+    path: redact(f.path).slice(0, SANDBOX_RUN_PATH_CHARS),
+    bytes: Math.max(0, Math.round(f.bytes)),
+    change: f.change === "created" ? "created" : "changed",
+  }));
+  const more = Math.max(0, Math.round(changes.more)) + Math.max(0, changes.files.length - files.length);
+  return JSON.stringify({ files, more, ...(changes.unknown ? { unknown: true } : {}) });
+}
+
+function parseChanges(text: string): SandboxRunChanges | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (typeof value !== "object" || value === null || !Array.isArray((value as { files?: unknown }).files)) return null;
+  const raw = value as { files: unknown[]; more?: unknown; unknown?: unknown };
+  const files: SandboxFileChange[] = [];
+  for (const f of raw.files.slice(0, SANDBOX_RUN_CHANGED_FILES)) {
+    if (typeof f !== "object" || f === null) continue;
+    const { path, bytes, change } = f as { path?: unknown; bytes?: unknown; change?: unknown };
+    if (typeof path !== "string" || !path) continue;
+    files.push({ path, bytes: typeof bytes === "number" && Number.isFinite(bytes) ? bytes : 0, change: change === "created" ? "created" : "changed" });
+  }
+  return { files, more: typeof raw.more === "number" && Number.isFinite(raw.more) ? Math.max(0, raw.more) : 0, ...(raw.unknown === true ? { unknown: true } : {}) };
+}
+
 function toRun(row: Row): SandboxRun {
   return {
     id: row.id,
@@ -145,6 +199,7 @@ function toRun(row: Row): SandboxRun {
     artifactPath: row.artifact_path,
     artifactBytes: row.artifact_bytes,
     jobId: row.job_id,
+    changes: parseChanges(row.changes_json),
     createdAt: row.created_at,
   };
 }
@@ -160,9 +215,9 @@ export class SandboxRunsRepo {
     const row = this.db
       .query<Row, Record<string, string | number | null>>(
         `INSERT INTO sandbox_runs (kind, scope_key, caller_id, caller_is_owner, run_origin, command, exit_code, status, limit_exceeded,
-           duration_ms, stdout_head, stdout_tail, stderr_head, stderr_tail, artifact_path, artifact_bytes, job_id, created_at)
+           duration_ms, stdout_head, stdout_tail, stderr_head, stderr_tail, artifact_path, artifact_bytes, job_id, changes_json, created_at)
          VALUES ($kind, $scope_key, $caller_id, $caller_is_owner, $run_origin, $command, $exit_code, $status, $limit_exceeded,
-           $duration_ms, $stdout_head, $stdout_tail, $stderr_head, $stderr_tail, $artifact_path, $artifact_bytes, $job_id, $now) RETURNING *`,
+           $duration_ms, $stdout_head, $stdout_tail, $stderr_head, $stderr_tail, $artifact_path, $artifact_bytes, $job_id, $changes_json, $now) RETURNING *`,
       )
       .get({
         kind: run.kind,
@@ -182,6 +237,7 @@ export class SandboxRunsRepo {
         artifact_path: run.artifactPath ? redact(run.artifactPath).slice(0, 1024) : null,
         artifact_bytes: run.artifactBytes ?? null,
         job_id: run.jobId ?? null,
+        changes_json: changesJson(run.changes),
         now,
       });
     if (!row) throw new Error("sandbox run was not saved");
