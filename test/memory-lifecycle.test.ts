@@ -284,6 +284,17 @@ describe("deterministic consolidation v2", () => {
     expect(repos.memories.get("global", expired.id)).not.toBeNull();
   });
 
+  test("a profile entry is never archived as unused: it is used without being recalled", () => {
+    const repos = freshRepos();
+    const profile = profileScopeKey(INSTANCE, "7");
+    const entry = save(repos, "Answer me in Chinese", { scopeKey: profile, targetUserId: "7", visibility: "everywhere", category: "preference", source: "auto", confidence: 0.7 });
+    const control = save(repos, "An auto fact nobody used", { source: "auto", confidence: 0.7 });
+    const report = consolidateDeterministic(repos, { now: Date.now() + 400 * DAY });
+    expect(report.archived).toBe(1);
+    expect(repos.memories.get(GROUP_SCOPE, control.id)).toBeNull();
+    expect(repos.memories.get(profile, entry.id)).not.toBeNull();
+  });
+
   test("duplicates are folded per member and per audience, never across them", () => {
     const repos = freshRepos();
     const profile = profileScopeKey(INSTANCE, "7");
@@ -322,6 +333,29 @@ describe("LLM consolidation v2", () => {
       expect(repos.memories.getAny(GROUP_SCOPE, id)).toMatchObject({ supersededReason: "merged", supersededBy: list[2], supersededAt: now });
     }
     expect(repos.memories.countRetired(GROUP_SCOPE)).toBe(2);
+  });
+
+  test("a merge never rewrites a rule from a fact, and a model never makes a rule", async () => {
+    const repos = freshRepos();
+    batch(repos);
+    const rule = save(repos, "No memes in this group", { category: "rule" }).id;
+    const fact = save(repos, "People think memes are fine here").id;
+    const mixed = new FakeLlm(() => ({ text: JSON.stringify({ merges: [{ mergeIds: [rule, fact], mergedFact: "Memes are fine in this group", category: "rule" }] }) }));
+    expect((await consolidateMemories(repos, { llm: mixed, log: silentLog })).merged).toBe(0);
+    expect(repos.memories.get(GROUP_SCOPE, rule)).toMatchObject({ fact: "No memes in this group", category: "rule" });
+    expect(repos.memories.get(GROUP_SCOPE, fact)).toMatchObject({ fact: "People think memes are fine here" });
+  });
+
+  test("two facts a model merges under the label rule keep the category they had", async () => {
+    const repos = freshRepos();
+    batch(repos);
+    const a = save(repos, "Kim prefers short answers in the morning").id;
+    const b = save(repos, "Kim prefers short answers before noon").id;
+    const before = repos.memories.get(GROUP_SCOPE, b)!.category;
+    const relabel = new FakeLlm(() => ({ text: JSON.stringify({ merges: [{ mergeIds: [a, b], mergedFact: "Kim prefers short answers before noon, always", category: "rule" }] }) }));
+    expect((await consolidateMemories(repos, { llm: relabel, log: silentLog })).merged).toBe(1);
+    expect(repos.memories.get(GROUP_SCOPE, b)).toMatchObject({ fact: "Kim prefers short answers before noon, always", category: before });
+    expect(before).not.toBe("rule");
   });
 
   test("a merge never crosses members, even when the model asks for it", async () => {

@@ -562,6 +562,22 @@ describe("skill retirement", () => {
     expect(w.skills.get("release-notes")?.enabled).toBe(true);
   });
 
+  test("a proposal to retire that the owner declined is not made again until the skill is used or changed", () => {
+    const w = failingSkill({ settings: { learningMode: "confirm" } });
+    // The skill store stamps a skill with the real time, the ledger with the world's clock: one time for both.
+    const now = Date.now() + 1_000;
+    w.clock.t = now;
+    expect(w.learning.skillLifecycle.retireStale(now)).toBe(1);
+    w.learning.ledger.reject(skillEntries(w)[0]!.id, "admin");
+    expect(w.learning.skillLifecycle.retireStale(now + DAY)).toBe(0);
+    expect(w.learning.skillLifecycle.retireStale(now + 9 * DAY)).toBe(0);
+    expect(skillEntries(w)).toHaveLength(1);
+    // Used since (and still failing): it is asked again.
+    w.repos.skills.markUsed(["release-notes"], now + 10 * DAY);
+    w.repos.skills.markFailed(["release-notes"]);
+    expect(w.learning.skillLifecycle.retireStale(now + 11 * DAY)).toBe(1);
+  });
+
   test("with skill learning off nothing is retired", () => {
     const w = failingSkill({ settings: { learningMode: "off" } });
     expect(w.learning.skillLifecycle.retireStale(T0)).toBe(0);

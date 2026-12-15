@@ -18,6 +18,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **What the bot learned about how to answer you is no longer forgotten after half a year.** An entry of your profile such as "answer me in Chinese" was archived as unused after 180 days although every answer followed it.
+- **A skill you chose to keep is not proposed for disabling again every night.** In learning mode `confirm`, declining the proposal now holds until the skill is used or changed again.
+- **Undoing an approved lesson no longer removes an earlier lesson with the same text.**
+- **Taking a thumbs-down back and giving it again counts once** against a skill, not every time.
+- **The nightly memory tidy-up never rewrites a rule from an ordinary fact and never turns a fact into a rule.**
 - **Sandbox output cut at the output limit never shows half of a protected value.** When a command printed a protected value many times and its output passed the limit, the piece of a value the cut went through could reach the model and the record. The same holds for a file read up to a size limit.
 - **A sandbox job's record no longer shows part of its output twice, and never half of a protected value.** The stored start and end of a log could overlap, and in a log that repeats a long protected value many times, a piece of it could be left at the edge of what was read.
 - **The answer to "Run again" is posted in the topic** the interrupted task's notice was posted in, not in the group's main topic.
