@@ -125,7 +125,7 @@
               </td>
               <td class="cell-nowrap"><Badge tone={GOAL_STATUS_TONE[goal.status]} dot>{goalStatusLabel(goal.status)}</Badge></td>
               <td><span class="truncate job-target" title={goal.scopeKey}>{chatTitle(goal.scopeKey)}</span></td>
-              <td>
+              <td class="cell-nowrap">
                 {#if wake.length}
                   <div class="stack">{#each wake as part (part)}<span class="truncate job-target" title={part}>{part}</span>{/each}</div>
                 {:else}<span class="fg-3">{t("goal.noWake")}</span>{/if}

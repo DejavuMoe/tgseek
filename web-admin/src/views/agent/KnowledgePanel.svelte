@@ -398,7 +398,8 @@
   .kb-placeholder { border-radius: var(--r-lg); box-shadow: inset 0 0 0 1px var(--border); }
   .kb-layout { display: grid; grid-template-columns: minmax(160px, 1fr) minmax(0, 3fr); gap: 16px; }
   .kb-layout > .stack { align-content: start; }
-  .kb-files { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; max-height: 28rem; overflow-y: auto; }
+  /* The names line up with the buttons above: a row's own inset is taken back. */
+  .kb-files { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; max-height: 28rem; overflow-y: auto; margin-inline: -8px; }
   /* Two lines (path + status, size and date): the shared rail item is a fixed 34px row, so it grows here. */
   .kb-file { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; height: auto; min-height: 34px; padding-block: 6px; text-align: left; }
   .kb-file .meta { display: flex; flex-wrap: wrap; gap: 0 8px; margin-left: 0; white-space: normal; overflow-wrap: anywhere; }

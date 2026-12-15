@@ -27,7 +27,7 @@ export const TEST_MESSAGE_KEY = "onboarding_test_message_at";
 
 export interface OnboardingApiDeps {
   repos: Pick<Repos, "acl" | "settings" | "providers" | "channels">;
-  search?: Pick<SearchService, "status" | "search"> & Partial<Pick<SearchService, "pluginProviders">>;
+  search?: Pick<SearchService, "status" | "search"> & Partial<Pick<SearchService, "pluginProviders" | "detectNative">>;
   /** The owners' private chats, on every channel instance. */
   ownerDms?: () => Scope[];
   send?: (scopeKey: string, html: string) => Promise<unknown>;
@@ -128,6 +128,11 @@ async function dispatch(req: Request, url: URL, deps: OnboardingApiDeps): Promis
   if (!deps.search) throw new OnboardingRouteError(503, msg("api.common.unavailable"));
   // `pluginProviders`: the search providers running plugins offer, for the backend choice in the console.
   if (action === "status" && method === "GET") return json({ status: deps.search.status(), pluginProviders: deps.search.pluginProviders?.() ?? [] });
+  // One real search that finds out whether the chat model's own search works, and keeps the answer on the model's row.
+  if (action === "detect" && method === "POST" && deps.search.detectNative) {
+    const { status: httpStatus, answer, ...found } = await deps.search.detectNative(AbortSignal.any([req.signal, AbortSignal.timeout(60_000)]));
+    return json({ ...found, ...(answer ? { answer: redact(answer).slice(0, 600) } : {}), ...(httpStatus ? { httpStatus } : {}), status: deps.search.status() });
+  }
   if (action === "test" && method === "POST") {
     const input = await body(req, z.strictObject({ query: z.string().trim().min(1).max(200) }));
     const started = performance.now();

@@ -115,9 +115,17 @@
   /** A model that is known not to reason ignores the setting; say so instead of letting it look effective. */
   const effortNote = $derived(reasoning && effortModel && !effortModel.effective.reasoning ? t("sdrawer.effort.ignored") : t("sdrawer.effortHint"));
 
+  // The voice of the speech slot is a runtime setting (`ttsVoice`): it is loaded and saved with the slot.
+  let voice = $state("");
+  let voiceLoaded = $state("");
+  const voiceError = $derived(/^[\x21-\x7e]{0,80}$/.test(voice.trim()) ? "" : t("sdrawer.voiceInvalid"));
+  if (slot === "tts") {
+    api<{ settings: { ttsVoice?: string } }>("settings").then((data) => { voice = voiceLoaded = data.settings.ttsVoice ?? ""; }).catch(() => {});
+  }
+
   const snapshot = () => JSON.stringify([providerId, modelId, tempValue, maxTokensValue, timeoutValue, reasoning, backups.map(refKey)]);
   const baseline = snapshot();
-  const dirty = $derived(snapshot() !== baseline);
+  const dirty = $derived(snapshot() !== baseline || voice !== voiceLoaded);
 
   function changeProvider(id: string) {
     providerId = id;
@@ -130,7 +138,7 @@
     if (busy) return;
     submitted = true;
     // A missing model or a bad number is shown on its field; only a missing provider needs the form message.
-    if (!providerId || !modelId || invalid) { error = providerId ? "" : t("sdrawer.required"); return; }
+    if (!providerId || !modelId || invalid || voiceError) { error = providerId ? "" : t("sdrawer.required"); return; }
     busy = true;
     error = "";
     try {
@@ -140,6 +148,7 @@
         ...(multimodal ? {} : { reasoningEffort: reasoning || null }),
         fallbacks: backups,
       });
+      if (slot === "tts" && voice.trim() !== voiceLoaded) await api("settings", "PUT", { ttsVoice: voice.trim() });
       toast(t("slots.switched", { slot: slotLabel(slot), model: modelId }));
       onsaved();
     } catch (err) {
@@ -214,6 +223,11 @@
         </Field>
       </div>
     </div>
+    {#if slot === "tts"}
+      <Field label={t("sdrawer.voice")} hint={t("sdrawer.voiceHint")} error={voiceError}>
+        <input class="input mono" bind:value={voice} placeholder="alloy" maxlength="80" autocomplete="off" spellcheck="false" aria-invalid={Boolean(voiceError)} />
+      </Field>
+    {/if}
     {#if !multimodal}
       <Field label={t("sdrawer.effort")} hint={effortNote}>
         <Select label={t("sdrawer.effort")} bind:value={reasoning} options={efforts} />

@@ -45,6 +45,8 @@ export const PERSON_NAME = "浏览器验证人物资料成员" + "超长显示�
 export const PROFILE_FACT = "请叫我小王 — Address me as Wang in every conversation.";
 export const PRIVATE_FACT = "私聊里提醒我 " + UNBROKEN_URL;
 export const RETIRED_FACT = "旧的运行手册地址（已被替换）— Old runbook location " + "superseded".repeat(4);
+/** What the assistant answered in the seeded transcript turn. */
+export const TRANSCRIPT_REPLY = "两个渠道都正常，报告已经整理好。";
 export const EPISODE_TITLE = "整理渠道巡检报告 — Compile the channel review " + "并汇总结论".repeat(10);
 export const RETIRED_SKILL_NAME = "代码审查（已停止维护）";
 /** An official plugin the catalog retired, as an installation from the marketplace left it. */
@@ -182,10 +184,27 @@ export async function seedStorage(dataDir: string, baseUrl: string): Promise<voi
       repos.episodes.insert({
         scopeKey: group.scopeKey, threadId: "", laneKey: group.scopeKey + ":" + OWNER_ID, callerId: index === 2 ? MEMBER_ID : OWNER_ID, authority: {},
         title: index === 0 ? EPISODE_TITLE : "工作记录 " + outcome, request: "汇总本周的渠道巡检结果并给出建议。" + UNBROKEN_URL,
-        actions: "检查了两个渠道的状态和最近的错误日志。\n整理了结论。", result: outcome === "failed" ? "没有拿到日志，任务未完成。" : "已发出巡检报告。",
+        // The first record is a long one, as a model writes it: the tally of tools, then the account of the work.
+        actions: index === 0
+          ? "kb_search ×3, chat_history_search ×2 — " + "先按关键词检索了两个渠道最近一周的巡检记录，再核对错误日志里重复出现的告警，最后把结论按渠道整理成表。".repeat(4)
+          : "检查了两个渠道的状态和最近的错误日志。\n整理了结论。", result: outcome === "failed" ? "没有拿到日志，任务未完成。" : "已发出巡检报告。",
         outcome, tools: [{ name: "kb_search", calls: 3, errors: 0 }, { name: "chat_history_search_" + "with_long_name_".repeat(3), calls: 2, errors: index }],
         turnCount: 2 + index, firstEventId: index * 10 + 1, lastEventId: index * 10 + 5, startedAt: now - (index + 2) * 3_600_000, endedAt: now - (index + 1) * 3_600_000,
       });
+    }
+
+    // The transcript: two turns of the owner's lane in the group, one with a tool call, its result and a long reply.
+    for (const [index, turnId] of ["turn-fixture-1", "turn-fixture-2"].entries()) {
+      const at = now - (index + 1) * 1_800_000;
+      const event = (seq: number, kind: "user" | "assistant" | "tool_call" | "tool_result", content: string, toolName?: string) => repos.sessionEvents.append({
+        scopeKey: group.scopeKey, laneKey: group.scopeKey + ":" + OWNER_ID, turnId, callerId: OWNER_ID, seq, kind, content, toolName, tokensEst: Math.ceil(content.length / 3), createdAt: at + seq * 1_000,
+      });
+      event(0, "user", index === 0 ? "看一下两个渠道本周的巡检结果。" : "把上周的结论再发一遍。" + UNBROKEN_URL);
+      if (index === 0) {
+        event(1, "tool_call", JSON.stringify({ query: "渠道 巡检 本周", limit: 5 }), "kb_search");
+        event(2, "tool_result", JSON.stringify({ results: [{ path: "guides/automation/巡检.md", text: "巡检每天 9 点运行。".repeat(20) }] }, null, 2), "kb_search");
+      }
+      event(3, "assistant", index === 0 ? TRANSCRIPT_REPLY : "上周的结论如下。\n" + "渠道 A 正常，渠道 B 有两次超时。".repeat(12));
     }
 
     // Learning: eight weeks of turns in the group, some corrected, asked again, failed or with tool errors.

@@ -388,7 +388,7 @@
 <style>
   /* While plugin development mode is on: a strip above every page, in the warning color. */
   .dev-banner {
-    display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 14px; flex-shrink: 0;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-height: 44px; padding: 8px 14px; flex-shrink: 0;
     border-radius: var(--r-lg); background: var(--warn-soft); color: var(--fg); font-size: 13px; line-height: 20px; overflow-wrap: anywhere;
   }
   .dev-banner > :global(svg) { flex-shrink: 0; color: var(--warn-fg); }

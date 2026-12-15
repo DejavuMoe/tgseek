@@ -102,6 +102,11 @@ const TYPING_INTERVAL_MS = 4_500;
 const MODEL_UNAVAILABLE_HTML: Key = "chat.turn.modelUnavailable";
 const VOICE_TOO_LARGE = "[note: a voice message is larger than 10 MiB and was skipped]";
 const TURN_TIMEOUT_HTML: Key = "chat.turn.timeout";
+
+/** What the model is told at the soft deadline once the rest of the work went on as a background task. */
+function handOverNotice(taskId: string): string {
+  return `[system notice] The time for this turn is nearly up, so the rest of the work now continues as background task ${taskId}; its result will be posted here when it is finished. Do not call any more tools. Tell the user briefly what is done so far and that the rest will follow, and mention the task id.`;
+}
 /** Reaction on a message that was not answered because its sender's lane is full. */
 const QUEUE_FULL_REACTION = "🤯";
 /** Reaction on a message that was not answered because of the rate limit. */
@@ -1345,6 +1350,10 @@ export class InboundPipeline {
     const turnTimeoutMs = timeoutSec ? timeoutSec * 1_000 : TURN_TIMEOUT_MS;
     const turnStartedAt = this.now();
     const ended = { scopeKey: scope.key, laneKey: lane, turnId: transcript.turnId, messageId: msg.messageId, callerId: t.caller.id };
+    /** The background task this turn's request went on in, once it ran out of time. */
+    let handedTo: string | null = null;
+    /** The model already started a background task in this turn: handing the request over too would run it twice. */
+    const spawnedItself = () => ranTools.some((run) => run.name === "spawn_background_task" && !run.isError);
     const runTurn = (c: TurnContext, timeoutMs = turnTimeoutMs) =>
       runConversationTurn(
         { llm: deps.llm, log: turnLog },
@@ -1378,7 +1387,11 @@ export class InboundPipeline {
             transcript.tool(call, outcome);
             toolNotes.push(`- ${call.name}(${clipText(call.argumentsJson, 120)}) → ${outcome.isError ? "error: " : ""}${clipText(outcome.content, 160)}`);
           },
-          onSoftDeadline: () => this.handOver(toolCtx, transcript, trigger, t.wake, steer?.takenTexts() ?? []),
+          onSoftDeadline: () => {
+            if (spawnedItself()) return null;
+            handedTo ??= this.continueInBackground(toolCtx, transcript, trigger, t.wake, steer?.takenTexts() ?? []);
+            return handedTo && handOverNotice(handedTo);
+          },
         },
       );
     try {
@@ -1478,8 +1491,12 @@ export class InboundPipeline {
         deps.budget?.report(err.stop, { scope, callerId: t.caller.id, isOwner: t.caller.isOwner, ...(asked ? { messageId: msg.messageId, threadId: msg.threadId } : {}) });
         await stream.discard();
       } else if (t.wake !== "random" && t.wake !== "followup" && t.wake !== "self" && !deps.shutdown.aborted && !cancelled) {
-        // "Model unavailable" is for provider failures only; running out of time says so.
-        const notice = this.text(scope.key, err instanceof TurnTimeoutError ? TURN_TIMEOUT_HTML : MODEL_UNAVAILABLE_HTML);
+        // "Model unavailable" is for provider failures only; running out of time says so. A request that ran out of
+        // time is not dropped when its sender may start a background task: it goes on there, under the same checks as
+        // a handover at the soft deadline, and the result is posted here.
+        if (err instanceof TurnTimeoutError && !spawnedItself()) handedTo ??= this.continueInBackground(toolCtx, transcript, trigger, t.wake, steer?.takenTexts() ?? []);
+        const notice = !(err instanceof TurnTimeoutError) ? this.text(scope.key, MODEL_UNAVAILABLE_HTML)
+          : handedTo ? this.text(scope.key, "chat.turn.timeoutContinued", { id: handedTo }) : this.text(scope.key, TURN_TIMEOUT_HTML);
         await stream.notice(notice).catch(() => undefined);
       } else {
         // A stopped preview that is not kept as the reply (refused, or reset by the loop while still on screen) must
@@ -1510,12 +1527,12 @@ export class InboundPipeline {
         // block) or cannot be read out (code, a table), scrubbed like every text that leaves for a model.
         const text = deps.services.privacy.forModel(redact(spokenText(reply)), isOwnerDm).trim();
         if (!text || text.length > VOICE_REPLY_MAX_CHARS) return;
-        const { bytes, mime } = await multimodal.synthesize(text, {
+        const { bytes, mime, extension } = await multimodal.synthesize(text, {
           format: "opus", signal,
           subject: { scopeKey: scope.key, callerKey: callerKeyOf(scope.instanceId, t.caller.id), exempt: t.caller.isOwner },
         });
         signal.throwIfAborted();
-        await deps.port.sendMedia(scope.key, { kind: "voice", bytes, mime, filename: "voice.ogg" }, { threadId: msg.threadId, replyTo: msg.messageId });
+        await deps.port.sendMedia(scope.key, { kind: "voice", bytes, mime, filename: `voice.${extension}` }, { threadId: msg.threadId, replyTo: msg.messageId });
       } catch (err) {
         deps.log.warn("the answer was not sent as a voice message", { scopeKey: scope.key, err });
       }
@@ -1598,11 +1615,11 @@ export class InboundPipeline {
   }
 
   /**
-   * Soft deadline of a turn that is still using tools: hands the rest of the
-   * work to a background task when the caller may start one, and returns the
-   * notice for the model. Null means no handover (plain wrap-up).
+   * A turn that ran out of time (the soft deadline while it is still using tools, or the time limit itself): hands
+   * the rest of the work to a background task when the caller may start one, and returns the task's id. Null means
+   * no handover (a plain wrap-up, or the time-limit notice).
    */
-  private handOver(ctx: ToolContext, transcript: TurnTranscript, trigger: StoredMessage, wake: WakeReason, additions: readonly string[] = []): string | null {
+  private continueInBackground(ctx: ToolContext, transcript: TurnTranscript, trigger: StoredMessage, wake: WakeReason, additions: readonly string[] = []): string | null {
     const background = this.deps.services.background;
     const { caller } = ctx;
     if (!background || wake === "random" || !(caller.isOwner || caller.caps.has("task") || caller.caps.has("code"))) return null;
@@ -1622,7 +1639,7 @@ export class InboundPipeline {
       ].filter(Boolean).join("\n\n").slice(0, 8_000);
       const taskId = background.spawn({ title: request.replace(/\s+/g, " ").slice(0, 80) || "Continued request", instruction }, ctx);
       ctx.log.info("slow turn handed to a background task", { taskId });
-      return `[system notice] The time for this turn is nearly up, so the rest of the work now continues as background task ${taskId}; its result will be posted here when it is finished. Do not call any more tools. Tell the user briefly what is done so far and that the rest will follow, and mention the task id.`;
+      return taskId;
     } catch (err) {
       ctx.log.debug("handing the turn to a background task failed", { err });
       return null;

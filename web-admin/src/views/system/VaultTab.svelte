@@ -105,7 +105,7 @@
 {:else}
   <Section title={t("vault.title")} description={t("vault.desc")}>
     {#snippet actions()}
-      <button class="btn primary" type="button" disabled={!configured} onclick={() => (editing = { secret: null })}><Icon name="plus" size={15} />{t("vault.add")}</button>
+      <button class="btn primary sm" type="button" disabled={!configured} onclick={() => (editing = { secret: null })}><Icon name="plus" size={14} />{t("vault.add")}</button>
     {/snippet}
     {#if error}
       <Notice tone="danger">

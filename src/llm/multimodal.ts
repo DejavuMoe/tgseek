@@ -18,6 +18,25 @@ export const MAX_TRANSCRIPTION_BYTES = 10 * 1024 * 1024;
 const EMBED_RETRY_MS = 400;
 const MAX_GENERATED_BYTES = 16 * 1024 * 1024;
 const AUDIO_FORMATS = { mp3: "audio/mpeg", opus: "audio/ogg", wav: "audio/wav" } as const;
+const AUDIO_EXTENSIONS = { mp3: "mp3", opus: "ogg", wav: "wav" } as const;
+type AudioFormat = keyof typeof AUDIO_FORMATS;
+/** The voice asked of a speech model when neither the request nor the operator names one. */
+const DEFAULT_VOICE = "alloy";
+/** A refusal that is about what was asked (a voice or a format the service does not have), not about the service. */
+const REFUSED_REQUEST = new Set([400, 415, 422]);
+
+/**
+ * What a model is for, read from its name: the optional slots have their own endpoints, and a connection test that
+ * sends a chat request to a speech or an embedding model says nothing about it. Null: a text model as far as the name tells.
+ */
+export function mediaKindOf(modelId: string): MultimodalSlotName | null {
+  const id = modelId.toLowerCase();
+  if (/(?:^|[^a-z])tts(?:[^a-z]|$)|speech|(?:^|[^a-z])voice(?:[^a-z]|$)/.test(id)) return "tts";
+  if (/whisper|transcri|(?:^|[^a-z])(?:stt|asr)(?:[^a-z]|$)/.test(id)) return "stt";
+  if (/embed|(?:^|[^a-z])(?:bge|e5|gte)(?:[^a-z]|$)/.test(id)) return "embedding";
+  if (/dall-e|gpt-image|chatgpt-image|imagen|stable-diffusion|sdxl|(?:^|[^a-z])flux(?:[^a-z]|$)/.test(id)) return "image";
+  return null;
+}
 const INPUT_MIMES: Record<string, string> = {
   mp3: "audio/mpeg", mpga: "audio/mpeg", mpeg: "audio/mpeg", ogg: "audio/ogg", oga: "audio/ogg", opus: "audio/ogg",
   wav: "audio/wav", webm: "audio/webm", m4a: "audio/mp4", mp4: "audio/mp4", flac: "audio/flac", aac: "audio/aac",
@@ -88,7 +107,12 @@ export class MultimodalClient {
     private readonly llm: LlmRegistry,
     private readonly repos: Pick<Repos, "providers" | "usage">,
     private readonly log?: Pick<Logger, "warn">,
+    /** The operator's own choices: the voice a speech request uses when it names none (`ttsVoice`). */
+    private readonly defaults: { voice?: () => string } = {},
   ) {}
+
+  /** Speech models that refused Opus and answered MP3: asked for MP3 from then on. */
+  private readonly mp3Only = new Set<string>();
 
   configured(slot: MultimodalSlotName): boolean {
     try {
@@ -98,8 +122,20 @@ export class MultimodalClient {
     }
   }
 
-  async probe(slot: MultimodalSlotName, signal?: AbortSignal): Promise<{ ok: true; latencyMs: number }> {
-    this.require(slot);
+  /**
+   * One real request to the slot's model. With `model`, to that model of a provider instead: the test of a row in the
+   * model list, which may be a speech or an embedding model no slot uses yet.
+   */
+  async probe(slot: MultimodalSlotName, signal?: AbortSignal, model?: { providerId: string; modelId: string }): Promise<{ ok: true; latencyMs: number }> {
+    let target: ResolvedTarget | undefined;
+    if (model) {
+      const found = this.llm.targetFor(slot, model);
+      if (!found.own) throw new ToolError(msg("llm.media.providerUnavailable", { slot }));
+      if (!speaks(slot, found.target.provider.protocol)) throw new ToolError(msg("llm.media.protocolUnsupported", { slot, protocol: found.target.provider.protocol }));
+      target = found.target;
+    } else {
+      this.require(slot);
+    }
     const started = performance.now();
     switch (slot) {
       case "stt": {
@@ -117,17 +153,18 @@ export class MultimodalClient {
         wav.writeUInt16LE(16, 34);
         wav.write("data", 36);
         wav.writeUInt32LE(wav.length - 44, 40);
-        await this.transcribe(wav, { mime: "audio/wav", filename: "silence.wav", signal });
+        await this.transcribe(wav, { mime: "audio/wav", filename: "silence.wav", signal, target });
         break;
       }
       case "tts":
-        await this.synthesize("Model connection test.", { format: "opus", signal });
+        await this.synthesize("Model connection test.", { format: "opus", signal, target });
         break;
       case "image":
-        await this.generateImage("A simple blue circle on a white background.", { signal });
+        await this.generateImage("A simple blue circle on a white background.", { signal, target });
         break;
       case "embedding":
-        if (!await this.embed("Model connection test.", signal)) throw new ToolError(msg("llm.media.noVector"));
+        if (target) await this.embedOnce(target, "Model connection test.", signal);
+        else if (!await this.embed("Model connection test.", signal)) throw new ToolError(msg("llm.media.noVector"));
         break;
     }
     return { ok: true, latencyMs: Math.round(performance.now() - started) };
@@ -160,12 +197,13 @@ export class MultimodalClient {
   }
 
   /** Runs `operation` on the slot's model, then on each backup while it fails. A request the caller gave up on is not tried again. */
-  private async withBackups<T>(slot: MultimodalSlotName, primary: ResolvedTarget, signal: AbortSignal | undefined, operation: (target: ResolvedTarget) => Promise<T>): Promise<T> {
+  private async withBackups<T>(slot: MultimodalSlotName, primary: ResolvedTarget, signal: AbortSignal | undefined, operation: (target: ResolvedTarget) => Promise<T>, only = false): Promise<T> {
     try {
       return await operation(primary);
     } catch (err) {
       let last = err;
-      for (const target of this.backups(slot)) {
+      // A model that was named (a connection test) is the only one asked.
+      for (const target of only ? [] : this.backups(slot)) {
         if (signal?.aborted || !(last instanceof ToolError)) break;
         if (target.provider.id === primary.provider.id && target.modelId === primary.modelId) continue;
         try {
@@ -265,8 +303,8 @@ export class MultimodalClient {
     return raw;
   }
 
-  async transcribe(audio: Uint8Array, opts: { subject?: BudgetSubject; mime?: string; filename?: string; signal?: AbortSignal }) {
-    const primary = this.resolve("stt");
+  async transcribe(audio: Uint8Array, opts: { subject?: BudgetSubject; mime?: string; filename?: string; signal?: AbortSignal; target?: ResolvedTarget }) {
+    const primary = opts.target ?? this.resolve("stt");
     if (!primary) return null;
     if (!audio.byteLength || audio.byteLength > MAX_TRANSCRIPTION_BYTES) throw new ToolError(msg("llm.media.audioSize"));
     const filename = opts.filename?.split(/[\\/]/).pop()?.trim().slice(-120);
@@ -297,26 +335,46 @@ export class MultimodalClient {
         return raw.text;
       });
       return { text: redact(text).trim(), latencyMs };
-    });
+    }, !!opts.target);
   }
 
-  async synthesize(text: string, opts: { subject?: BudgetSubject; voice?: string; format?: keyof typeof AUDIO_FORMATS; signal?: AbortSignal } = {}) {
-    const format = opts.format ?? "mp3";
-    return this.withBackups("tts", this.require("tts"), opts.signal, async (target) => {
-      const { value: bytes } = await this.run("tts", target, opts, async (signal) => {
-        const response = await this.post(target, "audio/speech", {
-          model: target.modelId, input: text, voice: opts.voice ?? "alloy", response_format: format,
-        }, signal);
-        const bytes = await readBytes(response, MAX_GENERATED_BYTES);
-        if (!bytes.length) throw new ToolError(msg("llm.media.noAudio"));
-        return bytes;
-      });
-      return { bytes, mime: AUDIO_FORMATS[format] };
-    });
+  /**
+   * Speech for `text`. Services differ in the voices and formats they have (an OpenAI voice name means nothing to a
+   * service with its own voices; some answer MP3 only), so a request the service refuses as a request is asked again:
+   * first in MP3, then with the operator's voice when the one asked for was another. The answer says which format came.
+   */
+  async synthesize(text: string, opts: { subject?: BudgetSubject; voice?: string; format?: AudioFormat; signal?: AbortSignal; target?: ResolvedTarget } = {}) {
+    const wanted = opts.format ?? "mp3";
+    const own = this.defaults.voice?.().trim() || DEFAULT_VOICE;
+    const voices = [...new Set([opts.voice?.trim() || own, own])];
+    return this.withBackups("tts", opts.target ?? this.require("tts"), opts.signal, async (target) => {
+      const key = `${target.provider.id}/${target.modelId}`;
+      const formats = [...new Set<AudioFormat>(this.mp3Only.has(key) ? ["mp3"] : [wanted, "mp3"])];
+      let refused: unknown;
+      for (const voice of voices) {
+        for (const format of formats) {
+          try {
+            const { value: bytes } = await this.run("tts", target, opts, async (signal) => {
+              const response = await this.post(target, "audio/speech", { model: target.modelId, input: text, voice, response_format: format }, signal);
+              const bytes = await readBytes(response, MAX_GENERATED_BYTES);
+              if (!bytes.length) throw new ToolError(msg("llm.media.noAudio"));
+              return bytes;
+            });
+            if (format !== wanted) this.mp3Only.add(key);
+            return { bytes, mime: AUDIO_FORMATS[format], extension: AUDIO_EXTENSIONS[format] };
+          } catch (err) {
+            const status = err instanceof ToolError && err.msg?.key === "llm.media.httpFailed" ? Number(err.msg.params?.status) : 0;
+            if (!REFUSED_REQUEST.has(status) || opts.signal?.aborted) throw err;
+            refused = waiting(new ToolError(msg("llm.media.speechRefused", { status, voice })), namedWaits.get(err as ToolError));
+          }
+        }
+      }
+      throw refused;
+    }, !!opts.target);
   }
 
-  async generateImage(prompt: string, opts: { subject?: BudgetSubject; size?: string; quality?: string; signal?: AbortSignal } = {}) {
-    return this.withBackups("image", this.require("image"), opts.signal, async (target) => {
+  async generateImage(prompt: string, opts: { subject?: BudgetSubject; size?: string; quality?: string; signal?: AbortSignal; target?: ResolvedTarget } = {}) {
+    return this.withBackups("image", opts.target ?? this.require("image"), opts.signal, async (target) => {
       const { value } = await this.run("image", target, opts, async (signal, usage) => {
         let data: string | undefined;
         let revisedPrompt: string | undefined;
@@ -348,7 +406,7 @@ export class MultimodalClient {
         return { bytes, mime, ...(revisedPrompt === undefined ? {} : { revisedPrompt }) };
       });
       return value;
-    });
+    }, !!opts.target);
   }
 
   private async downloadImage(rawUrl: string, providerId: string, signal: AbortSignal): Promise<Uint8Array> {

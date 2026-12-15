@@ -212,6 +212,7 @@
       <!-- Lets password managers store the new password under this account. -->
       <input type="text" name="username" autocomplete="username" value={me?.username ?? ""} readonly hidden />
       <div class="card-body form">
+        <span class="form-section-title">{t("acct.changePassword")}</span>
         <div class="form-grid three">
           <Field label={t("acct.currentPassword")}><input class="input" type="password" autocomplete="current-password" bind:value={currentPassword} required /></Field>
           <!-- The service checks the same minimum and answers WEAK_PASSWORD below it. -->

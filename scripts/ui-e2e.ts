@@ -8,7 +8,7 @@ import {
   CHANNEL_NAMES, EPISODE_TITLE, GOAL_TITLE, GROUP_TITLE, JOB_TITLE, KB_PATHS, KB_SOURCE_GROUP, KB_SOURCE_NAME, LEARNING_FACT, LEARNING_PENDING, LESSON_TEXT, LONG_MODEL, MEMBER_ID,
   MEMBER_LESSON, MEMORY_FACT, MODEL_IDS, OWNER_NAMES, PASSWORD, PERSON_NAME, PRIVATE_FACT, PROFILE_FACT, PURPOSES, RETIRED_FACT, RETIRED_LESSON,
   RETIRED_PLUGIN_ID, RETIRED_SKILL_NAME, SECRET_NAME, SKILL_NAME,
-  TASK_SUMMARY, TASK_TITLE, UNBROKEN_MODEL, UNBROKEN_TITLE, URL_FACT, USERNAME,
+  TASK_SUMMARY, TASK_TITLE, TRANSCRIPT_REPLY, UNBROKEN_MODEL, UNBROKEN_TITLE, URL_FACT, USERNAME,
   seedBackgroundTask, seedStorage, startModelFixture,
 } from "./ui-e2e-fixture";
 import { measureLayout } from "./ui-e2e-geometry";
@@ -407,7 +407,8 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await setLanguage("zh-CN");
   await group.click();
   await tab(zh["kb.tabs"], zh["kb.tab.answer"]);
-  await main.getByText(zh["kba.strictHint"], { exact: true }).waitFor();
+  // One control for the mode, with the chosen mode explained under it.
+  await main.getByText(zh["kba.assistHint"], { exact: true }).waitFor();
   await main.locator(".kba-paths").getByText("guides/automation/", { exact: true }).waitFor();
   await check("Agent / Knowledge answer mode");
   await tab(zh["kb.tabs"], zh["kb.tab.docs"]);
@@ -416,6 +417,14 @@ async function verifyViewport(page: Page, width: number, height: number, browser
 
   // Sessions: transcripts and work records, with "Record now".
   await main.getByRole("button", { name: zh["sess.mode"], exact: true }).click();
+  // The replay of a conversation: its turns are cards with their full height (they once collapsed to their borders).
+  // The conversations that have records are the list beside it; another one may have been active more recently.
+  await main.locator(".rail-item", { hasText: GROUP_TITLE }).click();
+  const replied = visibleText(TRANSCRIPT_REPLY);
+  await replied.waitFor();
+  const turnCard = main.locator("article.card", { hasText: TRANSCRIPT_REPLY });
+  assert.ok(((await turnCard.boundingBox())?.height ?? 0) > 120, "a transcript turn shows its events");
+  await check("Agent / Transcript replay");
   await tab(zh["sess.tabs"], zh["sess.tab.episodes"]);
   await visibleText(EPISODE_TITLE).waitFor();
   await check("Agent / Work records");
@@ -552,12 +561,13 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await check("Extensions / Marketplace");
   await tab(zh["ext.tabs"], zh["ext.tab.installed"]);
   await visibleText("Plugin e2e-chan").waitFor();
-  // A retired official plugin: the badge, the reason with the advice, and an uninstall button on the card. An uploaded plugin has none.
+  // A retired official plugin: the badge, the reason with the advice, and one uninstall button among the row's actions. An uploaded plugin has none.
   const retiredPlugin = main.locator(".setting").filter({ hasText: "Plugin " + RETIRED_PLUGIN_ID });
   await retiredPlugin.getByText(zh["retired.badge"], { exact: true }).waitFor();
   const retiredNote = retiredPlugin.locator(".retired-note");
   await retiredNote.getByText(zh["retired.discontinued"] + " " + zh["retired.keepsWorking"], { exact: true }).waitFor();
-  await retiredNote.getByRole("button", { name: zh["inst.uninstall"], exact: true }).waitFor();
+  // One uninstall button, with the row's other actions: the note only says why.
+  assert.equal(await retiredPlugin.getByRole("button", { name: zh["inst.uninstall"], exact: true }).count(), 1, "One uninstall button on a retired plugin");
   assert.equal(await main.locator(".setting").filter({ hasText: "Plugin e2e-chan" }).getByText(zh["retired.badge"], { exact: true }).count(), 0, "An uploaded plugin is never marked");
   await check("Extensions / Installed");
 
@@ -662,7 +672,10 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   const confirmDialog = page.getByRole("alertdialog");
   const deleteGoal = goalRow.getByRole("button", { name: zh["common.deleteNamed"].replace("{name}", GOAL_TITLE), exact: true });
   await deleteGoal.click();
-  await deleteGoal.getByText(zh["hold.hint"], { exact: true }).waitFor();
+  // What the button says lies over its label, so the button keeps its width and the table its columns.
+  const heldWidth = (await deleteGoal.boundingBox())?.width;
+  await deleteGoal.getByText(zh["hold.short"], { exact: true }).waitFor();
+  assert.equal((await deleteGoal.boundingBox())?.width, heldWidth, "A hold button keeps its width while it says how it works");
   assert.equal(await confirmDialog.count(), 0, "Delete opens no confirmation dialog");
   await check("Goal delete hint", 1);
   await deleteGoal.getByText(zh["common.delete"], { exact: true }).waitFor();

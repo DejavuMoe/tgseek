@@ -818,7 +818,7 @@ describe("web admin management API", () => {
     await browser.login();
     expect(await (await browser.call("settings")).json()).toEqual({ settings: {
       logLevel: "info", rateLimitChatPerMin: 20, rateLimitUserPerMin: 8, webProxy: null, webDirectAccess: "owner",
-      sensitiveValues: [], detectPublicIp: true, allowDangerousPlugins: false,
+      sensitiveValues: [], detectPublicIp: true, allowDangerousPlugins: false, ttsVoice: "",
       proxyRouting: { webAndPlugins: "inherit", llm: "direct", channelsDefault: "inherit", sandbox: "inherit", providers: {} },
       sandboxEnabled: false, sandboxTimeoutSec: 120, sandboxMaxOutputBytes: 65536,
       sandboxMode: "off", sandboxMountEnabled: false, sandboxCodeTimeoutSec: 20,

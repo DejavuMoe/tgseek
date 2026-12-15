@@ -31,7 +31,7 @@
 | **Brave Search** | Brave Search 的 API Key。 |
 | **Tavily** | Tavily 的 API Key。 |
 
-模型自带的搜索只适用于这几种组合：`api.anthropic.com` 的 Anthropic 接口、`api.openai.com` 的 OpenAI Responses 接口、`generativelanguage.googleapis.com` 的 Gemini 接口。**自动**只对这几个主机使用它。模型在别的地址（比如网关）后面时，**模型自带搜索**在这三种协议上也能用。其他供应商没有自带搜索。
+模型自带的搜索只适用于这几种组合：`api.anthropic.com` 的 Anthropic 接口、`api.openai.com` 的 OpenAI Responses 接口、`generativelanguage.googleapis.com` 的 Gemini 接口。**自动**对这几个主机使用它；模型在别的地址后面时，要先在**当前状态**里点**检测**并且搜索返回了来源（或者在**模型**里把该模型标为自带搜索），**自动**才会使用它。模型在别的地址（比如网关）后面时，**模型自带搜索**在这三种协议上也能用。其他供应商没有自带搜索。
 
 点**保存**后设置立即生效。
 

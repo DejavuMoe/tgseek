@@ -286,6 +286,7 @@ export interface RuntimeSettingsValues {
   contextBudget: ContextBudget;
   /** Time limit of one reply (60-900 s). */
   chatTurnTimeoutSec: number;
+  ttsVoice: string;
   /** Language of the bot's own notices in a chat that has none of its own (v0.6.3). */
   defaultLocale: Locale;
   /** Web search (v0.6.3); a change always sends the whole object. */
@@ -322,7 +323,9 @@ export interface SearchSettings {
   maxResults: number;
   access: "all" | "owner";
 }
-export interface SearchStatus { mode: SearchMode; provider: SearchProvider | null; problem?: SearchProblem }
+export interface SearchStatus { mode: SearchMode; provider: SearchProvider | null; problem?: SearchProblem; /** One real search can find out whether the chat model searches by itself. */ detectable?: true }
+/** `POST /api/search/detect`: what one real search told about the chat model's own search. */
+export interface SearchDetection { result: "works" | "unsupported" | "unclear"; sources: number; answer?: string; httpStatus?: number; status: SearchStatus }
 /** A search provider a running plugin offers (`GET /api/search/status`). */
 export interface PluginSearchProvider { pluginId: string; name: string }
 export interface SearchResult { title: string; url: string; snippet: string; publishedAt?: string }

@@ -70,7 +70,17 @@ export interface SearchStatus {
   provider: SearchProvider | null;
   /** Why search cannot run although it is switched on. */
   problem?: SearchProblem;
+  /**
+   * Nobody knows yet whether the chat model's own search works (a relay, a model row that does not say): one real
+   * search can find out (`detectNative`).
+   */
+  detectable?: true;
 }
+
+/** What one real search told about the chat model's own search. */
+export type NativeDetection = "works" | "unsupported" | "unclear";
+/** Answers of a provider that say its API does not take the search tool at all. */
+const NATIVE_REFUSALS = new Set([400, 404, 405, 422, 501]);
 
 export interface SearchServiceDeps {
   settings: () => SearchSettings;
@@ -81,6 +91,8 @@ export interface SearchServiceDeps {
     capabilities?(provider: ResolvedTarget["provider"], modelId: string): { nativeSearch: boolean | null };
     generate(params: LlmGenerateParams): Promise<LlmGenerateResult>;
   };
+  /** Keeps what a real search told about a model's own search on its row (`provider_models.native_search`). */
+  noteNativeSearch?(providerId: string, modelId: string, works: boolean): void;
   /** `ProxyRouter.route("webAndPlugins")`. */
   route?: () => EgressRoute;
   /** Removes server details and secrets from a query before it leaves. */
@@ -162,7 +174,31 @@ export class SearchService {
     }
     const problem = this.nativeProblem(mode === "auto");
     if (!problem) return { mode, provider: "native" };
-    return { mode, provider: null, problem: mode === "auto" ? "nothing_available" : problem };
+    return { mode, provider: null, problem: mode === "auto" ? "nothing_available" : problem, ...(problem === "native_unknown" ? { detectable: true as const } : {}) };
+  }
+
+  /**
+   * Finds out whether the chat model's own search works, with one real search: sources came back (it works), the
+   * provider refused the search tool (it does not), or neither (unclear). Only a search that worked is kept on the
+   * model's row, so `auto` mode stops guessing: a refusal may come from a backup model, a key or a balance, and is
+   * reported without being kept. The console's own check: not charged against a chat.
+   */
+  async detectNative(signal?: AbortSignal): Promise<{ result: NativeDetection; answer?: string; sources: number; status?: number }> {
+    const target = this.chatTarget();
+    if (!target || !protocolHasNativeSearch(target.provider.protocol)) return { result: "unsupported", sources: 0 };
+    try {
+      const answeredBy: { target?: string } = {};
+      const outcome = await this.native({ query: "today's date and one news headline from today", count: 3 }, { scopeKey: null, signal }, answeredBy);
+      // Sources from a backup model say nothing about the chat model itself.
+      const own = answeredBy.target === undefined || answeredBy.target === `${target.provider.id}/${target.modelId}`;
+      const works = own && outcome.results.length > 0;
+      if (works) this.deps.noteNativeSearch?.(target.provider.id, target.modelId, true);
+      return { result: works ? "works" : "unclear", sources: outcome.results.length, ...(outcome.answer ? { answer: outcome.answer } : {}) };
+    } catch (err) {
+      if (!(err instanceof SearchError)) throw err;
+      const refused = err.status !== undefined && NATIVE_REFUSALS.has(err.status);
+      return { result: refused ? "unsupported" : "unclear", sources: 0, ...(err.status ? { status: err.status } : {}) };
+    }
   }
 
   /** Whether the `web_search` tool is offered to this caller. */
@@ -249,7 +285,7 @@ export class SearchService {
     return value;
   }
 
-  private async native(query: SearchQuery, context: { scopeKey: string | null; callerKey?: string; budgetExempt?: boolean; signal?: AbortSignal }): Promise<SearchOutcome> {
+  private async native(query: SearchQuery, context: { scopeKey: string | null; callerKey?: string; budgetExempt?: boolean; signal?: AbortSignal }, answeredBy?: { target?: string }): Promise<SearchOutcome> {
     const hints = [
       query.freshness ? `Prefer pages from the last ${query.freshness}.` : "",
       query.site ? `Only use pages from ${query.site}.` : "",
@@ -274,6 +310,7 @@ export class SearchService {
       const status = err instanceof LlmError ? err.status : undefined;
       throw new SearchError(`the model provider's web search failed${status ? ` (HTTP ${status})` : ""}`, status);
     }
+    if (answeredBy) answeredBy.target = result.providerTarget;
     const results = normalizeResults(result.citations ?? [], query.count);
     const answer = result.text.trim().slice(0, 4_000);
     if (!results.length && !answer) throw new SearchError("the model provider's web search returned nothing");

@@ -122,7 +122,7 @@ export const mediaGenerateSpeech = defineTool({
   description: "Turn text into a voice message and send it to the current conversation.",
   schema: z.object({
     text: z.string().trim().min(1).max(4_096),
-    voice: z.string().trim().min(1).max(80).optional(),
+    voice: z.string().trim().min(1).max(80).optional().describe("Leave it out unless the user asked for a particular voice: the operator's own voice is used."),
   }),
   anyOf: ["chat"],
   scopes: ["chat", "dm"],
@@ -132,12 +132,12 @@ export const mediaGenerateSpeech = defineTool({
     const { multimodal, privacy, port } = ctx.services;
     if (!multimodal) throw new ToolError("Configure the tts slot in the model settings first.");
     const signal = ctx.limits?.signal;
-    const { bytes, mime } = await multimodal.synthesize(privacy.forModel(args.text, false), {
+    const { bytes, mime, extension } = await multimodal.synthesize(privacy.forModel(args.text, false), {
       voice: args.voice, format: "opus", signal, subject: toolBudget(ctx),
     });
     signal?.throwIfAborted();
     const messageId = await delivered(() => port.sendMedia(
-      ctx.scope.key, { kind: "voice", bytes, mime, filename: "voice.ogg" },
+      ctx.scope.key, { kind: "voice", bytes, mime, filename: `voice.${extension}` },
       { threadId: ctx.turn?.threadId, replyTo: ctx.turn?.triggerMessageId },
     ));
     return { ok: true, messageId };
