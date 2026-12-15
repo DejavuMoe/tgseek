@@ -139,6 +139,16 @@ On platforms that let a reader stop a draft (Telegram, with `channel-telegram` `
 
 If answers do not stream, see [Troubleshooting](troubleshooting.md#answers-do-not-stream).
 
+## Voice replies
+
+The bot can send its answer once more as a voice message. It needs a speech model in the `tts` slot (**Models**) and a platform that can send voice messages. Set **Conversation → Voice replies** for one conversation:
+
+- **Off** (default): text only.
+- **When asked by voice**: an answer to a voice message is also sent as a voice message.
+- **Always**: every answer someone asked for is also sent as a voice message.
+
+The text answer is always sent first and stays the answer of record: it is what the bot remembers and what you can search. What the text hides or cannot be read out is not spoken: a spoiler, a collapsed block, code and tables are left out. An answer too long to speak (more than about 4,000 characters) is sent as text only, and so is every answer when the speech model fails or the asker's daily budget is already used up; no notice follows. Speech itself is not counted against the daily budgets yet, because speech providers report no usage: keep that in mind before choosing **Always** in a busy group.
+
 ## A new message while an answer is being written
 
 By default a message you send while the bot is still working on your previous one waits: it is answered next, as its own turn.

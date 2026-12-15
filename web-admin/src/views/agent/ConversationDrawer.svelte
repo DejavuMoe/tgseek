@@ -6,7 +6,7 @@
   import SelfServiceSettings from "./SelfServiceSettings.svelte";
   import { api, enc, errorText } from "../../lib/api";
   import { LANGS, t } from "../../lib/i18n.svelte";
-  import type { BusyMode, ConversationView, Engagement, Locale, ModelRef, ProvidersResponse, StreamingMode } from "../../lib/types";
+  import type { BusyMode, ConversationView, Engagement, Locale, ModelRef, ProvidersResponse, StreamingMode, VoiceReplyMode } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
 
   /**
@@ -29,6 +29,7 @@
   let locale = $state<Locale | typeof FOLLOW>(FOLLOW);
   let streaming = $state<StreamingMode>("auto");
   let whileBusy = $state<BusyMode>("queue");
+  let voiceReply = $state<VoiceReplyMode>("off");
   let selfMuteMaxSec = $state(0);
   let selfKick = $state(false);
   let selfDeleteMaxMin = $state(0);
@@ -51,6 +52,7 @@
     locale = next.locale ?? FOLLOW;
     streaming = next.streaming;
     whileBusy = next.whileBusy;
+    voiceReply = next.voiceReply;
     selfMuteMaxSec = next.selfMuteMaxSec;
     selfKick = next.selfKick;
     selfDeleteMaxMin = next.selfDeleteMaxMin;
@@ -76,7 +78,7 @@
   );
   /** Only what the operator changed; engagement fields only for a group. */
   const patch = $derived.by(() => {
-    const out: Partial<Pick<ConversationView, "engagement" | "followupWindowSec" | "locale" | "streaming" | "whileBusy" | "selfMuteMaxSec" | "selfKick" | "selfDeleteMaxMin" | "selfRemind" | "modelOverride">> = {};
+    const out: Partial<Pick<ConversationView, "engagement" | "followupWindowSec" | "locale" | "streaming" | "whileBusy" | "voiceReply" | "selfMuteMaxSec" | "selfKick" | "selfDeleteMaxMin" | "selfRemind" | "modelOverride">> = {};
     if (!view) return out;
     if (isGroup && engagement !== view.engagement) out.engagement = engagement;
     if (isGroup && windowSec !== view.followupWindowSec && !windowError) out.followupWindowSec = windowSec!;
@@ -84,6 +86,7 @@
     if (nextLocale !== view.locale) out.locale = nextLocale;
     if (streaming !== view.streaming) out.streaming = streaming;
     if (whileBusy !== view.whileBusy) out.whileBusy = whileBusy;
+    if (voiceReply !== view.voiceReply) out.voiceReply = voiceReply;
     if (isGroup && selfMuteMaxSec !== view.selfMuteMaxSec) out.selfMuteMaxSec = selfMuteMaxSec;
     if (isGroup && selfKick !== view.selfKick) out.selfKick = selfKick;
     if (isGroup && selfDeleteMaxMin !== view.selfDeleteMaxMin) out.selfDeleteMaxMin = selfDeleteMaxMin;
@@ -175,6 +178,14 @@
           options={[
             { value: "queue", label: t("conv.busy.queue"), hint: t("conv.busy.queueHint") },
             { value: "steer", label: t("conv.busy.steer"), hint: t("conv.busy.steerHint") },
+          ]} />
+      </Field>
+      <Field label={t("conv.voice")} hint={t("conv.voiceHint")}>
+        <Select label={t("conv.voice")} bind:value={voiceReply} disabled={busy}
+          options={[
+            { value: "off", label: t("conv.voice.off"), hint: t("conv.voice.offHint") },
+            { value: "voice", label: t("conv.voice.voice"), hint: t("conv.voice.voiceHint") },
+            { value: "always", label: t("conv.voice.always"), hint: t("conv.voice.alwaysHint") },
           ]} />
       </Field>
       <Field label={t("conv.model")} hint={t("conv.modelHint")}>

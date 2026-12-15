@@ -1198,7 +1198,7 @@ describe("conversation settings and onboarding API (v0.6.3)", () => {
     const route = `chats/${encodeURIComponent(scope)}/conversation`;
     expect((await browser.call(route)).status).toBe(401);
     await browser.login();
-    const defaults = { scopeKey: scope, chatType: "group", engagement: "followup", followupWindowSec: 180, locale: null, streaming: "auto", whileBusy: "queue", selfMuteMaxSec: 0, selfKick: false, selfDeleteMaxMin: 0, selfRemind: false, modelOverride: null, defaultLocale: "zh-CN" };
+    const defaults = { scopeKey: scope, chatType: "group", engagement: "followup", followupWindowSec: 180, locale: null, streaming: "auto", whileBusy: "queue", voiceReply: "off", selfMuteMaxSec: 0, selfKick: false, selfDeleteMaxMin: 0, selfRemind: false, modelOverride: null, defaultLocale: "zh-CN" };
     expect(await (await browser.call(route)).json()).toEqual(defaults);
     expect(await (await browser.call(route, "PUT", { engagement: "strict", followupWindowSec: 60 })).json()).toEqual({ ...defaults, engagement: "strict", followupWindowSec: 60 });
     expect(await (await browser.call(route, "PUT", { locale: "en", streaming: "off" })).json()).toEqual({ ...defaults, engagement: "strict", followupWindowSec: 60, locale: "en", streaming: "off" });
@@ -1207,6 +1207,11 @@ describe("conversation settings and onboarding API (v0.6.3)", () => {
     // A message while an answer is being written: queued by default, or handed to the running turn.
     expect(await (await browser.call(route, "PUT", { whileBusy: "steer" })).json()).toMatchObject({ whileBusy: "steer", streaming: "off" });
     expect(await (await browser.call(route, "PUT", { whileBusy: "queue" })).json()).toMatchObject({ whileBusy: "queue" });
+    // Voice replies: off, for a voice message, or always.
+    expect(await (await browser.call(route, "PUT", { voiceReply: "voice" })).json()).toMatchObject({ voiceReply: "voice", whileBusy: "queue" });
+    expect(await (await browser.call(route, "PUT", { voiceReply: "always" })).json()).toMatchObject({ voiceReply: "always" });
+    expect(await (await browser.call(route, "PUT", { voiceReply: "off" })).json()).toMatchObject({ voiceReply: "off" });
+    expect((await browser.call(route, "PUT", { voiceReply: "loud" })).status).toBe(400);
     for (const bad of [{ followupWindowSec: 5 }, { followupWindowSec: 5_000 }, { engagement: "smart" }, { locale: "fr" }, { streaming: "on" }, { whileBusy: "interrupt" }, { verifyEnabled: false }]) {
       expect((await browser.call(route, "PUT", bad)).status).toBe(400);
     }

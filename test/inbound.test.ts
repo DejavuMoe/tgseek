@@ -78,7 +78,7 @@ type Reply = (call: number, params: LlmGenerateParams) => FakeLlmAnswer | Promis
  * The inbound pipeline over one fake channel. With `gated`, a turn stays "in
  * the model" until the test calls `reply(msgId, text)`.
  */
-function harness(opts: { reply?: Reply; gated?: boolean; limits?: RateLimits; everyoneChats?: boolean; accessGuide?: boolean; extra?: Partial<InboundDeps> } = {}) {
+function harness(opts: { reply?: Reply; gated?: boolean; limits?: RateLimits; everyoneChats?: boolean; accessGuide?: boolean; multimodal?: unknown; extra?: Partial<InboundDeps> } = {}) {
   const repos = freshRepos();
   const { port, fake, channels } = makePort(repos);
   const admins = new AdminCache(channels, silentLog);
@@ -105,7 +105,10 @@ function harness(opts: { reply?: Reply; gated?: boolean; limits?: RateLimits; ev
   const tasks = new TaskTracker();
   const shutdown = new AbortController();
   const executor = createToolExecutor(silentLog);
-  const services = makeServices(repos, port, { llm: llm as unknown as LlmRegistry, admins, channels, tools: executor });
+  const services = makeServices(repos, port, {
+    llm: llm as unknown as LlmRegistry, admins, channels, tools: executor,
+    ...(opts.multimodal ? { multimodal: opts.multimodal as NonNullable<ReturnType<typeof makeServices>["multimodal"]> } : {}),
+  });
   const verification: Array<[string, string, string]> = [];
   const actions = new ActionTokenStore();
   const pairing = new OwnerPairing(repos.pairingCodes, repos.owners);
@@ -1968,5 +1971,111 @@ describe("a message while the caller's own turn is running (DU-12)", () => {
     expect(JSON.stringify(h.llm.calls[2]!.messages)).not.toContain(token);
     answer(2, { text: "ok" });
     expect(await h.tasks.idle(5_000)).toBe(true);
+  });
+});
+
+describe("voice replies (DU-15)", () => {
+  function voiced(reply: Reply = () => ({ text: "**Sure**, it is `42`." })) {
+    const spoken: Array<{ text: string; subject?: unknown }> = [];
+    const state = { fail: false };
+    const multimodal = {
+      configured: (slot: string) => slot === "tts",
+      synthesize: async (text: string, o: { subject?: unknown }) => {
+        spoken.push({ text, subject: o.subject });
+        if (state.fail) throw new Error("speech provider down");
+        return { bytes: new Uint8Array([1, 2, 3]), mime: "audio/ogg" };
+      },
+    };
+    const h = harness({ reply, multimodal });
+    const voices: unknown[][] = [];
+    (h.fake.port as { sendMedia?: (...args: unknown[]) => Promise<string> }).sendMedia = async (...args) => {
+      voices.push(args);
+      return "900";
+    };
+    const voiceNote = { attachments: [{ kind: "voice", mime: "audio/ogg", load: async () => new Uint8Array([9]) }] as InboundMessage["attachments"] };
+    return { h, spoken, voices, state, voiceNote };
+  }
+
+  test("off by default; `voice` speaks only an answer to a voice message; `always` every asked answer, after the text", async () => {
+    const { h, spoken, voices, voiceNote } = voiced();
+    await h.send(dm("1", OWNER, "what is the answer"));
+    expect(spoken).toEqual([]);
+
+    h.repos.settings.updateChatConfig(OWNER_DM, { voiceReply: "voice" });
+    await h.send(dm("2", OWNER, "typed question"));
+    expect(spoken).toEqual([]);
+    await h.send(dm("3", OWNER, "spoken question", voiceNote));
+    // Plain words, not Markdown; charged to the person who asked.
+    expect(spoken).toEqual([{ text: "Sure, it is 42.", subject: { scopeKey: OWNER_DM, callerKey: `${INSTANCE}:user:${OWNER_ID}`, exempt: true } }]);
+    expect(voices).toHaveLength(1);
+    expect(voices[0]![1]).toMatchObject({ kind: "voice", mime: "audio/ogg" });
+    expect(voices[0]![2]).toMatchObject({ replyTo: "3" });
+    // The text answer went out as well.
+    expect(h.fake.sent.filter((m) => m.text.includes("42"))).toHaveLength(3);
+
+    h.repos.settings.updateChatConfig(OWNER_DM, { voiceReply: "always" });
+    await h.send(dm("4", OWNER, "typed again"));
+    expect(voices).toHaveLength(2);
+  });
+
+  test("what the text message hides or cannot be read out is not spoken; a credential is masked; a turn that spoke itself is not spoken twice", async () => {
+    const token = `123456789:${"A".repeat(35)}`;
+    let answer: FakeLlmAnswer = { text: "" };
+    const { h, spoken, voices } = voiced(() => answer);
+    await h.send(dm("1", OWNER, "hello"));
+    h.repos.settings.updateChatConfig(OWNER_DM, { voiceReply: "always" });
+
+    answer = { text: `The capital is ||Paris||. Run this:\n\n\`\`\`sh\nrm -rf build\n\`\`\`\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n:::details Hint\nIt starts with P.\n:::\n\nUse ${token} for the bot.` };
+    await h.send(dm("2", OWNER, "quiz me"));
+    expect(spoken).toHaveLength(1);
+    const said = spoken[0]!.text;
+    expect(said).toContain("The capital is");
+    for (const hidden of ["Paris", "rm -rf", "| 1", "starts with P", token]) expect(said).not.toContain(hidden);
+    expect(voices).toHaveLength(1);
+
+    // A spoiler written as a raw tag: the answer is not spoken at all.
+    answer = { text: "It is <tg-spoiler>Paris</tg-spoiler>." };
+    await h.send(dm("3", OWNER, "again"));
+    expect(spoken).toHaveLength(1);
+  });
+
+  test("a platform that cannot send voice messages costs no speech", async () => {
+    const spoken: string[] = [];
+    const h = harness({
+      reply: () => ({ text: "an answer" }),
+      multimodal: { configured: (slot: string) => slot === "tts", synthesize: async (text: string) => { spoken.push(text); return { bytes: new Uint8Array([1]), mime: "audio/ogg" }; } },
+    });
+    await h.send(dm("1", OWNER, "hello"));
+    h.repos.settings.updateChatConfig(OWNER_DM, { voiceReply: "always" });
+    await h.send(dm("2", OWNER, "question"));
+    expect(spoken).toEqual([]);
+    expect(h.fake.sent.at(-1)!.text).toContain("an answer");
+  });
+
+  test("a failing speech model, an answer too long to speak and an answer nobody asked for leave the text alone", async () => {
+    let long = false;
+    const { h, spoken, voices, state } = voiced(() => ({ text: long ? "word ".repeat(1_000) : "short answer" }));
+    await h.send(dm("1", OWNER, "hello"));
+    h.repos.settings.updateChatConfig(OWNER_DM, { voiceReply: "always" });
+    state.fail = true;
+    await h.send(dm("2", OWNER, "question"));
+    expect(spoken).toHaveLength(1);
+    expect(voices).toEqual([]);
+    // No error notice follows the text.
+    expect(h.fake.sent.at(-1)!.text).toContain("short answer");
+    state.fail = false;
+    long = true;
+    await h.send(dm("3", OWNER, "tell me everything"));
+    expect(spoken).toHaveLength(1);
+
+    // A group: a remark in the follow-up window is not spoken, a mention is.
+    long = false;
+    await h.send(mention("10", ALICE));
+    h.repos.settings.updateChatConfig(GROUP_SCOPE, { voiceReply: "always" });
+    await h.send(groupMsg("11", ALICE, "and one more thing"));
+    expect(voices).toEqual([]);
+    await h.send(mention("12", ALICE));
+    expect(voices).toHaveLength(1);
+    expect(spoken.at(-1)!.subject).toMatchObject({ scopeKey: GROUP_SCOPE, callerKey: `${INSTANCE}:user:7`, exempt: false });
   });
 });

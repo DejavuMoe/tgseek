@@ -1,0 +1,40 @@
+/**
+ * The words of an answer that can be said aloud (voice replies). What a reader would not see at a glance is not
+ * spoken: a spoiler and a collapsed block stay hidden in the text message, so they are left out here; a code block
+ * and a table are left out because reading them out helps nobody.
+ */
+import { parseMarkdown, type InlineNode, type MarkdownBlock } from "./markdown-ast";
+import { renderPlainText } from "./renderer";
+
+function inlineSpoken(nodes: InlineNode[]): InlineNode[] {
+  const out: InlineNode[] = [];
+  for (const node of nodes) {
+    if (node.kind === "spoiler") continue;
+    if ("children" in node) out.push({ ...node, children: inlineSpoken(node.children) });
+    else out.push(node);
+  }
+  return out;
+}
+
+function blocksSpoken(blocks: MarkdownBlock[]): MarkdownBlock[] {
+  const out: MarkdownBlock[] = [];
+  for (const block of blocks) {
+    if (block.kind === "fence" || block.kind === "table" || block.kind === "rule") continue;
+    if (block.kind === "quote") {
+      if (!block.expandable) out.push({ ...block, ...(block.title ? { title: inlineSpoken(block.title) } : {}), blocks: blocksSpoken(block.blocks) });
+    } else if (block.kind === "list") {
+      out.push({ ...block, items: block.items.map((item) => ({ ...item, children: inlineSpoken(item.children) })) });
+    } else {
+      out.push({ ...block, children: inlineSpoken(block.children) });
+    }
+  }
+  return out;
+}
+
+/** Plain words of a Markdown answer for speech; empty when nothing of it should be spoken. */
+export function spokenText(markdown: string): string {
+  // A spoiler written as a raw tag is not a node of its own: such an answer is not spoken at all.
+  if (/<\s*tg-spoiler\b/i.test(markdown)) return "";
+  const document = parseMarkdown(markdown);
+  return renderPlainText({ ...document, blocks: blocksSpoken(document.blocks) }).replace(/\n{3,}/g, "\n\n").trim();
+}
