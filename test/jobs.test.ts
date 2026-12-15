@@ -846,7 +846,7 @@ describe("JobScheduler", () => {
     const once = s.scheduler.create(s.input({ jobKind: "agent", cronExpr: null, runAt: Date.now() + 3_600_000, instructionPrompt: "x" }));
     s.scheduler.runNow(once.id);
     await s.tasks.idle(2000);
-    expect(s.repos.jobs.get(once.id)?.enabled).toBe(false);
+    expect(s.repos.jobs.get(once.id)).toMatchObject({ enabled: false, state: {} });
     expect(s.repos.durableTasks.list({ kind: "scheduled_job" }).map((r) => r.status)).toEqual(["running"]);
     s.scheduler.stop();
 
@@ -857,7 +857,17 @@ describe("JobScheduler", () => {
     after.scheduler.start();
     await after.tasks.idle(2000);
     expect(after.runs).toEqual([]);
-    expect(after.repos.jobs.get(moved.id)).toMatchObject({ enabled: false, lastError: "执行到一半时服务重启，没有再次执行" });
+    expect(after.repos.jobs.get(moved.id)).toMatchObject({ enabled: false, lastError: "执行到一半时服务重启，没有再次执行", state: {} });
+    // Given a new time instead of "Run again", it is an ordinary job again.
+    const later = after.repos.jobs.create(after.input({ jobKind: "agent", cronExpr: null, runAt: Date.now() - 60_000, instructionPrompt: "x" }));
+    after.repos.jobs.saveState(later.id, { runStartedAt: Date.now() - 30_000 });
+    await after.scheduler.setEnabled(later.id, true);
+    expect(after.repos.jobs.get(later.id)?.enabled).toBe(false);
+    await after.scheduler.update(later.id, { runAt: Date.now() + 3_600_000 });
+    await after.scheduler.setEnabled(later.id, true);
+    expect(after.repos.jobs.get(later.id)?.enabled).toBe(true);
+    expect(after.scheduler.nextRun(later.id)).toBeGreaterThan(Date.now());
+    await after.scheduler.setEnabled(later.id, false);
     // Run again: only a closed one-time job that is not running; the mark goes, the job runs once and closes again.
     expect(after.scheduler.rerunOneShot("missing")).toBe(false);
     const cron = after.scheduler.create(after.input());
@@ -870,6 +880,25 @@ describe("JobScheduler", () => {
     expect(after.repos.jobs.get(moved.id)).toMatchObject({ enabled: false, lastError: null, state: {} });
     after.scheduler.stop();
     expect(after.scheduler.rerunOneShot(moved.id)).toBe(false);
+  });
+
+  test("a one-time job changed or moved in the middle of its run keeps its mark and is not taken for an interrupted one", async () => {
+    let release = (): void => {};
+    const s = schedulerWorld(() => new Promise((resolve) => (release = () => resolve({ status: "done", detail: "ok" }))));
+    s.scheduler.start();
+    const once = s.scheduler.create(s.input({ jobKind: "agent", cronExpr: null, runAt: Date.now() + 3_600_000, instructionPrompt: "x" }));
+    s.scheduler.runNow(once.id);
+    await Bun.sleep(20);
+    await s.scheduler.update(once.id, { title: "Renamed" });
+    expect(s.repos.jobs.get(once.id)).toMatchObject({ enabled: true, lastError: null, failCount: 0 });
+    await s.scheduler.update(once.id, { scopeKey: ELSEWHERE });
+    expect(typeof s.repos.jobs.get(once.id)?.state.runStartedAt).toBe("number");
+    expect(s.repos.jobs.get(once.id)).toMatchObject({ enabled: true, lastError: null });
+    release();
+    await s.tasks.idle(2000);
+    expect(s.repos.jobs.get(once.id)).toMatchObject({ enabled: false, state: {}, lastError: null });
+    expect(s.repos.durableTasks.list({ kind: "scheduled_job" }).map((r) => r.status)).toEqual(["done"]);
+    s.scheduler.stop();
   });
 
   test("curfews reconcile on schedule and unlock when paused or deleted", async () => {

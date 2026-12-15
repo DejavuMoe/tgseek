@@ -123,7 +123,9 @@ export class JobScheduler implements JobControl {
       await this.releaseIdle(id);
       this.refuseWhileLocked(id);
     }
-    const after = this.deps.repos.jobs.update(id, moved && patch.state === undefined ? { ...patch, state: {} } : patch);
+    // A one-time job that moves in the middle of its run keeps the mark of that run: a restart must still find it.
+    const mark = this.running.has(id) && before.state.runStartedAt !== undefined ? { runStartedAt: before.state.runStartedAt } : {};
+    const after = this.deps.repos.jobs.update(id, moved && patch.state === undefined ? { ...patch, state: mark } : patch);
     const paramsOnly = before.jobKind === "playbook" && patch.params !== undefined && Object.keys(patch).length === 1;
     if (after && !paramsOnly) this.schedule(after);
     return after;
@@ -220,10 +222,11 @@ export class JobScheduler implements JobControl {
         default:
           if (job.cronExpr) {
             crons.push(new Cron(job.cronExpr, opts, () => this.fire(job.id)));
-          } else if (job.runAt !== null && job.state.runStartedAt !== undefined) {
-            // Its run had started when the service stopped: at most once, so it is closed, never run again on its
+          } else if (job.runAt !== null && job.state.runStartedAt !== undefined && !this.running.has(job.id)) {
+            // Its run had started when the service died: at most once, so it is closed, never run again on its
             // own. The stored run record becomes the notice with "Run again" for its creator (`TaskRecovery`).
-            this.finishOneShot(job.id, job.lastRunAt === null ? td("jobs.run.interrupted") : null);
+            // The mark goes with it, so the job can be given a new time later.
+            this.finishOneShot(job.id, td("jobs.run.interrupted"));
           } else if (job.runAt !== null) {
             const late = this.now() - job.runAt;
             if (late >= 0) {
@@ -300,7 +303,7 @@ export class JobScheduler implements JobControl {
       // running it again after the restart could repeat what it had already done.
       const stopping = !outcome && (this.deps.shutdown.aborted || this.stopped);
       if (stopping && !once) return;
-      // Cut short by the stop: its mark and its run record stay as they are, for the notice after the restart.
+      // Cut short by the stop: its run record stays open, for the notice after the restart (the job is closed below).
       if (!stopping) this.closeRun(id, record, outcome ? "done" : "failed", failure);
       if (outcome) {
         repos.jobs.recordRun(id, started, null);
@@ -372,6 +375,12 @@ export class JobScheduler implements JobControl {
   private finishOneShot(id: string, error: string | null): void {
     this.unschedule(id);
     this.deps.repos.jobs.setEnabled(id, false);
+    // A closed job carries no mark of a run: enabled again with a new time, it is an ordinary job.
+    const state = this.deps.repos.jobs.get(id)?.state;
+    if (state && state.runStartedAt !== undefined) {
+      const { runStartedAt: _started, ...rest } = state;
+      this.deps.repos.jobs.saveState(id, rest);
+    }
     if (error) this.deps.repos.jobs.recordRun(id, this.now(), error);
   }
 
