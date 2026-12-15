@@ -1,6 +1,6 @@
 /** DU-51: what a sandbox command created or changed in its workspace (`src/sandbox/changes.ts`). */
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { CHANGES_SKIPPED_DIRS, listWorkspace, workspaceChanges } from "../src/sandbox/changes";
@@ -72,6 +72,16 @@ describe("workspace changes (DU-51)", () => {
     expect(listWorkspace(root, 12)?.size).toBe(7);
     expect(workspaceChanges(before, listWorkspace(root, 6))).toEqual({ files: [], more: 0, unknown: true });
     expect(workspaceChanges(null, listWorkspace(root))).toEqual({ files: [], more: 0, unknown: true });
+    // A directory whose own size says it holds very many entries is not opened (where the filesystem keeps such a size).
+    const big = path.join(root, "big");
+    mkdirSync(big);
+    const emptySize = lstatSync(big).size;
+    for (let i = 0; i < 400; i++) writeFileSync(path.join(big, `a-rather-long-file-name-to-fill-the-directory-${i}.txt`), "");
+    if (lstatSync(big).size > emptySize) {
+      expect(listWorkspace(root, 10_000, emptySize)).toBeNull();
+      expect(listWorkspace(big, 10_000, emptySize)).toBeNull();
+    }
+    expect(listWorkspace(root, 10_000)?.size).toBe(407);
     // A root that is not there reads as empty, not as a failure.
     expect(listWorkspace(path.join(root, "missing"))?.size).toBe(0);
   });

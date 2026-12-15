@@ -5,8 +5,9 @@
  * left out, and a workspace with more entries than the cap is not compared at all: the record then says so.
  *
  * The listing runs in the service, over a directory the command controls: every entry it looks at (a file, a
- * directory, anything else) counts against one budget and directories are read entry by entry, so no shape of
- * tree makes it long; a directory that is no longer the one that was looked at is not entered.
+ * directory, anything else) counts against one budget, and so does the length of the paths kept. The runtime reads
+ * a directory as a whole, so one whose own size says it holds far more entries than the budget is not opened at
+ * all. A directory that is no longer the one that was looked at is dropped from the listing.
  */
 import { lstatSync, opendirSync, type Dir } from "node:fs";
 import path from "node:path";
@@ -16,6 +17,13 @@ import { SANDBOX_RUN_CHANGED_FILES } from "../db/repo/sandbox-runs";
 /** Entries (files, directories, anything else) looked at per listing; a workspace with more is not compared. */
 export const CHANGES_SCAN_MAX_ENTRIES = 10_000;
 const MAX_DEPTH = 24;
+/**
+ * A directory's own size grows with its entries on the Linux filesystems (ext4, xfs, btrfs, tmpfs). One this large
+ * holds more than the budget whatever the names are: it is not read.
+ */
+export const CHANGES_DIR_MAX_BYTES = 1024 * 1024;
+/** Characters of path kept per listing (a path may be as long as the system allows). */
+const MAX_PATH_CHARS = 2_000_000;
 /** Not listed: job logs, and directories of dependencies and caches that would drown what the command was about. */
 export const CHANGES_SKIPPED_DIRS: readonly string[] = [".jobs", "node_modules", ".git", ".venv", "__pycache__", ".cache"];
 
@@ -23,9 +31,15 @@ export const CHANGES_SKIPPED_DIRS: readonly string[] = [".jobs", "node_modules",
 export type WorkspaceListing = Map<string, { bytes: number; mtimeMs: number }>;
 
 /** The regular files under `root`, or null when it holds more entries than the cap. */
-export function listWorkspace(root: string, maxEntries = CHANGES_SCAN_MAX_ENTRIES): WorkspaceListing | null {
+export function listWorkspace(root: string, maxEntries = CHANGES_SCAN_MAX_ENTRIES, dirMaxBytes = CHANGES_DIR_MAX_BYTES): WorkspaceListing | null {
   const files: WorkspaceListing = new Map();
   let seen = 0;
+  let chars = 0;
+  try {
+    if (lstatSync(root).size > dirMaxBytes) return null;
+  } catch {
+    // No such root: an empty listing below.
+  }
   const walk = (dir: string, rel: string, depth: number): boolean => {
     let handle: Dir;
     try {
@@ -48,6 +62,7 @@ export function listWorkspace(root: string, maxEntries = CHANGES_SCAN_MAX_ENTRIE
         }
         if (st.isDirectory()) {
           if (CHANGES_SKIPPED_DIRS.includes(name) || depth >= MAX_DEPTH) continue;
+          if (st.size > dirMaxBytes) return false;
           if (!walk(full, relPath, depth + 1)) return false;
           // Replaced while it was read (by a link, say): what was listed under it is not this workspace's.
           let again;
@@ -60,6 +75,7 @@ export function listWorkspace(root: string, maxEntries = CHANGES_SCAN_MAX_ENTRIE
             for (const key of [...files.keys()]) if (key.startsWith(`${relPath}/`)) files.delete(key);
           }
         } else if (st.isFile()) {
+          if ((chars += relPath.length) > MAX_PATH_CHARS) return false;
           files.set(relPath, { bytes: st.size, mtimeMs: st.mtimeMs });
         }
       }
