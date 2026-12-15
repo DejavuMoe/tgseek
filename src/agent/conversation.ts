@@ -666,6 +666,7 @@ export interface ConversationTurnInput {
   budgetExempt?: boolean;
   /** The conversation's own model, when it has one. */
   model?: AgentLoopOptions["model"];
+  reasoningEffort?: AgentLoopOptions["reasoningEffort"];
   /** Language of the status line a silent turn gets (default: the installation's). */
   locale?: Locale;
   messages: LlmMessage[];
@@ -728,6 +729,7 @@ export async function runConversationTurn(deps: ConversationTurnDeps, input: Con
     callerKey: input.callerKey,
     budgetExempt: input.budgetExempt,
     model: input.model,
+    reasoningEffort: input.reasoningEffort,
     sessionKey: input.sessionKey,
     messages,
     tools: tools && {

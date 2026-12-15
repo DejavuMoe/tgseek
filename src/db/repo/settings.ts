@@ -4,7 +4,7 @@ import { isLocale, type Locale } from "../../i18n";
 import { chatTypeForScope, parseScopeKey, scopeForChat, type ChatType } from "../../scope";
 import type { Db } from "../client";
 import { escapeLike } from "./acl";
-import type { ModelRef } from "./providers";
+import { REASONING_EFFORTS, type ModelRef, type ReasoningEffort } from "./providers";
 
 export interface QuietHours {
   enabled: boolean;
@@ -104,6 +104,8 @@ export interface ChatConfig {
   selfRemind: boolean;
   /** The model this conversation answers with instead of the `chat` slot's; null for the slot's. */
   modelOverride: ModelRef | null;
+  /** The reasoning effort this conversation's answers ask for instead of the `chat` slot's; null for the slot's. */
+  reasoningEffort: ReasoningEffort | null;
   /** Epoch milliseconds. */
   lastMessageAt: number;
   updatedAt: number;
@@ -130,6 +132,7 @@ export interface ChatConfigPatch {
   selfDeleteMaxMin?: number;
   selfRemind?: boolean;
   modelOverride?: ModelRef | null;
+  reasoningEffort?: ReasoningEffort | null;
 }
 
 /** Identity of a conversation as a channel reports it. */
@@ -230,6 +233,7 @@ function toChatConfig(row: ChatConfigRow): ChatConfig {
     selfDeleteMaxMin: scopeType === "chat" ? selfDeleteWindow(agent.selfDeleteMaxMin) : 0,
     selfRemind: scopeType === "chat" && agent.selfRemind === true,
     modelOverride: modelRef(agent.model),
+    reasoningEffort: reasoningEffort(agent.reasoning),
     lastMessageAt: row.last_message_at,
     updatedAt: row.updated_at,
   };
@@ -248,6 +252,10 @@ function selfDeleteWindow(value: unknown): number {
 }
 
 /** A stored model reference; anything else means "the slot's model". */
+function reasoningEffort(value: unknown): ReasoningEffort | null {
+  return typeof value === "string" && (REASONING_EFFORTS as readonly string[]).includes(value) ? (value as ReasoningEffort) : null;
+}
+
 function modelRef(value: unknown): ModelRef | null {
   if (!value || typeof value !== "object") return null;
   const { providerId, modelId } = value as Record<string, unknown>;
@@ -521,6 +529,7 @@ export class SettingsRepo {
           ...(selfDeleteWindow(next.selfDeleteMaxMin) > 0 ? { selfDeleteMaxMin: selfDeleteWindow(next.selfDeleteMaxMin) } : {}),
           ...(next.selfRemind ? { selfRemind: true } : {}),
           ...(modelRef(next.modelOverride) ? { model: modelRef(next.modelOverride) } : {}),
+          ...(reasoningEffort(next.reasoningEffort) ? { reasoning: reasoningEffort(next.reasoningEffort) } : {}),
         }),
         now: Date.now(),
       });
