@@ -409,7 +409,8 @@ export class LessonStore {
       return { targetId: String(updated.id), after: lessonState(updated) };
     }
     const duplicate = lessons.findDuplicate({ kind, scopeKey, subject }, text);
-    if (duplicate) return { targetId: String(duplicate.id), after: lessonState(duplicate) };
+    // The lesson was there before this proposal: the entry names none, so undoing it cannot retire that lesson.
+    if (duplicate) return { targetId: "", after: { ...lessonState(duplicate), duplicate: true } };
     const { lesson, evicted } = lessons.add({
       kind, scopeKey, subject, text, origin: event.origin, source: after.source === "reflection" ? "reflection" : "turn",
       evidence: { turns: event.evidence.turns ?? (event.evidence.turnId ? [event.evidence.turnId] : undefined), traces: event.evidence.traces },
