@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [v0.6.8] - 2026-12-16
+
 ### 新增
 
 - **语音输出可以选音色。** 文字转语音（`tts`）槽位新增**音色**一栏（运行时设置 `ttsVoice`）。留空仍用 `alloy`；自带音色的服务要填它自己的名字，例如 Edge 语音服务填 `zh-CN-XiaoxiaoNeural`。
@@ -27,7 +29,12 @@
 ### 配置变更
 
 - `compose.yaml`：无变更。
-- `.env.example`：无变更。
+- `.env.example` 固定了新的镜像版本。如果你的部署固定了镜像标签，请先把 `.env` 里的 `TGSEEK_VERSION` 改掉，再拉取镜像并重建容器。
+
+```diff
+-TGSEEK_VERSION=v0.6.7
++TGSEEK_VERSION=v0.6.8
+```
 
 ## [v0.6.7] - 2026-12-15
 
