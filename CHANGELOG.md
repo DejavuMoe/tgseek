@@ -18,8 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
-- **A restart no longer loses a one-time job that was running.** A job cut short by shutdown was recorded as failed, which ended a one-time job for good and moved a recurring one towards its automatic pause. Nothing is recorded now, and the one-time job runs after the restart.
-- **A curfew that could not unlock the group tries again** every five minutes for an hour, instead of leaving the group muted until the next day.
+- **A recurring job cut short by a restart is not counted as failed**, so restarts no longer move it towards its automatic pause.
 - **A digest of a very busy period covers its recent end.** With more than 5,000 messages in the window, the digest read the oldest ones and left out the latest.
 - **A web push with several links no longer repeats old entries.** New entries of a busy feed pushed a quiet feed's entries out of the job's memory, and they were then pushed again as new.
 - **A goal resumed after three failures gets three tries again.** One more failure paused it at once; failed runs started by hand or by an event no longer count towards the pause. Resuming is listed among the goal's runs.

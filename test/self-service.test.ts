@@ -332,6 +332,14 @@ describe("ReminderService", () => {
     up = true;
     expect(await reminders.tick()).toBe(1);
     expect(statusOf(r.id)).toBe("sent");
+    // A note of a group that switched reminders off is cancelled when it is due, channel away or not.
+    const off = add("cancelled", 1);
+    repos.settings.updateChatConfig(GROUP_SCOPE, { selfRemind: false });
+    clock.now += 2 * MIN;
+    up = false;
+    await reminders.tick();
+    expect(statusOf(off.id)).toBe("cancelled");
+    repos.settings.updateChatConfig(GROUP_SCOPE, { selfRemind: true });
     // Notes waiting for a channel that is away do not keep the notes of another conversation from being posted.
     const waiting = Array.from({ length: 30 }, (_, i) => add(`w${i}`, 1));
     const other = repos.reminders.create({ scopeKey: "tg1:chat:-100999", userId: MEMBER, userName: "Ann", text: "elsewhere", dueAt: clock.now + 2 * MIN, replyToId: null }, clock.now);

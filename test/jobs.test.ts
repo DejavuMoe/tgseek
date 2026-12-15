@@ -587,7 +587,7 @@ describe("job_manage update (§7.6.2)", () => {
 // ---------------------------------------------------------------------------
 
 describe("JobScheduler", () => {
-  function schedulerWorld(run: (job: ScheduledJob, action?: string) => Promise<{ status: "done" | "skipped"; detail: string }>, shutdown = new AbortController().signal, curfewRetryMs?: number) {
+  function schedulerWorld(run: (job: ScheduledJob, action?: string) => Promise<{ status: "done" | "skipped"; detail: string }>, shutdown = new AbortController().signal) {
     const w = world();
     const tasks = new TaskTracker();
     const runs: Array<{ id: string; action?: string }> = [];
@@ -607,7 +607,6 @@ describe("JobScheduler", () => {
       shutdown,
       log: silentLog,
       now: () => now,
-      curfewRetryMs,
     });
     const input = (over: Partial<NewJob> = {}): NewJob => ({
       title: "任务",
@@ -638,41 +637,23 @@ describe("JobScheduler", () => {
     s.scheduler.stop();
   });
 
-  test("a run cut short by shutdown is not a failure, and a one-shot job stays due", async () => {
+  test("a recurring job cut short by shutdown is not counted as a failure", async () => {
     const stopping = new AbortController();
     const s = schedulerWorld(async () => {
       stopping.abort();
       throw new Error("aborted");
     }, stopping.signal);
     s.scheduler.start();
-    const job = s.scheduler.create(s.input({ cronExpr: null, runAt: Date.now() + 3_600_000 }));
+    const job = s.scheduler.create(s.input());
     s.scheduler.runNow(job.id);
     await s.tasks.idle(2000);
     expect(s.runs).toHaveLength(1);
     expect(s.repos.jobs.get(job.id)).toMatchObject({ enabled: true, lastRunAt: null, lastError: null, failCount: 0 });
-    s.scheduler.stop();
-  });
-
-  test("a curfew that could not unlock the group tries again", async () => {
-    let calls = 0;
-    const s = schedulerWorld(async (job) => {
-      if (++calls === 1) throw new Error("platform unreachable");
-      s.repos.jobs.saveState(job.id, { ...job.state, locked: false });
-      return { status: "done", detail: "curfew ended" };
-    }, undefined, 20);
-    s.scheduler.start();
-    const job = s.scheduler.create(s.input({ jobKind: "mod_curfew", cronExpr: null, params: { start: "23:00", end: "07:00" } }));
-    s.repos.jobs.saveState(job.id, { locked: true, saved: null });
-    s.scheduler.runNow(job.id);
+    // A one-time job is closed as before: running it again could repeat what it had already done.
+    const once = s.scheduler.create(s.input({ cronExpr: null, runAt: Date.now() + 3_600_000 }));
+    s.scheduler.runNow(once.id);
     await s.tasks.idle(2000);
-    expect(s.runs).toHaveLength(1);
-    await Bun.sleep(80);
-    await s.tasks.idle(2000);
-    expect(s.runs).toEqual([{ id: job.id, action: "reconcile" }, { id: job.id, action: "reconcile" }]);
-    expect(s.repos.jobs.get(job.id)?.state.locked).toBe(false);
-    // Unlocked: nothing more is tried.
-    await Bun.sleep(80);
-    expect(s.runs).toHaveLength(2);
+    expect(s.repos.jobs.get(once.id)).toMatchObject({ enabled: false, failCount: 1 });
     s.scheduler.stop();
   });
 
