@@ -350,6 +350,17 @@ export interface InboundMessage {
   forwardedFrom?: InboundForward;
   /** True when the message @-mentions the bot account. */
   mentionsSelf?: boolean;
+  /**
+   * The rest of `text` when the message begins with a mention of the bot account: the text with that one leading
+   * mention and the white space after it removed (`@Bot /stop` gives `/stop`). The core reads a slash command from
+   * it, so that a command works in a group that reaches the bot only by mention; `text` stays the whole message.
+   *
+   * Set it only from what the platform itself marks as a mention of this account at the very start of the message
+   * (an entity, a segment, a mention record), never by comparing the bot's name with typed text, and never for a
+   * mention further on. It counts only together with `mentionsSelf: true` and when `text` ends with it; the core
+   * takes nothing but a slash command from it. Since SDK 2.2.1; an older core ignores it.
+   */
+  textAfterMention?: string;
   /** True for an edit of a message that was delivered before. */
   isEdit?: boolean;
   images?: InboundImage[];

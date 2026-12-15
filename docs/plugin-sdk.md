@@ -358,7 +358,7 @@ api.command(defineCommand({
 }));
 ```
 
-One router in the core answers slash commands on every channel. It keeps `/help`, `/me`, `/learned`, `/forget`, `/stop` and `/usage` for itself (its own command always wins over a plugin's of the same name), and `/pair`, `/start` and `/settings` are reserved; a plugin lists its own as `command:<name>`.
+One router in the core answers slash commands on every channel. It keeps `/help`, `/me`, `/learned`, `/forget`, `/new`, `/retry`, `/skill`, `/model`, `/stop` and `/usage` for itself. A plugin cannot declare any of the names in `RESERVED_COMMANDS`: `pair`, `help`, `me`, `forget`, `start`, `stop`, `settings` and, since SDK 2.2.1, `learned`, `new`, `retry`, `skill`, `model`, `think` (reserved ahead of a planned command) and `usage`. The manifest check refuses such a plugin at install and load, so the plugin author has to rename the command; a plugin lists its own as `command:<name>`.
 
 - A command runs when the conversation offers it: the plugin is switched on there, the conversation kind is in `scopes`, and the caller holds one of the capabilities in `anyOf`. The capabilities come from the channel event, never from the text. A caller the bot does not serve gets no answer at all.
 - No model runs and nothing is written to the chat history. `ctx.reply` needs no `notify` permission here: the caller asked.
@@ -544,6 +544,16 @@ The returned adapter has `start(sink)`, `stop()`, a required `port` (`identity`,
 | `stopPoll(chatId, messageId)` | Closes a poll the bot posted. |
 
 The core exposes them to the model as `chat_react`, `chat_send_poll` and (for sandbox files) `sandbox_send_file` where the channel supports them.
+
+**A command after a mention** (since SDK 2.2.1). `InboundMessage.textAfterMention` is optional. When a message begins with a mention of the bot account, report there the rest of the text: the text with that one leading mention and the white space after it removed (`@Bot /stop` gives `/stop`). `text` stays the whole message. Set it only from what the platform itself marks as a mention of the bot account at the very start of the message (an entity, a segment, a mention record), never by comparing the bot's name with typed text, and never for a mention further on:
+
+```ts
+const lead = entities.find((e) => e.type === "mention" && e.offset === 0 && e.userId === botUserId);
+const textAfterMention = lead ? text.slice(lead.length).trimStart() : undefined;
+ctx.inbound.dispatch({ type: "message", message: { ...base, text, mentionsSelf: lead !== undefined, textAfterMention } });
+```
+
+The core uses the field only when `mentionsSelf` is `true`, the message is not a forward, the field starts with `/` and `text` ends with it; it takes nothing but a slash command from it and never reads a mention out of the text itself. So `@Bot /stop` is answered as the command, which a group that reaches the bot only by mention needs. An older core ignores the field.
 
 **Inbound attachments.** Besides `images`, a normalized `InboundMessage` (and its `replyTo`) may carry `attachments: InboundAttachment[]` for voice notes, audio, video, animations, documents and stickers. An `InboundAttachment` has `kind`, optional `mime`, `filename`, `size` and `durationSec`, and a lazy `load(signal?)` that downloads the bytes into memory; enforce your own size cap in `load` and report `size` when the platform does. The core never writes the bytes to disk by itself: documents are read for a turn (text excerpts, and a copy in the caller's sandbox workspace `.inbox/` when the caller may use the sandbox), and only the metadata is stored in history.
 

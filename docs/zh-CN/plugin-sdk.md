@@ -360,7 +360,7 @@ api.command(defineCommand({
 }));
 ```
 
-核心里的一个路由器在所有通道上响应斜杠命令。它自己保留 `/help`、`/me`、`/learned`、`/forget`、`/stop` 和 `/usage`（同名时核心自己的命令总是优先于插件的），`/pair`、`/start` 和 `/settings` 也是保留的；插件把自己的命令列为 `command:<name>`。
+核心里的一个路由器在所有通道上响应斜杠命令。它自己保留 `/help`、`/me`、`/learned`、`/forget`、`/new`、`/retry`、`/skill`、`/model`、`/stop` 和 `/usage`。插件不能声明 `RESERVED_COMMANDS` 里的任何名字：`pair`、`help`、`me`、`forget`、`start`、`stop`、`settings`，以及自 SDK 2.2.1 起的 `learned`、`new`、`retry`、`skill`、`model`、`think`（为计划中的命令预留）和 `usage`。清单检查会在安装和加载时拒绝这样的插件，插件作者需要给命令改名；插件把自己的命令列为 `command:<name>`。
 
 - 会话提供某个命令时它才会运行：插件在那里打开了开关，会话类型在 `scopes` 里，调用者拥有 `anyOf` 中的某种能力。能力取自通道事件，绝不取自文字。机器人不服务的调用者不会得到任何回应。
 - 不运行模型，也不向聊天历史写入任何内容。这里的 `ctx.reply` 不需要 `notify` 权限：是调用者自己发起的。
@@ -546,6 +546,16 @@ export default definePlugin({
 | `stopPoll(chatId, messageId)` | 关闭机器人发出的投票。 |
 
 通道支持时，核心把它们以 `chat_react`、`chat_send_poll` 和（用于沙盒文件的）`sandbox_send_file` 工具提供给模型。
+
+**提及之后的命令**（自 SDK 2.2.1）。`InboundMessage.textAfterMention` 是可选字段。消息以对机器人账号的提及开头时，在这里上报其余的文本：去掉那一个开头的提及和它后面的空白之后的文本（`@Bot /stop` 得到 `/stop`）。`text` 仍是整条消息。只能根据平台自己标记的、位于消息最开头的对机器人账号的提及（实体、片段、提及记录）来设置它，绝不能拿机器人的名字去和输入的文字比较，也不能用于出现在后面的提及：
+
+```ts
+const lead = entities.find((e) => e.type === "mention" && e.offset === 0 && e.userId === botUserId);
+const textAfterMention = lead ? text.slice(lead.length).trimStart() : undefined;
+ctx.inbound.dispatch({ type: "message", message: { ...base, text, mentionsSelf: lead !== undefined, textAfterMention } });
+```
+
+只有 `mentionsSelf` 为 `true`、消息不是转发、该字段以 `/` 开头且 `text` 以它结尾时，核心才使用这个字段；它只从中取斜杠命令，也从不自己从文本里读出提及。因此 `@Bot /stop` 会按命令回答，只能靠提及触达机器人的群需要这一点。较旧的核心会忽略这个字段。
 
 **入站附件。** 除 `images` 外，规范化后的 `InboundMessage`（以及它的 `replyTo`）可以带 `attachments: InboundAttachment[]`，涵盖语音、音频、视频、动图、文档和贴纸。`InboundAttachment` 包含 `kind`、可选的 `mime`、`filename`、`size` 和 `durationSec`，以及一个懒加载的 `load(signal?)`，用来把字节下载到内存；请在 `load` 里自行限制大小，平台提供大小时也请填写 `size`。核心自己从不把字节写入磁盘：文档只在一次对话轮次里被读取（文本摘录；调用者可以使用沙盒时，还会在其沙盒工作区的 `.inbox/` 里保存一份副本），历史里只保存元数据。
 

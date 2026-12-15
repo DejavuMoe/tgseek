@@ -9,7 +9,7 @@ import { z } from "zod";
 /** Major version of the SDK surface; bumped only on a breaking change. */
 export const SDK_API_VERSION = 2;
 /** The SDK release these declarations describe (additive since `2.0`). */
-export const SDK_VERSION = "2.2.0";
+export const SDK_VERSION = "2.2.1";
 /** The first core release that serves this SDK version. */
 export const SDK_MIN_CORE_VERSION = "0.6.4";
 /** Generation of the plugin manifest (`plugin.json` / `manifest.json`) and of `definePlugin`. */
@@ -77,7 +77,11 @@ export const RESERVED_PLUGIN_IDS: readonly string[] = [
 ];
 
 /** Commands the core answers itself; a plugin cannot register them. */
-export const RESERVED_COMMANDS: readonly string[] = ["pair", "help", "me", "forget", "start", "stop", "settings"];
+export const RESERVED_COMMANDS: readonly string[] = [
+  "pair", "help", "me", "forget", "start", "stop", "settings",
+  // Since SDK 2.2.1: the core's later commands.
+  "learned", "new", "retry", "skill", "model", "think", "usage",
+];
 
 export function isValidPluginId(id: string): boolean {
   return PLUGIN_ID_RE.test(id) && !RESERVED_PLUGIN_IDS.includes(id);
