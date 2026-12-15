@@ -199,6 +199,21 @@ describe("heartbeat wakeups", () => {
     expect(third?.summary).toContain("目标已暂停");
     expect(third?.summary).not.toContain(secret);
     expect(f.repos.goals.get(flaky.id)).toMatchObject({ status: "paused", nextWakeAt: null });
+
+    // Resuming starts the count over: one more failure is a first failure, not the fourth.
+    f.engine.update(flaky.id, { status: "active", nextWakeAt: 1 });
+    expect(f.repos.goals.latestRun(flaky.id)).toMatchObject({ trigger: "manual", status: "skipped" });
+    expect(await f.engine.runGoal(flaky.id, "followup")).toMatchObject({ status: "failed" });
+    expect(f.repos.goals.get(flaky.id)).toMatchObject({ status: "active" });
+    // A failed run someone started by hand does not count towards the pause.
+    f.repos.goals.update(flaky.id, { nextWakeAt: 1 });
+    expect(await f.engine.runGoal(flaky.id, "manual")).toMatchObject({ status: "failed" });
+    f.repos.goals.update(flaky.id, { nextWakeAt: 1 });
+    expect(await f.engine.runGoal(flaky.id, "followup")).toMatchObject({ status: "failed" });
+    expect(f.repos.goals.get(flaky.id)).toMatchObject({ status: "active" });
+    f.repos.goals.update(flaky.id, { nextWakeAt: 1 });
+    await f.engine.runGoal(flaky.id, "followup");
+    expect(f.repos.goals.get(flaky.id)).toMatchObject({ status: "paused" });
   });
 });
 

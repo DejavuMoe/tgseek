@@ -297,6 +297,24 @@ describe("JobRunner", () => {
     await expect(r.runner.run(memberJob)).rejects.toBeInstanceOf(JobPermanentError);
   });
 
+  test("web push: a busy link does not push a quiet link's entries out of the memory", async () => {
+    const r = runnerWorld(() => ({ text: "<b>news</b>" }));
+    const quiet = "https://blog.example/feed";
+    const busy = "https://news.example/feed";
+    r.pages.set(quiet, feed(quiet, ["q1", "q2", "q3"]));
+    const j = r.job({ jobKind: "web_push", cronExpr: "0 * * * *", params: { urls: [quiet, busy], maxItems: 1 } });
+    // More new entries from the busy link than the memory holds.
+    for (let round = 0; round < 20; round++) {
+      r.pages.set(busy, feed(busy, Array.from({ length: 30 }, (_, i) => `b${round}-${i}`)));
+      await r.runner.run(r.repos.jobs.get(j.id)!);
+    }
+    const seen = r.repos.jobs.get(j.id)!.state.seen as string[];
+    expect(seen).toEqual(expect.arrayContaining(["q1", "q2", "q3"]));
+    expect(seen.length).toBeLessThanOrEqual(500);
+    // Nothing new anywhere: the quiet link's old entries are not news again.
+    expect((await r.runner.run(r.repos.jobs.get(j.id)!)).detail).toBe("no new items");
+  });
+
   test("web push: first run pushes the newest few, later runs only new items", async () => {
     const r = runnerWorld(() => ({ text: '<b>新闻</b> <a href="https://news.example/n1">原文</a> <a href="https://evil.example/x">别点</a>' }));
     const url = "https://news.example/feed";
@@ -569,7 +587,7 @@ describe("job_manage update (§7.6.2)", () => {
 // ---------------------------------------------------------------------------
 
 describe("JobScheduler", () => {
-  function schedulerWorld(run: (job: ScheduledJob, action?: string) => Promise<{ status: "done" | "skipped"; detail: string }>) {
+  function schedulerWorld(run: (job: ScheduledJob, action?: string) => Promise<{ status: "done" | "skipped"; detail: string }>, shutdown = new AbortController().signal, curfewRetryMs?: number) {
     const w = world();
     const tasks = new TaskTracker();
     const runs: Array<{ id: string; action?: string }> = [];
@@ -586,9 +604,10 @@ describe("JobScheduler", () => {
       tasks,
       timeZone: TZ,
       owners: w.services.owners,
-      shutdown: new AbortController().signal,
+      shutdown,
       log: silentLog,
       now: () => now,
+      curfewRetryMs,
     });
     const input = (over: Partial<NewJob> = {}): NewJob => ({
       title: "任务",
@@ -616,6 +635,44 @@ describe("JobScheduler", () => {
     expect(s.repos.jobs.get(job.id)?.lastRunAt).not.toBeNull();
     await s.scheduler.setEnabled(job.id, false);
     expect(s.scheduler.nextRun(job.id)).toBeNull();
+    s.scheduler.stop();
+  });
+
+  test("a run cut short by shutdown is not a failure, and a one-shot job stays due", async () => {
+    const stopping = new AbortController();
+    const s = schedulerWorld(async () => {
+      stopping.abort();
+      throw new Error("aborted");
+    }, stopping.signal);
+    s.scheduler.start();
+    const job = s.scheduler.create(s.input({ cronExpr: null, runAt: Date.now() + 3_600_000 }));
+    s.scheduler.runNow(job.id);
+    await s.tasks.idle(2000);
+    expect(s.runs).toHaveLength(1);
+    expect(s.repos.jobs.get(job.id)).toMatchObject({ enabled: true, lastRunAt: null, lastError: null, failCount: 0 });
+    s.scheduler.stop();
+  });
+
+  test("a curfew that could not unlock the group tries again", async () => {
+    let calls = 0;
+    const s = schedulerWorld(async (job) => {
+      if (++calls === 1) throw new Error("platform unreachable");
+      s.repos.jobs.saveState(job.id, { ...job.state, locked: false });
+      return { status: "done", detail: "curfew ended" };
+    }, undefined, 20);
+    s.scheduler.start();
+    const job = s.scheduler.create(s.input({ jobKind: "mod_curfew", cronExpr: null, params: { start: "23:00", end: "07:00" } }));
+    s.repos.jobs.saveState(job.id, { locked: true, saved: null });
+    s.scheduler.runNow(job.id);
+    await s.tasks.idle(2000);
+    expect(s.runs).toHaveLength(1);
+    await Bun.sleep(80);
+    await s.tasks.idle(2000);
+    expect(s.runs).toEqual([{ id: job.id, action: "reconcile" }, { id: job.id, action: "reconcile" }]);
+    expect(s.repos.jobs.get(job.id)?.state.locked).toBe(false);
+    // Unlocked: nothing more is tried.
+    await Bun.sleep(80);
+    expect(s.runs).toHaveLength(2);
     s.scheduler.stop();
   });
 

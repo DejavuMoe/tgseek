@@ -44,7 +44,13 @@ export interface JobSchedulerDeps {
   shutdown: AbortSignal;
   log: Logger;
   now?: () => number;
+  /** How long after a failed unlock the curfew is tried again (tests shorten it). */
+  curfewRetryMs?: number;
 }
+
+/** A group a curfew still holds locked after a failed run is tried again this often, this many times. */
+const CURFEW_RETRY_MS = 5 * 60_000;
+const CURFEW_RETRY_MAX = 12;
 
 /**
  * Drives `scheduled_jobs` with croner (§7.8): cron jobs, one-shot jobs, the
@@ -55,6 +61,7 @@ export interface JobSchedulerDeps {
 export class JobScheduler implements JobControl {
   private readonly crons = new Map<string, Cron[]>();
   private readonly running = new Map<string, AbortController>();
+  private readonly curfewRetries = new Map<string, { attempts: number; timer?: ReturnType<typeof setTimeout> }>();
   private readonly now: () => number;
   private started = false;
 
@@ -79,6 +86,8 @@ export class JobScheduler implements JobControl {
     this.started = false;
     this.unsubscribe?.();
     for (const id of [...this.crons.keys()]) this.unschedule(id);
+    for (const retry of this.curfewRetries.values()) clearTimeout(retry.timer);
+    this.curfewRetries.clear();
   }
 
   // ---- JobControl -------------------------------------------------------------
@@ -229,9 +238,12 @@ export class JobScheduler implements JobControl {
         if (err instanceof TemplateUnavailableError) return;
         failure = err;
       }
-      if (controller.signal.aborted) return;
+      // A run cut short by shutdown is not a failure: nothing is recorded, so a one-shot job runs after the restart
+      // (within its grace) and a recurring one does not move towards its automatic pause.
+      if (controller.signal.aborted || (!outcome && this.deps.shutdown.aborted)) return;
       if (outcome) {
         repos.jobs.recordRun(id, started, null);
+        this.settleCurfew(id);
         log.info("job run finished", { jobId: id, kind: job.jobKind, action, status: outcome.status, detail: outcome.detail });
       } else {
         // The stored error is written in the installation's default locale; the owner notice words it per reader.
@@ -241,6 +253,7 @@ export class JobScheduler implements JobControl {
         if (failure instanceof JobPermanentError || failures >= MAX_CONSECUTIVE_FAILURES) {
           await this.autoPause(job, failure instanceof JobPermanentError ? reason : msg("jobs.pause.repeated", { n: failures, error: reason }));
         }
+        if (job.jobKind === "mod_curfew" && !(failure instanceof JobPermanentError)) this.retryCurfew(id);
       }
       if (job.jobKind !== "mod_curfew" && job.jobKind !== "active_chat" && !job.cronExpr && job.runAt !== null) {
         this.finishOneShot(id, null);
@@ -280,6 +293,38 @@ export class JobScheduler implements JobControl {
       await this.deps.runner.run({ ...job, enabled: false }, { action: "unlock" });
     } catch (err) {
       this.deps.log.error("failed to lift curfew while removing job", { jobId: job.id, err });
+      this.retryCurfew(job.id);
     }
+  }
+
+  /**
+   * A curfew run failed while the group is still locked (the platform was unreachable when the curfew should have
+   * ended): without another try the group would stay muted until the next day's edge. Tried again a bounded number
+   * of times; a paused curfew is only ever unlocked.
+   */
+  private retryCurfew(id: string): void {
+    if (!this.started || this.deps.repos.jobs.get(id)?.state.locked !== true) return;
+    const retry = this.curfewRetries.get(id) ?? { attempts: 0 };
+    clearTimeout(retry.timer);
+    if (retry.attempts >= CURFEW_RETRY_MAX) {
+      this.curfewRetries.delete(id);
+      this.deps.log.error("curfew could not restore the group; giving up until its next edge", { jobId: id });
+      return;
+    }
+    retry.attempts++;
+    retry.timer = setTimeout(() => {
+      const job = this.deps.repos.jobs.get(id);
+      if (!job || job.state.locked !== true) return void this.curfewRetries.delete(id);
+      this.fire(id, job.enabled ? "reconcile" : "unlock");
+    }, this.deps.curfewRetryMs ?? CURFEW_RETRY_MS);
+    (retry.timer as { unref?: () => void }).unref?.();
+    this.curfewRetries.set(id, retry);
+  }
+
+  private settleCurfew(id: string): void {
+    const retry = this.curfewRetries.get(id);
+    if (!retry) return;
+    clearTimeout(retry.timer);
+    this.curfewRetries.delete(id);
   }
 }

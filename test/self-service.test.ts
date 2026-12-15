@@ -320,6 +320,20 @@ describe("ReminderService", () => {
     return { ...base, clock, reminders, add, statusOf };
   }
 
+  test("a note that is due while the channel is away waits for it", async () => {
+    const { repos, port, fake, clock, add, statusOf } = service();
+    let up = false;
+    const reminders = new ReminderService({ repos, port: { sendHtml: port.sendHtml.bind(port), isAvailable: () => up }, log: silentLog, now: () => clock.now });
+    const r = add("stretch", 10);
+    clock.now += 10 * MIN;
+    expect(await reminders.tick()).toBe(0);
+    expect(fake.sent).toEqual([]);
+    expect(statusOf(r.id)).toBe("pending");
+    up = true;
+    expect(await reminders.tick()).toBe(1);
+    expect(statusOf(r.id)).toBe("sent");
+  });
+
   test("posts the note once when it is due, as a reply in its topic, with nothing read as markup", async () => {
     const { fake, clock, reminders, add, statusOf } = service();
     const r = add("buy <b>milk</b> & [bread](https://example.com)", 10, { threadId: "t3", userName: "A<nn" });

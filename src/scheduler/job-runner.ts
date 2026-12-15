@@ -209,6 +209,8 @@ export class JobRunner {
     const seen = new Set(strArray(job.state.seen));
 
     const fresh: FeedItem[] = [];
+    /** Everything the links list now, new or not. */
+    const current: string[] = [];
     const errors: Array<{ url: string; error: Param }> = [];
     for (const url of urls) {
       try {
@@ -224,7 +226,10 @@ export class JobRunner {
                   summary: clip(r.description || r.text, 1500),
                 },
               ];
-        for (const item of items) if (!seen.has(item.id) && !fresh.some((f) => f.id === item.id)) fresh.push(item);
+        for (const item of items) {
+          current.push(item.id);
+          if (!seen.has(item.id) && !fresh.some((f) => f.id === item.id)) fresh.push(item);
+        }
       } catch (err) {
         errors.push({ url, error: errorParam(err) });
       }
@@ -239,7 +244,9 @@ export class JobRunner {
     const batch = fresh.slice(0, maxItems);
     const html = await this.composePush(job, batch, signal);
     signal?.throwIfAborted();
-    const nextSeen = [...fresh.map((f) => f.id), ...seen].slice(0, MAX_SEEN_IDS);
+    // What a link still lists stays remembered ahead of what it no longer lists: a busy feed must not push a quiet
+    // one's entries out of the memory, or they would be pushed again as new.
+    const nextSeen = [...new Set([...fresh.map((f) => f.id), ...current, ...seen])].slice(0, MAX_SEEN_IDS);
     if (html === null) {
       this.deps.repos.jobs.saveState(job.id, { ...job.state, seen: nextSeen });
       return { status: "skipped", detail: "the model found nothing worth pushing" };

@@ -40,6 +40,12 @@ function seed(count: number, opts: { channel?: boolean; long?: boolean } = {}) {
   return repos;
 }
 
+test("a window with more messages than the digest reads keeps its recent end", () => {
+  const repos = seed(10);
+  expect(repos.messages.latestBetween(GROUP_SCOPE, 0, NOW + 1, 3).map((m) => m.messageId)).toEqual(["9001", "9002", "10"]);
+  expect(repos.messages.latestBetween(GROUP_SCOPE, 0, NOW + 1, 100)).toHaveLength(12);
+});
+
 describe("digest helpers", () => {
   test("labels, links and link resolution", () => {
     expect(digestLabel(24)).toBe("日报");

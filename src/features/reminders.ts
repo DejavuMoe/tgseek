@@ -17,7 +17,7 @@ const DUE_BATCH = 20;
 
 export interface ReminderServiceDeps {
   repos: Pick<Repos, "reminders" | "settings">;
-  port: Pick<ActionPort, "sendHtml">;
+  port: Pick<ActionPort, "sendHtml"> & Partial<Pick<ActionPort, "isAvailable">>;
   log: Pick<Logger, "info" | "warn" | "error">;
   now?: () => number;
   pollIntervalMs?: number;
@@ -84,6 +84,8 @@ export class ReminderService {
       repos.reminders.finish(reminder.id, chat?.selfRemind && chat.isMember ? "expired" : "cancelled", now);
       return false;
     }
+    // The channel is restarting or switched off: nothing was sent, so the note waits for the next round (until it is too late).
+    if (port.isAvailable && !port.isAvailable(reminder.scopeKey)) return false;
     // Claim before posting. A crash leaves an uncertain delivery, never a second send.
     if (!repos.reminders.finish(reminder.id, "sending", now)) return false;
     const html = t(chatLocale(repos.settings, reminder.scopeKey), "chat.reminder.due", {

@@ -141,7 +141,7 @@ export class DigestService {
     const isChannel = cfg?.chatType === "channel";
     const instanceId = instanceIdOfScope(source);
     const botId = (instanceId ? this.channel?.identity(instanceId)?.id : undefined) ?? null;
-    const all = this.repos.messages.between(source, from, now + 1, MAX_SOURCE_MESSAGES);
+    const all = this.repos.messages.latestBetween(source, from, now + 1, MAX_SOURCE_MESSAGES);
     // Media placeholders carry no content worth summarizing; the bot's own chatter is excluded too.
     const messages = all.filter((m) => m.kind !== "media" && m.senderId !== botId && m.content.trim());
     const participants = new Set(messages.map((m) => m.senderId ?? m.senderName)).size;
