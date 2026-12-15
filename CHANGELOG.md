@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **Sandbox output cut at the output limit never shows half of a protected value.** When a command printed a protected value many times and its output passed the limit, the piece of a value the cut went through could reach the model and the record.
 - **A sandbox job's record no longer shows part of its output twice, and never half of a protected value.** The stored start and end of a log could overlap, and in a log that repeats a long protected value many times, a piece of it could be left at the edge of what was read.
 - **The answer to "Run again" is posted in the topic** the interrupted task's notice was posted in, not in the group's main topic.
 - **A UTF-16 text file from the sandbox is sent as a file**, not as audio.

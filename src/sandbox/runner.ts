@@ -767,15 +767,21 @@ export class SandboxRunner {
       if (end >= 0) errEnd = errEnd.subarray(0, end);
     }
     // Decoded from the raw end: a cut multi-byte character at its start becomes U+FFFD, which the record's cut drops.
-    const recordTail = budget.truncated
-      ? { stdout: this.clean(outTail.bytes.toString("utf8")), stderr: this.clean(errEnd.toString("utf8").replace(/\n$/, "")) }
-      : undefined;
+    // A kept end that is full began somewhere inside the output: what redaction leaves of a value the cut went through is dropped (D14).
+    const endOf = (kept: { bytes: Buffer; max: number }, bytes: Buffer, trim: RegExp | null) => {
+      const text = this.clean((trim ? bytes.toString("utf8").replace(trim, "") : bytes.toString("utf8")).replace(/^\uFFFD+/, ""));
+      return kept.bytes.length >= kept.max ? openStart(text) : text;
+    };
+    const recordTail = budget.truncated ? { stdout: endOf(outTail, outTail.bytes, null), stderr: endOf(tail, errEnd, /\n$/) } : undefined;
+    stdout = this.clean(stdout);
+    stderr = this.clean(stderr);
     if (budget.truncated) {
+      // The budget may have cut a protected value in two, which redaction cannot match: its first half is not shown.
+      stdout = stdout.slice(0, stdout.length - unfinishedSecretTail(stdout));
+      stderr = stderr.slice(0, stderr.length - unfinishedSecretTail(stderr));
       if (stderr) stderr += TRUNCATED;
       else stdout += TRUNCATED;
     }
-    stdout = this.clean(stdout);
-    stderr = this.clean(stderr);
     return {
       exitCode: timedOut ? null : exitCode,
       stdout,
