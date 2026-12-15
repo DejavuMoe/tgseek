@@ -309,6 +309,46 @@ describe("recording sandbox commands (SB-8)", () => {
     expect(run!.stdoutTail).not.toContain(SECRET.slice(0, 6));
   });
 
+  test("output past the budget that repeats a long protected value shows no piece of it, to the model or in the record", async () => {
+    const { repos, executor, services, settings } = fixture("owner_anywhere");
+    const value = Array.from({ length: 30 }, (_, i) => `w${i.toString(36)}Y${(i * 5).toString(36)}`).join("-");
+    registerSecret(value);
+    const owner = toolCtx(services);
+    const command = WIN
+      ? `for /L %i in (1,1,400) do @echo t-%i ${value}`
+      : `i=1; while [ $i -le 400 ]; do echo t-$i ${value}; i=$((i+1)); done`;
+    // Several budgets: where the cut falls inside the value differs.
+    for (const budget of [4096, 4130, 4177, 5000]) {
+      settings.update({ sandboxMaxOutputBytes: budget });
+      const out = await executor.execute(call("sandbox_exec", { command }), owner);
+      expect(out.content).toContain("[truncated]");
+      const run = repos.sandboxRuns.list()[0]!;
+      for (const shown of [out.content, run.stdoutHead, run.stdoutTail]) {
+        for (let at = 0; at + 12 <= value.length; at += 2) {
+          if (shown.includes(value.slice(at, at + 12))) throw new Error(`a piece of the value is shown (budget ${budget}, offset ${at})`);
+        }
+      }
+      expect(run.stdoutTail).toContain("t-400 ");
+    }
+  });
+
+  test("a file read up to a limit that falls inside a protected value shows none of it, whatever the alphabet", () => {
+    const { sandbox } = fixture("owner_anywhere");
+    const wide = "\u53e3\u4ee4\u5bc6\u94a5\u7532\u4e59\u4e19\u4e01\u620a\u5df1\u5e9a\u8f9b";
+    registerSecret(wide);
+    for (const value of [SECRET, wide]) {
+      sandbox.writeFile("note.txt", `value=${value} and more text after it`);
+      const whole = Buffer.byteLength(`value=${value}`);
+      // Every limit from just inside the value to just past it, half characters included.
+      for (let limit = 7; limit <= whole + 2; limit++) {
+        const read = sandbox.readFile("note.txt", limit);
+        expect(read.truncated).toBe(true);
+        expect(read.content).not.toContain("\uFFFD");
+        for (let n = 4; n <= value.length; n++) expect(read.content).not.toContain(value.slice(0, n));
+      }
+    }
+  });
+
   test("a job log is redacted before it is cut: a protected value across the head or tail cut is never half shown", () => {
     const { sandbox } = fixture("owner_anywhere");
     const id = "job_0a0b0c0d";
