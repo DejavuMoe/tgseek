@@ -1202,3 +1202,106 @@ describe("/usage", () => {
     expect((await w.send("/help", dmScope(ALICE)))![0]!.text).not.toContain("/usage");
   });
 });
+
+describe("/model", () => {
+  const OWNER = { id: OWNER_ID, isOwner: true } as const;
+  const provider = (id: string, enabled = true) => ({ id, protocol: "openai" as const, baseUrl: `https://${id}.example/v1`, apiKey: "k", extraHeaders: {}, enabled });
+  const slot = { temperature: 1, maxTokens: 1024, timeoutMs: 1000 };
+
+  function modelWorld() {
+    const w = world();
+    knownChat(w.repos, OWNER_DM, "en");
+    knownChat(w.repos, GROUP_SCOPE, "en");
+    knownChat(w.repos, dmScope(ALICE), "en");
+    w.repos.providers.upsert(provider("main"));
+    w.repos.providers.upsert(provider("side"));
+    w.repos.providers.upsert(provider("off", false));
+    w.repos.providers.assignSlot({
+      slot: "chat", providerId: "main", modelId: "big", ...slot,
+      fallbacks: [{ providerId: "side", modelId: "org/backup <b>" }, { providerId: "off", modelId: "hidden" }, { providerId: "main", modelId: "big" }],
+    });
+    w.repos.providers.assignSlot({ slot: "agent", providerId: "main", modelId: "worker", ...slot });
+    w.repos.providers.assignSlot({ slot: "fast", providerId: "side", modelId: "org/backup <b>", ...slot });
+    const override = (scopeKey = OWNER_DM) => w.repos.settings.getChat(scopeKey)!.modelOverride;
+    const say = async (text: string) => (await w.send(text, OWNER_DM, OWNER))![0]!.text;
+    return { ...w, override, say };
+  }
+  const usage = `<i>${t("en", "chat.command.model.usage")}</i>`;
+
+  test("lists the chat model, its backups and the agent and fast models once each, enabled providers only", async () => {
+    const w = modelWorld();
+    expect((await w.say("/model")).split("\n")).toEqual([
+      t("en", "chat.command.model.currentDefault", { model: "<code>main/big</code>" }),
+      "",
+      "1. <code>main/big</code> ✓",
+      "2. <code>side/org/backup &lt;b&gt;</code>",
+      "3. <code>main/worker</code>",
+      "",
+      usage,
+    ]);
+    expect(w.override()).toBeNull();
+  });
+
+  test("a number or a provider/model of the list sets it, default and the chat slot's own model clear it", async () => {
+    const w = modelWorld();
+    expect(await w.say("/model 3")).toBe(t("en", "chat.command.model.set", { model: "<code>main/worker</code>" }));
+    expect(w.override()).toEqual({ providerId: "main", modelId: "worker" });
+    expect((await w.say("/model")).split("\n").slice(0, 5)).toEqual([
+      t("en", "chat.command.model.current", { model: "<code>main/worker</code>" }),
+      "",
+      "1. <code>main/big</code>",
+      "2. <code>side/org/backup &lt;b&gt;</code>",
+      "3. <code>main/worker</code> ✓",
+    ]);
+
+    expect(await w.say("/model side/org/backup <b>")).toBe(t("en", "chat.command.model.set", { model: "<code>side/org/backup &lt;b&gt;</code>" }));
+    expect(w.override()).toEqual({ providerId: "side", modelId: "org/backup <b>" });
+
+    expect(await w.say("/model DEFAULT")).toBe(t("en", "chat.command.model.default", { model: "<code>main/big</code>" }));
+    expect(w.override()).toBeNull();
+
+    await w.say("/model 2");
+    expect(await w.say("/model 1")).toBe(t("en", "chat.command.model.default", { model: "<code>main/big</code>" }));
+    expect(w.override()).toBeNull();
+    // Only the owner's direct chat was ever touched.
+    expect(w.override(GROUP_SCOPE)).toBeNull();
+    expect(w.override(dmScope(ALICE))).toBeNull();
+  });
+
+  test("anything outside the list changes nothing", async () => {
+    const w = modelWorld();
+    await w.say("/model 3");
+    const refused = t("en", "chat.command.model.unknown");
+    for (const wanted of ["0", "4", "99", "off/hidden", "main/other", "side/hidden", "main/big extra", "-1", "1.5", "worker"]) {
+      expect((await w.say(`/model ${wanted}`)).split("\n")[0]).toBe(refused);
+      expect(w.override()).toEqual({ providerId: "main", modelId: "worker" });
+    }
+    // A provider switched off later leaves the list.
+    w.repos.providers.upsert(provider("side", false));
+    expect((await w.say("/model 2")).split("\n")[0]).toBe(t("en", "chat.command.model.set", { model: "<code>main/worker</code>" }).split("\n")[0]);
+    expect((await w.say("/model side/org/backup <b>")).split("\n")[0]).toBe(refused);
+  });
+
+  test("only an owner in their direct chat: nobody else reads the list or changes a model", async () => {
+    const w = modelWorld();
+    const refusal = t("en", "chat.command.ownerDmOnly", { command: "model" });
+    for (const text of ["/model", "/model 3", "/model default", "/model main/worker"]) {
+      expect((await w.send(text, GROUP_SCOPE, OWNER))![0]!.text).toBe(refusal);
+      expect((await w.send(text, dmScope(ALICE)))![0]!.text).toBe(refusal);
+      expect((await w.send(text, GROUP_SCOPE, { caps: ["chat", "mod", "acl"], isAdmin: true }))![0]!.text).toBe(refusal);
+    }
+    for (const scopeKey of [OWNER_DM, GROUP_SCOPE, dmScope(ALICE)]) expect(w.override(scopeKey)).toBeNull();
+
+    expect((await w.send("/help", OWNER_DM, OWNER))![0]!.text).toContain("/model — ");
+    expect((await w.send("/help", GROUP_SCOPE, OWNER))![0]!.text).not.toContain("/model");
+    expect((await w.send("/help", dmScope(ALICE)))![0]!.text).not.toContain("/model");
+    expect(w.router.menu("en", () => true).map((c) => c.name)).not.toContain("model");
+  });
+
+  test("without a chat model there is nothing to choose", async () => {
+    const w = world();
+    knownChat(w.repos, OWNER_DM, "en");
+    expect((await w.send("/model", OWNER_DM, OWNER))![0]!.text).toBe(t("en", "chat.command.model.none"));
+    expect((await w.send("/model 1", OWNER_DM, OWNER))![0]!.text).toBe(t("en", "chat.command.model.none"));
+  });
+});

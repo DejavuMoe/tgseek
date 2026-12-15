@@ -16,6 +16,7 @@
 import type { ActionPort } from "../channels/action-port";
 import type { ChannelCommand } from "../channels/types";
 import type { Repos } from "../db/repo";
+import type { ModelRef } from "../db/repo/providers";
 import { MAX_PENDING_REMINDERS } from "../features/reminders";
 import { escapeHtml } from "../format/html";
 import { chatLocale, t, type Key, type Locale } from "../i18n";
@@ -26,8 +27,10 @@ import { GLOBAL_SCOPE_KEY, type Capability, type Scope } from "../scope";
 import { PluginToolError } from "../sdk/errors";
 
 /** The commands the core answers itself, in the order `/help` lists them. */
-export const CORE_COMMANDS = ["help", "me", "learned", "forget", "new", "retry", "skill", "stop", "usage"] as const;
+export const CORE_COMMANDS = ["help", "me", "learned", "forget", "new", "retry", "skill", "model", "stop", "usage"] as const;
 export type CoreCommand = (typeof CORE_COMMANDS)[number];
+/** Commands that work only for an owner in their direct chat: left out of `/help` elsewhere and of the platform's menu. */
+const OWNER_DM_COMMANDS: readonly CoreCommand[] = ["model", "usage"];
 
 const COMMAND_RE = /^\/([A-Za-z][A-Za-z0-9_]{0,31})(?:@([A-Za-z0-9_.-]{1,64}))?(?:\s+([\s\S]*))?$/;
 /** Longest reply a failing plugin command may put into the chat. */
@@ -85,7 +88,7 @@ export interface CommandCall {
 }
 
 export interface CommandRouterDeps {
-  repos: Pick<Repos, "settings" | "episodes" | "lessons" | "memories"> & Partial<Pick<Repos, "usage">>;
+  repos: Pick<Repos, "settings" | "episodes" | "lessons" | "memories"> & Partial<Pick<Repos, "usage" | "providers">>;
   /** Ends the reply being written for a caller in their own lane (`/stop`); absent: nothing can be stopped. */
   stopTurn?: (scope: Scope, callerId: string | null, threadId?: string) => boolean;
   /** The skills enabled for a conversation (`/skill`); absent: none. */
@@ -157,6 +160,7 @@ export class CommandRouter {
         // Reached without a request, or with a skill that is not enabled here: a request for one that is runs as a turn.
         else if (matched.name === "skill") await this.say(call, this.skills(call, matched.parsed.args, locale));
         else if (matched.name === "new") await this.say(call, await this.fresh(call, locale));
+        else if (matched.name === "model") await this.say(call, this.model(call, matched.parsed.args, locale));
         else if (matched.name === "usage") await this.say(call, this.usage(call, locale));
         else await this.say(call, this.forget(call, matched.parsed.args, locale));
         return;
@@ -197,7 +201,7 @@ export class CommandRouter {
   private help(call: CommandCall, locale: Locale): string {
     const lines = [`<b>${t(locale, "chat.command.help.title")}</b>`];
     for (const name of CORE_COMMANDS) {
-      if (name === "usage" && !this.ownerDm(call)) continue;
+      if (OWNER_DM_COMMANDS.includes(name) && !this.ownerDm(call)) continue;
       lines.push(`/${name} — ${t(locale, `chat.command.help.${name}` as Key)}`);
     }
     for (const entry of this.deps.hooks?.commandsFor(call.scope.key) ?? []) {
@@ -371,6 +375,62 @@ export class CommandRouter {
     return lines.join("\n");
   }
 
+  /**
+   * The models `/model` may choose from: the chat slot's model, its own backups, and the models of the `agent` and
+   * `fast` slots: what the operator already set up in the console, of enabled providers, each once. The first entry is
+   * the chat slot's model whenever its provider is enabled.
+   */
+  private modelChoices(): ModelRef[] {
+    const providers = this.deps.repos.providers;
+    if (!providers) return [];
+    const chat = providers.getSlot("chat");
+    const refs: ModelRef[] = [];
+    for (const ref of [chat, ...(chat?.fallbacks ?? []), providers.getSlot("agent"), providers.getSlot("fast")]) {
+      if (!ref || !providers.get(ref.providerId)?.enabled) continue;
+      if (!refs.some((seen) => seen.providerId === ref.providerId && seen.modelId === ref.modelId)) refs.push({ providerId: ref.providerId, modelId: ref.modelId });
+    }
+    return refs;
+  }
+
+  /**
+   * `/model`: the model the owner's direct chat answers with. It shows the choice and the list, `/model <number>` or
+   * `/model <provider>/<model>` picks one of that list and nothing else, `/model default` goes back to the chat slot's
+   * model. No model is called and no budget changes; which model a conversation spends on stays the owner's decision.
+   */
+  private model(call: CommandCall, args: string, locale: Locale): string {
+    const { providers, settings } = this.deps.repos;
+    if (!this.ownerDm(call) || !providers) return t(locale, "chat.command.ownerDmOnly", { command: "model" });
+    const slot = providers.getSlot("chat");
+    const chat = settings.getChat(call.scope.key);
+    if (!slot || !chat) return t(locale, "chat.command.model.none");
+    const name = (ref: ModelRef) => `<code>${escapeHtml(`${ref.providerId}/${ref.modelId}`)}</code>`;
+    const same = (a: ModelRef, b: ModelRef) => a.providerId === b.providerId && a.modelId === b.modelId;
+    const choices = this.modelChoices();
+    const list = (head: string, current: ModelRef | null): string => {
+      const lines = [head];
+      if (choices.length > 0) lines.push("", ...choices.map((ref, i) => `${i + 1}. ${name(ref)}${same(ref, current ?? slot) ? " ✓" : ""}`));
+      lines.push("", `<i>${t(locale, "chat.command.model.usage")}</i>`);
+      return lines.join("\n");
+    };
+    const current = (override: ModelRef | null) =>
+      t(locale, override ? "chat.command.model.current" : "chat.command.model.currentDefault", { model: name(override ?? slot) });
+
+    const wanted = args.trim();
+    if (!wanted) return list(current(chat.modelOverride), chat.modelOverride);
+    if (wanted.toLowerCase() === "default") {
+      settings.updateChatConfig(call.scope.key, { modelOverride: null });
+      this.deps.log.info("the conversation's model was reset by command", { scopeKey: call.scope.key });
+      return t(locale, "chat.command.model.default", { model: name(slot) });
+    }
+    const picked = /^\d{1,3}$/.test(wanted) ? choices[Number(wanted) - 1] : choices.find((ref) => `${ref.providerId}/${ref.modelId}` === wanted);
+    if (!picked) return list(t(locale, "chat.command.model.unknown"), chat.modelOverride);
+    // The chat slot's own model is the default: no override is stored, so the conversation follows a later change of the slot.
+    const override = same(picked, slot) ? null : picked;
+    settings.updateChatConfig(call.scope.key, { modelOverride: override });
+    this.deps.log.info("the conversation's model was chosen by command", { scopeKey: call.scope.key, providerId: picked.providerId, modelId: picked.modelId });
+    return t(locale, override ? "chat.command.model.set" : "chat.command.model.default", { model: name(picked) });
+  }
+
   /** `/usage`: model calls, tokens and cost of the last 24 hours, for an owner in their direct chat. */
   private usage(call: CommandCall, locale: Locale): string {
     if (!this.ownerDm(call) || !this.deps.repos.usage) return t(locale, "chat.command.ownerDmOnly", { command: "usage" });
@@ -406,11 +466,11 @@ export class CommandRouter {
   /**
    * The list a platform may show in its command menu for one channel
    * instance: the core's own commands, and those of plugins that are on by
-   * default or switched on in a conversation of that instance. `/usage` works
-   * only for an owner in their direct chat and is left out of a list every member sees.
+   * default or switched on in a conversation of that instance. `/model` and `/usage` work
+   * only for an owner in their direct chat and are left out of a list every member sees.
    */
   menu(locale: Locale, offered: (pluginId: string) => boolean): ChannelCommand[] {
-    const list: ChannelCommand[] = CORE_COMMANDS.filter((name) => name !== "usage").map((name) => ({ name, description: t(locale, `chat.command.help.${name}` as Key) }));
+    const list: ChannelCommand[] = CORE_COMMANDS.filter((name) => !OWNER_DM_COMMANDS.includes(name)).map((name) => ({ name, description: t(locale, `chat.command.help.${name}` as Key) }));
     for (const entry of this.deps.hooks?.allCommands() ?? []) {
       if (offered(entry.pluginId)) list.push({ name: entry.name, description: this.describe(entry, locale) });
     }
