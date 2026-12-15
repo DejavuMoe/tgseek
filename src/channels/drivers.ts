@@ -548,6 +548,7 @@ export class ChannelDriverRegistry {
     if (!registration || registration.pluginId !== row.pluginId) return this.saveStatus(instanceId, { state: "unavailable", error: "its channel plugin is not enabled" });
 
     const controller = new AbortController();
+    let reported = false;
     let core: ChannelAdapter;
     let adapter: DriverAdapter;
     let unbindTools: () => void = () => {};
@@ -573,7 +574,9 @@ export class ChannelDriverRegistry {
           isPending: (scopeKey, userId) => scopeKey.startsWith(`${row.id}:`) && (this.facades.verifications?.get(scopeKey, userId) ?? null) !== null,
         },
         reportStatus: (status) => {
-          if (!controller.signal.aborted) this.saveStatus(instanceId, status);
+          if (controller.signal.aborted) return;
+          reported = true;
+          this.saveStatus(instanceId, status);
         },
       };
       adapter = await registration.driver.createInstance(registration.context(base));
@@ -593,7 +596,8 @@ export class ChannelDriverRegistry {
     this.running.set(instanceId, { registration, adapter, core, controller, unbindTools, toolNames });
     try {
       await this.channels.start(instanceId);
-      this.saveStatus(instanceId, { state: core.isRunning() ? "running" : "registered" });
+      // What the driver said while it started (its account, a set-up problem) is the better status: it is kept.
+      if (!reported || !core.isRunning()) this.saveStatus(instanceId, { state: core.isRunning() ? "running" : "registered" });
     } catch (err) {
       // Stays registered: the console shows the failure and the operator can retry by saving the instance.
       this.saveStatus(instanceId, { state: "error", error: errorText(err) });
