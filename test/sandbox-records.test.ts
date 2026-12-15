@@ -330,8 +330,25 @@ describe("recording sandbox commands (SB-8)", () => {
     writeFileSync(path.join(dir, `${id}.log`), "short");
     expect(sandbox.jobLog(id, 4096, 4096)).toMatchObject({ head: "short", tail: "" });
     expect(sandbox.jobLog(id, 0, 4096)).toMatchObject({ tail: "short" });
-    // A log between one and two parts long is kept once: the tail starts where the head ended.
-    for (const size of [6000, 8192, 9000, 12_000]) {
+    // Many long protected values: redaction shortens what was read below the size of a part, so the cut that hid a
+    // window's open edge no longer does. No piece of the value may be left, and no line may be kept twice.
+    const long = Array.from({ length: 32 }, (_, i) => `q${i.toString(36)}Z${(i * 7).toString(36)}`).join("-");
+    registerSecret(long);
+    for (const size of [5000, 8300, 9000, 17_000, 20_000, 40_000]) {
+      for (const lead of [0, 37, 111]) {
+        let body = "x".repeat(lead);
+        for (let i = 0; body.length < size; i++) body += `L${String(i).padStart(5, "0")} ${long}\n`;
+        writeFileSync(path.join(dir, `${id}.log`), body);
+        for (const part of [sandbox.jobLog(id, 4096, 4096)!, sandbox.jobLog(id, 0, 4096)!]) {
+          const shown = `${part.head}\n${part.tail}`;
+          for (let at = 0; at + 12 <= long.length; at += 3) expect(shown).not.toContain(long.slice(at, at + 12));
+          const lines = shown.split("\n").filter((line) => /^L\d{5} /.test(line));
+          expect(new Set(lines).size).toBe(lines.length);
+        }
+      }
+    }
+    // A log up to two parts long is kept whole and once: the tail starts where the head ended.
+    for (const size of [6000, 8192, 9000, 12_000, 16_384, 17_000, 30_000]) {
       const numbered = Array.from({ length: size / 8 }, (_, i) => String(i).padStart(7, "0")).join("\n") + "\n";
       writeFileSync(path.join(dir, `${id}.log`), numbered);
       const part = sandbox.jobLog(id, 4096, 4096)!;
@@ -339,6 +356,7 @@ describe("recording sandbox commands (SB-8)", () => {
       expect(Buffer.byteLength(part.tail)).toBeLessThanOrEqual(4096);
       if (size <= 8192) expect(part.head + part.tail).toBe(numbered);
       else expect(part.head.length + part.tail.length).toBeLessThan(numbered.length);
+      expect(part.tail).toEndWith(numbered.slice(-64));
       const lines = `${part.head}\n${part.tail}`.split("\n").filter((line) => line.length === 7);
       expect(new Set(lines).size).toBe(lines.length);
     }
