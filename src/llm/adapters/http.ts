@@ -2,7 +2,7 @@ import { redact } from "../../logger";
 import { USER_AGENT } from "../../config";
 import type { Provider } from "../../db/repo/providers";
 import { LlmError, type LlmErrorHint, TRAINING_REJECTED_RE } from "../types";
-import { retryAfterHeaderMs, retryAfterTextMs } from "../retry-hint";
+import { retryAfterHeadersMs, retryAfterTextMs } from "../retry-hint";
 import { sseEvents, type SseEvent } from "./sse";
 
 const RETRYABLE_STATUS = new Set([408, 409, 502, 503, 504, 529]);
@@ -122,7 +122,7 @@ async function send(
       `upstream HTTP ${res.status}: ${redact(message)}`,
       res.status,
       redact(text).slice(0, MAX_ERROR_BODY),
-      errorHint(message, res.headers.get("retry-after")),
+      errorHint(message, res.headers),
     );
     // A provider that names a wait is not asked again a moment later: the next attempt would only hide the wait.
     if (!RETRYABLE_STATUS.has(res.status) || err.retryAfterMs !== undefined) throw err;
@@ -213,9 +213,9 @@ export function streamError(error: unknown, status?: number): LlmError {
 }
 
 /** What an error text (and `Retry-After`) says about when, or whether, the model may be asked again. */
-function errorHint(message: string, retryAfter?: string | null): LlmErrorHint {
+function errorHint(message: string, headers?: { get(name: string): string | null }): LlmErrorHint {
   return {
-    retryAfterMs: retryAfterHeaderMs(retryAfter, Date.now()) ?? retryAfterTextMs(message),
+    retryAfterMs: (headers ? retryAfterHeadersMs(headers, Date.now()) : undefined) ?? retryAfterTextMs(message),
     kind: TRAINING_REJECTED_RE.test(message) ? "policy" : undefined,
   };
 }
