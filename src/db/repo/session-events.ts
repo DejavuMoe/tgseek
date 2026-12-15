@@ -188,6 +188,11 @@ export class SessionEventsRepo {
     return groupTurns(events);
   }
 
+  /** The id of the newest event of a lane; 0 when it has none. */
+  lastId(laneKey: string): number {
+    return this.db.query<{ id: number | null }, [string]>("SELECT MAX(id) AS id FROM session_events WHERE lane_key = ?").get(laneKey)?.id ?? 0;
+  }
+
   /** The newest compaction event of a lane, if any: the digest of tool work older than it. */
   latestCompaction(laneKey: string): SessionEvent | null {
     const row = this.db
