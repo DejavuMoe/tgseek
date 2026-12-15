@@ -795,6 +795,26 @@ describe("JobScheduler", () => {
     s.scheduler.stop();
   });
 
+  test("a one-time job that ran before its present time (DU-66) is still caught up or reported as missed", async () => {
+    const s = schedulerWorld(async () => ({ status: "done", detail: "ok" }));
+    const now = Date.now();
+    const once = (lateMs: number) => s.repos.jobs.create(s.input({ jobKind: "agent", cronExpr: null, runAt: now - lateMs, instructionPrompt: "x" }));
+    // Each ran once, an hour before the time it has now: as a recurring job, or under an earlier time.
+    const recent = once(60_000);
+    const stale = once(7 * 3_600_000);
+    for (const job of [recent, stale]) s.repos.jobs.recordRun(job.id, job.runAt! - 3_600_000, null);
+    // This one ran for the time it has: it is only closed.
+    const served = once(60_000);
+    s.repos.jobs.recordRun(served.id, served.runAt! + 5, null);
+    s.scheduler.start();
+    await s.tasks.idle(2000);
+    expect(s.runs.map((r) => r.id)).toEqual([recent.id]);
+    expect(s.repos.jobs.get(recent.id)?.enabled).toBe(false);
+    expect(s.repos.jobs.get(stale.id)).toMatchObject({ enabled: false, lastError: "错过了执行时间（机器人当时不在线）" });
+    expect(s.repos.jobs.get(served.id)).toMatchObject({ enabled: false, lastError: null, lastRunAt: served.runAt! + 5 });
+    s.scheduler.stop();
+  });
+
   test("a one-time job is marked while it runs and has a stored run record; both are closed when it ends", async () => {
     const seen: Array<{ mark: unknown; status: string | undefined }> = [];
     const s = schedulerWorld(async (job) => {

@@ -230,8 +230,11 @@ export class JobScheduler implements JobControl {
           } else if (job.runAt !== null) {
             const late = this.now() - job.runAt;
             if (late >= 0) {
-              if (job.lastRunAt === null && late <= MISSED_ONE_SHOT_GRACE_MS) this.fire(job.id);
-              else this.finishOneShot(job.id, job.lastRunAt === null ? td("jobs.run.missed") : null);
+              // DU-66: whether this time was served is read against the time itself. A last run from before it
+              // (the job was recurring then, or had another time, or was run by hand) does not count.
+              const served = job.lastRunAt !== null && job.lastRunAt >= job.runAt;
+              if (!served && late <= MISSED_ONE_SHOT_GRACE_MS) this.fire(job.id);
+              else this.finishOneShot(job.id, served ? null : td("jobs.run.missed"));
             } else {
               crons.push(new Cron(new Date(job.runAt), { timezone: this.deps.timeZone, catch: true }, () => this.fire(job.id)));
             }
