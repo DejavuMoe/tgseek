@@ -198,6 +198,17 @@
                   {:else if run.kind !== "artifact" && run.status !== "running"}
                     <span class="field-hint">{t("sact.noOutput")}</span>
                   {/if}
+                  {#if run.changes?.files.length}
+                    <details class="manual">
+                      <summary>{t("sact.changes", { n: run.changes.files.length + run.changes.more })}</summary>
+                      <div class="manual-body">
+                        <pre class="pre">{run.changes.files.map((file) => `${t("sact.file", { path: file.path, size: size(file.bytes) })} · ${t(`sact.changes.${file.change}`)}`).join("\n")}</pre>
+                        {#if run.changes.more > 0}<span class="field-hint">{t("sact.changes.more", { n: run.changes.more })}</span>{/if}
+                      </div>
+                    </details>
+                  {:else if run.changes?.unknown}
+                    <span class="field-hint">{t("sact.changes.unknown")}</span>
+                  {/if}
                 </td>
               </tr>
             {/each}

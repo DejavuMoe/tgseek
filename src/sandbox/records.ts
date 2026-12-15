@@ -2,7 +2,7 @@
  * Sandbox records (SB-8, D10, D14, D15): what is written to `sandbox_runs` for every command, long-running job and
  * file sent, and who may read which rows. Output is redacted before it is split into the first and the last 4 KiB.
  */
-import { capBytes, capBytesEnd, SANDBOX_RUN_COMMAND_CHARS, SANDBOX_RUN_OUTPUT_BYTES, type NewSandboxRun, type SandboxRun, type SandboxRunFilter, type SandboxRunOrigin, type SandboxRunsRepo, type SandboxRunStatus } from "../db/repo/sandbox-runs";
+import { capBytes, capBytesEnd, SANDBOX_RUN_COMMAND_CHARS, SANDBOX_RUN_OUTPUT_BYTES, type NewSandboxRun, type SandboxRun, type SandboxRunChanges, type SandboxRunFilter, type SandboxRunOrigin, type SandboxRunsRepo, type SandboxRunStatus } from "../db/repo/sandbox-runs";
 import { redact } from "../logger";
 import type { Scope } from "../scope";
 
@@ -48,6 +48,8 @@ export interface CommandRecord {
   stopped?: boolean;
   /** The redacted real end of each stream when the output passed the budget (`ExecResult.recordTail`). */
   recordTail?: { stdout: string; stderr: string };
+  /** The files the command created or changed in its workspace (`ExecResult.changes`). */
+  changes?: SandboxRunChanges;
 }
 
 /** How a finished command is filed. */
@@ -94,6 +96,8 @@ export function recordCommand(
     stdoutTail: out.tail,
     stderrHead: err.head,
     stderrTail: err.tail,
+    // A file's name is the command's own data: scrubbed like its output before it is kept.
+    ...(r.changes ? { changes: { ...r.changes, files: r.changes.files.map((f) => ({ ...f, path: scrubbed(f.path, scrub) })) } } : {}),
   });
 }
 

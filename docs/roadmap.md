@@ -2,7 +2,7 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `v0.6.6` released on `master`, schema `v11` (`tgseek.sqlite`). `@tgseek/sdk` and `create-tgseek-plugin` `2.2.0` are on npm (§4.1). The official plugins live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins); its `marketplace.json` lists their versions.
+> **Current baseline**: `v0.6.6` released on `master`, schema `v11` (unreleased: `v12`) (`tgseek.sqlite`). `@tgseek/sdk` and `create-tgseek-plugin` `2.2.0` are on npm (§4.1). The official plugins live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins); its `marketplace.json` lists their versions.
 >
 > **Checks every release passes**: `pnpm run build:ui` · `pnpm run typecheck` · `pnpm test` · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run release:check` · in `plugins/`: `bun test` and `build-plugins.ts --check`.
 >
@@ -269,13 +269,13 @@ Also settled: a stopped `sandbox_exec` is recorded as `cancelled` (DU-63) and jo
 
 **Order of work**: the fixes that need no decision (DU-63, DU-64, DU-71 to DU-75) → the daily commands (5) → the SDK field and the plugins (1) → the curfew lock record (2) and the interrupted one-time job (3) → schema v12 with DU-51 and DU-21 (4) → the console (6). Every item is a branch and a pull request of its own; what touches §3 of `AGENTS.md` gets an independent review.
 
-**Where the work stands (2026-12-15, paused here)**
+**Where the work stands (2026-12-15)**
 
 Steps 1 and 2 of the order of work are done. Everything below is merged into `master` with green CI and an independent review. Nothing is released.
 
 - Merged: DU-71 to DU-75 (#113), DU-63 and DU-64 (#114), `/new` (DU-10, #115), `/retry` (DU-11, #116), `/skill` (DU-13, #117), and `/model` (DU-14). The last commit of #117 (a request keeps its own lines, a suggestion of its review) was pushed after the review and was not reviewed again.
 - The draft #106 (text-based mention stripping) is closed without merging: DU-60 replaced it.
-- Since then: steps 2 and 3 of the next steps are done (the command names are reserved and a command after a mention is reported by the driver, SDK 2.2.1; five official channel plugins report it). DU-61 (the curfew lock record and unlock retry) and DU-62 (the interrupted one-time job) are done, and so is `/think` (the second half of DU-14). Not started: everything from step 5 on.
+- Since then: steps 2 and 3 of the next steps are done (the command names are reserved and a command after a mention is reported by the driver, SDK 2.2.1; five official channel plugins report it). DU-61 (the curfew lock record and unlock retry) and DU-62 (the interrupted one-time job) are done, and so is `/think` (the second half of DU-14). Schema v12 with DU-51 and the goal settings column (DU-69) is done; DU-21 (active hours) is not started. Not started: step 6, the console.
 
 What the reviews found and what was done about it:
 
@@ -288,7 +288,7 @@ What the reviews found and what was done about it:
 2. **Reserve the new command names for plugins: done.** `learned`, `new`, `retry`, `skill`, `model` and `usage` are in `RESERVED_COMMANDS`, and `think` is reserved ahead of its command, together with the SDK field of DU-60 in one SDK version, 2.2.1 (DU-70). A plugin that declares one of them is refused by the manifest check.
 3. **The SDK field for text after a leading mention (DU-60): done.** `InboundMessage.textAfterMention` and `commandTextOf` in the core; `channel-telegram` `2.4.2`, `channel-discord` `2.1.4`, `channel-slack` `2.1.2`, `channel-feishu` `2.1.2` and `channel-onebot` `2.0.2` set it from the platform's own mark (an entity, the mention markup, the mention record, the `at` segment). `channel-wecom` already removes the leading mention and `channel-weixin` has no group mentions, so five plugins changed, not six. The draft #106 is closed. Not tried on a live platform yet (DU-81).
 4. **The curfew lock record (DU-61) and the interrupted one-time job (DU-62): done.**
-5. **Schema v12**: DU-51 and the goal settings column (DU-21, DU-69). The reasoning effort per conversation (`/think`) is not part of it: conversation settings are JSON in `chat_configs`.
+5. **Schema v12: done** (DU-51 and the goal settings column, DU-69). The migration and DU-51 exist; DU-21 (active hours) remains and will use `goals.settings_json`. The reasoning effort per conversation (`/think`) is not part of it: conversation settings are JSON in `chat_configs`.
 6. **Console**: DU-40, DU-43; DU-41 after the interaction is agreed.
 
 Small things noticed on the way and not done (none blocks a release):
@@ -351,7 +351,7 @@ Small things noticed on the way and not done (none blocks a release):
 **Sandbox**
 
 - [ ] **DU-50 · Workspace snapshots**: an owner keeps a named copy of their workspace and returns to it; bounded by the toolbox cap's accounting.
-- [ ] **DU-51 · What a command changed**: each sandbox record lists the files a command created or changed (names and sizes), shown in the file view.
+- [x] **DU-51 · What a command changed**: the record of each `sandbox_exec` command lists the files it created or changed in the caller's workspace (relative path, size, `created` or `changed`; at most 50, a workspace of more than 10,000 files and folders is not compared, nor is the owner workspace while a long-running job writes into it; names and sizes only, from a listing before and after the command). It is shown in the console's sandbox activity and returned by `sandbox_history` under the same reading rule. Jobs, files sent and older records carry no list.
 
 **Found while fixing, still open**
 
@@ -364,7 +364,7 @@ Small things noticed on the way and not done (none blocks a release):
 - [ ] **DU-66 · A recurring job turned into a one-time job** keeps its old last-run time, so a missed run of the new schedule is not caught up after a restart.
 - [ ] **DU-67 · Channel plugins**: Feishu never marks a reply to the bot's own message (`replyTo.fromSelf`), so a reply does not wake it (to be checked against the platform); the last frame of a streamed preview can be dropped by the throttle on Discord and Slack; Telegram retries a draft as plain text inside the throttle window.
 - [ ] **DU-68 · One protected value inside another at a cut.** When a registered value contains a shorter registered value and a cut goes through the longer one, redaction changes the piece before it is recognised as half a value. Not worse than before DU-9; needs the half-value check to run on the text before redaction as well.
-- [ ] **DU-69 · Goals have no column for settings such as active hours** (DU-21): it needs the next schema migration (v12), together with DU-51.
+- [x] **DU-69 · Goals have no column for settings such as active hours** (DU-21): `goals.settings_json` exists since schema v12 (default `'{}'`). No code reads it yet; DU-21 stays open.
 - [x] **DU-70 · `usage` is not in the SDK's reserved command names**, so a plugin could declare `/usage` and the core command won. Done: `usage` is reserved with `learned`, `new`, `retry`, `skill`, `model` and `think` (SDK 2.2.1).
 - [x] **DU-71 · A profile entry is no longer archived as unused.** A learned entry such as "answer me in Chinese" is carried into its owner's turns without being recalled, so it was retired after 180 days. Profile entries are kept out of the unused sweep. Still open: a conversation's memories about the person speaking are shown every turn the same way and are still swept.
 - [x] **DU-72 · A declined proposal to disable a skill is not made again** (learning mode `confirm`) until the skill is used or changed after the owner declined. A proposal that lapsed unanswered is made again.
