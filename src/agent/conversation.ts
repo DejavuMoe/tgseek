@@ -677,6 +677,8 @@ export interface ConversationTurnInput {
   timeoutMs?: number;
   /** Override for foreground tool-calling round limit (from `runtimeSettings.chatMaxIterations`). */
   maxIterations?: number;
+  /** What the caller added while the turn runs (`AgentLoopOptions.additions`). */
+  additions?: () => string[];
   /** Observes every tool call with its outcome (session transcript). */
   onToolRun?: AgentLoopOptions["onToolRun"];
   /** Receives the answer while it is written (`ReplyStream.sink`); without it the model is asked for the whole answer at once. */
@@ -741,6 +743,7 @@ export async function runConversationTurn(deps: ConversationTurnDeps, input: Con
     signal: input.signal ? AbortSignal.any([input.signal, timeout]) : timeout,
     maxIterations: input.maxIterations,
     onToolRun: input.onToolRun,
+    additions: input.additions,
     noMemberActions: input.noMemberActions,
     stream: input.stream,
     softDeadline: { signal: soft, onReached: input.onSoftDeadline },

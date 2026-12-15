@@ -561,6 +561,77 @@ interface TurnInput {
 const RETRY_NOTE =
   "[note: the sender sent /retry: carry out their previous request again from the start, as if it had just been asked. An earlier answer to it may be in the history; do not assume its result still holds. The request:]";
 
+/** Said to the model before words the sender added while their request was being worked on (DU-12). */
+const STEER_NOTE =
+  "[note: the sender of the request you are working on has just added the following. It is theirs and part of the same request: take it into account from here on. It replaces what they asked before only where it says so:]";
+/** Reaction on a message whose words were handed to the turn that was running. */
+const STEER_REACTION = "👀";
+/** A longer addition, or more of them than this for one turn, waits for its own turn. */
+const STEER_MAX_CHARS = 4_000;
+const STEER_MAX_PER_TURN = 5;
+/** Additions the turn has not taken yet: they must all fit behind it in the lane if they have to go back. */
+const STEER_MAX_WAITING = MAX_QUEUED_PER_CHAT - 2;
+/** A turn takes additions, and a message is one, only when it was addressed to the bot. */
+const ASKED_WAKES: ReadonlySet<WakeReason> = new Set(["dm", "mention", "reply", "keyword"]);
+
+interface SteerEntry {
+  /** Scrubbed like any text that goes to the model. */
+  text: string;
+  messageId: string;
+  /** Answers the message as an ordinary turn of its lane. */
+  requeue: () => void;
+}
+
+/**
+ * What one running turn was handed by its own caller (DU-12). A message is either taken by the loop, or it goes
+ * back to the lane's queue when the turn ends: none is dropped.
+ */
+class SteerBox {
+  private pending: SteerEntry[] = [];
+  private taken: SteerEntry[] = [];
+  private closed = false;
+  constructor(
+    readonly callerId: string | null,
+    /** The topic the turn answers in: a direct chat is one lane whatever the topic. */
+    readonly threadId: string,
+    private readonly onTaken: (entry: SteerEntry) => void,
+  ) {}
+
+  /** What the turn was handed and took, for work that continues elsewhere (a background task). */
+  takenTexts(): string[] {
+    return this.taken.map((entry) => entry.text);
+  }
+
+  offer(entry: SteerEntry): boolean {
+    if (this.closed || this.pending.length >= STEER_MAX_WAITING || this.pending.length + this.taken.length >= STEER_MAX_PER_TURN) return false;
+    this.pending.push(entry);
+    return true;
+  }
+
+  /** The loop is about to ask the model: everything handed over so far goes with the request. */
+  take(): string[] {
+    if (this.closed) return [];
+    const now = this.pending.splice(0);
+    for (const entry of now) {
+      this.taken.push(entry);
+      this.onTaken(entry);
+    }
+    return now.map((entry) => `${STEER_NOTE} ${indentBody(entry.text)}`);
+  }
+
+  /** The prompt is built again (a retry on a smaller context): what was taken is handed over again. */
+  restore(): void {
+    this.pending.unshift(...this.taken.splice(0));
+  }
+
+  /** The turn has its answer or has failed: what was never taken becomes turns of its own, in order. */
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    for (const entry of this.pending.splice(0)) entry.requeue();
+  }
+}
+
 /** How many lanes keep the entry of their last reply for `/stop`. */
 const LIVE_STREAMS_MAX = 500;
 
@@ -618,6 +689,8 @@ export class InboundPipeline {
   private readonly followups = new FollowupTracker();
   /** The reply being written in each lane, for `/stop`. */
   private readonly live = new Map<string, ReplyStream>();
+  /** Running turns that take their caller's additions, by lane (DU-12). */
+  private readonly steering = new Map<string, SteerBox>();
   /** The messages acted on most recently (`<scopeKey>\n<messageId>`), so that a redelivery is not acted on again. */
   private readonly delivered = new Set<string>();
   /** When each rate-limited caller may be told again (`<scopeKey>:<userId>` → epoch ms). */
@@ -926,11 +999,37 @@ export class InboundPipeline {
         if (done) this.turnDone(done);
       }
     };
-    const submitted = this.scheduler.submit(lane, turn, {
-      onDropped: () => log.warn("chat queue full; dropping message", { scopeKey: scope.key, uid, lane, messageId: msg.messageId }),
-      onError: (err) => log.error("chat turn crashed", { scopeKey: scope.key, uid, lane, err }),
-    });
-    if (submitted === "shutdown") log.info("shutting down; message not processed", { scopeKey: scope.key, uid });
+    const submit = () => {
+      const submitted = this.scheduler.submit(lane, turn, {
+        onDropped: () => {
+          log.warn("chat queue full; dropping message", { scopeKey: scope.key, uid, lane, messageId: msg.messageId });
+          if (!unasked) this.background(() => port.react(scope.key, msg.messageId, QUEUE_FULL_REACTION).catch(() => undefined), "queue-full reaction");
+        },
+        onError: (err) => log.error("chat turn crashed", { scopeKey: scope.key, uid, lane, err }),
+      });
+      if (submitted === "shutdown") log.info("shutting down; message not processed", { scopeKey: scope.key, uid });
+    };
+    // The caller's own turn is running and this conversation hands additions to it (DU-12). Only plain words the
+    // caller wrote and addressed to the bot: anything that needs a turn's own preparation or framing (a command, a
+    // picture, a file, a voice message, a quoted message of someone else, a forward, which is someone else's text)
+    // waits for its turn, as does everything in a conversation that queues. The lane is the caller's own, so no one
+    // adds to an answer meant for someone else; in a direct chat, which is one lane, the topic must be the same.
+    // Order is kept: only while nothing else waits in the lane, and the first message that does wait sends what the
+    // turn has not taken yet back to the queue ahead of it.
+    const box = this.steering.get(lane);
+    if (box && this.scheduler.depth(lane) === 1 && box.callerId === uid && box.threadId === normalizeThreadId(msg.threadId)
+      && retry === null && !skilled && hasText && ASKED_WAKES.has(wake) && msg.kind !== "media" && !msg.forwardedFrom
+      && msg.text.length <= STEER_MAX_CHARS && !msg.images?.length && !msg.attachments?.length
+      && (!msg.replyTo || (msg.replyTo.fromSelf === true && !msg.replyTo.images?.length && !msg.replyTo.attachments?.length))
+      && this.deps.repos.settings.getChat(scope.key)?.whileBusy === "steer") {
+      const text = this.deps.services.privacy.forModel(redact(msg.text), scope.type === "dm" && isOwner);
+      if (box.offer({ text, messageId: msg.messageId, requeue: submit })) {
+        log.debug("message handed to the running turn", { scopeKey: scope.key, uid, lane, messageId: msg.messageId });
+        return;
+      }
+    }
+    box?.close();
+    submit();
   }
 
   private supportsVision(): boolean {
@@ -1194,6 +1293,24 @@ export class InboundPipeline {
     this.live.set(lane, stream);
     // The entry goes when the turn ends; the bound is for turns that are all still running.
     while (this.live.size > LIVE_STREAMS_MAX) this.live.delete(this.live.keys().next().value!);
+    // What the caller adds while this turn runs (DU-12), where the conversation asks for it. Never for a remark
+    // nobody asked for, and never where the platform does not tell the callers of a lane apart.
+    const steer = cfg.whileBusy === "steer" && ASKED_WAKES.has(t.wake) && (t.caller.id !== null || scope.type === "dm")
+      ? new SteerBox(t.caller.id, normalizeThreadId(msg.threadId), (entry) => this.background(() => port.react(scope.key, entry.messageId, STEER_REACTION).catch(() => undefined), "steer reaction"))
+      : null;
+    // A box an earlier turn of the lane left behind takes nothing more; what it holds goes back to the queue.
+    this.steering.get(lane)?.close();
+    this.steering.delete(lane);
+    if (steer) this.steering.set(lane, steer);
+    while (this.steering.size > LIVE_STREAMS_MAX) {
+      const [oldest, box] = this.steering.entries().next().value!;
+      box.close();
+      this.steering.delete(oldest);
+    }
+    const endSteer = () => {
+      if (this.steering.get(lane) === steer) this.steering.delete(lane);
+      steer?.close();
+    };
     const turnSignal = AbortSignal.any([deps.shutdown, stream.signal]);
     toolCtx.cancelled = () => turnSignal.aborted;
     let toolsRan = 0;
@@ -1241,6 +1358,7 @@ export class InboundPipeline {
           timeoutMs,
           maxIterations: deps.chatMaxIterations?.(),
           noMemberActions,
+          ...(steer ? { additions: () => steer.take() } : {}),
           onToolRun: (call, outcome) => {
             toolCalls++;
             // Attaching a group of tools is not work of the turn: it is not counted, recorded or learned from.
@@ -1255,7 +1373,7 @@ export class InboundPipeline {
             transcript.tool(call, outcome);
             toolNotes.push(`- ${call.name}(${clipText(call.argumentsJson, 120)}) → ${outcome.isError ? "error: " : ""}${clipText(outcome.content, 160)}`);
           },
-          onSoftDeadline: () => this.handOver(toolCtx, transcript, trigger, t.wake),
+          onSoftDeadline: () => this.handOver(toolCtx, transcript, trigger, t.wake, steer?.takenTexts() ?? []),
         },
       );
     try {
@@ -1281,6 +1399,7 @@ export class InboundPipeline {
         // Whatever the refused attempt wrote is not part of the answer, and the new attempt has called no tool yet.
         stream.sink?.reset();
         toolCalls = 0;
+        steer?.restore();
         // The retry runs on what is left of the turn's time: one reply time limit covers both attempts.
         outcome = await runTurn(context, Math.max(RETRY_MIN_TIMEOUT_MS, turnTimeoutMs - (this.now() - turnStartedAt)));
       }
@@ -1290,8 +1409,9 @@ export class InboundPipeline {
       const reply = sources ? `${outcome.reply}\n\n${sources}` : outcome.reply;
       if (images.length === 0 && pdfParts.length === 0) this.calibrate(result.firstCall, outcome.promptEstimate);
       transcript.assistant(reply);
-      // The answer is written: there is nothing left for `/stop` to end.
+      // The answer is written: there is nothing left for `/stop` to end, and nothing more is added to it.
       this.live.delete(lane);
+      endSteer();
       let replyMessageIds: string[] = [];
       if (reply) {
         // Opened as the answer begins to go out, in order with the messages that arrive meanwhile.
@@ -1320,6 +1440,7 @@ export class InboundPipeline {
       return { ...ended, ok: true, guardFired: result.guardFired, memberActionRefused: result.memberActionRefused };
     } catch (err) {
       this.live.delete(lane);
+      endSteer();
       // Read before aborting the preview below: only a preview cancelled earlier silences the notice.
       const cancelled = stream.signal.aborted;
       // The reader stopped the draft: what was written so far is the reply.
@@ -1442,7 +1563,7 @@ export class InboundPipeline {
    * work to a background task when the caller may start one, and returns the
    * notice for the model. Null means no handover (plain wrap-up).
    */
-  private handOver(ctx: ToolContext, transcript: TurnTranscript, trigger: StoredMessage, wake: WakeReason): string | null {
+  private handOver(ctx: ToolContext, transcript: TurnTranscript, trigger: StoredMessage, wake: WakeReason, additions: readonly string[] = []): string | null {
     const background = this.deps.services.background;
     const { caller } = ctx;
     if (!background || wake === "random" || !(caller.isOwner || caller.caps.has("task") || caller.caps.has("code"))) return null;
@@ -1456,6 +1577,8 @@ export class InboundPipeline {
       const instruction = [
         "Continue a request that ran out of time in the chat turn. Finish what is still open and report the complete result.",
         `Request:\n${request}`,
+        // What the sender added while the turn ran is part of the request (DU-12): the task must not go back to less.
+        additions.length ? `Added by the sender while the work was running (part of the request; where it changes the request, it wins):\n${additions.map((text) => `- ${text.trim().slice(0, 1_000)}`).join("\n")}` : null,
         done ? `Work already done in the chat turn (do not repeat it unless a result is missing):\n${done}` : null,
       ].filter(Boolean).join("\n\n").slice(0, 8_000);
       const taskId = background.spawn({ title: request.replace(/\s+/g, " ").slice(0, 80) || "Continued request", instruction }, ctx);
