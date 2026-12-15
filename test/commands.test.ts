@@ -908,6 +908,7 @@ describe("a command right after a mention of the assistant", () => {
     expect(afterOwnMention("@Seek Bot /stop", names)).toBe("/stop");
     expect(afterOwnMention("  @tgseek_bot   /forget me", names)).toBe("/forget me");
     expect(afterOwnMention("@4242 /help", names)).toBe("/help");
+    expect(afterOwnMention("@\u0130pek /stop", ["\u0130pek"])).toBe("/stop");
     // Someone else's name, a name that only begins like the assistant's, text before the command: left alone.
     for (const text of ["@alice /stop", "@tgseek_bot2 /stop", "@Seek Bot please /stop", "@Seek Bot/stop", "/stop @Seek Bot", "@Seek Bot"]) {
       expect(afterOwnMention(text, names)).toBe(text);

@@ -67,7 +67,7 @@ import { TOOL_LOAD } from "../tools/groups";
 import { intersectAccess, type Caller, type ToolContext, type ToolServices } from "../tools/types";
 import type { ChatRateLimiter } from "../util/ratelimit";
 import { AccessGuide } from "./access-guide";
-import type { CommandRouter } from "./commands";
+import { afterOwnMention, type CommandRouter } from "./commands";
 import { FollowupTracker, mentionsSomeoneElse } from "./engagement";
 import { ReplyStream, type ReplyStreamMode, type ReplyStreamOptions } from "./reply-stream";
 import type { TaskTracker } from "../util/tasks";
@@ -708,15 +708,15 @@ export class InboundPipeline {
     const hasText = Boolean(msg.text.trim());
     const me = port.identity(msg.instanceId);
     // A slash command the conversation offers is answered by code, never by the model.
-    const command = hasText && this.deps.commands
-      ? this.deps.commands.match(msg.text, scope, me?.username, msg.mentionsSelf === true && me ? [me.username, me.name, me.id] : [])
-      : null;
+    // "@Bot /stop": on a platform where a group message arrives only with a mention, the command follows it.
+    const commandText = msg.mentionsSelf === true && me ? afterOwnMention(msg.text, [me.username, me.name, me.id]) : msg.text;
+    const command = hasText && this.deps.commands ? this.deps.commands.match(commandText, scope, me?.username) : null;
     const cfg = repos.settings.getChat(scope.key);
     const now = this.now();
     // Every group message passes the follow-up window, so that someone else speaking closes it.
     // A forward is someone else's words: like a reply to someone else, it is not said to the bot.
     // So is a command sent to another bot (`/help@other_bot`).
-    const otherBot = commandForAnotherBot(msg.text, me?.username);
+    const otherBot = commandForAnotherBot(commandText, me?.username);
     const addressesOther = (msg.replyTo !== undefined && msg.replyTo.fromSelf !== true) || msg.forwardedFrom !== undefined
       || mentionsSomeoneElse(msg.text, ownHandles(me, msg.mentionsSelf === true)) || otherBot;
     // Before anything is awaited, so that messages pass in the order they arrived. A command passes too, and uses
@@ -733,7 +733,7 @@ export class InboundPipeline {
       addressesOther,
       // Media carries a placeholder or a caption as its text; like a random reply, a follow-up needs a message of words.
       // A slash command is never a follow-up, whether the conversation offers it or not.
-      hasText: hasText && msg.kind !== "media" && !command && !SLASH_COMMAND.test(msg.text),
+      hasText: hasText && msg.kind !== "media" && !command && !SLASH_COMMAND.test(commandText),
       strict: cfg?.engagement === "strict",
       revision: repos.settings.engagementRevision(scope.key),
     });
@@ -746,7 +746,7 @@ export class InboundPipeline {
     // messages. Its wake word addresses the bot like a mention does: the member's follow-up count starts over.
     // Only in the member's own words: the placeholder a platform puts for a picture is not theirs.
     // Nor is what they forward, or the name of another account that happens to contain the word.
-    if (wake === "keyword" && scope.type === "chat" && msg.kind !== "media" && !addressesOther && !SLASH_COMMAND.test(msg.text)) this.followups.addressed(scope.key, msg.threadId, uid);
+    if (wake === "keyword" && scope.type === "chat" && msg.kind !== "media" && !addressesOther && !SLASH_COMMAND.test(commandText)) this.followups.addressed(scope.key, msg.threadId, uid);
     if (command) {
       // `/stop` means the answer on screen now: one that starts while the command is being checked is not it.
       const lane = turnQueueKey(scope, uid, msg.threadId);

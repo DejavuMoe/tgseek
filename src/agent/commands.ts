@@ -60,11 +60,11 @@ export function parseCommand(text: string): ParsedCommand | null {
 export function afterOwnMention(text: string, handles: ReadonlyArray<string | undefined>): string {
   const trimmed = text.trimStart();
   if (!trimmed.startsWith("@")) return text;
-  const lower = trimmed.toLowerCase();
   // The longest name first: "Seek Bot" before "Seek".
-  const names = handles.filter((h): h is string => Boolean(h?.trim())).map((h) => h.trim().toLowerCase()).sort((a, b) => b.length - a.length);
+  const names = handles.filter((h): h is string => Boolean(h?.trim())).map((h) => h.trim()).sort((a, b) => b.length - a.length);
   for (const name of names) {
-    if (!lower.startsWith(`@${name}`)) continue;
+    // Compared piece by piece: lower-casing may change a name's length.
+    if (trimmed.slice(1, name.length + 1).toLowerCase() !== name.toLowerCase()) continue;
     const rest = trimmed.slice(name.length + 1);
     if (/^\s+\//.test(rest)) return rest.trimStart();
   }
