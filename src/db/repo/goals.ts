@@ -34,6 +34,25 @@ export interface GoalEventTrigger {
   webhookTag?: string;
 }
 
+/** Settings of a goal beside its schedule and its trigger (`settings_json`, schema v12). */
+export interface GoalSettings {
+  /**
+   * DU-21: the daily window (`HH:MM`, the service's time zone, may wrap midnight) in which the goal wakes on its own.
+   * Outside it a timed wakeup waits for the window to open and an event does not wake the goal.
+   */
+  activeHours?: { start: string; end: string };
+}
+
+const GOAL_HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/** Only what a goal's settings may hold, in its stored form; anything malformed is left out. */
+export function normalizeGoalSettings(value: unknown): GoalSettings {
+  const hours = (value as { activeHours?: unknown } | null | undefined)?.activeHours as { start?: unknown; end?: unknown } | null | undefined;
+  if (!hours || typeof hours.start !== "string" || typeof hours.end !== "string") return {};
+  if (!GOAL_HHMM_RE.test(hours.start) || !GOAL_HHMM_RE.test(hours.end) || hours.start === hours.end) return {};
+  return { activeHours: { start: hours.start, end: hours.end } };
+}
+
 export interface Goal {
   id: string;
   scopeKey: string;
@@ -47,6 +66,7 @@ export interface Goal {
   /** Heartbeat interval in minutes; 0 is a one-shot or event-only goal. */
   cadenceMin: number;
   eventTrigger: GoalEventTrigger;
+  settings: GoalSettings;
   status: GoalStatus;
   stateMd: string;
   nextWakeAt: number | null;
@@ -64,6 +84,7 @@ export interface NewGoal {
   successCriteria?: string;
   cadenceMin?: number;
   eventTrigger?: GoalEventTrigger;
+  settings?: GoalSettings;
   status?: GoalStatus;
   stateMd?: string;
   nextWakeAt?: number | null;
@@ -71,7 +92,7 @@ export interface NewGoal {
 }
 
 export type GoalPatch = Partial<Pick<Goal,
-  "title" | "objective" | "successCriteria" | "cadenceMin" | "eventTrigger" | "status" | "stateMd" | "nextWakeAt" | "lastRunAt">>;
+  "title" | "objective" | "successCriteria" | "cadenceMin" | "eventTrigger" | "settings" | "status" | "stateMd" | "nextWakeAt" | "lastRunAt">>;
 
 export interface GoalRun {
   id: number;
@@ -93,6 +114,7 @@ interface GoalRow {
   success_criteria: string;
   cadence_min: number;
   event_trigger_json: string;
+  settings_json: string;
   status: string;
   state_md: string;
   next_wake_at: number | null;
@@ -158,6 +180,14 @@ function clipChars(text: string, max: number): string {
   return chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : chars.join("");
 }
 
+function parseSettings(text: string): GoalSettings {
+  try {
+    return normalizeGoalSettings(JSON.parse(text));
+  } catch {
+    return {};
+  }
+}
+
 function toGoal(row: GoalRow): Goal {
   return {
     id: row.id,
@@ -169,6 +199,7 @@ function toGoal(row: GoalRow): Goal {
     successCriteria: row.success_criteria,
     cadenceMin: row.cadence_min,
     eventTrigger: parseTrigger(row.event_trigger_json),
+    settings: parseSettings(row.settings_json),
     status: oneOf(GOAL_STATUSES, row.status, "paused"),
     stateMd: row.state_md,
     nextWakeAt: row.next_wake_at,
@@ -203,9 +234,9 @@ export class GoalsRepo {
     const row = this.db
       .query<GoalRow, Record<string, string | number | null>>(
         `INSERT INTO goals (id, scope_key, owner_id, by_owner, title, objective, success_criteria, cadence_min,
-           event_trigger_json, status, state_md, next_wake_at, last_run_at, created_at, updated_at)
+           event_trigger_json, settings_json, status, state_md, next_wake_at, last_run_at, created_at, updated_at)
          VALUES ($id, $scope, $owner, $by_owner, $title, $objective, $criteria, $cadence,
-           $trigger, $status, $state, $next, NULL, $now, $now) RETURNING *`,
+           $trigger, $settings, $status, $state, $next, NULL, $now, $now) RETURNING *`,
       )
       .get({
         id,
@@ -217,6 +248,7 @@ export class GoalsRepo {
         criteria: g.successCriteria ?? "",
         cadence: Math.max(0, Math.trunc(g.cadenceMin ?? 0)),
         trigger: JSON.stringify(normalizeEventTrigger(g.eventTrigger)),
+        settings: JSON.stringify(normalizeGoalSettings(g.settings)),
         status: g.status ?? "active",
         state: clipUtf8(g.stateMd ?? ""),
         next: g.nextWakeAt ?? null,
@@ -288,6 +320,7 @@ export class GoalsRepo {
     if (patch.successCriteria !== undefined) set("success_criteria", patch.successCriteria);
     if (patch.cadenceMin !== undefined) set("cadence_min", Math.max(0, Math.trunc(patch.cadenceMin)));
     if (patch.eventTrigger !== undefined) set("event_trigger_json", JSON.stringify(normalizeEventTrigger(patch.eventTrigger)));
+    if (patch.settings !== undefined) set("settings_json", JSON.stringify(normalizeGoalSettings(patch.settings)));
     if (patch.status !== undefined) set("status", patch.status);
     if (patch.stateMd !== undefined) set("state_md", clipUtf8(patch.stateMd));
     if (patch.nextWakeAt !== undefined) set("next_wake_at", patch.nextWakeAt);

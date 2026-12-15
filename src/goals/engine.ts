@@ -12,11 +12,13 @@ import type { ActionPort } from "../channels/action-port";
 import type { Repos } from "../db/repo";
 import {
   hasEventTrigger,
+  normalizeGoalSettings,
   type Goal,
   type GoalEventTrigger,
   type GoalPatch,
   type GoalRun,
   type GoalRunStatus,
+  type GoalSettings,
   type GoalStatus,
   type GoalTrigger,
 } from "../db/repo/goals";
@@ -27,6 +29,7 @@ import { personaFor } from "../llm/persona";
 import { ACTION_TRUTHFULNESS_RULE, FORMAT_RULES, GROUNDING_RULE, isSkipMarker, SECURITY_RULES, UNTRUSTED_DATA_RULE } from "../llm/prompts";
 import type { LlmClient, LlmMessage } from "../llm/types";
 import { redact, type Logger } from "../logger";
+import { inDailyWindow, nextDailyTime } from "../scheduler/schedule";
 import { mdText } from "../playbooks/util";
 import type { PrivacyGuard } from "../privacy";
 import { ADMIN_ACTOR, parseScopeKey, type Capability } from "../scope";
@@ -74,6 +77,7 @@ export interface GoalCreateInput {
   successCriteria?: string;
   cadenceMin?: number;
   eventTrigger?: GoalEventTrigger;
+  settings?: GoalSettings;
   stateMd?: string;
   /** First wake time; defaults to one cadence from now (or none for one-shot goals). */
   nextWakeAt?: number | null;
@@ -112,6 +116,13 @@ export interface GoalEngineDeps {
 
 /** A one-shot follow-up that met a used-up budget is tried again after this long. */
 const BUDGET_RETRY_MS = 3_600_000;
+
+/** A goal's settings as given: active hours are two different `HH:MM` times. */
+export function assertSettings(settings: GoalSettings | undefined): void {
+  if (settings === undefined) return;
+  const given = (settings as { activeHours?: unknown }).activeHours;
+  if (given !== undefined && given !== null && normalizeGoalSettings(settings).activeHours === undefined) throw new GoalError(msg("goals.error.activeHours"));
+}
 
 export function assertCadence(cadenceMin: number): void {
   if (!Number.isInteger(cadenceMin) || cadenceMin < 0 || cadenceMin > MAX_GOAL_CADENCE_MIN
@@ -189,6 +200,14 @@ export class GoalEngine {
     let started = 0;
     try {
       for (const goal of this.deps.repos.goals.listDue(this.now(), DUE_BATCH)) {
+        // A run in flight sets the wake time itself when it ends; nothing else may move it meanwhile.
+        if (this.running.has(goal.id)) continue;
+        // DU-21: due outside its active hours, the goal waits for them: its wake time moves to when they open.
+        const opens = this.opensAt(goal);
+        if (opens !== null) {
+          this.deps.repos.goals.update(goal.id, { nextWakeAt: opens }, this.now());
+          continue;
+        }
         if (this.running.size >= MAX_CONCURRENT_GOAL_RUNS) break;
         if (this.trigger(goal.id, goal.cadenceMin > 0 ? "heartbeat" : "followup")) started++;
       }
@@ -196,6 +215,14 @@ export class GoalEngine {
       this.deps.log.error("goal heartbeat failed", { err });
     }
     return started;
+  }
+
+  /** When the goal's active hours open next, or null while it is inside them (or has none). */
+  private opensAt(goal: Goal): number | null {
+    const hours = goal.settings.activeHours;
+    const now = this.now();
+    if (!hours || inDailyWindow(now, hours.start, hours.end, this.deps.timeZone)) return null;
+    return nextDailyTime(now, hours.start, this.deps.timeZone);
   }
 
   /** Starts one wakeup in the background; false when it is running, at capacity or shutting down. */
@@ -257,6 +284,8 @@ export class GoalEngine {
       for (const goal of this.deps.repos.goals.listEventCandidates(scopeKey)) {
         const context = match(goal);
         if (context === null) continue;
+        // DU-21: outside its active hours an event does not wake the goal (and is not kept for later).
+        if (this.opensAt(goal) !== null) continue;
         const last = this.lastEventAt.get(goal.id);
         // The cooldown keeps a chatty group (or the goal's own replies quoted back) from looping a goal.
         if (last !== undefined && now - last < this.cooldownMs) continue;
@@ -282,6 +311,7 @@ export class GoalEngine {
     if (!title || !objective) throw new GoalError(msg("goals.error.titleAndObjective"));
     const cadenceMin = input.cadenceMin ?? 0;
     assertCadence(cadenceMin);
+    assertSettings(input.settings);
     if (this.deps.repos.goals.countActive(input.scopeKey) >= MAX_ACTIVE_GOALS_PER_SCOPE) {
       throw new GoalError(msg("goals.error.limitCreate", { max: MAX_ACTIVE_GOALS_PER_SCOPE }), 409);
     }
@@ -306,6 +336,7 @@ export class GoalEngine {
     if (next.title !== undefined && !(next.title = next.title.trim())) throw new GoalError(msg("goals.error.emptyTitle"));
     if (next.objective !== undefined && !(next.objective = next.objective.trim())) throw new GoalError(msg("goals.error.emptyObjective"));
     if (next.cadenceMin !== undefined) assertCadence(next.cadenceMin);
+    assertSettings(next.settings);
     const now = this.now();
     const status = next.status ?? goal.status;
     const cadence = next.cadenceMin ?? goal.cadenceMin;
@@ -551,6 +582,7 @@ export class GoalEngine {
       `- Now: ${formatLocal(now, timeZone, true, "en")} (${timeZone})`,
       `- Your output is sent to: ${target} (scope: ${scope.key})`,
       `- Heartbeat: ${goal.cadenceMin > 0 ? `every ${goal.cadenceMin} minutes` : "none (one run, or woken by events only)"}`,
+      ...(goal.settings.activeHours ? [`- Active hours: ${goal.settings.activeHours.start}–${goal.settings.activeHours.end} (outside them the goal does not wake on its own)`] : []),
       GROUNDING_RULE,
     ].join("\n");
     const body = [

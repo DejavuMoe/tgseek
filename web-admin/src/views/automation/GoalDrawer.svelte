@@ -39,6 +39,9 @@
   let objective = $state(goal?.objective ?? "");
   let successCriteria = $state(goal?.successCriteria ?? "");
   let cadenceMin = $state(String(goal?.cadenceMin ?? 0));
+  /** Active hours as two `HH:MM` times; both empty for none. */
+  let activeStart = $state(goal?.settings.activeHours?.start ?? "");
+  let activeEnd = $state(goal?.settings.activeHours?.end ?? "");
   let keywords = $state((goal?.eventTrigger.keywords ?? []).join("\n"));
   let onMemberJoin = $state(goal?.eventTrigger.onMemberJoin === true);
   let webhookTag = $state(goal?.eventTrigger.webhookTag ?? "");
@@ -49,7 +52,7 @@
   /** Field errors of the last save attempt, by field. */
   let errors = $state<Record<string, string>>({});
 
-  const snapshot = () => JSON.stringify([scopeKey, title, objective, successCriteria, cadenceMin, keywords, onMemberJoin, webhookTag, status, stateMd]);
+  const snapshot = () => JSON.stringify([scopeKey, title, objective, successCriteria, cadenceMin, activeStart, activeEnd, keywords, onMemberJoin, webhookTag, status, stateMd]);
   const initialForm = snapshot();
   const dirty = $derived(snapshot() !== initialForm);
   const cadenceHint = $derived.by(() => {
@@ -95,6 +98,8 @@
     const found: Record<string, string> = {};
     const cadence = Number(cadenceMin);
     if (!Number.isInteger(cadence) || cadence < 0 || cadence > 43_200 || (cadence > 0 && cadence < 5)) found.cadence = t("goal.errCadence");
+    if ((activeStart === "") !== (activeEnd === "") || (activeStart !== "" && activeStart === activeEnd)) found.activeHours = t("goal.errActiveHours");
+    const settings = activeStart && activeEnd ? { activeHours: { start: activeStart, end: activeEnd } } : {};
     if (!editing && scopeKey === null) found.scope = t("goal.errScope");
     if (!title.trim()) found.title = t("goal.errRequired");
     if (!objective.trim()) found.objective = t("goal.errRequired");
@@ -105,7 +110,7 @@
     if (Object.keys(found).length) return;
     const fields = {
       title: title.trim(), objective: objective.trim(), successCriteria: successCriteria.trim(),
-      cadenceMin: cadence, eventTrigger: events, status,
+      cadenceMin: cadence, eventTrigger: events, settings, status,
     };
     // Editing sends only what changed: the view masks private text, and sending it back would save the mask.
     const changes: Record<string, unknown> = {};
@@ -115,6 +120,7 @@
       if (fields.successCriteria !== goal.successCriteria.trim()) changes.successCriteria = fields.successCriteria;
       if (fields.cadenceMin !== goal.cadenceMin) changes.cadenceMin = fields.cadenceMin;
       if (JSON.stringify(events) !== JSON.stringify(savedTrigger(goal))) changes.eventTrigger = events;
+      if (JSON.stringify(settings) !== JSON.stringify(goal.settings)) changes.settings = settings;
       if (status !== goal.status) changes.status = status;
       if (stateMd !== goal.stateMd) changes.stateMd = stateMd;
       if (!Object.keys(changes).length) { onclose(); return; }
@@ -166,6 +172,12 @@
       </Field>
       <Field label={t("goal.status")}>
         <Select options={editing ? statusOptions() : createStatusOptions()} bind:value={status} />
+      </Field>
+      <Field label={t("goal.activeStart")} hint={t("goal.activeHoursHint")} error={errors.activeHours} optional>
+        <input class="input mono" type="time" bind:value={activeStart} />
+      </Field>
+      <Field label={t("goal.activeEnd")} optional>
+        <input class="input mono" type="time" bind:value={activeEnd} />
       </Field>
     </div>
 
