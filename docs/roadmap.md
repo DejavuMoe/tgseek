@@ -283,7 +283,7 @@ Also settled: a stopped `sandbox_exec` is recorded as `cancelled` (DU-63) and jo
 
 **Conversation control** (what other assistants have and people use every day)
 
-- [ ] **DU-10 · `/new`.** Starts a fresh context in the caller's own lane: the transcript, the lane note and the compacted summary before the cut are no longer sent. Nothing is deleted (`/forget me` deletes); memory and lessons stay. In a group it cuts only the caller's lane, never the group's shared history for others.
+- [x] **DU-10 · `/new`.** Starts a fresh context in the caller's own lane: the transcript and the lane note before the cut are no longer replayed, and in a direct chat neither the earlier messages nor the compacted summary are sent. Stored messages, episodes, memory and lessons stay (`/forget me` deletes); the summary text of a direct chat is emptied, it was derived from messages that stay. In a group it cuts only the caller's lane, never the group's shared history for others. Still open: the names `new`, `retry`, `skill`, `model` are reserved for plugins together with `usage` (DU-70).
 - [ ] **DU-11 · `/retry`.** Runs the caller's last message again in the same lane, under the capabilities they hold now. The earlier answer stays in the chat; the transcript replaces it.
 - [ ] **DU-12 · A message while a turn runs.** Today it waits in the lane's queue. Proposed: per conversation `queue` (as now) or `steer` (the new message is handed to the running loop at the next step as the caller's own addition). Never across lanes.
 - [ ] **DU-13 · `/skill <id>`** and a skill named in a scheduled job: the skill's text is carried for that turn. It is still prompt text only and only a skill enabled for the trusted conversation (invariant 3).

@@ -7,6 +7,8 @@
  */
 import { describe, expect, test } from "bun:test";
 import { CommandRouter, CORE_COMMANDS, parseCommand, type CommandCall } from "../src/agent/commands";
+import { turnQueueKey } from "../src/agent/conversation";
+import { startFreshContext } from "../src/agent/fresh-context";
 import { InboundPipeline } from "../src/agent/inbound";
 import { AdminCache, AuthService, OwnerDirectory } from "../src/auth";
 import type { Repos } from "../src/db/repo";
@@ -61,7 +63,7 @@ function entry(pluginId: string, name: string, over: Partial<PluginCommandEntry>
   };
 }
 
-function world(opts: { failSend?: boolean; scrub?: (text: string) => string; stopTurn?: (scope: Scope, callerId: string | null, threadId?: string) => boolean; now?: () => number } = {}) {
+function world(opts: { failSend?: boolean; scrub?: (text: string) => string; stopTurn?: (scope: Scope, callerId: string | null, threadId?: string) => boolean; now?: () => number; freshContext?: (scope: Scope, callerId: string | null, threadId?: string) => { lane: boolean; conversation: boolean } } = {}) {
   const repos = freshRepos();
   const scopes = new PluginScopes(repos.pluginScopes);
   const hooks = new PluginHooks({ scopes, log: silentLog });
@@ -81,7 +83,7 @@ function world(opts: { failSend?: boolean; scrub?: (text: string) => string; sto
   };
   const log = new RecordingLogger({ test: true });
   const warnings = log.warnings;
-  const router = new CommandRouter({ repos, port: port as never, profiles, hooks, ...(opts.scrub ? { scrub: opts.scrub } : {}), ...(opts.stopTurn ? { stopTurn: opts.stopTurn } : {}), ...(opts.now ? { now: opts.now } : {}), log });
+  const router = new CommandRouter({ repos, port: port as never, profiles, hooks, ...(opts.scrub ? { scrub: opts.scrub } : {}), ...(opts.stopTurn ? { stopTurn: opts.stopTurn } : {}), ...(opts.now ? { now: opts.now } : {}), ...(opts.freshContext ? { freshContext: opts.freshContext } : {}), log });
   /** Matches and runs `text` as `caller` would send it; returns what the bot said (null: not a command here). */
   const send = async (text: string, scopeKey: string, caller: Partial<Omit<CommandCall["caller"], "caps">> & { caps?: Iterable<Capability> } = {}, extra: Partial<CommandCall> = {}) => {
     const scope = scopeFromKey(scopeKey);
@@ -278,6 +280,7 @@ describe("/help", () => {
       `/me — ${t("en", "chat.command.help.me")}`,
       `/learned — ${t("en", "chat.command.help.learned")}`,
       `/forget — ${t("en", "chat.command.help.forget")}`,
+      `/new — ${t("en", "chat.command.help.new")}`,
       `/stop — ${t("en", "chat.command.help.stop")}`,
       "/hello <code>&lt;name&gt;</code> — Greets &lt;you&gt; in English",
     ]);
@@ -695,6 +698,7 @@ describe("the command menu", () => {
       { name: "me", description: t("en", "chat.command.help.me") },
       { name: "learned", description: t("en", "chat.command.help.learned") },
       { name: "forget", description: t("en", "chat.command.help.forget") },
+      { name: "new", description: t("en", "chat.command.help.new") },
       { name: "stop", description: t("en", "chat.command.help.stop") },
       { name: "hello", description: "Hello in English" },
     ]);
@@ -705,7 +709,7 @@ describe("the command menu", () => {
 
 // ---------------------------------------------------------------- through the inbound pipeline
 
-function pipeline() {
+function pipeline(opts: { compaction?: boolean; onPrepare?: (repos: Repos) => void } = {}) {
   const repos = freshRepos();
   const { port, fake, channels } = makePort(repos);
   const admins = new AdminCache(channels, silentLog);
@@ -718,7 +722,10 @@ function pipeline() {
   const services = makeServices(repos, port, { llm: llm as unknown as LlmRegistry, admins, channels, tools: executor });
   const scopes = new PluginScopes(repos.pluginScopes);
   const hooks = new PluginHooks({ scopes, log: silentLog });
-  const commands = new CommandRouter({ repos, port, profiles: new ProfileStore(repos), hooks, log: silentLog });
+  const commands = new CommandRouter({
+    repos, port, profiles: new ProfileStore(repos), hooks, log: silentLog,
+    freshContext: (scope, callerId, threadId) => startFreshContext(repos, scope, callerId, threadId),
+  });
   const inboundPipeline = new InboundPipeline({
     timeZone: "UTC", repos, port, llm, auth, admins, executor, services, tasks, shutdown: shutdown.signal, log: silentLog, commands, hooks,
     verification: {
@@ -727,9 +734,11 @@ function pipeline() {
       cancelOnLeave: async () => undefined,
       handleAnswer: async () => undefined,
     },
-    runtime: () => ({ version: "v0.0.0-test", model: "mock-model" }),
+    // Read while a turn is being prepared, after its context was assembled and before the model is asked.
+    runtime: () => (opts.onPrepare?.(repos), { version: "v0.0.0-test", model: "mock-model" }),
     rateLimiter: null,
-    compactor: null,
+    // The summary's watermark is read only where compaction exists, as in the service.
+    ...(opts.compaction ? {} : { compactor: null }),
   });
   const deliver = async (text: string, from = sender(OWNER_ID, { name: "Owner" }), over: Parameters<typeof inbound>[0] extends infer M ? Partial<M> : never = {}) => {
     await inboundPipeline.handle({ type: "message", message: inbound({ text, sender: from, ...over }) });
@@ -737,6 +746,110 @@ function pipeline() {
   };
   return { repos, fake, llm, scopes, hooks, deliver, shutdown };
 }
+
+describe("/new", () => {
+  const said = (p: ReturnType<typeof pipeline>) => JSON.stringify(p.llm.calls.at(-1)!.messages);
+
+  test("in a direct chat earlier talk is no longer sent; nothing is deleted", async () => {
+    const p = pipeline({ compaction: true });
+    await p.deliver("My code word is PINEAPPLE");
+    await p.deliver("What did I just tell you?");
+    expect(said(p)).toContain("PINEAPPLE");
+    const calls = p.llm.calls.length;
+
+    await p.deliver("/new");
+    expect(p.llm.calls).toHaveLength(calls);
+    expect(p.fake.sentTexts.at(-1)).toBe(t(defaultLocale(), "chat.command.new.dm"));
+
+    await p.deliver("And now, what do you know?");
+    expect(said(p)).toContain("And now, what do you know?");
+    expect(said(p)).not.toContain("PINEAPPLE");
+    expect(p.repos.messages.recent(OWNER_DM, 50).some((m) => m.content.includes("PINEAPPLE"))).toBe(true);
+    // The talk after the cut is carried as usual.
+    await p.deliver("One more");
+    expect(said(p)).toContain("And now, what do you know?");
+    expect(said(p)).not.toContain("PINEAPPLE");
+    p.shutdown.abort();
+  });
+
+  test("in a group only the caller's own lane is cut: another member's lane, the group's history and its summary stay", () => {
+    const repos = freshRepos();
+    const group = scopeFromKey(GROUP_SCOPE)!;
+    const lane = (uid: string) => turnQueueKey(group, uid, undefined);
+    const work = (uid: string, turnId: string) => repos.sessionEvents.append({
+      scopeKey: GROUP_SCOPE, laneKey: lane(uid), turnId, callerId: uid, seq: 0, kind: "user", content: `request of ${uid}`,
+    });
+    work("7", "t1");
+    work("8", "t2");
+    repos.sessionEvents.append({ scopeKey: GROUP_SCOPE, laneKey: lane("7"), turnId: "n1", callerId: "7", seq: 0, kind: "compaction", content: "older work of 7", meta: { throughId: 0 } });
+    const last = work("7", "t3");
+    repos.summaries.upsert({ scopeKey: GROUP_SCOPE, summary: "what the group said", lastMsgId: "5", msgCount: 5 });
+
+    expect(startFreshContext(repos, group, "7", undefined)).toEqual({ lane: true, conversation: false });
+    const cut = repos.sessionEvents.latestCompaction(lane("7"))!;
+    expect(cut.content).toBe("");
+    expect(cut.meta.throughId).toBe(last);
+    expect(repos.sessionEvents.laneTurns(lane("7"), 20, last)).toEqual([]);
+    expect(repos.sessionEvents.laneTurns(lane("8"), 20, 0)).toHaveLength(1);
+    expect(repos.sessionEvents.latestCompaction(lane("8"))).toBeNull();
+    expect(repos.summaries.get(GROUP_SCOPE)).toMatchObject({ summary: "what the group said", lastMsgId: "5" });
+    // Nothing was removed: the turns before the cut are still stored.
+    expect(repos.sessionEvents.laneTurns(lane("7"), 20, 0).map((turn) => turn.turnId)).toEqual(expect.arrayContaining(["t1", "t3"]));
+    // A lane with nothing recorded has nothing to cut.
+    expect(startFreshContext(repos, group, "9", undefined)).toEqual({ lane: false, conversation: false });
+  });
+
+  test("a turn that was running across the cut keeps nothing it recorded before it", () => {
+    const repos = freshRepos();
+    const dm = scopeFromKey(OWNER_DM)!;
+    const event = (turnId: string, seq: number, kind: "user" | "tool_call" | "tool_result" | "assistant", content: string) => repos.sessionEvents.append({
+      scopeKey: OWNER_DM, laneKey: OWNER_DM, turnId, callerId: OWNER_ID, seq, kind, content, ...(kind.startsWith("tool") ? { toolName: "web_search" } : {}),
+    });
+    event("t1", 0, "user", "look this up");
+    event("t1", 1, "tool_call", "{}");
+    event("t1", 2, "tool_result", "PINEAPPLE");
+    startFreshContext(repos, dm, OWNER_ID, undefined);
+    // The answer that was stopped by `/new` is recorded after the cut.
+    event("t1", 3, "assistant", "half an answer");
+    const through = repos.sessionEvents.latestCompaction(OWNER_DM)!.meta.throughId as number;
+    const turns = repos.sessionEvents.laneTurns(OWNER_DM, 20, through);
+    expect(turns.flatMap((turn) => turn.events.map((e) => e.kind))).toEqual(["assistant"]);
+  });
+
+  test("starting over while a turn is being prepared: that turn answers from the fresh context and does not undo the cut", async () => {
+    let cutNow = false;
+    const p = pipeline({
+      compaction: true,
+      onPrepare: (repos) => {
+        if (!cutNow) return;
+        cutNow = false;
+        startFreshContext(repos, scopeFromKey(OWNER_DM)!, OWNER_ID, undefined);
+      },
+    });
+    await p.deliver("My code word is PINEAPPLE");
+    await p.deliver("Keep it in mind");
+    cutNow = true;
+    await p.deliver("What is my code word?");
+    expect(said(p)).toContain("What is my code word?");
+    expect(said(p)).not.toContain("PINEAPPLE");
+    expect(p.repos.sessionEvents.latestCompaction(OWNER_DM)).toMatchObject({ content: "", meta: { fresh: true } });
+    await p.deliver("And now?");
+    expect(said(p)).not.toContain("PINEAPPLE");
+    p.shutdown.abort();
+  });
+
+  test("senders without an id share a lane in a group, so none of them cuts it; without the service it is unavailable", async () => {
+    const cut: string[] = [];
+    const w = world({ freshContext: (scope, callerId) => (cut.push(`${scope.key}:${callerId}`), { lane: true, conversation: false }) });
+    expect((await w.send("/new", GROUP_SCOPE, { id: null }))![0]!.text).toBe(t(defaultLocale(), "chat.command.new.unavailable"));
+    expect(cut).toEqual([]);
+    expect((await w.send("/new", GROUP_SCOPE))![0]!.text).toBe(t(defaultLocale(), "chat.command.new.group"));
+    expect(cut).toEqual([`${GROUP_SCOPE}:${ALICE}`]);
+    // A direct chat is one lane whoever writes.
+    expect((await w.send("/new", OWNER_DM, { id: null }))![0]!.text).toBe(t(defaultLocale(), "chat.command.new.dm"));
+    expect((await world().send("/new", GROUP_SCOPE))![0]!.text).toBe(t(defaultLocale(), "chat.command.new.unavailable"));
+  });
+});
 
 describe("commands in the inbound pipeline", () => {
   test("a command is answered by code without the model; an unknown command goes to the model as ordinary text", async () => {

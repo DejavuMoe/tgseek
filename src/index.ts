@@ -3,6 +3,7 @@ import { chatBudget } from "./agent/context";
 import { knownDisplayName } from "./agent/conversation";
 import { GoalEngine } from "./goals/engine";
 import { CommandRouter } from "./agent/commands";
+import { startFreshContext } from "./agent/fresh-context";
 import { InboundPipeline } from "./agent/inbound";
 import { createSnapshotFor, registerCoreTools } from "./agent/wiring";
 import { AdminCache, AuthService, OwnerDirectory } from "./auth";
@@ -591,6 +592,7 @@ async function main(): Promise<void> {
   };
   const commands = new CommandRouter({ repos, port, profiles: profileStore, hooks: pluginHooks, scrub: redactOutbound, log: log.child({ mod: "commands" }),
     stopTurn: (scope, callerId, threadId) => inbound.stopTurn(scope, callerId, threadId),
+    freshContext: (scope, callerId, threadId) => startFreshContext(repos, scope, callerId, threadId),
   });
   const inbound = new InboundPipeline({
     timeZone: config.timeZone,

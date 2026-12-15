@@ -274,7 +274,6 @@ export class SandboxJobManager {
     return { ...view };
   }
 
-  /** A job as `reader` may see it (owner in their direct chat: any; elsewhere only their own jobs of this conversation). */
   /**
    * Daily housekeeping: removes the logs of jobs whose record is gone (kept 30 days after the job ended). A job that
    * is running or still has its row keeps its log. Without stored jobs nothing is removed.
@@ -285,6 +284,7 @@ export class SandboxJobManager {
     return runner.pruneJobLogs((id) => this.active.has(id) || tasks.get(id) !== null, now);
   }
 
+  /** A job as `reader` may see it (owner in their direct chat: any; elsewhere only their own jobs of this conversation). */
   get(id: string, reader?: Pick<JobActor, "caller" | "scope" | "isOwnerDm">): SandboxJobView | null {
     if (!SANDBOX_JOB_ID_RE.test(id)) return null;
     const live = this.active.get(id)?.view;
