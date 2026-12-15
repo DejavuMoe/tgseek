@@ -5,6 +5,7 @@ import { td, type Key } from "../i18n";
 import { autofillSecrets, DEFAULT_TEMPLATE_CRON, describeTemplate, TemplateError, validateTemplateParams } from "../playbooks/templates";
 import type { AnyPlaybookDefinition } from "../playbooks/types";
 import {
+  CurfewLockedError,
   inspectCron,
   MIN_CRON_GAP_MS,
   MIN_WEB_PUSH_GAP_MS,
@@ -92,6 +93,12 @@ function jobView(job: ScheduledJob, ctx: ToolContext) {
     params: Object.keys(job.params).length ? job.params : undefined,
     locked: job.jobKind === "mod_curfew" ? job.state.locked === true : undefined,
   };
+}
+
+/** A curfew that could not give the group its permissions back is not deleted or moved; anything else passes through. */
+function curfewLocked(err: unknown): unknown {
+  if (!(err instanceof CurfewLockedError)) return err;
+  return new ToolError("This curfew still holds the group locked: the mute could not be lifted just now, so the curfew was left in place (deleting or moving it would lose the permissions to restore). Lifting it is tried again automatically. Check that the bot is still an administrator in that group, then repeat this.");
 }
 
 function findJob(ctx: ToolContext, ref: string | undefined): ScheduledJob {
@@ -526,7 +533,12 @@ async function updateJob(args: Args, ctx: ToolContext) {
   if (Object.keys(patch).length === 0 && args.enabled === undefined) {
     throw new ToolError("Nothing to change: you can change target, cron / runAt, instruction, title, enabled or the parameters of this job kind.");
   }
-  let updated = Object.keys(patch).length ? await jobs.update(job.id, patch) : job;
+  let updated: ScheduledJob | null;
+  try {
+    updated = Object.keys(patch).length ? await jobs.update(job.id, patch) : job;
+  } catch (err) {
+    throw curfewLocked(err);
+  }
   if (!updated) throw new ToolError("The job was deleted while it was being changed.");
   if (args.enabled !== undefined && args.enabled !== updated.enabled) {
     if (args.enabled && repos.jobs.countEnabled() >= MAX_JOBS_TOTAL) throw new ToolError(`Enabled jobs have reached the global limit of ${MAX_JOBS_TOTAL}.`);
@@ -569,7 +581,11 @@ export const jobManage = defineTool({
         }
         case "delete": {
           const job = findJob(ctx, args.jobId);
-          return { ok: await jobs.remove(job.id), deleted: job.title };
+          try {
+            return { ok: await jobs.remove(job.id), deleted: job.title };
+          } catch (err) {
+            throw curfewLocked(err);
+          }
         }
         case "run_now": {
           const job = findJob(ctx, args.jobId);

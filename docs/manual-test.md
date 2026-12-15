@@ -324,6 +324,7 @@ Needs a model for `chat` whose provider supports streaming, the Telegram instanc
 | 11.1 | In the group: *"Send a digest of this group every day at 22:00"* | A `digest` job appears under **Automation** with the next run time. **Run now** posts a topic-grouped digest. |
 | 11.2 | Install `feed-watch` from the marketplace, enable it, create a job from **Feed Watch: RSS / Atom** (or **Feed Watch: GitHub releases**) in **Automation** | Dry run shows the items without posting; the first run records a baseline and says so; a second run posts nothing new. `rss-watch` and `release-watch` carry a **Deprecated** badge that names `feed-watch`. |
 | 11.3 ⚠️ | Revoke the creator's `task` capability, then run the job | The run is refused (permissions are re-checked on every run). |
+| 11.4 ⚠️ | Create a curfew for a group (*"Mute this group every night from 23:00 to 07:00"*), let it lock, take the bot's administrator right away, and wait for the end time | The unlock fails; the owner gets **one** message in the direct chat. Asking the bot to delete the curfew is answered with an explanation and the curfew stays. After the bot is an administrator again the group is unmuted within the retry wait (at most an hour), and the curfew can then be deleted. |
 
 ---
 

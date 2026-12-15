@@ -154,6 +154,10 @@ See [Knowledge base](knowledge-base.md).
 - "No configured model reads PDF files": assign a model that accepts PDF input to the `digest`, `chat` or `agent` slot, or convert the PDF to text first.
 - "The document contains a secret stored in the vault": remove the secret from the document, then import it again.
 
+## The group stays muted after the curfew
+
+The bot could not lift the mute, usually because it is no longer an administrator of that group. It tries again after 1, 5 and 15 minutes and then every hour, and the owners get one message in their direct chat the first time it fails. Make the bot an administrator again (with the right to change the group's permissions) and the group is unmuted by itself within the hour, or lift the mute by hand on the platform. Until then the curfew cannot be deleted or moved to another group, because it holds the permissions to put back. See [Automation](automation.md).
+
 ## Where are the logs
 
 - On the server: `docker compose logs tgseek`. They are JSON lines.

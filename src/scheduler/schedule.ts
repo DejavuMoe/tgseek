@@ -82,3 +82,13 @@ export function parseLocalDateTime(text: string, timeZone: string): number {
   if (localAsUtc(guess, timeZone) !== asUtc) throw new ScheduleError(msg("jobs.schedule.skippedByDst", { value: text, timeZone }));
   return guess;
 }
+
+/**
+ * A curfew still holds its group locked and the platform refused to lift the lock: deleting or moving it now would
+ * drop the only record of the permissions to put back.
+ */
+export class CurfewLockedError extends LocalizedError {
+  constructor(readonly jobId: string) {
+    super(msg("jobs.error.curfewStillLocked"));
+  }
+}

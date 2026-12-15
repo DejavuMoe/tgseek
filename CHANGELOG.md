@@ -27,6 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **A curfew whose unlock fails keeps trying, and one group has one lock record.** When the platform refuses to lift a curfew's mute (for example the bot is no longer an administrator), the bot tries again after 1, 5 and 15 minutes and then every hour, instead of waiting for the next night, and the bot's owners get one message in their direct chat the first time it fails. A curfew that still holds its group muted can no longer be deleted, moved to another group or given other times, because that would lose the permissions to restore. Two curfews on one group no longer lock it twice: the group gets back what it had before the first lock.
 - **A sandbox command you stopped is in the record.** A command ended by `/stop`, by the end of a turn's time or by a cancelled background task was missing from the sandbox activity and from `sandbox_history`. It is now listed as cancelled, with what it printed until then.
 - **Old sandbox job logs are removed.** The log of a long-running job (`.jobs/<id>.log` in the owner's workspace) stayed for good; it is now removed in the daily housekeeping once the job's record is gone, 30 days after the job ended.
 - **What the bot learned about how to answer you is no longer forgotten after half a year.** An entry of your profile such as "answer me in Chinese" was archived as unused after 180 days although every answer followed it.
