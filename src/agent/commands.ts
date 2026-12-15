@@ -338,9 +338,11 @@ export class CommandRouter {
       t(locale, "chat.command.usage.tokens", { input: n(day.inputTokens), output: n(day.outputTokens), cached: n(day.cachedTokens) }),
       t(locale, "chat.command.usage.cost", { cost: usd(day.costMicroUsd ?? 0) }),
     ];
+    // Tokens without a price are said, not shown as free.
+    if (day.unpricedTokens > 0) lines.push(t(locale, "chat.command.usage.unpriced", { tokens: n(day.unpricedTokens) }));
     const busiest = [...day.byModel].sort((a, b) => b.calls - a.calls).slice(0, 5);
     for (const m of busiest) {
-      lines.push(`• <code>${escapeHtml(`${m.providerId}/${m.modelId}`)}</code> — ${t(locale, "chat.command.usage.model", { calls: n(m.calls), failures: n(m.failures), cost: usd(m.costMicroUsd ?? 0) })}`);
+      lines.push(`• <code>${escapeHtml(`${m.providerId}/${m.modelId}`)}</code> — ${t(locale, "chat.command.usage.model", { calls: n(m.calls), failures: n(m.failures), cost: m.unpricedTokens > 0 && !m.costMicroUsd ? t(locale, "chat.command.usage.noPrice") : usd(m.costMicroUsd ?? 0) })}`);
     }
     lines.push("", `<i>${t(locale, "chat.command.usage.footer")}</i>`);
     return lines.join("\n");

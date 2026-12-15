@@ -914,6 +914,10 @@ describe("/usage", () => {
     w.repos.usage.record({ ...base, createdAt: NOW - 3_600_000, modelId: "big <model>", inputTokens: 1200, outputTokens: 300, cachedTokens: 1000, costMicroUsd: 2_500_000 });
     w.repos.usage.record({ ...base, createdAt: NOW - 7_200_000, modelId: "big <model>", ok: false });
     w.repos.usage.record({ ...base, createdAt: NOW - 60_000, modelId: "small", inputTokens: 50, outputTokens: 5, costMicroUsd: 1_200 });
+    // A model without a price is said to have none; its tokens are not shown as free.
+    w.repos.usage.record({ ...base, createdAt: NOW - 30_000, modelId: "unlisted", inputTokens: 700, outputTokens: 80 });
+    w.repos.usage.record({ ...base, createdAt: NOW - 20_000, modelId: "unlisted", inputTokens: 200, outputTokens: 20 });
+    w.repos.usage.record({ ...base, createdAt: NOW - 10_000, modelId: "unlisted", inputTokens: 0, outputTokens: 0, ok: false });
     // Older than a day: not counted.
     w.repos.usage.record({ ...base, createdAt: NOW - 90_000_000, modelId: "small", inputTokens: 9_999_999, costMicroUsd: 99_000_000 });
 
@@ -925,9 +929,11 @@ describe("/usage", () => {
     const text = (await w.send("/usage", OWNER_DM, { id: OWNER_ID, isOwner: true }))![0]!.text;
     expect(text.split("\n")).toEqual([
       `<b>${t("en", "chat.command.usage.title")}</b>`,
-      t("en", "chat.command.usage.calls", { calls: "3", failures: "1" }),
-      t("en", "chat.command.usage.tokens", { input: "1,250", output: "305", cached: "1,000" }),
+      t("en", "chat.command.usage.calls", { calls: "6", failures: "2" }),
+      t("en", "chat.command.usage.tokens", { input: "2,150", output: "405", cached: "1,000" }),
       t("en", "chat.command.usage.cost", { cost: "$2.50" }),
+      t("en", "chat.command.usage.unpriced", { tokens: "1,000" }),
+      `• <code>p1/unlisted</code> — ${t("en", "chat.command.usage.model", { calls: "3", failures: "1", cost: t("en", "chat.command.usage.noPrice") })}`,
       `• <code>p1/big &lt;model&gt;</code> — ${t("en", "chat.command.usage.model", { calls: "2", failures: "1", cost: "$2.50" })}`,
       `• <code>p1/small</code> — ${t("en", "chat.command.usage.model", { calls: "1", failures: "0", cost: "$0.0012" })}`,
       "",

@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **A model without a price is not shown as free.** `/usage` and the dashboard's usage tables say "no price" for a model whose calls could not be priced, and `/usage` names the tokens its cost leaves out.
 - **"Nothing to send" is understood however the model writes it.** A scheduled job, a web push or a goal run that ends with `[SKIP]` in backticks, in bold, in lower case or with a full stop no longer posts the marker to the chat.
 - **An embedding failure says why, and a transient one is tried again.** A failing `embedding` model is logged once a minute with the provider's status, and a timeout or a `5xx` answer is retried once before the word search takes over.
 - **Keep listening counts follow-ups exactly.** The three follow-ups a member may send without calling the bot are now counted per member from the messages as they arrive, so a slow answer, several answers arriving close together or someone else being answered in between can no longer hand out more. Another bot, a member posting as a channel and a slash command close the window like any other message; so does changing the group's mode. A command for another bot (`/help@other_bot`) no longer wakes this one.
