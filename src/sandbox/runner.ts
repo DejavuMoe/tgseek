@@ -3,7 +3,7 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, open
 import path from "node:path";
 import { containsRegisteredSecret, redact, unfinishedSecretHead, unfinishedSecretTail } from "../logger";
 import { capBytes, capBytesEnd, type SandboxRunChanges } from "../db/repo/sandbox-runs";
-import { listWorkspace, workspaceChanges } from "./changes";
+import { CHANGES_DIR_MAX_BYTES, listWorkspace, workspaceChanges } from "./changes";
 import { globalSubjectId, type Capability, type Scope } from "../scope";
 import { DEFAULT_RUNTIME_SETTINGS, SANDBOX_CODE_OUTPUT_MAX_BYTES, SANDBOX_CODE_TIMEOUT_MAX_SEC, SANDBOX_TIMEOUT_MAX_SEC, sandboxEnvKeyReserved, type RuntimeSettingsValues } from "../settings";
 import { ChatRateLimiter } from "../util/ratelimit";
@@ -1329,6 +1329,10 @@ export class SandboxRunner {
   private assertQuota(root: string, delta = 0): void {
     // shortcut: checks between operations and a per-file shell limit, use a dedicated filesystem quota for a hard live cap.
     let bytes = delta;
+    const over = () => new SandboxError("Sandbox disk quota exceeded (50 MiB per workspace).");
+    // The runtime reads a directory as a whole: one whose own size says it holds far more entries than the quota
+    // allows is over the quota without being read.
+    if (lstatSync(root).size > CHANGES_DIR_MAX_BYTES) throw over();
     const pending = [root];
     while (pending.length) {
       const dir = opendirSync(pending.pop()!);
@@ -1337,8 +1341,11 @@ export class SandboxRunner {
           const file = path.join(dir.path, entry.name);
           const stat = lstatSync(file);
           bytes += Math.max(stat.isFile() ? stat.size : 0, 4096);
-          if (bytes > SANDBOX_CODE_DISK_BYTES) throw new SandboxError("Sandbox disk quota exceeded (50 MiB per workspace).");
-          if (stat.isDirectory()) pending.push(file);
+          if (bytes > SANDBOX_CODE_DISK_BYTES) throw over();
+          if (stat.isDirectory()) {
+            if (stat.size > CHANGES_DIR_MAX_BYTES) throw over();
+            pending.push(file);
+          }
         }
       } finally {
         dir.closeSync();

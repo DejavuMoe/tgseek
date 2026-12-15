@@ -7,9 +7,9 @@
  * The listing runs in the service, over a directory the command controls: every entry it looks at (a file, a
  * directory, anything else) counts against one budget, and so does the length of the paths kept. The runtime reads
  * a directory as a whole, so one whose own size says it holds far more entries than the budget is not opened at
- * all. A directory that is no longer the one that was looked at is dropped from the listing.
+ * all, and one directory is read at a time. A directory that is no longer the one that was looked at is not listed.
  */
-import { lstatSync, opendirSync, type Dir } from "node:fs";
+import { lstatSync, readdirSync } from "node:fs";
 import path from "node:path";
 import type { SandboxFileChange, SandboxRunChanges } from "../db/repo/sandbox-runs";
 import { SANDBOX_RUN_CHANGED_FILES } from "../db/repo/sandbox-runs";
@@ -30,67 +30,57 @@ export const CHANGES_SKIPPED_DIRS: readonly string[] = [".jobs", "node_modules",
 /** Relative path (forward slashes) → size and modification time. */
 export type WorkspaceListing = Map<string, { bytes: number; mtimeMs: number }>;
 
-/** The regular files under `root`, or null when it holds more entries than the cap. */
+/**
+ * The regular files under `root`, or null when it holds more entries than the cap or a directory too large to read.
+ * One directory is read at a time and let go before the next: however the tree is shaped, what is held at once is
+ * one directory of at most `dirMaxBytes` and the list of directories still to visit.
+ */
 export function listWorkspace(root: string, maxEntries = CHANGES_SCAN_MAX_ENTRIES, dirMaxBytes = CHANGES_DIR_MAX_BYTES): WorkspaceListing | null {
   const files: WorkspaceListing = new Map();
   let seen = 0;
   let chars = 0;
+  const pending: Array<{ dir: string; rel: string; depth: number; ino: number; dev: number } | { dir: string; rel: string; depth: number; ino?: undefined; dev?: undefined }> = [];
   try {
     if (lstatSync(root).size > dirMaxBytes) return null;
   } catch {
     // No such root: an empty listing below.
   }
-  const walk = (dir: string, rel: string, depth: number): boolean => {
-    let handle: Dir;
+  pending.push({ dir: root, rel: "", depth: 0 });
+  for (let next = pending.pop(); next; next = pending.pop()) {
+    const { dir, rel, depth } = next;
+    let names: string[];
     try {
-      handle = opendirSync(dir);
-    } catch {
-      // A directory the service cannot read (or one removed meanwhile) is passed over.
-      return true;
-    }
-    try {
-      for (let entry = handle.readSync(); entry !== null; entry = handle.readSync()) {
-        if (++seen > maxEntries) return false;
-        const name = entry.name;
-        const full = path.join(dir, name);
-        const relPath = rel ? `${rel}/${name}` : name;
-        let st;
-        try {
-          st = lstatSync(full);
-        } catch {
-          continue;
-        }
-        if (st.isDirectory()) {
-          if (CHANGES_SKIPPED_DIRS.includes(name) || depth >= MAX_DEPTH) continue;
-          if (st.size > dirMaxBytes) return false;
-          if (!walk(full, relPath, depth + 1)) return false;
-          // Replaced while it was read (by a link, say): what was listed under it is not this workspace's.
-          let again;
-          try {
-            again = lstatSync(full);
-          } catch {
-            again = null;
-          }
-          if (!again?.isDirectory() || again.ino !== st.ino || again.dev !== st.dev) {
-            for (const key of [...files.keys()]) if (key.startsWith(`${relPath}/`)) files.delete(key);
-          }
-        } else if (st.isFile()) {
-          if ((chars += relPath.length) > MAX_PATH_CHARS) return false;
-          files.set(relPath, { bytes: st.size, mtimeMs: st.mtimeMs });
-        }
+      names = readdirSync(dir);
+      // Replaced since it was looked at (by a link, say): what it holds now is not this workspace's.
+      if (next.ino !== undefined) {
+        const again = lstatSync(dir);
+        if (!again.isDirectory() || again.ino !== next.ino || again.dev !== next.dev) continue;
       }
     } catch {
-      // The directory went away while it was read: what was seen of it stays.
-    } finally {
+      // A directory the service cannot read, or one removed meanwhile, is passed over.
+      continue;
+    }
+    for (const name of names) {
+      if (++seen > maxEntries) return null;
+      const full = path.join(dir, name);
+      const relPath = rel ? `${rel}/${name}` : name;
+      let st;
       try {
-        handle.closeSync();
+        st = lstatSync(full);
       } catch {
-        // Already closed.
+        continue;
+      }
+      if (st.isDirectory()) {
+        if (CHANGES_SKIPPED_DIRS.includes(name) || depth >= MAX_DEPTH) continue;
+        if (st.size > dirMaxBytes) return null;
+        pending.push({ dir: full, rel: relPath, depth: depth + 1, ino: st.ino, dev: st.dev });
+      } else if (st.isFile()) {
+        if ((chars += relPath.length) > MAX_PATH_CHARS) return null;
+        files.set(relPath, { bytes: st.size, mtimeMs: st.mtimeMs });
       }
     }
-    return true;
-  };
-  return walk(root, "", 0) ? files : null;
+  }
+  return files;
 }
 
 /** What `after` holds that `before` did not, or holds with another size or time. Bounded; the rest is counted. */
