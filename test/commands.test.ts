@@ -281,6 +281,7 @@ describe("/help", () => {
       `/learned — ${t("en", "chat.command.help.learned")}`,
       `/forget — ${t("en", "chat.command.help.forget")}`,
       `/new — ${t("en", "chat.command.help.new")}`,
+      `/retry — ${t("en", "chat.command.help.retry")}`,
       `/stop — ${t("en", "chat.command.help.stop")}`,
       "/hello <code>&lt;name&gt;</code> — Greets &lt;you&gt; in English",
     ]);
@@ -699,6 +700,7 @@ describe("the command menu", () => {
       { name: "learned", description: t("en", "chat.command.help.learned") },
       { name: "forget", description: t("en", "chat.command.help.forget") },
       { name: "new", description: t("en", "chat.command.help.new") },
+      { name: "retry", description: t("en", "chat.command.help.retry") },
       { name: "stop", description: t("en", "chat.command.help.stop") },
       { name: "hello", description: "Hello in English" },
     ]);
@@ -848,6 +850,44 @@ describe("/new", () => {
     // A direct chat is one lane whoever writes.
     expect((await w.send("/new", OWNER_DM, { id: null }))![0]!.text).toBe(t(defaultLocale(), "chat.command.new.dm"));
     expect((await world().send("/new", GROUP_SCOPE))![0]!.text).toBe(t(defaultLocale(), "chat.command.new.unavailable"));
+  });
+});
+
+describe("/retry", () => {
+  const said = (p: ReturnType<typeof pipeline>) => JSON.stringify(p.llm.calls.at(-1)!.messages);
+  const lastTurn = (p: ReturnType<typeof pipeline>) => p.repos.sessionEvents.laneTurns(OWNER_DM, 1)[0]!.events;
+
+  test("runs the caller's last request again as a turn of its own, and can be repeated", async () => {
+    const p = pipeline({ compaction: true });
+    await p.deliver("Tell me a joke about cats");
+    expect(p.llm.calls).toHaveLength(1);
+
+    await p.deliver("/retry");
+    expect(p.llm.calls).toHaveLength(2);
+    expect(said(p)).toContain("the sender sent /retry");
+    expect(said(p).lastIndexOf("Tell me a joke about cats")).toBeGreaterThan(said(p).indexOf("the sender sent /retry"));
+    expect(p.fake.sentTexts.at(-1)).toContain("model answer");
+    // The turn is recorded with the request, not with the word that repeated it.
+    expect(lastTurn(p).find((e) => e.kind === "user")!.content).toBe("Tell me a joke about cats");
+
+    await p.deliver("/retry");
+    expect(p.llm.calls).toHaveLength(3);
+    expect(lastTurn(p).find((e) => e.kind === "user")!.content).toBe("Tell me a joke about cats");
+    p.shutdown.abort();
+  });
+
+  test("with nothing to do again it says so and asks no model: a new conversation, and after /new", async () => {
+    const p = pipeline({ compaction: true });
+    await p.deliver("/retry");
+    expect(p.llm.calls).toHaveLength(0);
+    expect(p.fake.sentTexts.at(-1)).toBe(t(defaultLocale(), "chat.command.retry.none"));
+
+    await p.deliver("Tell me a joke about cats");
+    await p.deliver("/new");
+    await p.deliver("/retry");
+    expect(p.llm.calls).toHaveLength(1);
+    expect(p.fake.sentTexts.at(-1)).toBe(t(defaultLocale(), "chat.command.retry.none"));
+    p.shutdown.abort();
   });
 });
 

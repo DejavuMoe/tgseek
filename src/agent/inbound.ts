@@ -549,7 +549,13 @@ interface TurnInput {
   wake: WakeReason;
   chatTitle: string;
   caller: PromptInput["caller"];
+  /** `/retry`: `msg.text` is the caller's last request of this lane, run again. */
+  retry?: boolean;
 }
+
+/** Said to the model before the request a `/retry` repeats. */
+const RETRY_NOTE =
+  "[note: the sender sent /retry: carry out their previous request again from the start, as if it had just been asked. An earlier answer to it may be in the history; do not assume its result still holds. The request:]";
 
 /** How many lanes keep the entry of their last reply for `/stop`. */
 const LIVE_STREAMS_MAX = 500;
@@ -741,7 +747,7 @@ export class InboundPipeline {
       strict: cfg?.engagement === "strict",
       revision: repos.settings.engagementRevision(scope.key),
     });
-    const wake = decideWake(
+    let wake = decideWake(
       { chatType: msg.chatType, mentioned: msg.mentionsSelf === true, repliedToBot: msg.replyTo?.fromSelf === true, text: msg.text, followup, addressesOther },
       cfg,
       { now, timeZone: this.deps.timeZone, lastRandomAt: this.lastRandomAt.get(scope.key) ?? 0 },
@@ -751,14 +757,20 @@ export class InboundPipeline {
     // Only in the member's own words: the placeholder a platform puts for a picture is not theirs.
     // Nor is what they forward, or the name of another account that happens to contain the word.
     if (wake === "keyword" && scope.type === "chat" && msg.kind !== "media" && !addressesOther && !SLASH_COMMAND.test(msg.text)) this.followups.addressed(scope.key, msg.threadId, uid);
+    // `/retry`: the caller's last request in their own lane, run again as an ordinary turn (set below).
+    let retry: string | null = null;
     if (command) {
       // `/stop` means the answer on screen now: one that starts while the command is being checked is not it.
       const lane = turnQueueKey(scope, uid, msg.threadId);
       const aimed = this.live.get(lane);
       const commandAccess = dmAccess ?? await auth.accessFor(uid, scope);
       const caps = commandAccess.caps;
+      if (caps.has("chat") && command.kind === "core" && command.name === "retry") retry = this.lastRequest(scope, uid, lane);
+      // The request goes the way of any message from here on: the queue, the rate limit, the budget, and the
+      // capabilities the caller holds now. It addresses the bot like a mention does.
+      if (retry !== null) wake = scope.type === "dm" ? "dm" : "mention";
       // Someone the bot does not serve here gets no command either; the message goes on as ordinary text.
-      if (caps.has("chat")) {
+      else if (caps.has("chat")) {
         const isOwner = auth.isOwner(scope.instanceId, uid);
         // Stopping an answer costs nothing and must not be held back by the limit the answer itself used up.
         const stopping = command.kind === "core" && command.name === "stop";
@@ -787,7 +799,7 @@ export class InboundPipeline {
       }
     }
     const goals = this.deps.goals;
-    if (goals && hasText) {
+    if (goals && hasText && retry === null) {
       const event = { scopeKey: scope.key, text: msg.text, senderId: uid, senderName: sender.name };
       this.background(async () => goals.onInboundMessage(event), "goal event trigger");
     }
@@ -842,7 +854,9 @@ export class InboundPipeline {
 
     const isAdmin = scope.type === "chat" && uid !== null ? await this.deps.admins.isAdmin(scope, uid) : uid === null;
     const input: TurnInput = {
-      msg,
+      // The command's own message stays the one that is answered; its words are those of the request.
+      msg: retry === null ? msg : { ...msg, text: retry, replyTo: undefined },
+      ...(retry === null ? {} : { retry: true }),
       me,
       scope,
       caps,
@@ -933,7 +947,7 @@ export class InboundPipeline {
       { scopeKey: scope.key, threadId: msg.threadId, laneKey: lane, callerId: t.caller.id, authority },
     );
     let context = await this.assembleContext({ scope, threadId: msg.threadId, budget, lane: laneState, laneKey: lane, transcript, level: "overflow" });
-    const trigger: StoredMessage = context.history.find((m) => m.messageId === msg.messageId) ?? {
+    const found: StoredMessage = context.history.find((m) => m.messageId === msg.messageId) ?? {
       scopeKey: scope.key,
       messageId: msg.messageId,
       threadId: msg.threadId,
@@ -944,9 +958,12 @@ export class InboundPipeline {
       content: storedContent(msg),
       createdAt: msg.timestampMs,
     };
+    // What the turn works on and records is the request, not the word `/retry`.
+    const trigger: StoredMessage = t.retry ? { ...found, content: msg.text } : found;
     const persona = personaFor(repos.settings, scope.key);
     // Notes that do not depend on which history is shown; the reply notes are added per assembly.
     const annotations: string[] = [];
+    if (t.retry) annotations.push(`${RETRY_NOTE} ${indentBody(msg.text)}`);
     let images: LlmImagePart[] = [];
     const candidates = [...(msg.images ?? []), ...(msg.replyTo?.images ?? [])];
     if (candidates.length) {
@@ -1410,6 +1427,24 @@ export class InboundPipeline {
    * back: tool work done as an owner, or with a capability that was revoked
    * since, is not replayed. Never throws.
    */
+  /**
+   * `/retry`: what the caller last asked in their own lane, as the transcript recorded it; null when there is
+   * nothing (a new lane, a lane cut by `/new`, senders the platform does not tell apart in a group). Never throws.
+   */
+  private lastRequest(scope: Scope, callerId: string | null, lane: string): string | null {
+    if (callerId === null && scope.type !== "dm") return null;
+    try {
+      const { sessionEvents } = this.deps.repos;
+      const cut = sessionEvents.latestCompaction(lane);
+      const after = cut?.meta.fresh === true && typeof cut.meta.throughId === "number" ? cut.meta.throughId : 0;
+      const [turn] = sessionEvents.laneTurns(lane, 1, after);
+      return turn?.events.find((e) => e.kind === "user")?.content.trim() || null;
+    } catch (err) {
+      this.deps.log.debug("reading the last request failed", { lane, err });
+      return null;
+    }
+  }
+
   /** Resolves when the turn now running in `lane` has ended, or after a short wait. */
   private turnEnded(lane: string, waitMs = 3_000): Promise<void> {
     if (this.scheduler.depth(lane) === 0) return Promise.resolve();
