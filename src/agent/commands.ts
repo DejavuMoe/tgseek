@@ -59,14 +59,21 @@ export function parseCommand(text: string): ParsedCommand | null {
  */
 export function afterOwnMention(text: string, handles: ReadonlyArray<string | undefined>): string {
   const trimmed = text.trimStart();
-  if (!trimmed.startsWith("@")) return text;
   // The longest name first: "Seek Bot" before "Seek".
   const names = handles.filter((h): h is string => Boolean(h?.trim())).map((h) => h.trim()).sort((a, b) => b.length - a.length);
+  // A mention a platform writes by id: "<@123>" or "<@!123>".
+  const byId = /^<@!?([^<>\s]{1,64})>/.exec(trimmed);
+  if (byId) {
+    const rest = trimmed.slice(byId[0].length);
+    return names.includes(byId[1]!) && /^\s+\//.test(rest) ? rest.trimStart() : text;
+  }
+  if (!trimmed.startsWith("@")) return text;
   for (const name of names) {
     // Compared piece by piece: lower-casing may change a name's length.
     if (trimmed.slice(1, name.length + 1).toLowerCase() !== name.toLowerCase()) continue;
+    // The longest name that fits decides: what follows a full name is never read again as part of a shorter one.
     const rest = trimmed.slice(name.length + 1);
-    if (/^\s+\//.test(rest)) return rest.trimStart();
+    return /^\s+\//.test(rest) ? rest.trimStart() : text;
   }
   return text;
 }

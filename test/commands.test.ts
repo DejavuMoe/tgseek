@@ -811,6 +811,22 @@ describe("commands in the inbound pipeline", () => {
     p.shutdown.abort();
   });
 
+  test("a command after a mention runs as one, but not out of a forwarded message", async () => {
+    const p = pipeline();
+    p.repos.acl.grant(GROUP_SCOPE, "role", "everyone", ["chat"], OWNER_ID);
+    const group = { chatId: GROUP_ID, chatType: "group" as const, chatTitle: "Test Group" };
+    const alice = sender(ALICE, { name: "Alice" });
+    await p.deliver("@tgseek_bot /help", alice, { ...group, messageId: "1", mentionsSelf: true });
+    expect(p.fake.sentTexts.at(-1)).toContain(t(defaultLocale(), "chat.command.help.title"));
+    expect(p.llm.calls).toHaveLength(0);
+    // Forwarded words are not the forwarder's command: the message is an ordinary one that mentions the assistant.
+    const sentBefore = p.fake.sentTexts.length;
+    await p.deliver("@tgseek_bot /help", alice, { ...group, messageId: "2", mentionsSelf: true, forwardedFrom: { kind: "user", userId: BOB, name: "Bob" } });
+    expect(p.fake.sentTexts.slice(sentBefore).some((x) => x.includes(t(defaultLocale(), "chat.command.help.title")))).toBe(false);
+    expect(p.llm.calls).toHaveLength(1);
+    p.shutdown.abort();
+  });
+
   test("/me of a member with a limited grant shows its tools and bounds, read from the rules", async () => {
     const p = pipeline();
     p.repos.settings.ensureChat({ instanceId: INSTANCE, platform: PLATFORM, chatId: GROUP_ID, chatType: "group", title: "Test Group" });
@@ -914,6 +930,12 @@ describe("a command right after a mention of the assistant", () => {
       expect(afterOwnMention(text, names)).toBe(text);
     }
     expect(afterOwnMention("@ /stop", ["", undefined])).toBe("@ /stop");
+    // A mention written by id.
+    expect(afterOwnMention("<@4242> /stop", names)).toBe("/stop");
+    expect(afterOwnMention("<@!4242>  /help", names)).toBe("/help");
+    expect(afterOwnMention("<@9999> /stop", names)).toBe("<@9999> /stop");
+    // A display name that itself looks like a mention and a command is not read as one.
+    expect(afterOwnMention("@4242 /forget me", ["4242", "4242 /forget me"])).toBe("@4242 /forget me");
   });
 
   test("the router matches it only when the channel marked the mention", async () => {

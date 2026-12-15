@@ -709,7 +709,8 @@ export class InboundPipeline {
     const me = port.identity(msg.instanceId);
     // A slash command the conversation offers is answered by code, never by the model.
     // "@Bot /stop": on a platform where a group message arrives only with a mention, the command follows it.
-    const commandText = msg.mentionsSelf === true && me ? afterOwnMention(msg.text, [me.username, me.name, me.id]) : msg.text;
+    // What someone forwards is not their own words: a mention in it does not turn the rest into their command.
+    const commandText = msg.mentionsSelf === true && me && msg.forwardedFrom === undefined ? afterOwnMention(msg.text, [me.username, me.name, me.id]) : msg.text;
     const command = hasText && this.deps.commands ? this.deps.commands.match(commandText, scope, me?.username) : null;
     const cfg = repos.settings.getChat(scope.key);
     const now = this.now();
