@@ -2,6 +2,7 @@
   import { api, ApiError } from "../lib/api";
   import { clock } from "../lib/format";
   import { t } from "../lib/i18n.svelte";
+  import { foldLog } from "../lib/logfold";
   import type { LogEntry, LogLevel } from "../lib/types";
   import { copyText, downloadText, setTerminal, terminal } from "../lib/ui.svelte";
   import Icon from "./Icon.svelte";
@@ -20,7 +21,10 @@
   let mod = $state("");
   let query = $state("");
   let link = $state<"connecting" | "live" | "offline">("connecting");
-  let expanded = $state<number | null>(null);
+  /** The open line, by its id (see `LogLine`). */
+  let expanded = $state<string | null>(null);
+  /** DU-43: recurring warnings and errors as one line each. */
+  let fold = $state(true);
   let body = $state<HTMLElement>();
   let stickToEnd = true;
   /** Bumped to reopen the stream after the browser gave up on it. */
@@ -36,6 +40,8 @@
       return (entry.msg + " " + (entry.mod ?? "") + " " + fieldsText(entry)).toLowerCase().includes(needle);
     });
   });
+  /** What is drawn: the matching entries, with repeats folded. Copy and download keep every entry. */
+  const lines = $derived(foldLog(shown, fold));
   /** Lines that arrived after the pause, counted by sequence number (the buffer may have dropped older ones). */
   const waiting = $derived.by(() => {
     if (!frozen) return 0;
@@ -170,14 +176,14 @@
     }
   }
 
-  function toggle(seq: number) {
-    expanded = expanded === seq ? null : seq;
+  function toggle(id: string) {
+    expanded = expanded === id ? null : id;
   }
 
   /** A click on a line opens its details, unless it ended a text selection. */
-  function rowClick(seq: number) {
+  function rowClick(id: string) {
     if (window.getSelection()?.toString()) return;
-    toggle(seq);
+    toggle(id);
   }
 
   function clear() {
@@ -216,6 +222,9 @@
         <button class="btn sm" type="button" onclick={togglePause}>
           <Icon name={paused ? "play" : "pause"} size={13} />{paused ? (waiting ? t("term.resumeNew", { n: waiting }) : t("term.resume")) : t("term.pause")}
         </button>
+        <button class="btn sm" type="button" aria-pressed={fold} title={t("term.foldHint")} onclick={() => (fold = !fold)}>
+          <Icon name="layers" size={13} />{t("term.fold")}
+        </button>
         <button class="btn ghost icon sm" type="button" title={t("term.copy")} aria-label={t("term.copy")} onclick={() => copyText(text())}><Icon name="copy" size={14} /></button>
         <button class="btn ghost icon sm" type="button" title={t("term.download")} aria-label={t("term.download")} onclick={() => downloadText("tgseek-" + stamp() + ".log", text() + "\n")}><Icon name="download" size={14} /></button>
         <button class="btn ghost icon sm" type="button" title={t("term.clear")} aria-label={t("term.clear")} onclick={clear}><Icon name="trash" size={14} /></button>
@@ -226,16 +235,18 @@
   </header>
   {#if terminal.open}
     <div class="term-body" bind:this={body} {onscroll} role="log" aria-live="off">
-      {#each shown as entry (entry.seq)}
-        <div class="term-line {entry.level}" class:open={expanded === entry.seq}>
+      {#each lines as line (line.id)}
+        {@const entry = line.entry}
+        <div class="term-line {entry.level}" class:open={expanded === line.id}>
           <!-- The time is the keyboard control; the rest of the line stays selectable text. -->
           <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-          <div class="term-row" onclick={() => rowClick(entry.seq)}>
-            <button class="term-time" type="button" aria-expanded={expanded === entry.seq} title={t("term.details")} onclick={(event) => { event.stopPropagation(); toggle(entry.seq); }}>{clock(Date.parse(entry.ts) || Date.now())}</button>
+          <div class="term-row" onclick={() => rowClick(line.id)}>
+            <button class="term-time" type="button" aria-expanded={expanded === line.id} title={t("term.details")} onclick={(event) => { event.stopPropagation(); toggle(line.id); }}>{clock(Date.parse(entry.ts) || Date.now())}</button>
             <span class="term-level">{entry.level}</span>
             <span class="term-mod">{entry.mod ?? "—"}</span>
             <span class="term-content">
               <span class="term-msg">{entry.msg}</span>
+              {#if line.count > 1}<span class="term-repeat tnum">{t("term.repeat", { n: line.count, first: clock(Date.parse(line.firstTs) || Date.now()) })}</span>{/if}
               {#if Object.keys(entry.fields).length}
                 <span class="term-fields">
                   {#each fieldPairs(entry) as pair (pair.key)}
@@ -245,12 +256,12 @@
               {/if}
             </span>
           </div>
-          {#if expanded === entry.seq}<pre class="term-json">{JSON.stringify({ ts: entry.ts, level: entry.level, mod: entry.mod, msg: entry.msg, ...entry.fields }, null, 2)}</pre>{/if}
+          {#if expanded === line.id}<pre class="term-json">{JSON.stringify({ ts: entry.ts, level: entry.level, mod: entry.mod, msg: entry.msg, ...entry.fields }, null, 2)}</pre>{/if}
         </div>
       {:else}
         <div class="term-empty">{entries.length ? t("term.noMatch") : t("term.empty")}</div>
       {/each}
     </div>
-    <footer class="term-foot"><span class="tnum">{t("term.lines", { n: shown.length })}</span><span>{t("term.hint")}</span></footer>
+    <footer class="term-foot"><span class="tnum">{t("term.lines", { n: lines.length })}{#if lines.length < shown.length}{" · "}{t("term.folded", { n: shown.length - lines.length })}{/if}</span><span>{t("term.hint")}</span></footer>
   {/if}
 </section>

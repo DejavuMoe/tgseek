@@ -1065,6 +1065,8 @@ details.manual, .disclosure { border-radius: var(--r-lg); box-shadow: inset 0 0 
 .term-line:hover { background: var(--fill-1); }
 .term-row { display: grid; grid-template-columns: 88px 52px 116px minmax(0, 1fr); gap: 8px; align-items: baseline; width: 100%; padding: 2px 0; color: var(--fg-2); text-align: left; cursor: pointer; }
 .term-time { justify-self: start; padding: 0 2px; margin: 0 -2px; border: 0; border-radius: 3px; background: transparent; color: var(--fg-3); font: inherit; font-variant-numeric: tabular-nums; text-align: left; cursor: pointer; }
+.btn[aria-pressed="true"] { background: var(--accent-soft); color: var(--fg); }
+.term-repeat { margin-left: 8px; padding: 0 6px; border-radius: 4px; background: var(--fill-2); color: var(--fg-2); font-size: 11px; white-space: nowrap; }
 .term-time:hover, .term-line.open .term-time { color: var(--fg); }
 .term-time:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; box-shadow: none; }
 .term-level { display: inline-block; text-align: center; text-transform: uppercase; font-weight: 600; font-size: 10.5px; line-height: 16px; padding: 0 5px; border-radius: 4px; background: var(--fill-1); }
