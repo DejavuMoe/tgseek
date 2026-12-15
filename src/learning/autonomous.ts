@@ -322,7 +322,7 @@ export class AutonomousLearning {
         author: verified, source: "turn", eventSource: "autonomous", evidence, untrusted, trusted, confirm, now: this.now(),
       });
       report.lessons.push(result);
-      if (result.status === "pending") {
+      if (result.status === "pending" && !result.folded) {
         stored++;
         room--;
       }

@@ -36,6 +36,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **A lesson that is waiting for your answer is asked only once.** While a proposed lesson waited for confirmation, the same lesson could be proposed again and you were asked twice. A repeat by the same person now joins the waiting proposal. Proposals by different people, or ones confirmed in different places (your chat, the console), stay separate.
 - **A long line in an imported document can no longer stall the knowledge base.** A few patterns used while converting HTML and DOCX and while splitting Markdown took time that grew with the square of a line's length, so one crafted line of spaces or `#` characters could hold the service for minutes. They are now single passes.
 - **A saved memory is one line of the prompt.** Line breaks inside a stored fact are flattened before it is shown to the model, so a fact cannot look like a heading or a second entry.
 - **A channel's status no longer shows a credential.** What a channel plugin reports about itself (for example the text of a failed request) is masked before it is stored and shown in the console, and the masking now recognises a Telegram bot token inside a request address.

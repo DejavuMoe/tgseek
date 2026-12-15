@@ -154,14 +154,68 @@ describe("lessons: propose", () => {
   test("approving a proposal for a lesson that already exists names no lesson, so undoing it retires nothing", () => {
     const { lessons, repos, ledger } = setup({ mode: "confirm" });
     const first = lessons.propose(cand("Quote dates in ISO format"), ctx());
-    const second = lessons.propose(cand("Quote dates in ISO format"), ctx());
+    // The same sentence from other work (the review) is its own entry: it is confirmed on its own.
+    const second = lessons.propose(cand("Quote dates in ISO format"), ctx(OWNER, { eventSource: "reflection" }));
     if (first.status !== "pending" || second.status !== "pending") throw new Error("expected pending");
+    expect(second.event.id).not.toBe(first.event.id);
     const kept = repos.lessons.get(Number(ledger.approve(first.event.id, "admin").targetId))!;
     const twin = ledger.approve(second.event.id, "admin");
     expect(twin.targetId ?? "").toBe("");
     expect(repos.lessons.list()).toHaveLength(1);
     expect(() => ledger.undo(twin.id, "admin")).toThrow();
     expect(repos.lessons.get(kept.id)).toMatchObject({ retiredAt: null });
+  });
+
+  test("a proposal that is already waiting is asked once: the same author's repeat joins it (DU-76)", () => {
+    const { lessons, repos, ledger } = setup({ mode: "confirm" });
+    const pendingCount = () => repos.learningEvents.list({ status: "pending", kind: "lesson" }).length;
+    const first = lessons.propose(cand("Quote dates in ISO format in every answer"), ctx());
+    if (first.status !== "pending") throw new Error("expected pending");
+    expect(first.folded).toBeUndefined();
+    // Word for word, and in other case, spacing and punctuation.
+    for (const text of ["Quote dates in ISO format in every answer", "quote  dates in ISO format in every answer."]) {
+      expect(lessons.propose(cand(text), ctx(OWNER, { evidence: { turnId: "t2", turns: ["t2"] } }))).toMatchObject({ status: "pending", folded: true, event: { id: first.event.id } });
+    }
+    expect(pendingCount()).toBe(1);
+    // The waiting entry is not rewritten by the repeat.
+    expect(repos.learningEvents.get(first.event.id)).toMatchObject({ summary: "Quote dates in ISO format in every answer", evidence: { turns: ["t1"] } });
+
+    // A reworded proposal may be a correction: it is asked about on its own.
+    const reversed = lessons.propose(cand("Do not quote dates in ISO format in every answer"), ctx());
+    expect(reversed).toMatchObject({ status: "pending" });
+    expect(reversed.status === "pending" && reversed.folded).toBeFalsy();
+    if (reversed.status === "pending") ledger.reject(reversed.event.id, "admin");
+
+    // Another lesson, another author, other work and another reach each stay their own entry.
+    expect(lessons.propose(cand("Use metric units in every answer"), ctx())).toMatchObject({ status: "pending" });
+    const mod = lessons.propose(cand("Quote dates in ISO format in every answer"), ctx(MODERATOR));
+    const mod2 = lessons.propose(cand("Quote dates in ISO format in every answer"), ctx({ ...MODERATOR, userId: "9" }));
+    const auto = lessons.propose(cand("Quote dates in ISO format in every answer"), ctx(MODERATOR, { eventSource: "autonomous", confirm: "console" }));
+    for (const r of [mod, mod2, auto]) expect(r).toMatchObject({ status: "pending" });
+    expect([mod, mod2, auto].some((r) => r.status === "pending" && r.folded)).toBe(false);
+    expect(lessons.propose(cand("Quote dates in ISO format in every answer"), ctx(MODERATOR))).toMatchObject({ folded: true });
+    expect(pendingCount()).toBe(5);
+
+    // Once it is decided, the same sentence is a new question again (rejected) or a known lesson (approved).
+    ledger.reject(first.event.id, "admin");
+    const again = lessons.propose(cand("Quote dates in ISO format in every answer"), ctx());
+    if (again.status !== "pending") throw new Error("expected pending");
+    expect(again.folded).toBeUndefined();
+    expect(again.event.id).not.toBe(first.event.id);
+  });
+
+  test("a repeated proposal is announced once (DU-76)", async () => {
+    const s = setup({ mode: "confirm" });
+    const announced: number[] = [];
+    const record = s.ledger.record.bind(s.ledger);
+    s.ledger.record = (event, opts) => {
+      const saved = record(event, opts);
+      if (saved.status === "pending" && !opts?.silent) announced.push(saved.id);
+      return saved;
+    };
+    s.lessons.propose(cand("Quote dates in ISO format in every answer"), ctx());
+    s.lessons.propose(cand("Quote dates in ISO format in every answer"), ctx());
+    expect(announced).toHaveLength(1);
   });
 
   test("approval never widens a stored proposal beyond what its origin may write", () => {

@@ -93,7 +93,8 @@ export interface ProposeContext {
 }
 
 export type ProposeResult =
-  | { status: "added" | "updated" | "pending"; lesson?: Lesson; event: LearningEvent }
+  /** `folded`: the same proposal was already waiting; `event` is that entry and nothing new was recorded or announced. */
+  | { status: "added" | "updated" | "pending"; lesson?: Lesson; event: LearningEvent; folded?: true }
   | { status: "reinforced"; lesson: Lesson }
   | { status: "refused"; reason: ScreenRefusal | "off" | "no-reach" | "unknown-subject" | "duplicate" };
 
@@ -160,7 +161,7 @@ export interface TurnLessons {
 }
 
 export interface LessonStoreDeps {
-  repos: Pick<Repos, "lessons" | "settings">;
+  repos: Pick<Repos, "lessons" | "settings" | "learningEvents">;
   ledger: LearningLedger;
   /** The `lessonLearningMode` runtime setting. */
   mode: () => LearnMode;
@@ -274,6 +275,9 @@ export class LessonStore {
 
     const proposed = { kind: reach.kind, scopeKey: reach.scopeKey, subject: reach.subject ?? "", text, confidence, origin: ctx.author.origin, source: ctx.source };
     if (mode === "confirm") {
+      // Asked once: the same proposal from the same author on the same road joins the one that is waiting.
+      const waiting = this.waitingProposal(base, rewrites ? "update" : "add", rewrites ? String(rewrites.id) : null, proposed);
+      if (waiting) return { status: "pending", event: waiting, folded: true };
       const event = this.deps.ledger.record({
         ...base, action: rewrites ? "update" : "add", status: "pending", summary: text,
         targetId: rewrites ? String(rewrites.id) : null,
@@ -299,6 +303,28 @@ export class LessonStore {
     if (evicted) this.recordRetired(evicted, "turn");
     this.changed(lesson);
     return { status: "added", lesson, event };
+  }
+
+  /**
+   * The pending entry that already asks for this change, if any. Only a proposal by the same author (origin and
+   * user), from the same kind of work (`source`: it decides who is asked) and for the same item counts: another
+   * author's proposal, or one that is confirmed elsewhere, stays its own entry.
+   */
+  private waitingProposal(
+    base: { scopeKey: string; origin: LearningOrigin; originUserId: string | null; source: LearningEventSource },
+    action: "add" | "update", targetId: string | null, proposed: { kind: string; subject: string; text: string },
+  ): LearningEvent | null {
+    // The same words only (case, spacing and punctuation aside): a reworded proposal may be a correction
+    // ("do not …", another value), and a correction must be asked about, not dropped.
+    const wanted = normalizeFact(proposed.text);
+    for (const event of this.deps.repos.learningEvents.list({ status: "pending", kind: "lesson", scopeKey: base.scopeKey, limit: 200 })) {
+      if (event.action !== action || (event.targetId ?? null) !== targetId) continue;
+      if (event.origin !== base.origin || (event.originUserId ?? null) !== (base.originUserId ?? null) || event.source !== base.source) continue;
+      const after = event.after;
+      if (!after || after.kind !== proposed.kind || (after.subject ?? "") !== proposed.subject || typeof after.text !== "string") continue;
+      if (normalizeFact(after.text) === wanted) return event;
+    }
+    return null;
   }
 
   private similar(reach: LessonReach, text: string): Lesson | null {
