@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ENGAGEMENT_MODES, FOLLOWUP_WINDOW_MAX_SEC, FOLLOWUP_WINDOW_MIN_SEC, SELF_DELETE_LIMIT_MIN, SELF_MUTE_LIMIT_SEC, STREAMING_MODES } from "../db/repo/settings";
+import { ENGAGEMENT_MODES, FOLLOWUP_WINDOW_MAX_SEC, FOLLOWUP_WINDOW_MIN_SEC, SELF_DELETE_LIMIT_MIN, BUSY_MODES, SELF_MUTE_LIMIT_SEC, STREAMING_MODES } from "../db/repo/settings";
 import { LOCALES } from "../i18n";
 import { HHMM_RE } from "../util/time";
 import { describeUser, platformOf } from "./resolve";
@@ -267,6 +267,7 @@ export const modConfigChat = defineTool({
       .optional()
       .describe("Language of the bot's own notices in this group (status lines, verification, error notices); null follows the default. It does not change the language of answers."),
     streaming: z.enum(STREAMING_MODES).optional().describe("auto (default): an answer is shown while it is written where the platform allows it; off: only the finished answer is sent"),
+    whileBusy: z.enum(BUSY_MODES).optional().describe("A message someone sends while their own request is still being worked on. queue (default): it is answered as the next turn; steer: its words are handed to the running turn at the next step as that person's own addition"),
     selfMuteMaxSec: z
       .number()
       .int()
@@ -319,6 +320,7 @@ export const modConfigChat = defineTool({
         quietHours: cfg.quietHours,
         locale: cfg.locale,
         streaming: cfg.streaming,
+        whileBusy: cfg.whileBusy,
         selfMuteMaxSec: cfg.selfMuteMaxSec,
         selfKick: cfg.selfKick,
         selfDeleteMaxMin: cfg.selfDeleteMaxMin,

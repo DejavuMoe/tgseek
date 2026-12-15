@@ -336,6 +336,7 @@ export type SearchTestResult =
 /** `followup`: after an answer, the same member's next messages wake the bot for a while; `strict`: only a mention, a reply or a wake word. */
 export type Engagement = "strict" | "followup";
 export type StreamingMode = "auto" | "off";
+export type BusyMode = "queue" | "steer";
 export interface ConversationView {
   scopeKey: string; chatType: ChatType;
   engagement: Engagement;
@@ -344,6 +345,7 @@ export interface ConversationView {
   /** Null follows `defaultLocale`. */
   locale: Locale | null;
   streaming: StreamingMode;
+  whileBusy: BusyMode;
   /** Groups: the longest mute a member may ask for themselves, in seconds (0 = members cannot; at most 86 400). */
   selfMuteMaxSec: number;
   /** Groups: members may remove themselves from the group. */
