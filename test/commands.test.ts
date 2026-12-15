@@ -964,12 +964,13 @@ describe("/skill", () => {
 
   test("a request for a skill enabled here runs as a turn that is told to read it; the request is what is recorded", async () => {
     const p = pipeline({ compaction: true, skills });
-    await p.deliver("/skill release-notes write the notes for 1.2");
+    await p.deliver("/skill release-notes write the notes for 1.2\n- fixes first");
     expect(p.llm.calls).toHaveLength(1);
+    expect(p.llm.calls[0]!.messages.some((m) => typeof m.content === "string" && m.content.includes("write the notes for 1.2\n"))).toBe(true);
     expect(said(p)).toContain("the sender sent /skill release-notes");
     expect(said(p)).toContain("skill_read");
     expect(said(p)).toContain("write the notes for 1.2");
-    expect(p.repos.sessionEvents.laneTurns(OWNER_DM, 1)[0]!.events.find((e) => e.kind === "user")!.content).toBe("write the notes for 1.2");
+    expect(p.repos.sessionEvents.laneTurns(OWNER_DM, 1)[0]!.events.find((e) => e.kind === "user")!.content).toBe("write the notes for 1.2\n- fixes first");
     p.shutdown.abort();
   });
 

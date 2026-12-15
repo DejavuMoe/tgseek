@@ -780,9 +780,9 @@ export class InboundPipeline {
       if (caps.has("chat") && command.kind === "core" && command.name === "skill") {
         // Only a skill that is enabled for this conversation, looked up here and not by the model; with anything
         // else the router answers with the list.
-        const [id = "", ...rest] = command.parsed.args.split(/\s+/);
-        const text = rest.join(" ").trim();
-        if (text && this.deps.skills?.activeFor?.(scope.key).some((skill) => skill.id === id.toLowerCase())) skilled = { id: id.toLowerCase(), text };
+        // The request keeps its own lines.
+        const [, id = "", text = ""] = /^(\S+)\s+([\s\S]+)$/.exec(command.parsed.args) ?? [];
+        if (text.trim() && this.deps.skills?.activeFor?.(scope.key).some((skill) => skill.id === id.toLowerCase())) skilled = { id: id.toLowerCase(), text: text.trim() };
       }
       // The request goes the way of any message from here on: the queue, the rate limit, the budget, and the
       // capabilities the caller holds now. It addresses the bot like a mention does.
