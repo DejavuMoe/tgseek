@@ -876,6 +876,51 @@ describe("/retry", () => {
     p.shutdown.abort();
   });
 
+  test("in a group it is the caller's own request only; a request that replied to a message is sent again, not guessed", async () => {
+    const p = pipeline({ compaction: true });
+    p.repos.acl.grant(GROUP_SCOPE, "role", "everyone", ["chat"], OWNER_ID);
+    const group = { chatId: GROUP_ID, chatType: "group" as const, chatTitle: "Test Group" };
+    const alice = sender(ALICE, { name: "Alice" });
+    const bob = sender(BOB, { name: "Bob" });
+    await p.deliver("@tgseek_bot what is the capital of France?", alice, { ...group, mentionsSelf: true });
+    expect(p.llm.calls).toHaveLength(1);
+
+    // Bob has asked nothing: Alice's request is not his to run again.
+    await p.deliver("/retry", bob, group);
+    expect(p.llm.calls).toHaveLength(1);
+    expect(p.fake.sentTexts.at(-1)).toBe(t(defaultLocale(), "chat.command.retry.none"));
+    // Senders the platform does not tell apart share a lane: none of them runs anything again.
+    await p.deliver("/retry", sender("0", { name: "Group", kind: "anonymous_admin" } as never), group);
+    expect(p.llm.calls).toHaveLength(1);
+
+    await p.deliver("/retry", alice, group);
+    expect(p.llm.calls).toHaveLength(2);
+    expect(said(p)).toContain("what is the capital of France?");
+
+    // A request that was a reply to someone's message: who or what it meant is not in the record.
+    await p.deliver("@tgseek_bot what does this mean?", alice, { ...group, mentionsSelf: true, replyTo: { messageId: "77", fromSelf: false, sender: bob, text: "a riddle" } });
+    expect(p.llm.calls).toHaveLength(3);
+    await p.deliver("/retry", alice, group);
+    expect(p.llm.calls).toHaveLength(3);
+    expect(p.fake.sentTexts.at(-1)).toBe(t(defaultLocale(), "chat.command.retry.resend"));
+    p.shutdown.abort();
+  });
+
+  test("someone the bot does not serve runs nothing again", async () => {
+    const p = pipeline({ compaction: true });
+    const group = { chatId: GROUP_ID, chatType: "group" as const, chatTitle: "Test Group" };
+    const alice = sender(ALICE, { name: "Alice" });
+    p.repos.acl.grant(GROUP_SCOPE, "role", "everyone", ["chat"], OWNER_ID);
+    await p.deliver("@tgseek_bot what is the capital of France?", alice, { ...group, mentionsSelf: true });
+    expect(p.llm.calls).toHaveLength(1);
+    p.repos.acl.revoke(GROUP_SCOPE, "role", "everyone");
+    const sent = p.fake.sent.length;
+    await p.deliver("/retry", alice, group);
+    expect(p.llm.calls).toHaveLength(1);
+    expect(p.fake.sent).toHaveLength(sent);
+    p.shutdown.abort();
+  });
+
   test("with nothing to do again it says so and asks no model: a new conversation, and after /new", async () => {
     const p = pipeline({ compaction: true });
     await p.deliver("/retry");

@@ -25,6 +25,7 @@ import {
   type InboundReaction,
   type InboundSender,
 } from "../channels/types";
+import { normalizeThreadId } from "../db/repo/messages";
 import type { Repos } from "../db/repo";
 import type { StoredAttachment, StoredMessage } from "../db/repo/messages";
 import type { ChatConfig } from "../db/repo/settings";
@@ -759,13 +760,18 @@ export class InboundPipeline {
     if (wake === "keyword" && scope.type === "chat" && msg.kind !== "media" && !addressesOther && !SLASH_COMMAND.test(msg.text)) this.followups.addressed(scope.key, msg.threadId, uid);
     // `/retry`: the caller's last request in their own lane, run again as an ordinary turn (set below).
     let retry: string | null = null;
+    let resend = false;
     if (command) {
       // `/stop` means the answer on screen now: one that starts while the command is being checked is not it.
       const lane = turnQueueKey(scope, uid, msg.threadId);
       const aimed = this.live.get(lane);
       const commandAccess = dmAccess ?? await auth.accessFor(uid, scope);
       const caps = commandAccess.caps;
-      if (caps.has("chat") && command.kind === "core" && command.name === "retry") retry = this.lastRequest(scope, uid, lane);
+      if (caps.has("chat") && command.kind === "core" && command.name === "retry") {
+        const last = this.lastRequest(scope, uid, lane, msg.threadId);
+        if (last === "resend") resend = true;
+        else retry = last;
+      }
       // The request goes the way of any message from here on: the queue, the rate limit, the budget, and the
       // capabilities the caller holds now. It addresses the bot like a mention does.
       if (retry !== null) wake = scope.type === "dm" ? "dm" : "mention";
@@ -794,6 +800,7 @@ export class InboundPipeline {
           // A stopped answer is kept as the reply: until its turn has ended, its last records are still being written.
           // Only the turn that was running: one queued behind it starts from the fresh context.
           settled: () => this.turnEnded(lane),
+          ...(resend ? { resend: true } : {}),
         }), "command");
         return;
       }
@@ -1053,7 +1060,7 @@ export class InboundPipeline {
       profile: profileLines((deps.services.profileStore ?? new ProfileStore(repos)).visibleTo(scope, t.caller.id, now)),
     });
     repos.memories.markUsed(recalledIds, now);
-    transcript.user(trigger.content, msg.messageId);
+    transcript.user(trigger.content, msg.messageId, Boolean(msg.images?.length || msg.attachments?.length || msg.replyTo));
     const memoriesNotShown = memory.memories.length === 0 && repos.memories.countByScope(scope.key, now) > 0;
     const notes = deps.notes?.memoryNote(scope.key) ?? null;
     const ownerNote = t.caller.isOwner ? deps.notes?.userNote() ?? null : null;
@@ -1429,16 +1436,23 @@ export class InboundPipeline {
    */
   /**
    * `/retry`: what the caller last asked in their own lane, as the transcript recorded it; null when there is
-   * nothing (a new lane, a lane cut by `/new`, senders the platform does not tell apart in a group). Never throws.
+   * nothing (a new lane, a lane cut by `/new`, senders the platform does not tell apart in a group), `"resend"` when
+   * the request was more than its words. Never throws.
    */
-  private lastRequest(scope: Scope, callerId: string | null, lane: string): string | null {
+  private lastRequest(scope: Scope, callerId: string | null, lane: string, threadId?: string): string | "resend" | null {
     if (callerId === null && scope.type !== "dm") return null;
     try {
       const { sessionEvents } = this.deps.repos;
       const cut = sessionEvents.latestCompaction(lane);
       const after = cut?.meta.fresh === true && typeof cut.meta.throughId === "number" ? cut.meta.throughId : 0;
       const [turn] = sessionEvents.laneTurns(lane, 1, after);
-      return turn?.events.find((e) => e.kind === "user")?.content.trim() || null;
+      const asked = turn?.events.find((e) => e.kind === "user");
+      // A direct chat is one lane across its topics: a request is done again only in the topic it was made in.
+      if (!asked || asked.threadId !== normalizeThreadId(threadId)) return null;
+      // Only the words were kept. A picture, a file, a voice message or the message it replied to (who a moderator
+      // meant, say) cannot be brought back, and the model must not guess them: the sender sends it again.
+      if (asked.meta.more === true) return "resend";
+      return asked.content.trim() || null;
     } catch (err) {
       this.deps.log.debug("reading the last request failed", { lane, err });
       return null;
