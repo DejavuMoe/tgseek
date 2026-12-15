@@ -569,7 +569,7 @@
                 <td class="num" class:danger-fg={row.failures > 0} class:muted-zero={row.failures === 0}>{row.failures || "—"}</td>
                 <td class="num">{compact(row.inputTokens)}</td>
                 <td class="num">{compact(row.outputTokens)}</td>
-                <td class="num">{money(row.costMicroUsd)}</td>
+                <td class="num" class:muted={!row.costMicroUsd && Number(row.unpricedTokens ?? 0) > 0}>{!row.costMicroUsd && Number(row.unpricedTokens ?? 0) > 0 ? t("dash.cost.noPrice") : money(row.costMicroUsd)}</td>
                 <td class="num" class:muted-zero={row.cachedTokens === 0}>{#if row.cachedTokens}{compact(row.cachedTokens)}<span class="rate">({percent(row.cachedTokens, row.inputTokens)})</span>{:else}—{/if}</td>
                 <td class="num">{ms(row.latencyMs)}</td>
               </tr>
@@ -603,7 +603,7 @@
                   <td class="num" class:danger-fg={row.failures > 0} class:muted-zero={row.failures === 0}>{row.failures || "—"}</td>
                   <td class="num">{compact(row.inputTokens)}</td>
                   <td class="num">{compact(row.outputTokens)}</td>
-                  <td class="num">{money(row.costMicroUsd)}</td>
+                  <td class="num" class:muted={!row.costMicroUsd && Number(row.unpricedTokens ?? 0) > 0}>{!row.costMicroUsd && Number(row.unpricedTokens ?? 0) > 0 ? t("dash.cost.noPrice") : money(row.costMicroUsd)}</td>
                   <td class="cell-nowrap">
                     <span class="share" title={t("dash.usage.shareOf", { p: share + "%" })}>
                       <progress class="share-bar" max="100" value={share}>{share}%</progress>
@@ -665,7 +665,7 @@
                 <td class="cell-primary"><div class="cell"><span class="cell-title">{row.title || row.scopeKey}</span>{#if row.title}<span class="cell-sub mono">{row.scopeKey}</span>{/if}</div></td>
                 <td class="num">{compact(row.calls)}</td>
                 <td class="num">{compact(row.tokens)}</td>
-                <td class="num">{money(row.costMicroUsd)}</td>
+                <td class="num" class:muted={!row.costMicroUsd && Number(row.unpricedTokens ?? 0) > 0}>{!row.costMicroUsd && Number(row.unpricedTokens ?? 0) > 0 ? t("dash.cost.noPrice") : money(row.costMicroUsd)}</td>
               </tr>
             {:else}
               <tr><td class="empty-cell" colspan="4"><Empty icon="chart" title={t("dash.cost.noChats")} hint={t("dash.cost.noChatsHint")} /></td></tr>
