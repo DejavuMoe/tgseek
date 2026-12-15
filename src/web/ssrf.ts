@@ -153,6 +153,23 @@ export async function assertPublicUrl(
   if (bad) throw new BlockedUrlError(msg("net.url.privateAddress", { host, address: bad }));
 }
 
+/**
+ * Whether a destination is on a private network: an address that is not public, an internal host name, or a name
+ * that resolves to at least one such address (or does not resolve). Returns the addresses it saw (none when the
+ * name did not resolve), so a caller that connects directly can connect to one of them and to nothing else.
+ */
+export async function privateDestination(url: URL, lookup: LookupFn = systemLookup): Promise<{ private: boolean; addresses: string[] }> {
+  const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (isIP(host)) return { private: !isPublicIp(host), addresses: [host] };
+  const internal = isInternalHostname(host);
+  try {
+    const addresses = await lookup(host);
+    return { private: internal || addresses.length === 0 || addresses.some((address) => !isPublicIp(address)), addresses };
+  } catch {
+    return { private: true, addresses: [] };
+  }
+}
+
 /** Pin a checked public address while preserving the original HTTP host and TLS name. */
 export async function pinPublicDestination(endpoint: URL, signal: AbortSignal) {
   const serverName = endpoint.hostname.replace(/^\[|\]$/g, "");

@@ -466,7 +466,8 @@ export function formatMemoryLine(repos: Pick<Repos, "acl" | "channels">, m: Memo
   if (m.targetUserId) tags.push(`[about ${knownDisplayName(repos, m.scopeKey, m.targetUserId) ?? "member"}(user_id:${m.targetUserId})]`);
   const until = m.expiresAt && timeZone ? ` (until ${formatLocal(m.expiresAt, timeZone).slice(5, 10)})` : "";
   const age = now !== undefined && !m.pinned ? ` (${memoryAge(m, now)})` : "";
-  return `#${m.id} ${tags.length ? `${tags.join(" ")} ` : ""}${m.fact}${until}${age}`;
+  // One line per memory: a fact with line breaks could otherwise draw a heading of its own into the prompt.
+  return `#${m.id} ${tags.length ? `${tags.join(" ")} ` : ""}${m.fact.replace(/\s+/g, " ").trim()}${until}${age}`;
 }
 
 /**

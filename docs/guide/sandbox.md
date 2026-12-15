@@ -64,7 +64,7 @@ The toolbox is one shared directory, `./data/sandbox/toolbox`, that keeps what a
 - **The bot knows what is installed.** The toolbox keeps a list: name, version, where it came from, the command that installs it again, size and last use. The bot sees the most recently used tools in its live state, so it does not download the same tool twice, and a tool you removed can be installed again from its recorded command.
 - **A size cap.** The toolbox may hold 10 GiB by default (**Toolbox size cap (GiB)**, 0.5 to 500). `tgseek-pkg` refuses an installation that would pass the cap before it downloads anything, with the list of the largest and least recently used tools. Other installers (`npm`, `uv`, Playwright and the like) cannot be stopped halfway: they run, and when the command ends the toolbox is scanned and a notice says the cap is passed. **Nothing is ever removed automatically.**
 - **Removing a tool.** Under **System & Security → General → Assistant sandbox**, the **Toolbox** panel shows the space used against the cap and each tool with its size, last use and install command. Use **Rescan** after changes made by hand and **Remove** to take a tool out. The panel refuses while an owner command is running or other tools depend on the one you remove.
-- **Python for MCP servers.** The image has no Python. A stdio MCP server that needs `python3` finds one an owner installed into the toolbox (`uv python install`, or `tgseek-pkg install python3`).
+- **MCP servers do not use the toolbox.** A stdio MCP server runs beside the service, not inside the sandbox, so it never starts a program from the toolbox: sandbox commands can write there. The image has no Python; start a Python MCP server with `uvx <package>`, which brings its own.
 
 ## Network
 

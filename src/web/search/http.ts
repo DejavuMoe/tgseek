@@ -1,7 +1,6 @@
 import { USER_AGENT } from "../../config";
 import type { EgressRoute } from "../proxy-router";
-import { isIP } from "node:net";
-import { assertPublicUrl, BlockedUrlError, isInternalHostname, isPublicIp, systemLookup, type LookupFn } from "../ssrf";
+import { assertPublicUrl, BlockedUrlError, isPublicIp, privateDestination, systemLookup, type LookupFn } from "../ssrf";
 import { SearchError } from "./types";
 
 export const SEARCH_TIMEOUT_MS = 15_000;
@@ -91,15 +90,7 @@ export async function searchJson(request: SearchRequest, options: SearchHttpOpti
 
 /** Whether the host is an internal name or resolves to an address that is not public. A name that does not resolve is left to the request to fail on. */
 async function isPrivateDestination(url: URL, lookup: LookupFn): Promise<boolean> {
-  const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  if (isIP(host)) return !isPublicIp(host);
-  if (isInternalHostname(host)) return true;
-  try {
-    const addresses = await lookup(host);
-    return addresses.length === 0 || addresses.some((address) => !isPublicIp(address));
-  } catch {
-    return true;
-  }
+  return (await privateDestination(url, lookup)).private;
 }
 
 function statusMessage(status: number): string {
