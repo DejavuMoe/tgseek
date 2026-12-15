@@ -1249,7 +1249,9 @@ export class InboundPipeline {
       const unsafe = (noMemberActions && looksLikeMemberActionClaim(written))
         // The same question a finished answer is asked: after tools that only read, a claim of the assistant's own.
         || (!acted && (toolCalls > 0 ? looksLikeOwnActionClaim(written) : looksLikeUnperformedActionClaim(written)));
-      const partial = unsafe ? "" : written;
+      // The marks a kept answer carries name their documents, as in a finished one.
+      const partialSources = unsafe || !written ? null : citations.footer(written);
+      const partial = unsafe ? "" : partialSources ? `${written}\n\n${partialSources}` : written;
       if (partial) {
         transcript.assistant(partial);
         this.openFollowup(t);

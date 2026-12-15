@@ -405,8 +405,8 @@ export class VerifyPool {
       this.budgetStopped = false;
       const q = await this.generateOne(locale, this.avoid(shelf));
       if (!q && this.budgetStopped) {
+        // Every language that was waiting stays asked for: the next refill after the pause serves them all.
         this.pausedUntil = Date.now() + BUDGET_PAUSE_MS;
-        this.wanted.clear();
         return;
       }
       if (!q) {
@@ -449,7 +449,11 @@ export class VerifyPool {
     if (shelf && shelf.entries.length >= shelf.target) shelf.owed.length = 0;
     const due = shelf?.owed[0];
     const payer = due?.payer;
-    if (due && --due.left <= 0) shelf!.owed.shift();
+    if (due) {
+      if (--due.left <= 0) shelf!.owed.shift();
+      // Stored at once: an attempt that was used does not come back with a restart.
+      this.persist();
+    }
     try {
       const answer = await generateStructured(this.llm, {
         slot: "guard",
