@@ -306,11 +306,16 @@ export class JobRunner {
    * One group has one lock record: `state.locked` and `state.saved` (what the channel needs to put the group's
    * permissions back) of the curfew that holds it. A second curfew of the same group never locks a locked group,
    * whose snapshot would be the locked state itself: it takes the record over, so that whichever curfew lifts the
-   * lock restores what the group had before the first one.
+   * lock restores what the group had before the first one. For the same reason a curfew that ends while another
+   * enabled curfew of the group is inside its own window hands the record to that one instead of unlocking.
    */
-  private async curfewStep(job: ScheduledJob, action: CurfewAction, signal?: AbortSignal): Promise<JobOutcome> {
-    // Read now, inside the group's turn: the job was loaded before it waited for another curfew of this group.
-    const state = this.deps.repos.jobs.get(job.id)?.state ?? job.state;
+  private async curfewStep(asLoaded: ScheduledJob, action: CurfewAction, signal?: AbortSignal): Promise<JobOutcome> {
+    // Read now, inside the group's turn: the job was loaded before it waited for another curfew of this group, and
+    // may have been deleted, paused, moved or have lost its record since. The caller may only narrow `enabled`.
+    const stored = this.deps.repos.jobs.get(asLoaded.id);
+    if (!stored || stored.scopeKey !== asLoaded.scopeKey) return { status: "skipped", detail: "curfew removed or moved" };
+    const job: ScheduledJob = { ...stored, enabled: stored.enabled && asLoaded.enabled };
+    const state = job.state;
     const start = str(job.params.start);
     const end = str(job.params.end);
     let effective: "lock" | "unlock" = action === "reconcile" ? (inDailyWindow(this.now(), start, end, this.deps.timeZone) ? "lock" : "unlock") : action;
@@ -357,6 +362,15 @@ export class JobRunner {
 
     if (!locked) return { status: "skipped", detail: "not locked" };
     signal?.throwIfAborted();
+    const heir = await this.curfewHeir(job);
+    if (heir) {
+      const { saved: held, ...rest } = state;
+      this.deps.repos.db.transaction(() => {
+        this.deps.repos.jobs.saveState(heir.id, { ...heir.state, locked: true, saved: held ?? null, lockedAt: state.lockedAt ?? this.now() });
+        this.deps.repos.jobs.saveState(job.id, { ...rest, locked: false, unlockedAt: this.now() });
+      })();
+      return { status: "done", detail: "curfew handed over" };
+    }
     await moderation.unlockChat(chatId, state.saved ?? null);
     this.deps.repos.jobs.saveState(job.id, { ...state, locked: false, saved: undefined, unlockedAt: this.now() });
     if (notice && !signal?.aborted) {
@@ -364,6 +378,26 @@ export class JobRunner {
       await this.deps.port.sendHtml(scopeKey, escapeHtml(text), { silent: true });
     }
     return { status: "done", detail: "curfew lifted" };
+  }
+
+  /**
+   * Another enabled curfew of the same group that is inside its own window now and whose creator may still lock
+   * the group: it keeps the group locked when this one ends.
+   */
+  private async curfewHeir(job: ScheduledJob): Promise<ScheduledJob | null> {
+    const { jobs } = this.deps.repos;
+    for (const other of jobs.list(job.scopeKey)) {
+      if (other.id === job.id || other.jobKind !== "mod_curfew" || !other.enabled || other.state.locked === true) continue;
+      if (!inDailyWindow(this.now(), str(other.params.start), str(other.params.end), this.deps.timeZone)) continue;
+      try {
+        await this.requireCaps(other, ["task", "mod"]);
+      } catch {
+        continue;
+      }
+      const fresh = jobs.get(other.id);
+      if (fresh?.enabled && fresh.scopeKey === job.scopeKey && fresh.state.locked !== true) return fresh;
+    }
+    return null;
   }
 
   // ---- proactive topic ------------------------------------------------------

@@ -607,6 +607,47 @@ describe("JobScheduler", () => {
     expect((await r.runner.run(second, { action: "unlock" })).status).toBe("skipped");
   });
 
+  test("a curfew that was deleted or paused while it waited touches no lock record", async () => {
+    const r = runnerWorld();
+    const holder = r.job({ jobKind: "mod_curfew", cronExpr: null, params: { start: "23:00", end: "07:00", notice: false } });
+    r.repos.jobs.saveState(holder.id, { locked: true, saved: { previous: "open" } });
+    r.repos.jobs.setEnabled(holder.id, false);
+    const gone = r.job({ jobKind: "mod_curfew", cronExpr: null, params: { start: "22:00", end: "06:00", notice: false } });
+    const paused = r.job({ jobKind: "mod_curfew", cronExpr: null, params: { start: "21:00", end: "05:00", notice: false } });
+    // Both were loaded enabled; one is deleted and one paused before their turn comes.
+    r.repos.jobs.delete(gone.id);
+    r.repos.jobs.setEnabled(paused.id, false);
+    expect((await r.runner.run(gone, { action: "lock" })).status).toBe("skipped");
+    expect((await r.runner.run(paused, { action: "lock" })).status).toBe("skipped");
+    expect(r.fake.callsOf("lockChat")).toHaveLength(0);
+    expect(r.repos.jobs.get(holder.id)?.state).toMatchObject({ locked: true, saved: { previous: "open" } });
+  });
+
+  test("a curfew that ends inside another enabled curfew's window hands the record over", async () => {
+    const r = runnerWorld();
+    r.setClock(Date.parse("2026-12-07T17:00:00Z")); // 01:00 local
+    const outer = r.job({ jobKind: "mod_curfew", cronExpr: null, params: { start: "22:00", end: "07:00", notice: false } });
+    const inner = r.job({ jobKind: "mod_curfew", cronExpr: null, params: { start: "23:00", end: "01:00", notice: false } });
+    r.repos.jobs.saveState(inner.id, { locked: true, saved: { previous: "open" }, lockedAt: 5 });
+    expect((await r.runner.run(r.repos.jobs.get(inner.id)!, { action: "unlock" })).detail).toBe("curfew handed over");
+    expect(r.fake.callsOf("unlockChat")).toHaveLength(0);
+    expect(r.repos.jobs.get(inner.id)?.state).toMatchObject({ locked: false });
+    expect(r.repos.jobs.get(inner.id)?.state.saved).toBeUndefined();
+    expect(r.repos.jobs.get(outer.id)?.state).toMatchObject({ locked: true, saved: { previous: "open" }, lockedAt: 5 });
+    // The outer one ends with nobody left to hold the group: it restores the first snapshot.
+    r.setClock(Date.parse("2026-12-07T23:00:00Z")); // 07:00 local
+    expect((await r.runner.run(r.repos.jobs.get(outer.id)!, { action: "unlock" })).detail).toBe("curfew lifted");
+    expect(r.fake.callsOf("unlockChat").map((c) => c.args)).toEqual([[GROUP_ID, { previous: "open" }]]);
+
+    // A paused curfew, or one whose creator may no longer lock the group, is no heir: the lock is lifted.
+    r.setClock(Date.parse("2026-12-07T17:00:00Z"));
+    r.repos.jobs.setEnabled(outer.id, false);
+    r.job({ jobKind: "mod_curfew", cronExpr: null, params: { start: "22:00", end: "07:00", notice: false }, createdBy: "7" });
+    r.repos.jobs.saveState(inner.id, { locked: true, saved: { previous: "members" } });
+    expect((await r.runner.run(r.repos.jobs.get(inner.id)!, { action: "unlock" })).detail).toBe("curfew lifted");
+    expect(r.fake.callsOf("unlockChat").at(-1)?.args).toEqual([GROUP_ID, { previous: "members" }]);
+  });
+
   function schedulerWorld(run: (job: ScheduledJob, action?: string) => Promise<{ status: "done" | "skipped"; detail: string }>, shutdown = new AbortController().signal) {
     const w = world();
     const tasks = new TaskTracker();
@@ -833,6 +874,59 @@ describe("JobScheduler", () => {
     await s.tasks.idle(2000);
     expect(s.repos.jobs.get(job.id)?.state).toEqual({ locked: false });
     expect(await s.scheduler.remove(job.id)).toBe(true);
+    s.scheduler.stop();
+  });
+
+  test("an enabled curfew whose unlock keeps being refused is not paused by the retries", async () => {
+    const s = schedulerWorld(async (_job, action) => {
+      if (action === "unlock") throw new Error("not enough rights");
+      return { status: "skipped", detail: "kept" };
+    });
+    let now = Date.parse("2026-12-07T04:00:00Z"); // 12:00 local: outside the window
+    s.setNow(now);
+    const job = s.repos.jobs.create(s.input({ jobKind: "mod_curfew", cronExpr: null, params: { start: "23:00", end: "07:00" } }));
+    s.repos.jobs.saveState(job.id, { locked: true, saved: { previous: "open" } });
+    s.scheduler.start();
+    await s.tasks.idle(2000);
+    for (let i = 0; i < MAX_CONSECUTIVE_FAILURES + 3; i++) {
+      now += 3_600_000;
+      s.setNow(now);
+      s.scheduler.retryUnlocks();
+      await s.tasks.idle(2000);
+    }
+    expect(s.runs.filter((r) => r.action === "unlock").length).toBeGreaterThan(MAX_CONSECUTIVE_FAILURES);
+    expect(s.repos.jobs.get(job.id)).toMatchObject({ enabled: true, state: { locked: true, saved: { previous: "open" } } });
+    expect(s.fake.sent.filter((m) => m.text.includes("not enough rights"))).toHaveLength(1);
+    expect(s.fake.sent.some((m) => m.text.includes("已自动暂停") || m.text.includes("paused automatically"))).toBe(false);
+    s.scheduler.stop();
+  });
+
+  test("deleting a curfew waits for its run in progress and lifts the lock that run took", async () => {
+    let open!: () => void;
+    const gate = new Promise<void>((resolve) => (open = resolve));
+    const s = schedulerWorld(async (job, action) => {
+      if (action === "unlock") {
+        s.repos.jobs.saveState(job.id, { locked: false });
+        return { status: "done", detail: "curfew lifted" };
+      }
+      await gate;
+      s.repos.jobs.saveState(job.id, { locked: true, saved: { previous: "open" } });
+      return { status: "done", detail: "curfew started" };
+    });
+    s.scheduler.start();
+    const job = s.scheduler.create(s.input({ jobKind: "mod_curfew", cronExpr: null, params: { start: "23:00", end: "07:00" } }));
+    await Bun.sleep(10);
+    let removed: boolean | undefined;
+    const removing = s.scheduler.remove(job.id).then((ok) => (removed = ok));
+    await Bun.sleep(20);
+    // The run is still locking the group: the row stays until it has ended.
+    expect(removed).toBeUndefined();
+    expect(s.repos.jobs.get(job.id)).not.toBeNull();
+    open();
+    await removing;
+    expect(removed).toBe(true);
+    expect(s.runs.map((r) => r.action)).toEqual(["reconcile", "unlock"]);
+    expect(s.repos.jobs.get(job.id)).toBeNull();
     s.scheduler.stop();
   });
 

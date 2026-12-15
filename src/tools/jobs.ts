@@ -5,6 +5,7 @@ import { td, type Key } from "../i18n";
 import { autofillSecrets, DEFAULT_TEMPLATE_CRON, describeTemplate, TemplateError, validateTemplateParams } from "../playbooks/templates";
 import type { AnyPlaybookDefinition } from "../playbooks/types";
 import {
+  CurfewLockedError,
   inspectCron,
   MIN_CRON_GAP_MS,
   MIN_WEB_PUSH_GAP_MS,
@@ -12,7 +13,6 @@ import {
   ScheduleError,
 } from "../scheduler/schedule";
 import { ADMIN_ACTOR, type Capability, type Scope, scopeFromKey } from "../scope";
-import { CurfewLockedError } from "../scheduler/schedule";
 import { formatLocal, HHMM_RE } from "../util/time";
 import { describeChat, platformOf, resolveChat, scopeOfChat } from "./resolve";
 import { defineTool, type ToolContext, ToolError } from "./types";
