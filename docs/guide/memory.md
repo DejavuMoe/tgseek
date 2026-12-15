@@ -50,7 +50,7 @@ A memory that is replaced by a newer fact, merged with a duplicate, pushed out w
 
 Under **Agent & RBAC → Memory & chats**, open a conversation (or a person under **People**) and press **Retired (n)** to see what was retired, why, and what replaced it. **Restore** puts it back. Restoring is refused when the same text already exists, or when a person's profile is full.
 
-Every night the bot tidies each conversation's memory: exact duplicates and near duplicates are merged, expired entries are removed. Pinned memories and the owner's global rules are left alone, apart from removing exact unpinned duplicates.
+Every night the bot tidies each conversation's memory: exact duplicates and near duplicates are merged, expired entries are removed. Pinned memories and the owner's global rules are left alone, apart from removing exact unpinned duplicates. A conversation's rules are never reworded or merged by the model either; only rules with the same text are joined.
 
 ## Recall: when memories are used
 
