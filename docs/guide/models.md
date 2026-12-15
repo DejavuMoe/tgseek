@@ -7,7 +7,8 @@ English | [简体中文](../zh-CN/guide/models.md)
 1. Open **Models** and add a provider. Check the model list, test the connection and assign a model to `chat`. Keep this first test small. A probe can cost money.
 2. Check the model's tools, streaming, image, PDF, reasoning and structured output support. Manually saved settings take priority over the provider listing and the built-in catalog. Correct the prices too. Enter USD per **million** input, output and cached input tokens.
 3. To use a different model in one group, open that conversation's settings or ask as a paired owner in that group. For example, “Use the research model for this conversation.” Clear the choice to follow `chat` again. The slot still sets the output limit, temperature and backups.
-4. Choose a reasoning effort only if the model supports it. Optional `fast` and `agent` slots serve short tasks and longer work. Audio input, speech output, images and embeddings each have their own slot.
+4. As a paired owner you can also choose the model from your own direct chat. Send `/model` to see the model that chat answers with and a numbered list: the `chat` model, its backups and the `agent` and `fast` models of enabled providers. Send `/model 2` or `/model <provider>/<model>` to pick one of them, and `/model default` to follow `chat` again. Only models from that list can be chosen, nothing is probed, and budgets and the slot's settings apply as before.
+5. Choose a reasoning effort only if the model supports it. Optional `fast` and `agent` slots serve short tasks and longer work. Audio input, speech output, images and embeddings each have their own slot.
 
 ## Plan for an outage
 
