@@ -77,7 +77,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 | `packages/` | npm 包 `@tgseek/sdk`（声明、辅助函数、模拟宿主、`tgseek-plugin` 工具）和 `create-tgseek-plugin`（六个模板）；`pnpm run build:sdk`。 |
 | `src/channels/` | `ChannelPort` / `ChannelAdapter` 类型、`ChannelRegistry`、`ChannelDriverRegistry`（插件驱动的实例）、`ChannelManager`、核心 `ActionPort`、按格式渲染。 |
 | `src/agent/` | `InboundPipeline`（关口、归档、配对、唤醒、对话轮次、成员事件、按钮）、命令路由（`commands.ts`）、对话核心（提示词组装、工具循环、流式输出）、会话记录（`transcript.ts`）、上下文预算（`context.ts`）与 `BackgroundTaskManager`（`background.ts`，异步子代理任务）。 |
-| `src/goals/` | `GoalEngine`：长期目标、30 秒心跳、自我跟进与事件触发（存储在 `src/db/repo/goals.ts`）。 |
+| `src/goals/` | `GoalEngine`：长期目标、30 秒心跳、自我跟进、事件触发与可选的活跃时段（存储在 `src/db/repo/goals.ts`）。 |
 | `src/i18n/` | `zh-CN` 与 `en` 两套词典，覆盖核心在聊天里说的每一句话，以及控制台和工具结果显示的错误类信息；查找辅助函数（§6.11）。 |
 | `src/agent/engagement.ts`、`reply-stream.ts`、`access-guide.ts` | 机器人在群里什么时候接话（`strict` / `followup`）、一轮对话进行中的回复投递（`ReplyStream`），以及群尚未开放时的提示和所有者按钮（§6.6）。 |
 | `src/auth/chat-access.ts`、`src/features/health.ts` | “谁可以在群里和机器人对话”作为基于 `acl_rules` 的单一选择，以及概览和 `sys_status` 的健康提示（§7.1、§12）。 |
@@ -117,7 +117,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 - **`v9`** 新增：`plugin_scopes`（`plugin_id`、`scope_key`、`enabled`、`updated_by`、`updated_at`：一个会话对某个插件的单独选择；没有这一行时按插件的默认方式处理，§9.7）；`installed_plugins` 的列 `llm_daily_tokens`（`NULL` 表示按默认额度，§9.9）；`kb_sources`（一个同步来源：插件与导入器、名称、知识库、文件夹、来源设置、间隔、开关，以及最近一次运行的数字和错误码）和 `kb_source_docs`（一个来源交付了什么：导入器给出的路径、知识库里的文件、为它保存的全部内容的哈希，以及仅内容本身的 SHA-256，这个值会交还给导入器）。删除一个会话的数据时会删除它的 `plugin_scopes` 行。
 - **`v10`** 为 `provider_models` 新增能力、元数据来源和每百万 Token 的价格，为 `providers` 增加 `api_keys_json`，为 `model_slots` 增加推理强度和有序备用链。会话模型与四项自助开关保存在已有的 `chat_configs.agent_config_json`。`usage_events` 按 `caller_key`、会话和用途记账，`cost_micro_usd` 为空表示未知。按服务本地日累计全局、会话和成员预算，已入库的用量立即使缓存失效。先按权限裁剪工具，超过 24 个时由 `tool_load` 按需附加分组定义。加载状态不代表授权。
 - **`v11`**（`v0.6.6` 已发布）新增：`sandbox_runs`（每条沙盒命令、每个长任务和每个发出的文件一条记录，30 天后清理）和 `durable_tasks`（后台任务和沙盒长任务及其步骤，结束 30 天后清理）；`episode_embeddings` 和 `lesson_embeddings`（按模型保存的单位向量，用于混合回忆；经验文本变化时由触发器删除其向量）；`skills`、`skill_revisions` 和 `skill_drafts` 上的 `files_json`；`turn_outcomes` 上的 `run_kind`（`live`、`goal`、`job` 或 `bg`）、`creator_user_id`、`creator_origin` 和 `feedback_counted`（哪种反馈已计入经验）；`lessons` 上的计数 `corrected_count` 和 `praised_count`。自主运行以来源 `autonomous`（由其他成员写下的文字触发时为 `untrusted`）写入 `turn_outcomes`；两种来源都不会扩大经验的适用范围。
-- **`v12`**（未发布）新增，一次只增不改的迁移，没有新表：`sandbox_runs` 上的 `changes_json`（沙盒命令创建或修改的文件，默认 `'{}'`）和 `goals` 上的 `settings_json`（默认 `'{}'`；目前没有代码读它，是为目标的活跃时段预留的位置）。
+- **`v12`**（未发布）新增，一次只增不改的迁移，没有新表：`sandbox_runs` 上的 `changes_json`（沙盒命令创建或修改的文件，默认 `'{}'`）和 `goals` 上的 `settings_json`（默认 `'{}'`；存放目标的活跃时段，`{"activeHours":{"start":"09:00","end":"18:00"}}`）。
 - 提供商接口遮盖已保存的密钥，通过临时的 `apiKeyRefs` 指定要保留的额外密钥。选择有歧义或引用过期时需要重新加载。
 - `acl_rules.limits_json` 可限制 `mod` 的工具列表、禁言秒数和可删除消息的年龄。旧规则保持原有权限。显式指定 `subjectType` 可以区分名为 `everyone` 的用户和同名角色。限时删除以 `messages.sent_at` 记录的平台原始发送时间为准。缺失原始时间的消息（包括升级前的旧消息）不会提交给平台删除。
 - `reminders` 按会话、成员和到期时间保存一次性提醒。发送前先将待发提醒标记为 `sending`，完成后记录为 `sent` 或 `failed`。投递结果不确定时不重发。群成员的自助工具只针对可信调用者。`access_report` 只接受四类固定值，`kv_settings.self_service_requests` 最多保留 300 条、30 天。实际启用需要所有者在所属实例的私聊确认，或通过有权限的设置入口完成。
@@ -509,7 +509,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 目标是一项长期运行的任务：会自己醒来，维护 Markdown 进度笔记，并向所属会话汇报。
 
 - **存储**（结构 `v5`）：`goals`（会话、创建者及其创建时是否为所有者、标题 ≤ 120、目标描述 ≤ 4 000、完成标准 ≤ 2 000、心跳 `cadence_min`、`event_trigger_json`、状态 `active` / `paused` / `completed` / `cancelled`、`state_md` ≤ 16 KiB、`next_wake_at`、`last_run_at`）与 `goal_runs`（触发方式 `heartbeat` / `followup` / `event` / `manual`，状态 `acted` / `skipped` / `completed` / `failed`，摘要 ≤ 500 字符）。
-- **唤醒。** `GoalEngine` 每 30 秒检查一次进行中且 `next_wake_at` 已到期的目标：同一目标不重叠，同时最多运行三个，单次运行超时 5 分钟，每个会话最多 20 个进行中的目标。心跳间隔为 0（不定时唤醒）或 5 至 43 200 分钟；一次性跟进（`schedule_followup`）触发后目标即完成。**事件触发**（`keywords`、`onMemberJoin`、`webhookTag`）由入站管线在对话轮次之外匹配，每个目标有 5 分钟冷却，因此不会阻塞正常聊天。`POST /api/goals/:id/run` 可以手动唤醒目标（暂停的目标也可以，已结束的不行）。
+- **唤醒。** `GoalEngine` 每 30 秒检查一次进行中且 `next_wake_at` 已到期的目标：同一目标不重叠，同时最多运行三个，单次运行超时 5 分钟，每个会话最多 20 个进行中的目标。心跳间隔为 0（不定时唤醒）或 5 至 43 200 分钟；一次性跟进（`schedule_followup`）触发后目标即完成。**事件触发**（`keywords`、`onMemberJoin`、`webhookTag`）由入站管线在对话轮次之外匹配，每个目标有 5 分钟冷却，因此不会阻塞正常聊天。**活跃时段**（DU-21，`settings_json.activeHours`，服务时区的两个 `HH:MM`，可以跨午夜；用 `goal_manage` 的 `active_hours` 或 `POST|PATCH /api/goals` 的 `settings: { activeHours }` 设置，`null` / `{}` 表示清除）：窗口之外到期的定时唤醒不运行，其 `next_wake_at` 移到窗口下一次开始的时候；窗口之外的事件不会唤醒目标，也不保留；手动运行不受限制。窗口不授予任何东西，也不改变权限。定时任务没有这个字段：它的 cron 表达式（服务时区）本来就包含了小时。`POST /api/goals/:id/run` 可以手动唤醒目标（暂停的目标也可以，已结束的不行）。
 - **一次运行** 是 `planner` 槽位上的代理循环，输入包括目标、完成标准、`state_md`、最近的运行记录和相关记忆；模型可以使用工具、更新笔记（`goal_manage` 的 `update_state`）、改约下次唤醒（`schedule_followup`）、完成目标，或回答 `[SKIP]` 保持安静。其余输出会以 `🎯 <标题>` 发到会话并记为 `acted`；定时运行失败会重试，连续失败三次后暂停目标。
 - **权限。** 每次唤醒都会重新查询创建者的权限，丢失后目标被暂停（所有者通过 `OwnerDirectory` 重新确认）。事件唤醒处理的是其他成员写的文字，因此永远不带所有者权限，也不带 `system`、`acl` 和 `code` 权限。在控制台创建的目标以 `ADMIN_ACTOR` 的所有者权限运行。
 - **工具。** `goal_manage`（`create`、`list`、`get`、`update`、`pause`、`resume`、`complete`、`cancel`、`update_state`；需要 `task` 或 `system`）和 `schedule_followup`（`chat` 及以上）。非所有者只能看到自己所在会话的目标，且只能修改自己创建的目标。

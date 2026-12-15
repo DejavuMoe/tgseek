@@ -966,6 +966,8 @@ export interface Goal {
   /** Heartbeat interval in minutes; 0 is a one-shot or event-only goal. */
   cadenceMin: number;
   eventTrigger: GoalEventTrigger;
+  /** `activeHours`: the daily window (service time zone) in which the goal wakes on its own. */
+  settings: { activeHours?: { start: string; end: string } };
   status: GoalStatus; stateMd: string;
   nextWakeAt: number | null; lastRunAt: number | null; createdAt: number; updatedAt: number;
   running: boolean; latestRun: GoalRun | null;
