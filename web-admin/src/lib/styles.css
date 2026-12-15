@@ -215,6 +215,15 @@ code, .code {
 .btn.ghost.danger-fg:hover:not(:disabled) { background: var(--danger-soft); color: var(--danger-fg); }
 .btn.ghost.danger { color: var(--fg-2); }
 .btn.ghost.danger:hover:not(:disabled) { background: var(--danger-soft); color: var(--danger-fg); }
+/* DU-41: a destructive button that acts when held until it is full. */
+.hold-wrap { position: relative; display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.hold-wrap > .sr-only { left: 0; top: 0; }
+.btn.hold { position: relative; overflow: hidden; isolation: isolate; touch-action: none; user-select: none; -webkit-user-select: none; }
+.btn.hold::before { content: ""; position: absolute; inset: 0; z-index: -1; background: color-mix(in srgb, var(--danger) 26%, transparent); transform: scaleX(0); transform-origin: left; transition: transform 0.18s var(--ease); }
+.btn.hold.holding { color: var(--danger-fg); }
+.btn.hold.holding::before { transform: scaleX(1); transition: transform 0.9s linear; }
+.btn.hold.held::before { transform: scaleX(1); transition: none; }
+.hold-note { font-size: 12px; color: var(--fg-2); white-space: normal; overflow-wrap: anywhere; }
 .btn.danger-solid { background: var(--danger); color: #fff; box-shadow: none; }
 .btn.danger-solid:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 88%, #000); box-shadow: none; }
 .btn.sm { height: var(--h-sm); padding: 0 10px; font-size: 13px; }

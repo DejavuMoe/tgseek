@@ -2,6 +2,7 @@
   import Badge from "../../components/Badge.svelte";
   import Empty from "../../components/Empty.svelte";
   import Icon from "../../components/Icon.svelte";
+  import HoldButton from "../../components/HoldButton.svelte";
   import Notice from "../../components/Notice.svelte";
   import { api, enc, errorText } from "../../lib/api";
   import { datetime, minutes, relative } from "../../lib/format";
@@ -84,10 +85,6 @@
     ? act(goal, () => api("goals/" + enc(goal.id), "PATCH", { status: "active" }), t("goal.resumed", { title: goal.title }))
     : act(goal, () => api("goals/" + enc(goal.id), "PATCH", { status: "paused" }), t("goal.paused", { title: goal.title }));
 
-  async function remove(goal: Goal) {
-    const ok = await confirmAction({ title: t("goal.deleteTitle"), body: t("goal.deleteBody", { title: goal.title }), confirmLabel: t("common.delete"), danger: true });
-    if (ok) await act(goal, () => api("goals/" + enc(goal.id), "DELETE"), t("goal.deleted", { title: goal.title }));
-  }
 
   const counts = $derived({ active: goals.filter((g) => g.status === "active").length, total: goals.length });
 </script>
@@ -152,7 +149,8 @@
                     <button class="btn ghost" type="button" disabled={busy[goal.id]} onclick={() => toggle(goal)}>{goal.status === "paused" ? t("goal.resume") : t("goal.pause")}</button>
                   {/if}
                   <button class="btn ghost" type="button" onclick={() => (editing = goal)}>{t("goal.inspect")}</button>
-                  <button class="btn ghost danger" type="button" disabled={busy[goal.id]} aria-label={t("common.deleteNamed", { name: goal.title })} onclick={() => remove(goal)}>{t("common.delete")}</button>
+                  <HoldButton label={t("common.delete")} name={t("common.deleteNamed", { name: goal.title })} hint={t("goal.deleteBody", { title: goal.title })} disabled={busy[goal.id]}
+                    action={() => api("goals/" + enc(goal.id), "DELETE")} ondone={load} />
                 </div>
               </td>
             </tr>

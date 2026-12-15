@@ -657,14 +657,15 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await tab(zh["auto.sections"], zh["auto.section.goals"]);
   await tableRows.getByText(GOAL_TITLE, { exact: true }).waitFor();
   await check("Automation / Goals", 1);
-  // The shared confirm dialog must close on either answer (v0.6.0 left it on screen until a reload).
+  // DU-41: delete acts only when held. A click does nothing and the button says so, with no dialog.
   const goalRow = tableRows.filter({ hasText: GOAL_TITLE });
   const confirmDialog = page.getByRole("alertdialog");
-  await goalRow.getByRole("button", { name: zh["common.deleteNamed"].replace("{name}", GOAL_TITLE), exact: true }).click();
-  await confirmDialog.getByRole("heading", { name: zh["goal.deleteTitle"], exact: true }).waitFor();
-  await check("Goal delete confirmation", 1);
-  await confirmDialog.getByRole("button", { name: zh["common.cancel"], exact: true }).click();
-  await confirmDialog.waitFor({ state: "detached" });
+  const deleteGoal = goalRow.getByRole("button", { name: zh["common.deleteNamed"].replace("{name}", GOAL_TITLE), exact: true });
+  await deleteGoal.click();
+  await deleteGoal.getByText(zh["hold.hint"], { exact: true }).waitFor();
+  assert.equal(await confirmDialog.count(), 0, "Delete opens no confirmation dialog");
+  await check("Goal delete hint", 1);
+  await deleteGoal.getByText(zh["common.delete"], { exact: true }).waitFor();
   await goalRow.waitFor();
   // A drawer with unsaved edits asks before closing: keep editing, then discard.
   await goalRow.getByRole("button", { name: zh["goal.inspect"], exact: true }).click();
@@ -679,6 +680,13 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await confirmDialog.getByRole("button", { name: zh["common.discard"], exact: true }).click();
   await confirmDialog.waitFor({ state: "detached" });
   await goalDrawer.waitFor({ state: "detached" });
+  // Held until it is full, the goal is deleted and its row goes; no dialog, no toast. The three sizes share
+  // one service, so only the last one deletes.
+  if (width === 390) {
+    await deleteGoal.click({ delay: 1300 });
+    await goalRow.waitFor({ state: "detached" });
+    assert.equal(await page.locator(".toast").count(), 0, "A held delete shows no toast");
+  }
   await tab(zh["auto.sections"], zh["auto.section.tasks"]);
   const task = tableRows.filter({ hasText: TASK_TITLE });
   await task.waitFor();
