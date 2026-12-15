@@ -495,8 +495,9 @@ export class LlmRegistry implements LlmClient {
     return this.cooling.active(`m:${target.provider.id}/${target.modelId}`);
   }
 
-  restModel(target: ResolvedTarget): void {
-    this.cooling.set(`m:${target.provider.id}/${target.modelId}`, this.now() + TRANSIENT_COOLDOWN_MS);
+  /** Rests a model after a failed call outside `generate`: a minute, or the wait its provider named. */
+  restModel(target: ResolvedTarget, retryAfterMs?: number): void {
+    this.cooling.set(`m:${target.provider.id}/${target.modelId}`, this.now() + cooldownFor(new LlmError("rest", undefined, undefined, { retryAfterMs })));
   }
 
   /** How many of each provider's keys are resting, for the owner's status view. Never a key. */

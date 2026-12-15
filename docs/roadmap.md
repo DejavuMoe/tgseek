@@ -290,7 +290,7 @@ Not committed and not scheduled. A first-party client (web, desktop or mobile) t
 - [ ] **DU-34 · Prices from a catalogue.** A bundled catalogue already supplies prices and limits, refreshed when the service is built. Missing: a refresh by the operator on demand. Done: a call without a price is shown as having none, not as zero (`/usage`, the dashboard tables).
 - [ ] **DU-35 · Prompt cache that is visible.** Cached tokens per model and a seven-day rate are on the dashboard and in `/usage`. Missing: the same column on the Models page, and a warning when the cached share of a busy conversation is near zero.
 - [ ] **DU-36 · Native search made plain.** One mode for the installation (`off` / `auto` / `native` / `backend`) with a test button exists, and a setting per model. Missing: a switch per provider, and `auto` saying when it uses the provider's own search because the backend is unusable.
-- [ ] **DU-37 · Embedding batches**, and the wait a provider names read for embedding and media calls too (today they rest a fixed minute). `Retry-After-Ms` is read for chat calls (done).
+- [ ] **DU-37 · Embedding batches.** Done: `Retry-After-Ms` is read for chat calls, and an embedding model rests as long as its provider's `Retry-After` asked instead of a fixed minute. Missing: batches. Speech and image models do not rest between calls, so there is no wait to read there.
 
 **Console**
 
