@@ -585,6 +585,20 @@ const DELIVERED_MAX = 5_000;
  */
 const SLASH_COMMAND = /^\s*\/[A-Za-z0-9_]{1,64}(?:@([A-Za-z0-9_.-]{1,64}))?(?=\s|$)/;
 
+/**
+ * The text a slash command is read from: the message's own, or what follows a leading mention of the assistant when
+ * the driver reported that (`InboundMessage.textAfterMention`) for a message it marked as mentioning the assistant.
+ * Only a slash command is taken from there, and only when the message really ends with it; anything else leaves the
+ * message's own text.
+ */
+export function commandTextOf(msg: Pick<InboundMessage, "text" | "mentionsSelf" | "textAfterMention" | "forwardedFrom">): string {
+  const rest = msg.textAfterMention;
+  if (msg.mentionsSelf !== true || typeof rest !== "string" || msg.forwardedFrom !== undefined) return msg.text;
+  const command = rest.trim();
+  if (!command.startsWith("/") || !msg.text.trimEnd().endsWith(command)) return msg.text;
+  return command;
+}
+
 /** A slash command addressed to another bot: `/name@account` where the account is not the assistant's own. */
 function commandForAnotherBot(text: string, own: string | undefined): boolean {
   const target = SLASH_COMMAND.exec(text)?.[1];
@@ -724,13 +738,17 @@ export class InboundPipeline {
     const hasText = Boolean(msg.text.trim());
     const me = port.identity(msg.instanceId);
     // A slash command the conversation offers is answered by code, never by the model.
-    const command = hasText && this.deps.commands ? this.deps.commands.match(msg.text, scope, me?.username) : null;
+    // "@Bot /stop": where a group message arrives only with a mention, the command follows it. Where the mention
+    // ends is the driver's knowledge (`textAfterMention`), never read out of the text here. What someone forwards
+    // is not their own words: a mention in it does not turn the rest into their command.
+    const commandText = commandTextOf(msg);
+    const command = hasText && this.deps.commands ? this.deps.commands.match(commandText, scope, me?.username) : null;
     const cfg = repos.settings.getChat(scope.key);
     const now = this.now();
     // Every group message passes the follow-up window, so that someone else speaking closes it.
     // A forward is someone else's words: like a reply to someone else, it is not said to the bot.
     // So is a command sent to another bot (`/help@other_bot`).
-    const otherBot = commandForAnotherBot(msg.text, me?.username);
+    const otherBot = commandForAnotherBot(commandText, me?.username);
     const addressesOther = (msg.replyTo !== undefined && msg.replyTo.fromSelf !== true) || msg.forwardedFrom !== undefined
       || mentionsSomeoneElse(msg.text, ownHandles(me, msg.mentionsSelf === true)) || otherBot;
     // Before anything is awaited, so that messages pass in the order they arrived. A command passes too, and uses
@@ -747,7 +765,7 @@ export class InboundPipeline {
       addressesOther,
       // Media carries a placeholder or a caption as its text; like a random reply, a follow-up needs a message of words.
       // A slash command is never a follow-up, whether the conversation offers it or not.
-      hasText: hasText && msg.kind !== "media" && !command && !SLASH_COMMAND.test(msg.text),
+      hasText: hasText && msg.kind !== "media" && !command && !SLASH_COMMAND.test(commandText),
       strict: cfg?.engagement === "strict",
       revision: repos.settings.engagementRevision(scope.key),
     });
@@ -760,7 +778,7 @@ export class InboundPipeline {
     // messages. Its wake word addresses the bot like a mention does: the member's follow-up count starts over.
     // Only in the member's own words: the placeholder a platform puts for a picture is not theirs.
     // Nor is what they forward, or the name of another account that happens to contain the word.
-    if (wake === "keyword" && scope.type === "chat" && msg.kind !== "media" && !addressesOther && !SLASH_COMMAND.test(msg.text)) this.followups.addressed(scope.key, msg.threadId, uid);
+    if (wake === "keyword" && scope.type === "chat" && msg.kind !== "media" && !addressesOther && !SLASH_COMMAND.test(commandText)) this.followups.addressed(scope.key, msg.threadId, uid);
     // `/retry`: the caller's last request in their own lane, run again as an ordinary turn (set below).
     let retry: string | null = null;
     let resend = false;
