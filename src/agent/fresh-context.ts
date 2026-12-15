@@ -35,14 +35,14 @@ export function startFreshContext(
 ): FreshContextResult {
   const laneKey = turnQueueKey(scope, callerId, threadId);
   const lastId = repos.sessionEvents.lastId(laneKey);
-  let lane = false;
-  if (lastId > 0) {
+  const lane = lastId > 0;
+  // A direct chat is always marked, also with nothing recorded: a turn being prepared notices the cut by this event.
+  if (lane || scope.type === "dm") {
     // Read by `latestCompaction`: no note, and turns only after `throughId`.
     repos.sessionEvents.append({
       scopeKey: scope.key, threadId, laneKey, turnId: randomUUID(), callerId, seq: 0, kind: "compaction", content: "",
       meta: { throughId: lastId, fresh: true }, createdAt: now,
     });
-    lane = true;
   }
   let conversation = false;
   if (scope.type === "dm") {

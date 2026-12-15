@@ -602,6 +602,8 @@ export class InboundPipeline {
   private readonly pendingJoins = new Map<string, { name: string; at: number }>();
   private readonly typing: TypingKeeper;
   private readonly compactor: Pick<ContextCompactor, "beforeTurn" | "schedule"> | null;
+  /** Callers waiting for the running turn of a lane to end (`/new`); emptied when it does. */
+  private readonly laneWaiters = new Map<string, Array<() => void>>();
   private readonly now: () => number;
   readonly scheduler: TurnScheduler;
 
@@ -778,9 +780,8 @@ export class InboundPipeline {
           ...(msg.threadId ? { threadId: msg.threadId } : {}),
           stop: () => aimed !== undefined && this.live.get(lane) === aimed && aimed.stop(),
           // A stopped answer is kept as the reply: until its turn has ended, its last records are still being written.
-          settled: async () => {
-            for (let i = 0; i < 60 && this.scheduler.depth(lane) > 0; i++) await Bun.sleep(50);
-          },
+          // Only the turn that was running: one queued behind it starts from the fresh context.
+          settled: () => this.turnEnded(lane),
         }), "command");
         return;
       }
@@ -868,6 +869,8 @@ export class InboundPipeline {
         throw err;
       } finally {
         release();
+        for (const wake of this.laneWaiters.get(lane) ?? []) wake();
+        this.laneWaiters.delete(lane);
         if (done) this.turnDone(done);
       }
     };
@@ -1407,6 +1410,20 @@ export class InboundPipeline {
    * back: tool work done as an owner, or with a capability that was revoked
    * since, is not replayed. Never throws.
    */
+  /** Resolves when the turn now running in `lane` has ended, or after a short wait. */
+  private turnEnded(lane: string, waitMs = 3_000): Promise<void> {
+    if (this.scheduler.depth(lane) === 0) return Promise.resolve();
+    return new Promise((resolve) => {
+      const timer = setTimeout(resolve, waitMs);
+      const waiters = this.laneWaiters.get(lane) ?? [];
+      waiters.push(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+      this.laneWaiters.set(lane, waiters);
+    });
+  }
+
   private loadLane(lane: string, authority: TurnAuthority): LaneState {
     const { repos, log } = this.deps;
     try {
