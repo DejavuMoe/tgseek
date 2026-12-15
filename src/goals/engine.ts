@@ -49,6 +49,8 @@ const RUN_TIMEOUT_MS = 300_000;
 const RETRY_DELAY_MS = 5 * 60_000;
 /** Consecutive failed timed runs after which a goal is paused. */
 const MAX_CONSECUTIVE_FAILURES = 3;
+/** Asks the store for every run it keeps of a goal (the store bounds it). */
+const ALL_RUNS = 1_000;
 const MAX_EVENT_CONTEXT_CHARS = 2_000;
 const RECENT_RUNS_IN_PROMPT = 5;
 const DUE_BATCH = 20;
@@ -516,7 +518,7 @@ export class GoalEngine {
       // Failed timed runs in a row, newest first. A failed event or manual run neither counts nor ends the row; any
       // other run ends it, and so does resuming the goal (recorded as a run), which starts the count over.
       let streak = 0;
-      for (const run of this.deps.repos.goals.runs(goal.id)) {
+      for (const run of this.deps.repos.goals.runs(goal.id, ALL_RUNS)) {
         if (run.status !== "failed") break;
         if (run.trigger === "heartbeat" || run.trigger === "followup") streak++;
       }

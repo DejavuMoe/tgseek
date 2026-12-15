@@ -65,8 +65,13 @@ export class ReminderService {
         this.deps.repos.reminders.prune(now);
         this.nextPrune = now + 86_400_000;
       }
-      for (const reminder of this.deps.repos.reminders.due(now, DUE_BATCH)) {
-        if (this.closed) break;
+      // Read past the batch: notes that wait for a channel that is away must not keep the others from being posted.
+      let tried = 0;
+      for (const reminder of this.deps.repos.reminders.due(now, DUE_BATCH * 25)) {
+        if (this.closed || tried >= DUE_BATCH) break;
+        // The channel is restarting or switched off: nothing was sent, so the note waits for a later round (until it is too late).
+        if (now - reminder.dueAt <= REMINDER_LATE_MS && this.deps.port.isAvailable && !this.deps.port.isAvailable(reminder.scopeKey)) continue;
+        tried++;
         if (await this.deliver(reminder, now)) sent++;
       }
     } catch (err) {
@@ -84,8 +89,6 @@ export class ReminderService {
       repos.reminders.finish(reminder.id, chat?.selfRemind && chat.isMember ? "expired" : "cancelled", now);
       return false;
     }
-    // The channel is restarting or switched off: nothing was sent, so the note waits for the next round (until it is too late).
-    if (port.isAvailable && !port.isAvailable(reminder.scopeKey)) return false;
     // Claim before posting. A crash leaves an uncertain delivery, never a second send.
     if (!repos.reminders.finish(reminder.id, "sending", now)) return false;
     const html = t(chatLocale(repos.settings, reminder.scopeKey), "chat.reminder.due", {

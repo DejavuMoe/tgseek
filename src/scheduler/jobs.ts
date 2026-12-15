@@ -64,6 +64,8 @@ export class JobScheduler implements JobControl {
   private readonly curfewRetries = new Map<string, { attempts: number; timer?: ReturnType<typeof setTimeout> }>();
   private readonly now: () => number;
   private started = false;
+  /** Stopped after having run: what fails from here on fails because the service is going down. */
+  private stopped = false;
 
   constructor(private readonly deps: JobSchedulerDeps) {
     this.now = deps.now ?? Date.now;
@@ -77,12 +79,16 @@ export class JobScheduler implements JobControl {
       for (const job of this.deps.repos.jobs.listEnabled()) if (job.playbookId === id) this.schedule(job);
     });
     this.started = true;
+    this.stopped = false;
     const jobs = this.deps.repos.jobs.listEnabled();
     for (const job of jobs) this.schedule(job);
+    // A paused curfew that still holds its group locked (the unlock failed before a restart) is tried again.
+    for (const job of this.deps.repos.jobs.list()) if (!job.enabled && job.jobKind === "mod_curfew" && job.state.locked === true) this.retryCurfew(job.id);
     this.deps.log.info("job scheduler started", { jobs: jobs.length });
   }
 
   stop(): void {
+    if (this.started) this.stopped = true;
     this.started = false;
     this.unsubscribe?.();
     for (const id of [...this.crons.keys()]) this.unschedule(id);
@@ -240,7 +246,8 @@ export class JobScheduler implements JobControl {
       }
       // A run cut short by shutdown is not a failure: nothing is recorded, so a one-shot job runs after the restart
       // (within its grace) and a recurring one does not move towards its automatic pause.
-      if (controller.signal.aborted || (!outcome && this.deps.shutdown.aborted)) return;
+      // The scheduler is stopped before the channels' last work is drained, so a failure after that is the shutdown's too.
+      if (controller.signal.aborted || (!outcome && (this.deps.shutdown.aborted || this.stopped))) return;
       if (outcome) {
         repos.jobs.recordRun(id, started, null);
         this.settleCurfew(id);
@@ -250,7 +257,8 @@ export class JobScheduler implements JobControl {
         const reason: Param = (failure as { description?: string } | null)?.description ?? errorParam(failure);
         const failures = repos.jobs.recordRun(id, started, paramText(defaultLocale(), reason));
         log.warn("job run failed", { jobId: id, kind: job.jobKind, action, failures, err: failure });
-        if (failure instanceof JobPermanentError || failures >= MAX_CONSECUTIVE_FAILURES) {
+        // A curfew that is paused already only retries its unlock: it is not paused, and its owner not told, again.
+        if (job.enabled && (failure instanceof JobPermanentError || failures >= MAX_CONSECUTIVE_FAILURES)) {
           await this.autoPause(job, failure instanceof JobPermanentError ? reason : msg("jobs.pause.repeated", { n: failures, error: reason }));
         }
         if (job.jobKind === "mod_curfew" && !(failure instanceof JobPermanentError)) this.retryCurfew(id);
@@ -305,16 +313,24 @@ export class JobScheduler implements JobControl {
   private retryCurfew(id: string): void {
     if (!this.started || this.deps.repos.jobs.get(id)?.state.locked !== true) return;
     const retry = this.curfewRetries.get(id) ?? { attempts: 0 };
-    clearTimeout(retry.timer);
+    // One try is already waiting (a pause and the failed run both ask), or every try is used up: the count stays
+    // until the group is restored or the service restarts.
+    if (retry.timer !== undefined) return;
+    this.curfewRetries.set(id, retry);
     if (retry.attempts >= CURFEW_RETRY_MAX) {
-      this.curfewRetries.delete(id);
-      this.deps.log.error("curfew could not restore the group; giving up until its next edge", { jobId: id });
+      if (retry.attempts === CURFEW_RETRY_MAX) this.deps.log.error("curfew could not restore the group; giving up until its next edge", { jobId: id });
+      retry.attempts++;
       return;
     }
     retry.attempts++;
     retry.timer = setTimeout(() => {
+      retry.timer = undefined;
       const job = this.deps.repos.jobs.get(id);
       if (!job || job.state.locked !== true) return void this.curfewRetries.delete(id);
+      // Another curfew of the same group holds it locked now: this one's stored permissions are not put back over it.
+      if (!job.enabled && this.deps.repos.jobs.list(job.scopeKey).some((other) => other.id !== id && other.jobKind === "mod_curfew" && other.enabled && other.state.locked === true)) {
+        return void this.curfewRetries.delete(id);
+      }
       this.fire(id, job.enabled ? "reconcile" : "unlock");
     }, this.deps.curfewRetryMs ?? CURFEW_RETRY_MS);
     (retry.timer as { unref?: () => void }).unref?.();

@@ -238,15 +238,19 @@ export class JobRunner {
       const each = errors.map(({ url, error }) => msg("jobs.webPush.linkError", { url, error }));
       throw new LocalizedError(msg("jobs.webPush.allFailed", { errors: listMsg("jobs.list.semicolon", each) }));
     }
-    if (!fresh.length) return { status: "skipped", detail: "no new items" };
+    // What a link still lists stays remembered ahead of what it no longer lists: a busy feed must not push a quiet
+    // one's entries out of the memory, or they would be pushed again as new.
+    const nextSeen = [...new Set([...fresh.map((f) => f.id), ...current, ...seen])].slice(0, MAX_SEEN_IDS);
+    if (!fresh.length) {
+      // Nothing new, but the order is kept current for the round in which a link cannot be read.
+      if (!firstRun && nextSeen.some((id, i) => id !== strArray(job.state.seen)[i])) this.deps.repos.jobs.saveState(job.id, { ...job.state, seen: nextSeen });
+      return { status: "skipped", detail: "no new items" };
+    }
 
     // Feeds list newest first; a flood (or the first run) only pushes the newest few, the rest are marked seen.
     const batch = fresh.slice(0, maxItems);
     const html = await this.composePush(job, batch, signal);
     signal?.throwIfAborted();
-    // What a link still lists stays remembered ahead of what it no longer lists: a busy feed must not push a quiet
-    // one's entries out of the memory, or they would be pushed again as new.
-    const nextSeen = [...new Set([...fresh.map((f) => f.id), ...current, ...seen])].slice(0, MAX_SEEN_IDS);
     if (html === null) {
       this.deps.repos.jobs.saveState(job.id, { ...job.state, seen: nextSeen });
       return { status: "skipped", detail: "the model found nothing worth pushing" };

@@ -332,6 +332,16 @@ describe("ReminderService", () => {
     up = true;
     expect(await reminders.tick()).toBe(1);
     expect(statusOf(r.id)).toBe("sent");
+    // Notes waiting for a channel that is away do not keep the notes of another conversation from being posted.
+    const waiting = Array.from({ length: 30 }, (_, i) => add(`w${i}`, 1));
+    const other = repos.reminders.create({ scopeKey: "tg1:chat:-100999", userId: MEMBER, userName: "Ann", text: "elsewhere", dueAt: clock.now + 2 * MIN, replyToId: null }, clock.now);
+    repos.settings.ensureChat({ instanceId: "tg1", platform: "telegram", chatId: "-100999", chatType: "group", title: "Other" });
+    repos.settings.updateChatConfig("tg1:chat:-100999", { selfRemind: true });
+    clock.now += 5 * MIN;
+    const picky = new ReminderService({ repos, port: { sendHtml: port.sendHtml.bind(port), isAvailable: (scope) => scope !== GROUP_SCOPE }, log: silentLog, now: () => clock.now });
+    await picky.tick();
+    expect(statusOf(waiting[0]!.id)).toBe("pending");
+    expect(statusOf(other.id)).not.toBe("pending");
   });
 
   test("posts the note once when it is due, as a reply in its topic, with nothing read as markup", async () => {
