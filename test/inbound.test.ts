@@ -289,6 +289,21 @@ describe("turn hooks: clock and turn done", () => {
     expect(messageTextOf(h.llm.calls[0]!.messages.at(-1)!.content)).toContain("[Now: 2031-01-02 11:04");
   });
 
+  test("the conversation's own reasoning effort travels with its turns only", async () => {
+    const h = harness();
+    await h.send(dm("1", OWNER, "hello"));
+    expect(h.llm.calls.at(-1)!.reasoningEffort).toBeUndefined();
+    h.repos.settings.updateChatConfig(OWNER_DM, { reasoningEffort: "high" });
+    await h.send(dm("2", OWNER, "think about it"));
+    const chat = h.llm.calls.filter((c) => c.purpose === "chat");
+    expect(chat.at(-1)!.reasoningEffort).toBe("high");
+    // Other work of the same conversation (anything that is not the chat turn) keeps its slot's setting.
+    expect(h.llm.calls.filter((c) => c.purpose !== "chat").every((c) => c.reasoningEffort === undefined)).toBe(true);
+    // Another conversation is not touched.
+    await h.send(mention("3", ALICE));
+    expect(h.llm.calls.at(-1)!.reasoningEffort).toBeUndefined();
+  });
+
   test("an answered turn is reported once, with its lane, transcript turn and whether the guard fired", async () => {
     const done: TurnDoneInfo[] = [];
     const h = harness({

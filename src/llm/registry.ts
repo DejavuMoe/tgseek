@@ -761,7 +761,7 @@ export class LlmRegistry implements LlmClient {
         },
         jsonMode: params.jsonMode || params.jsonSchema !== undefined,
         jsonSchema: wantsSchema ? params.jsonSchema : undefined,
-        reasoningEffort: caps.reasoning && target.reasoningEffort ? target.reasoningEffort : undefined,
+        reasoningEffort: caps.reasoning ? (params.reasoningEffort ?? target.reasoningEffort ?? undefined) : undefined,
         cacheKey: CACHE_KEY_HOSTS.test(target.provider.baseUrl) && params.sessionKey ? sessionHeaderValue(keyFingerprint(params.sessionKey)) : undefined,
         nativeSearch: params.nativeSearch,
       };
