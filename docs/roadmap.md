@@ -277,7 +277,7 @@ Not committed and not scheduled. A first-party client (web, desktop or mobile) t
 
 **Scheduled work**
 
-- [ ] **DU-20 · Quiet results.** A job or goal run may end with a fixed marker meaning "nothing to report"; nothing is posted and the run is recorded.
+- [x] **DU-20 · Quiet results.** Already there: an agent job, a web push and a goal run end with `[SKIP]` when there is nothing to send; nothing is posted and the run is recorded as skipped. Done here: the marker is recognized however the model dresses it up.
 - [ ] **DU-21 · Active hours** per job and goal in the chat's time zone.
 - [ ] **DU-22 · Routines** stay in `v0.7` (§2.1: one concept for jobs, goals, follow-ups, playbooks).
 
