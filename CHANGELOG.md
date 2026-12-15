@@ -18,6 +18,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **A sandbox job's record no longer shows part of its output twice, and never half of a protected value.** The stored start and end of a log could overlap, and in a log that repeats a long protected value many times, a piece of it could be left at the edge of what was read.
+- **The answer to "Run again" is posted in the topic** the interrupted task's notice was posted in, not in the group's main topic.
+- **A UTF-16 text file from the sandbox is sent as a file**, not as audio.
 - **A recurring job cut short by a restart is not counted as failed**, so restarts no longer move it towards its automatic pause.
 - **A digest of a very busy period covers its recent end.** With more than 5,000 messages in the window, the digest read the oldest ones and left out the latest.
 - **A web push with several links no longer repeats old entries.** New entries of a busy feed pushed a quiet feed's entries out of the job's memory, and they were then pushed again as new.

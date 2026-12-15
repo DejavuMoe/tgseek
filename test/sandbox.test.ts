@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { detectArtifactMedia } from "../src/sandbox/artifact";
 import { createHash } from "node:crypto";
 import net from "node:net";
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
@@ -287,6 +288,9 @@ describe("tool visibility and executor re-check", () => {
     expect(sent[0]!.chatId).toBe(member.scope.chatId);
     expect(sent[0]!.caption).toBeDefined();
     expect(sent[0]!.caption).not.toContain(secret);
+    // A UTF-16 text file opens with FF FE, which is not the start of an audio frame.
+    expect(detectArtifactMedia("report.csv", new Uint8Array([0xff, 0xfe, 0x61, 0x00, 0x2c, 0x00])).kind).toBe("document");
+    expect(detectArtifactMedia("song.mp3", new Uint8Array([0xff, 0xfb, 0x90, 0x00])).kind).toBe("audio");
     // A requested kind the content cannot honour becomes a document; a compatible one is honoured.
     expect((await run("chart.png", { kind: "document" })).kind).toBe("document");
     expect((await run("report.pdf", { kind: "photo" })).kind).toBe("document");

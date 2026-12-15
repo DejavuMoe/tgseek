@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, opendirSync, readdirSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { containsRegisteredSecret, redact } from "../logger";
+import { containsRegisteredSecret, redact, unfinishedSecretHead, unfinishedSecretTail } from "../logger";
 import { capBytes, capBytesEnd } from "../db/repo/sandbox-runs";
 import { globalSubjectId, type Capability, type Scope } from "../scope";
 import { DEFAULT_RUNTIME_SETTINGS, SANDBOX_CODE_OUTPUT_MAX_BYTES, SANDBOX_CODE_TIMEOUT_MAX_SEC, SANDBOX_TIMEOUT_MAX_SEC, sandboxEnvKeyReserved, type RuntimeSettingsValues } from "../settings";
@@ -364,6 +364,27 @@ async function collect(
 
 function decode(chunks: Uint8Array[]): string {
   return Buffer.concat(chunks).toString("utf8");
+}
+
+/** How far from an open edge a line break is looked for: a log is lines, and a configured literal does not span two. */
+const EDGE_LINE_CHARS = 256;
+
+/**
+ * A redacted text whose end was cut out of a longer one, without what may be half a protected value and the half
+ * line there. Whole values are masked already, so only a value the cut went through is left to find.
+ */
+function openEnd(redacted: string): string {
+  const out = redacted.slice(0, redacted.length - unfinishedSecretTail(redacted));
+  const line = out.lastIndexOf("\n");
+  return line !== -1 && out.length - line <= EDGE_LINE_CHARS ? out.slice(0, line + 1) : out;
+}
+
+/** The same for a redacted text whose start was cut out of a longer one. */
+function openStart(redacted: string): string {
+  const out = redacted.slice(unfinishedSecretHead(redacted));
+  const line = out.indexOf("\n");
+  // (Not when that would leave nothing: a short read whose only line break ends it.)
+  return line !== -1 && line < EDGE_LINE_CHARS && line + 1 < out.length ? out.slice(line + 1) : out;
 }
 
 export class SandboxRunner {
@@ -897,20 +918,21 @@ export class SandboxRunner {
    * missing or is not a plain file of the owner workspace (a job may have replaced it: it is never followed).
    */
   jobLog(jobId: string, headBytes: number, tailBytes: number): { head: string; tail: string; size: number } | null {
-    // Each part is read with as much again beyond it, redacted as a whole, and only then cut to size: a protected
-    // value across the cut is masked before the cut, never left half-visible (D14).
-    const read = this.jobLogBytes(jobId, headBytes > 0 ? headBytes * 2 : 0, tailBytes * 2, true);
+    // A log that fits in what is read is redacted as a whole and only then cut, so nothing is kept twice. A longer one
+    // is read as two windows that do not meet, each twice the size of its part; a window's open edge may fall inside
+    // a protected value, which redaction could then not match, so what is left of one at that edge is dropped after redaction (D14).
+    const read = this.jobLogBytes(jobId, headBytes > 0 ? (headBytes + tailBytes) * 2 : 0, tailBytes * 2, true);
     if (!read) return null;
-    const text = (bytes: Buffer, atEnd: boolean) => {
-      let out = bytes.toString("utf8");
-      // A cut at the start of the tail may leave half a character: drop it.
-      if (atEnd && read.size > bytes.length) out = out.replace(/^\uFFFD+/, "");
-      return this.clean(out.replace(LIMIT_LINE_RE, "").replace(/\n{2,}$/, "\n"));
-    };
-    const head = headBytes > 0 ? capBytes(text(read.head, false), headBytes) : "";
-    // The tail repeats nothing of the head when the whole log fits in the head.
-    const tail = headBytes > 0 && read.size <= headBytes ? "" : capBytesEnd(text(read.tail, true), tailBytes);
-    return { head, tail, size: read.size };
+    const tidy = (text: string) => this.clean(text.replace(LIMIT_LINE_RE, "").replace(/\n{2,}$/, "\n"));
+    const all = read.head.length >= read.size ? read.head : read.tail.length >= read.size ? read.tail : null;
+    if (all) {
+      const whole = tidy(all.toString("utf8"));
+      const head = headBytes > 0 ? capBytes(whole, headBytes) : "";
+      return { head, tail: capBytesEnd(whole.slice(head.length), tailBytes), size: read.size };
+    }
+    // Half a character at the open edge goes first; redaction then masks every whole value, and what is left at the edge is dropped.
+    const head = headBytes > 0 ? capBytes(openEnd(tidy(read.head.subarray(0, headBytes * 2).toString("utf8").replace(/\uFFFD+$/, ""))), headBytes) : "";
+    return { head, tail: capBytesEnd(openStart(tidy(read.tail.toString("utf8").replace(/^\uFFFD+/, ""))), tailBytes), size: read.size };
   }
 
   /** The first `headBytes` and the last `tailBytes` of a job log; the tail starts after the head unless `overlap`. */
