@@ -68,6 +68,11 @@ export interface AgentLoopOptions {
    * that announces one of these is then sent back once, whatever other tools ran and even without tools.
    */
   noMemberActions?: boolean;
+  /**
+   * What the person the turn answers added while it was running: asked before every model call of a tool round,
+   * each returned text goes in as a user message and is never returned again. Must not throw.
+   */
+  additions?: () => string[];
   /** Observes every tool call with its outcome, in execution order (session transcript). Must not throw. */
   onToolRun?: (call: LlmToolCall, outcome: ToolRunOutcome) => void;
   /** Watches the answer while it is generated; with it the model calls are streamed. */
@@ -238,6 +243,7 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
       softHandoffSent = true;
       messages.push({ role: "system", content: opts.softHandoffHint });
     }
+    for (const added of opts.additions?.() ?? []) messages.push({ role: "user", content: added });
     const response = await generate({
       slot: opts.slot,
       sessionKey: opts.sessionKey,

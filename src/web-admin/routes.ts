@@ -14,7 +14,7 @@ import type { ScheduledJob } from "../db/repo/jobs";
 import { MEMORY_CATEGORIES } from "../db/repo/memories";
 import { maskedModel, maskedUrl, ProviderUrlKeyError, MAX_EXTRA_API_KEYS, MAX_SLOT_FALLBACKS, MODEL_SLOTS, MULTIMODAL_SLOTS, PROTOCOLS, REASONING_EFFORTS, TEXT_MODEL_SLOTS, type ModelMeta, type Provider } from "../db/repo/providers";
 import { chatBudget, CONTEXT_BUDGET_PRESETS, DEFAULT_CONTEXT_BUDGET } from "../agent/context";
-import { ENGAGEMENT_MODES, FOLLOWUP_WINDOW_MAX_SEC, FOLLOWUP_WINDOW_MIN_SEC, SELF_DELETE_LIMIT_MIN, SELF_MUTE_LIMIT_SEC, STREAMING_MODES, type ChatConfig } from "../db/repo/settings";
+import { ENGAGEMENT_MODES, FOLLOWUP_WINDOW_MAX_SEC, FOLLOWUP_WINDOW_MIN_SEC, SELF_DELETE_LIMIT_MIN, BUSY_MODES, SELF_MUTE_LIMIT_SEC, STREAMING_MODES, type ChatConfig } from "../db/repo/settings";
 import type { BudgetService } from "../llm/budget";
 import { modelCapabilities } from "../llm/model-catalog";
 import type { ActionTokenStore } from "../format/action-tokens";
@@ -913,6 +913,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         followupWindowSec: z.number().int().min(FOLLOWUP_WINDOW_MIN_SEC).max(FOLLOWUP_WINDOW_MAX_SEC).optional(),
         locale: z.enum(LOCALES).nullable().optional(),
         streaming: z.enum(STREAMING_MODES).optional(),
+        whileBusy: z.enum(BUSY_MODES).optional(),
         selfMuteMaxSec: z.number().int().min(0).max(SELF_MUTE_LIMIT_SEC).optional(),
         selfKick: z.boolean().optional(),
         selfDeleteMaxMin: z.number().int().min(0).max(SELF_DELETE_LIMIT_MIN).optional(),
@@ -930,6 +931,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       followupWindowSec: chat.followupWindowSec,
       locale: chat.locale,
       streaming: chat.streaming,
+      whileBusy: chat.whileBusy,
       selfMuteMaxSec: chat.selfMuteMaxSec,
       selfKick: chat.selfKick,
       selfDeleteMaxMin: chat.selfDeleteMaxMin,

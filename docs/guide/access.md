@@ -138,3 +138,14 @@ To get only the finished answer in one conversation, set **Conversation → How 
 On platforms that let a reader stop a draft (Telegram, with `channel-telegram` `2.2.0`), stopping it ends the answer: what was written so far stays as the reply and no error notice follows. See [Telegram](channels/telegram.md).
 
 If answers do not stream, see [Troubleshooting](troubleshooting.md#answers-do-not-stream).
+
+## A new message while an answer is being written
+
+By default a message you send while the bot is still working on your previous one waits: it is answered next, as its own turn.
+
+Set **Conversation → A new message while an answer is being written → Add it to the current answer** to change that for one conversation. The words of your new message then reach the answer in progress the next time the bot finishes a step (a search, a tool), as your own addition: "also check last year", "make it shorter". The bot marks such a message with 👀 where the platform has reactions.
+
+- **Only your own answer.** In a group, a message joins only the answer to the person who sent it, in the same topic. Nobody adds to an answer meant for someone else.
+- **Only your own plain words.** A message with a picture, a file or a voice note, a command, a forwarded message and a reply to someone else's message still wait for their own turn.
+- **Nothing is lost.** A message that comes too late (the bot is already writing its final answer) is answered next, in the order it was sent.
+- In a group the message has to address the bot (a mention, a reply to it, a wake word). A remark the bot would only pick up in its follow-up window is not added to the answer.

@@ -1198,13 +1198,16 @@ describe("conversation settings and onboarding API (v0.6.3)", () => {
     const route = `chats/${encodeURIComponent(scope)}/conversation`;
     expect((await browser.call(route)).status).toBe(401);
     await browser.login();
-    const defaults = { scopeKey: scope, chatType: "group", engagement: "followup", followupWindowSec: 180, locale: null, streaming: "auto", selfMuteMaxSec: 0, selfKick: false, selfDeleteMaxMin: 0, selfRemind: false, modelOverride: null, defaultLocale: "zh-CN" };
+    const defaults = { scopeKey: scope, chatType: "group", engagement: "followup", followupWindowSec: 180, locale: null, streaming: "auto", whileBusy: "queue", selfMuteMaxSec: 0, selfKick: false, selfDeleteMaxMin: 0, selfRemind: false, modelOverride: null, defaultLocale: "zh-CN" };
     expect(await (await browser.call(route)).json()).toEqual(defaults);
     expect(await (await browser.call(route, "PUT", { engagement: "strict", followupWindowSec: 60 })).json()).toEqual({ ...defaults, engagement: "strict", followupWindowSec: 60 });
     expect(await (await browser.call(route, "PUT", { locale: "en", streaming: "off" })).json()).toEqual({ ...defaults, engagement: "strict", followupWindowSec: 60, locale: "en", streaming: "off" });
     // Back to the installation's language; what was not named stays.
     expect(await (await browser.call(route, "PUT", { locale: null })).json()).toMatchObject({ locale: null, streaming: "off", engagement: "strict" });
-    for (const bad of [{ followupWindowSec: 5 }, { followupWindowSec: 5_000 }, { engagement: "smart" }, { locale: "fr" }, { streaming: "on" }, { verifyEnabled: false }]) {
+    // A message while an answer is being written: queued by default, or handed to the running turn.
+    expect(await (await browser.call(route, "PUT", { whileBusy: "steer" })).json()).toMatchObject({ whileBusy: "steer", streaming: "off" });
+    expect(await (await browser.call(route, "PUT", { whileBusy: "queue" })).json()).toMatchObject({ whileBusy: "queue" });
+    for (const bad of [{ followupWindowSec: 5 }, { followupWindowSec: 5_000 }, { engagement: "smart" }, { locale: "fr" }, { streaming: "on" }, { whileBusy: "interrupt" }, { verifyEnabled: false }]) {
       expect((await browser.call(route, "PUT", bad)).status).toBe(400);
     }
     // Members muting themselves: a limit in seconds, 0 for off, never above one day.

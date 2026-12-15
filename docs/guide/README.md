@@ -22,7 +22,7 @@ A guide for people who run tgseek. It assumes you have never seen the code. For 
 
 ## Who may talk, and what it can look up
 
-- [Who may talk to the bot](access.md): owners, the choice per group, the notice and buttons for a closed group, follow-up or strict answering, the language of notices, streaming answers.
+- [Who may talk to the bot](access.md): owners, the choice per group, the notice and buttons for a closed group, follow-up or strict answering, the language of notices, streaming answers, a new message while an answer is being written.
 - [Web search](web-search.md): SearXNG, Brave, Tavily or the model's own search, who may search, cited sources, reading whole pages.
 
 ## Memory and knowledge
