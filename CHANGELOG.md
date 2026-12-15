@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **`/skill` asks for a skill by name.** `/skill` lists the skills enabled in the conversation; `/skill <id> <request>` has the bot read that skill first and follow it for the request. A skill that is not enabled there is not used.
 - **`/retry` does your last request again.** The bot runs the request it last worked on for you in that conversation once more, as a new answer, with what you may use now. The earlier answer stays in the chat.
 - **`/new` starts over.** In a direct chat the bot no longer carries the earlier talk into its answers; in a group it starts over with the work it did for you, and the group's conversation stays as it is for everyone. Nothing is deleted: messages stay searchable, and memory and what the bot learned are kept (`/forget me` deletes).
 - **Self-service requests need no wake word.** In a group that lets members mute themselves, leave, delete their own messages or set reminders, a message that opens with the request (*"mute me for 5 minutes"*, *"kick me"*, *"delete my last message"*, *"remind me in 10 minutes"*, and the usual Chinese wordings) is answered without a mention or a wake word. The phrases are a fixed list, checked without a model: a request for a mute, for leaving or for deleting has to be the whole message, and a forwarded message, one addressed to someone else or a negated one (*"don't mute me"*) does not count. This also works with **Only when called**. Limits and who may be acted on are unchanged.
