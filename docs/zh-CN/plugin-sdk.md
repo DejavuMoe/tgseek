@@ -587,10 +587,10 @@ ctx.inbound.dispatch({ type: "message", message: { ...base, text, mentionsSelf: 
 
 **服务消息、频道帖子和以会话身份发言**（核心 ≥ `0.6.9`，SDK `2.3.0`）。这些供核心的群规则使用（规范 §12）；驱动只报告平台告诉它的内容，自己不做任何判断。
 
-- `{ type: "service", service }` 报告平台自己在群里发出的消息。`InboundService` 包含 `instanceId`、`platform`、`chatId`、`chatType`、`chatTitle`、`messageId`（供 `deleteMessage` 删除）、`kind`（`SERVICE_MESSAGE_KINDS` 之一：`joined`、`left`、`pinned`、`chat_changed`、`video_chat`、`topic`、`other`）和 `timestampMs`。请报告它，而不是丢掉这次更新；入群仍然要作为 `member` 事件报告，供入群验证使用。核心不保存其中任何内容，也不会因它被唤醒；旧版核心会忽略它。
+- `{ type: "service", service }` 报告平台自己在群里发出的消息。`InboundService` 包含 `instanceId`、`platform`、`chatId`、`chatType`、`chatTitle`、`messageId`（供 `deleteMessage` 删除）、`kind`（`SERVICE_MESSAGE_KINDS` 之一：`joined`、`left`、`pinned`、`chat_changed`、`video_chat`、`topic`、`other`）和 `timestampMs`。请报告它，而不是丢掉这次更新；入群仍然要作为 `member` 事件报告，供入群验证使用。核心不保存其中任何内容，也不会因它被唤醒。`0.6.9` 之前的核心无法分派它，所以发送它的驱动要声明 `minCoreVersion` `0.6.9`。
 - `InboundMessage.automaticForward` 为 true 表示这是平台自动转发到群里的关联频道帖子（Telegram 的 `is_automatic_forward`）。
 - `InboundSender.linkedChannel` 为 true 表示 `chat` 类型的发送者就是本群的关联频道。只能根据平台给出的信息设置（Telegram 上是群的 `linked_chat_id`）；规则从不处置这样的发送者。
-- `moderation.banSenderChat(chatId, senderChatId)` 禁止某个频道或其他会话以自己的身份在群里发言（Telegram 的 `banChatSenderChat`）。没有它时，规则只能删除消息。
+- `moderation.banSenderChat(chatId, senderChatId)` 禁止某个频道或其他会话以自己的身份在群里发言（Telegram 的 `banChatSenderChat`）。“以其他会话身份发言”这条规则只对实现了它的驱动生效，所以实现它的驱动也必须设置 `linkedChannel`，否则关联频道自己的帖子会被删除。
 
 **通道工具。** `adapter.tools` 是一组 `defineChannelTool(spec)` 工具（字段与 `defineTool` 相同，见 §5.3），它们闭包持有该实例已认证的平台客户端，例如 `tg_manage_topic` 或 `discord_manage_thread`。实例启动时宿主注册它们，停止时移除。名称必须列在 `permissions.tools` 中。通道工具只在它所属实例的会话里可见（`ctx.chat.instanceId`）；同一个驱动的多个实例可以声明同名工具，每次调用都会路由到该会话所属的实例。沿用标准 RBAC：`anyOf`、`scopes`、`ownerDmOnly`、超时和输出脱敏。
 

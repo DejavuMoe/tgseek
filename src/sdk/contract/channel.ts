@@ -434,7 +434,7 @@ export type ServiceMessageKind = (typeof SERVICE_MESSAGE_KINDS)[number];
  * A message the platform itself posts in a group: someone joined or left, a message was pinned, the title or the
  * photo changed (`chat_changed`), a video chat started or ended, a topic was created or changed, or another such
  * notice (`other`). The core's group rules may delete it; nothing of it is stored and it never wakes the bot.
- * Since SDK 2.3.0; an older core ignores it.
+ * Since SDK 2.3.0: a core before `0.6.9` cannot route it, so a driver that sends it declares `minCoreVersion` `0.6.9`.
  */
 export interface InboundService {
   instanceId: string;

@@ -108,7 +108,7 @@ export function anyRuleOn(rules: GroupRules): boolean {
 }
 
 /** A link written in the text: an address with a scheme, `www.`, a Telegram link, or a host name of a common domain. */
-const LINK = /(?:\bhttps?:\/\/|\bwww\.)\S|(?:^|[^\p{L}\p{N}@./-])(?:t\.me|telegram\.(?:me|dog))\/\S|(?:^|[^\p{L}\p{N}@./-])[a-z0-9][a-z0-9-]{0,62}(?:\.[a-z0-9-]{1,63})*\.(?:com|net|org|io|me|co|info|xyz|top|cn|ru|app|dev|link|site|online|club|vip|cc|ly|gg|tv|biz|shop|live|pro)(?=$|[/:?#\s)\]>"'\uFF0C\u3002\uFF01\uFF1F\u3001])/iu;
+const LINK = /(?:\bhttps?:\/\/|\bwww\.)\S|(?:^|[^\p{L}\p{N}@./-])(?:t\.me|telegram\.(?:me|dog))\/\S|(?:^|[^\p{L}\p{N}@./-])[a-z0-9][a-z0-9-]{0,62}(?:\.[a-z0-9-]{1,63})*\.(?:com|net|org|io|me|co|info|xyz|top|cn|ru|app|dev|link|site|online|club|vip|cc|ly|gg|tv|biz|shop|live|pro)(?![\p{L}\p{N}_-])/iu;
 /** A slash command with an `@account`, by the widest syntax a platform allows. */
 const ADDRESSED_COMMAND = /^\s*\/[A-Za-z0-9_]{1,64}@([A-Za-z0-9_.-]{1,64})(?=\s|$)/;
 const CALL_ADMINS = /(?:^|[\s(\uFF08,\uFF0C])@admins?(?=$|[\s.,!?)\uFF09\uFF0C\u3002\uFF01\uFF1F])/iu;
@@ -123,7 +123,7 @@ export function commandForOtherBot(text: string, own: string | undefined): boole
   return target !== undefined && target.toLowerCase() !== own?.replace(/^@/, "").toLowerCase();
 }
 
-const fold = (text: string) => text.normalize("NFKC").toLowerCase();
+const fold = (text: string) => text.normalize("NFKC").toLowerCase().replace(/\s+/gu, " ");
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** The blocklist as matchers: a word of letters and digits only matches as a whole word, anything else anywhere. */
@@ -167,8 +167,15 @@ const FLOOD_TRACKED = 5_000;
 const RAID_TRACKED = 1_000;
 const CALL_ADMINS_COOLDOWN_MS = 5 * 60_000;
 const MAX_ADMINS_CALLED = 20;
-/** A deletion whose channel is away is tried again this much later (until it is a day overdue). */
+/** A deletion whose channel is away is tried again this much later. */
 const DELETION_RETRY_MS = 60_000;
+/** A deletion asked for longer ago than this (a day of delay at most, plus a day) is given up. */
+export const DELETION_GIVE_UP_MS = 2 * 86_400_000;
+/** How long a message waits for the platform to say whether its sender administers the group. */
+const ROLE_WAIT_MS = 2_000;
+/** One welcome per member and group in this time, however often they join. */
+const WELCOME_REPEAT_MS = 10 * 60_000;
+const COMPILED_KEPT = 200;
 
 export interface GroupRuleDeps {
   repos: Pick<Repos, "moderation" | "messages" | "settings">;
@@ -185,6 +192,20 @@ interface ChatTarget {
   chatId: string;
 }
 
+/** What `enforce` decided at once, and the work that carries it out. */
+export interface Enforcement {
+  /** The message is removed or its sender muted: it wakes no one. */
+  silenced: boolean;
+  /** Deleting, muting and notices; settles when they are done (never rejects). */
+  done: Promise<void>;
+}
+
+/** A raid noted by `noteJoin`: until when it holds, and who joined in its window before it started. */
+export interface RaidHold {
+  until: number;
+  earlier: InboundSender[];
+}
+
 export class GroupRuleEngine {
   /** Recent messages per member: `<scopeKey>\n<userId>`. */
   private readonly floods = new Map<string, Array<{ at: number; id: string }>>();
@@ -192,7 +213,9 @@ export class GroupRuleEngine {
   private readonly joins = new Map<string, Array<{ at: number; user: InboundSender }>>();
   private readonly raids = new Map<string, number>();
   private readonly calledAdmins = new Map<string, number>();
-  private compiled: { json: string; matchers: ReturnType<typeof compileBlocklist> } | null = null;
+  private readonly welcomed = new Map<string, number>();
+  /** Compiled blocklists by their words, so groups with different lists do not compile each other's again. */
+  private readonly compiled = new Map<string, ReturnType<typeof compileBlocklist>>();
 
   constructor(private readonly deps: GroupRuleDeps) {}
 
@@ -214,7 +237,11 @@ export class GroupRuleEngine {
       if (sender.linkedChannel === true || msg.automaticForward === true) {
         return rules.unpinChannelPosts && msg.automaticForward === true && !msg.isEdit ? [{ rule: "unpin" }] : [];
       }
-      return rules.senderChats !== "off" && !msg.isEdit ? [{ rule: "sender_chat", mode: rules.senderChats }] : [];
+      // Only a driver that can ban a sender chat (SDK 2.3.0) also says which chat is the linked channel; with an older
+      // one the linked channel's posts would look like a stranger's. The group itself is never a stranger.
+      const reportsLinked = this.canBanSenderChat(chat.scopeKey);
+      return rules.senderChats !== "off" && !msg.isEdit && reportsLinked && sender.id !== msg.chatId
+        ? [{ rule: "sender_chat", mode: rules.senderChats }] : [];
     }
     if (sender.kind === "anonymous_admin" || sender.isBot || this.deps.isOwner(chat.instanceId, sender.id)) return [];
     const hits: RuleHit[] = [];
@@ -235,11 +262,24 @@ export class GroupRuleEngine {
     return hits;
   }
 
+  private canBanSenderChat(scopeKey: string): boolean {
+    try {
+      return typeof this.deps.port.moderation(scopeKey).moderation.banSenderChat === "function";
+    } catch {
+      return false;
+    }
+  }
+
   private blocked(rules: GroupRules, text: string): string | null {
     const json = JSON.stringify(rules.blocklist.words);
-    if (this.compiled?.json !== json) this.compiled = { json, matchers: compileBlocklist(rules.blocklist.words) };
+    let matchers = this.compiled.get(json);
+    if (!matchers) {
+      matchers = compileBlocklist(rules.blocklist.words);
+      this.compiled.set(json, matchers);
+      while (this.compiled.size > COMPILED_KEPT) this.compiled.delete(this.compiled.keys().next().value!);
+    }
     const folded = fold(text);
-    return this.compiled.matchers.find((m) => m.test(folded))?.entry ?? null;
+    return matchers.find((m) => m.test(folded))?.entry ?? null;
   }
 
   /** The member's messages of the window when this one reaches the limit (the count then starts over). */
@@ -257,33 +297,49 @@ export class GroupRuleEngine {
   }
 
   /**
-   * Carries out the hits of one message. True when the message was removed or its sender silenced, so that the
-   * message wakes no one; false when the sender administers the group or could not be confirmed as a member.
+   * Decides whether the hits of one message silence it: only after the platform confirmed that the sender does not
+   * administer the group, waiting at most `ROLE_WAIT_MS` for that (else nothing is done). Deleting, muting and
+   * notices are left to `done`, so a channel that delivers events one by one is not held up by them.
    */
-  async enforce(chat: ChatTarget, msg: InboundMessage, hits: readonly RuleHit[], rules: GroupRules = this.rules(chat.scopeKey)): Promise<boolean> {
-    let removed = false;
-    const sender = msg.sender;
+  async enforce(chat: ChatTarget, msg: InboundMessage, hits: readonly RuleHit[], rules: GroupRules = this.rules(chat.scopeKey)): Promise<Enforcement> {
     const personal = hits.filter(removesMessage);
+    let confirmed = false;
     if (personal.length) {
-      const role = await this.roleOf(chat, sender.id);
-      if (role === "admin") return false;
+      const role = await this.roleOf(chat, msg.sender.id, ROLE_WAIT_MS);
       if (role === "unknown") {
         for (const hit of personal) this.record({ ...this.base(chat, hit, msg), action: hit.rule === "flood" ? "mute" : "delete", outcome: "skipped", error: "could not confirm that the sender is not an administrator" });
-        return false;
       }
-      for (const hit of personal) removed = (await this.act(chat, msg, hit, rules)) || removed;
+      confirmed = role === "member";
     }
-    for (const hit of hits) {
-      if (removesMessage(hit)) continue;
-      if (hit.rule === "sender_chat") await this.senderChat(chat, msg, hit.mode);
-      else if (hit.rule === "unpin") await this.unpin(chat, msg);
-      else if (hit.rule === "call_admins") await this.callAdmins(chat, msg, rules);
-    }
-    return removed;
+    const work = async () => {
+      if (confirmed) for (const hit of personal) await this.act(chat, msg, hit, rules);
+      for (const hit of hits) {
+        if (removesMessage(hit)) continue;
+        if (hit.rule === "sender_chat") await this.senderChat(chat, msg, hit.mode);
+        else if (hit.rule === "unpin") await this.unpin(chat, msg);
+        else if (hit.rule === "call_admins") await this.callAdmins(chat, msg, rules);
+      }
+    };
+    const done = work().catch((err: unknown) => this.deps.log.warn("group rule failed", { scopeKey: chat.scopeKey, err }));
+    return { silenced: confirmed, done };
   }
 
-  /** `admin` for the group's creator and administrators; `unknown` when neither the platform nor a listing says. */
-  private async roleOf(chat: ChatTarget, userId: string): Promise<"admin" | "member" | "unknown"> {
+  /**
+   * `admin` for the group's creator and administrators; `unknown` when neither the platform nor a listing says, or
+   * when they did not answer within `waitMs`.
+   */
+  private async roleOf(chat: ChatTarget, userId: string, waitMs?: number): Promise<"admin" | "member" | "unknown"> {
+    if (!waitMs) return this.askRole(chat, userId);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<"unknown">((resolve) => { timer = setTimeout(() => resolve("unknown"), waitMs); });
+    try {
+      return await Promise.race([this.askRole(chat, userId), late]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  private async askRole(chat: ChatTarget, userId: string): Promise<"admin" | "member" | "unknown"> {
     if (this.deps.isOwner(chat.instanceId, userId)) return "admin";
     let status: string | null = null;
     try {
@@ -304,7 +360,7 @@ export class GroupRuleEngine {
       rule: hit.rule,
       action: "delete",
       targetId: msg.sender.id,
-      targetName: msg.sender.name,
+      targetName: redact(msg.sender.name),
       messageId: msg.messageId,
       detail: redact(detail),
     };
@@ -322,19 +378,19 @@ export class GroupRuleEngine {
     return redact(err instanceof Error ? err.message : String(err)).slice(0, 200);
   }
 
-  /** Removes a member's message (and drops it from the stored history the model reads). */
+  /** Removes a member's messages (and drops those removed from the stored history the model reads). */
   private async remove(chat: ChatTarget, messageIds: readonly string[]): Promise<boolean> {
-    const ok = messageIds.length === 1
-      ? await this.deps.port.deleteMessage(chat.scopeKey, messageIds[0]!)
-      : (await this.deps.port.deleteMessages(chat.scopeKey, [...messageIds])).submitted.length > 0;
-    if (ok) {
+    const removed = messageIds.length === 1
+      ? (await this.deps.port.deleteMessage(chat.scopeKey, messageIds[0]!) ? [messageIds[0]!] : [])
+      : (await this.deps.port.deleteMessages(chat.scopeKey, [...messageIds])).submitted;
+    if (removed.length) {
       try {
-        this.deps.repos.messages.deleteMany(chat.scopeKey, messageIds);
+        this.deps.repos.messages.deleteMany(chat.scopeKey, removed);
       } catch {
         // The platform removed it; the archive keeps a copy, which is no worse than before.
       }
     }
-    return ok;
+    return removed.length > 0;
   }
 
   private async act(chat: ChatTarget, msg: InboundMessage, hit: RuleHit, rules: GroupRules): Promise<boolean> {
@@ -354,14 +410,14 @@ export class GroupRuleEngine {
         const deleted = await this.remove(chat, hit.messageIds).catch(() => false);
         this.record({ ...base, action: "delete", detail: `${hit.messageIds.length} messages`, outcome: deleted ? "done" : "failed" });
       }
-      await this.notice(chat, rules, "rules.notice.flood", { user: who, minutes: String(minutes) });
+      await this.notice(chat, rules, "rules.notice.flood", { user: who, minutes: String(minutes) }, { threadId: msg.threadId });
       return true;
     }
     const deleted = await this.remove(chat, [msg.messageId]).catch(() => false);
     this.record({ ...base, outcome: deleted ? "done" : "failed", ...(deleted ? {} : { error: "the platform did not remove the message" }) });
     if (!deleted) return false;
     const warn = hit.rule === "lock" ? rules.locks.warn : rules.blocklist.warn;
-    if (warn) await this.notice(chat, rules, hit.rule === "lock" ? (`rules.notice.lock.${(hit as { kind: LockKind }).kind}` as Key) : "rules.notice.blocklist", { user: who });
+    if (warn) await this.notice(chat, rules, hit.rule === "lock" ? (`rules.notice.lock.${(hit as { kind: LockKind }).kind}` as Key) : "rules.notice.blocklist", { user: who }, { threadId: msg.threadId });
     return true;
   }
 
@@ -408,16 +464,18 @@ export class GroupRuleEngine {
     }
     const who = mention(msg.sender.id, msg.sender.name);
     const sent = names && names.length
-      ? await this.notice(chat, rules, "rules.notice.callAdmins", { user: who, admins: names.join(" ") }, msg.messageId)
-      : await this.notice(chat, rules, "rules.notice.callAdminsUnknown", { user: who }, msg.messageId);
+      ? await this.notice(chat, rules, "rules.notice.callAdmins", { user: who, admins: names.join(" ") }, { replyTo: msg.messageId, threadId: msg.threadId })
+      : await this.notice(chat, rules, "rules.notice.callAdminsUnknown", { user: who }, { replyTo: msg.messageId, threadId: msg.threadId });
     this.record({ scopeKey: chat.scopeKey, rule: "call_admins", action: "notice", targetId: msg.sender.id, targetName: msg.sender.name, messageId: msg.messageId, outcome: sent ? "done" : "failed" });
   }
 
   /** Posts a notice of the rules and schedules its removal; false when it could not be sent. */
-  private async notice(chat: ChatTarget, rules: GroupRules, key: Key, params: Record<string, string>, replyTo?: string): Promise<boolean> {
+  private async notice(chat: ChatTarget, rules: GroupRules, key: Key, params: Record<string, string>, at: { replyTo?: string; threadId?: string } = {}): Promise<boolean> {
     try {
       const locale = chatLocale(this.deps.repos.settings, chat.scopeKey);
-      const ids = await this.deps.port.sendHtml(chat.scopeKey, t(locale, key, params), { record: false, markdown: false, ...(replyTo ? { replyTo } : {}) });
+      const ids = await this.deps.port.sendHtml(chat.scopeKey, t(locale, key, params), {
+        record: false, markdown: false, ...(at.replyTo ? { replyTo: at.replyTo } : {}), ...(at.threadId ? { threadId: at.threadId } : {}),
+      });
       this.removeLater(chat.scopeKey, ids, rules.noticeDeleteAfterSec * 1000);
       return ids.length > 0;
     } catch (err) {
@@ -445,17 +503,25 @@ export class GroupRuleEngine {
     if (after > 0) this.removeLater(scopeKey, messageIds, after * 1000);
   }
 
-  /** Removes the messages whose time came (called every few seconds by the runner). */
+  /**
+   * Removes the messages whose time came (called every few seconds by the runner). A row stays until it was tried;
+   * one whose channel is away is tried again a minute later, and one asked for more than two days ago is given up.
+   */
   async sweepDeletions(): Promise<number> {
-    const due = this.deps.repos.moderation.takeDueDeletions(this.now());
+    const { moderation } = this.deps.repos;
+    const now = this.now();
     let done = 0;
-    for (const item of due) {
+    for (const item of moderation.dueDeletions(now)) {
+      if (item.createdAt < now - DELETION_GIVE_UP_MS) {
+        moderation.dropDeletion(item.id);
+        continue;
+      }
       if (!this.deps.port.isAvailable(item.scopeKey)) {
-        // The channel is away: try again later; the daily housekeeping gives up after a day.
-        this.deps.repos.moderation.scheduleDeletion(item.scopeKey, item.messageId, this.now() + DELETION_RETRY_MS, this.now());
+        moderation.postponeDeletion(item.id, now + DELETION_RETRY_MS);
         continue;
       }
       if (await this.deps.port.deleteMessage(item.scopeKey, item.messageId).catch(() => false)) done += 1;
+      moderation.dropDeletion(item.id);
     }
     return done;
   }
@@ -470,17 +536,16 @@ export class GroupRuleEngine {
 
   /**
    * Someone joined who is not exempt (not a bot, not an owner, not added by an administrator, not an approved join
-   * request). Counts the join for the raid switch and mutes the newcomer while a raid holds.
+   * request). Counts the join for the raid switch without awaiting anything; null when no raid holds. When this join
+   * starts one, the notice goes out on its own and `earlier` names who joined in its window before. The caller mutes
+   * (`raidMute`) the newcomers the join quiz does not already hold.
    */
-  async onJoin(chat: ChatTarget, user: InboundSender): Promise<void> {
+  noteJoin(chat: ChatTarget, user: InboundSender): RaidHold | null {
     const rules = this.rules(chat.scopeKey);
-    if (!rules.raid.enabled) return;
+    if (!rules.raid.enabled) return null;
     const now = this.now();
     const until = this.raids.get(chat.scopeKey) ?? 0;
-    if (until > now) {
-      await this.raidMute(chat, user, until);
-      return;
-    }
+    if (until > now) return { until, earlier: [] };
     const since = now - rules.raid.seconds * 1000;
     const recent = (this.joins.get(chat.scopeKey) ?? []).filter((entry) => entry.at > since);
     recent.push({ at: now, user });
@@ -488,14 +553,14 @@ export class GroupRuleEngine {
     if (recent.length < rules.raid.joins) {
       this.joins.set(chat.scopeKey, recent);
       while (this.joins.size > RAID_TRACKED) this.joins.delete(this.joins.keys().next().value!);
-      return;
+      return null;
     }
     const end = now + rules.raid.muteMin * 60_000;
     this.raids.set(chat.scopeKey, end);
     this.deps.log.info("raid switch on", { scopeKey: chat.scopeKey, joins: recent.length });
     this.record({ scopeKey: chat.scopeKey, rule: "raid", action: "notice", detail: `${recent.length} joins in ${rules.raid.seconds} s` });
-    await this.notice(chat, rules, "rules.notice.raid", { minutes: String(rules.raid.muteMin) });
-    for (const entry of recent) await this.raidMute(chat, entry.user, end);
+    void this.notice(chat, rules, "rules.notice.raid", { minutes: String(rules.raid.muteMin) });
+    return { until: end, earlier: recent.filter((entry) => entry.user.id !== user.id).map((entry) => entry.user) };
   }
 
   /** Whether a raid holds in the group now (a welcome waits it out). */
@@ -503,8 +568,9 @@ export class GroupRuleEngine {
     return (this.raids.get(scopeKey) ?? 0) > this.now();
   }
 
-  private async raidMute(chat: ChatTarget, user: InboundSender, until: number): Promise<void> {
-    const base: NewModerationAction = { scopeKey: chat.scopeKey, rule: "raid", action: "mute", targetId: user.id, targetName: user.name };
+  /** Mutes a newcomer until the raid ends (never an administrator). */
+  async raidMute(chat: ChatTarget, user: InboundSender, until: number): Promise<void> {
+    const base: NewModerationAction = { scopeKey: chat.scopeKey, rule: "raid", action: "mute", targetId: user.id, targetName: redact(user.name) };
     if ((await this.roleOf(chat, user.id)) === "admin") return;
     try {
       const { chatId, moderation } = this.deps.port.moderation(chat.scopeKey);
@@ -519,10 +585,18 @@ export class GroupRuleEngine {
   async welcome(chat: ChatTarget, user: InboundSender, groupTitle: string): Promise<void> {
     const rules = this.rules(chat.scopeKey);
     if (!rules.welcome.enabled || rules.welcome.text === "" || user.isBot || this.raidActive(chat.scopeKey)) return;
-    // The operator's text is shown as written: escaped, with the two names filled in.
-    const html = escapeHtml(rules.welcome.text)
-      .replaceAll("{name}", mention(user.id, user.name))
-      .replaceAll("{group}", escapeHtml(groupTitle));
+    // Joining and leaving again does not post a greeting every time.
+    const key = `${chat.scopeKey}\n${user.id}`;
+    const now = this.now();
+    if (now - (this.welcomed.get(key) ?? -Infinity) < WELCOME_REPEAT_MS) return;
+    this.welcomed.delete(key);
+    this.welcomed.set(key, now);
+    while (this.welcomed.size > FLOOD_TRACKED) this.welcomed.delete(this.welcomed.keys().next().value!);
+    // The operator's text is shown as written: escaped, with the two names filled in. A function as the replacement,
+    // so a name with `$'` or `$&` in it is text, not a replacement pattern.
+    const name = mention(user.id, user.name);
+    const group = escapeHtml(groupTitle);
+    const html = escapeHtml(rules.welcome.text).replaceAll("{name}", () => name).replaceAll("{group}", () => group);
     try {
       const ids = await this.deps.port.sendHtml(chat.scopeKey, html, { record: false, markdown: false });
       this.removeLater(chat.scopeKey, ids, rules.welcome.deleteAfterMin * 60_000);

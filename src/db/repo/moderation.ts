@@ -44,12 +44,14 @@ export interface ScheduledDeletion {
   scopeKey: string;
   messageId: string;
   dueAt: number;
+  createdAt: number;
 }
 
 /** Records are kept this long (the daily housekeeping drops older ones). */
 export const MODERATION_RETENTION_MS = 30 * 86_400_000;
 /** Deletions not done this long after they were due are given up. */
-const DELETION_GIVE_UP_MS = 86_400_000;
+/** A deletion asked for longer ago than this is given up: a delay is at most a day, and a day more to carry it out. */
+const DELETION_GIVE_UP_MS = 2 * 86_400_000;
 
 const toAction = (row: ActionRow): ModerationAction => ({
   id: row.id,
@@ -107,7 +109,7 @@ export class ModerationRepo {
   /** Drops records older than the retention; returns how many. */
   prune(now = Date.now()): number {
     const old = this.db.query("DELETE FROM moderation_actions WHERE created_at < ?").run(now - MODERATION_RETENTION_MS).changes;
-    const stale = this.db.query("DELETE FROM scheduled_deletions WHERE due_at < ?").run(now - DELETION_GIVE_UP_MS).changes;
+    const stale = this.db.query("DELETE FROM scheduled_deletions WHERE created_at < ?").run(now - DELETION_GIVE_UP_MS).changes;
     return old + stale;
   }
 
@@ -115,15 +117,18 @@ export class ModerationRepo {
     this.db.query("INSERT INTO scheduled_deletions (scope_key, message_id, due_at, created_at) VALUES (?, ?, ?, ?)").run(scopeKey, messageId, dueAt, now);
   }
 
-  /** Deletions that are due, oldest first; each is removed from the table as it is handed out. */
-  takeDueDeletions(now = Date.now(), limit = 50): ScheduledDeletion[] {
-    return this.db.transaction(() => {
-      const rows = this.db.query<{ id: number; scope_key: string; message_id: string; due_at: number }, [number, number]>(
-        "SELECT id, scope_key, message_id, due_at FROM scheduled_deletions WHERE due_at <= ? ORDER BY due_at LIMIT ?",
-      ).all(now, limit);
-      const drop = this.db.query("DELETE FROM scheduled_deletions WHERE id = ?");
-      for (const row of rows) drop.run(row.id);
-      return rows.map((row) => ({ id: row.id, scopeKey: row.scope_key, messageId: row.message_id, dueAt: row.due_at }));
-    }).immediate();
+  /** Deletions that are due, oldest first. A row stays until `dropDeletion` or `postponeDeletion`. */
+  dueDeletions(now = Date.now(), limit = 50): ScheduledDeletion[] {
+    return this.db.query<{ id: number; scope_key: string; message_id: string; due_at: number; created_at: number }, [number, number]>(
+      "SELECT id, scope_key, message_id, due_at, created_at FROM scheduled_deletions WHERE due_at <= ? ORDER BY due_at LIMIT ?",
+    ).all(now, limit).map((row) => ({ id: row.id, scopeKey: row.scope_key, messageId: row.message_id, dueAt: row.due_at, createdAt: row.created_at }));
+  }
+
+  dropDeletion(id: number): void {
+    this.db.query("DELETE FROM scheduled_deletions WHERE id = ?").run(id);
+  }
+
+  postponeDeletion(id: number, dueAt: number): void {
+    this.db.query("UPDATE scheduled_deletions SET due_at = ? WHERE id = ?").run(dueAt, id);
   }
 }

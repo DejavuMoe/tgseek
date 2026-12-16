@@ -116,14 +116,14 @@ If a member asks for a disabled self-service action, the bot can notify owners a
 Some moderation should happen on every message without asking a model: it costs no tokens and is the same every time. Each group has its own set of such rules, all off until you switch them on.
 
 - **Where:** **Agent & RBAC → RBAC & verification**, choose the group, **Group rules**. Change what you need and press **Save**. Only the console changes these rules; the bot cannot, whatever anyone tells it.
-- **Too many messages in a row:** a member who sends more than the set number of messages within a few seconds is muted for a while; optionally the burst is removed too.
-- **What members may not send:** links, forwarded messages, stickers, photos, videos and files, or commands meant for another bot. Such a message is removed; optionally the bot says why in the group.
+- **Too many messages in a row:** a member who reaches the set number of messages within a few seconds is muted for a while; optionally the burst is removed too.
+- **What members may not send:** links, forwarded messages, stickers, photos, videos and files, or commands meant for another bot. Such a message is removed; optionally the bot says why in the group. Links are read from the text: a link hidden behind other words is not seen.
 - **Blocked words:** a message with one of the words (one per line) is removed. Case and full-width or half-width forms do not matter. An English word counts only as a whole word (`ass` does not catch `class`); anything else counts wherever it appears.
-- **Welcome:** a greeting when someone joins, with `{name}` for the newcomer and `{group}` for the group. With join verification on, it is sent after the newcomer passed. It can remove itself after some minutes.
+- **Welcome:** a greeting when someone joins, with `{name}` for the newcomer and `{group}` for the group. With join verification on, it is sent after the newcomer passed. Someone who leaves and joins again is not greeted again within ten minutes. It can remove itself after some minutes.
 - **Remove notices after a while:** the rules' own notices, and the "slow down" and "this group is not open" notices, are removed after the time you choose.
 - **@admin:** a member who writes `@admin` or `@admins` makes the bot mention the group's admins, at most once every 5 minutes per group.
-- **Raid:** when many people join within a short time, they and everyone who joins in the next minutes are muted until it is over. A restart ends a raid.
-- **On Telegram only** (needs `channel-telegram` `2.7.0` or newer): remove service messages (joined, left, pinned, title or photo changed, video chat, topics); a message sent as a channel that is not the group's own linked channel is removed, or removed and that channel banned; posts the linked channel pins in the group are unpinned.
+- **Raid:** when many people join within a short time, they and everyone who joins in the next minutes are muted until it is over; a newcomer answering join verification is held by the quiz instead, and passing it lifts both. A restart ends a raid.
+- **On Telegram only** (needs `channel-telegram` `2.7.0` or newer): remove service messages (joined, left, pinned, title or photo changed, video chat, topics); a message sent as a channel that is not the group's own linked channel is removed, or removed and that channel banned (this needs `2.7.0`: an older plugin cannot tell the linked channel apart, so the rule does nothing there); posts the linked channel pins in the group are unpinned.
 
 Who is never touched: owners, the group's admins, anonymous admins and other bots. The bot acts on a member only when the platform confirms they are not an admin; when it cannot tell, it does nothing and writes that down. The bot needs the platform's rights to delete messages, restrict members and pin; a channel that cannot moderate at all shows a notice above the rules.
 

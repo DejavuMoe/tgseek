@@ -201,7 +201,12 @@ export function composeChannelAdapter(instanceId: string, driver: AnyChannelDriv
     port,
     isRunning: () => (adapter.isRunning ? adapter.isRunning() : started),
     async start(sink: InboundSink) {
-      await adapter.start(sink);
+      // The start sink takes only this instance's own events, like `ctx.inbound.dispatch`.
+      await adapter.start(async (event) => {
+        const owner = inboundInstanceId(event);
+        if (owner !== instanceId) throw new ChannelDriverError(`channel ${instanceId} cannot deliver events of ${String(owner)}`);
+        return sink(event);
+      });
       started = true;
     },
     async stop() {

@@ -461,7 +461,7 @@ export interface InboundDeps {
   /** Daily model budgets: a turn does not start once one is used up; absent: no budget is kept. */
   budget?: BudgetGate | null;
   /** A group's rules that need no model (DU-92); absent: no group rules. */
-  rules?: Pick<GroupRuleEngine, "rules" | "inspect" | "enforce" | "onService" | "onJoin" | "welcome" | "removeNoticeLater"> | null;
+  rules?: Pick<GroupRuleEngine, "rules" | "inspect" | "enforce" | "onService" | "noteJoin" | "raidMute" | "welcome" | "removeNoticeLater"> | null;
   /** Owner pairing codes redeemed in a direct message. */
   pairing?: Pick<OwnerPairing, "redeem">;
   /** Version, current chat-slot model and capability flags for the self-description line. */
@@ -817,19 +817,22 @@ export class InboundPipeline {
     }
     // A plugin that reads messages gets what was stored, after it was stored: it cannot hold a message back.
     if (!msg.isEdit) this.emitMessage(scope.key, msg);
-    // The group's rules (DU-92), decided by code. What they remove or silence wakes no one; the rest goes on.
+    // The group's rules (DU-92), decided by code. What they remove or silence wakes no one; the rest goes on. Only
+    // whether the sender administers the group is waited for (briefly); deleting, muting and notices run on their own.
     if (scope.type === "chat" && this.deps.rules) {
       const engine = this.deps.rules;
       const rules = engine.rules(scope.key);
-      const hits = anyRuleOn(rules) ? engine.inspect({ scopeKey: scope.key, instanceId: msg.instanceId, chatId: msg.chatId }, msg, rules) : [];
+      const chat = { scopeKey: scope.key, instanceId: msg.instanceId, chatId: msg.chatId };
+      const hits = anyRuleOn(rules) ? engine.inspect(chat, msg, rules) : [];
       if (hits.some(removesMessage)) {
-        if (await engine.enforce({ scopeKey: scope.key, instanceId: msg.instanceId, chatId: msg.chatId }, msg, hits, rules)) {
+        const { silenced, done } = await engine.enforce(chat, msg, hits, rules);
+        this.background(() => done, "group rules");
+        if (silenced) {
           if (!msg.isEdit) this.followups.interrupted(scope.key, msg.threadId);
           return;
         }
       } else if (hits.length) {
-        const chat = { scopeKey: scope.key, instanceId: msg.instanceId, chatId: msg.chatId };
-        this.background(() => engine.enforce(chat, msg, hits, rules), "group rules");
+        this.background(async () => (await engine.enforce(chat, msg, hits, rules)).done, "group rules");
       }
     }
     // Edits refresh the archive only; channels and non-person senders never wake the bot.
@@ -2077,10 +2080,21 @@ export class InboundPipeline {
     const actor = ev.actor;
     if (actor && actor.id !== user.id && (auth.isOwner(ev.instanceId, actor.id) || (await admins.isAdmin(ref, actor.id)))) return joined();
     this.rememberUser(ev, user);
-    // The raid switch counts the join, and mutes the newcomer while a raid holds, before the quiz (whose own mute,
-    // without an end, then stands until the member passes).
-    if (this.deps.rules) {
-      await this.deps.rules.onJoin({ scopeKey: groupKey, instanceId: ev.instanceId, chatId: ev.chatId }, user).catch((err: unknown) => log.warn("raid rule failed", { scopeKey: groupKey, err }));
+    // The raid switch counts the join at once; who it mutes is decided once the quiz had its say: a newcomer the quiz
+    // holds stays held by it (passing lifts both), anyone else is muted until the raid ends.
+    const rules = this.deps.rules;
+    const target = { scopeKey: groupKey, instanceId: ev.instanceId, chatId: ev.chatId };
+    let raid: ReturnType<GroupRuleEngine["noteJoin"]> = null;
+    try {
+      raid = rules?.noteJoin(target, user) ?? null;
+    } catch (err) {
+      log.warn("raid rule failed", { scopeKey: groupKey, err });
+    }
+    if (rules && raid) {
+      for (const earlier of raid.earlier) {
+        if (this.pendingJoins.has(`${groupKey}\n${earlier.id}`)) continue;
+        this.background(() => rules.raidMute(target, earlier, raid.until), "raid mute");
+      }
     }
     this.background(async () => {
       const pendingKey = `${groupKey}\n${user.id}`;
@@ -2090,6 +2104,7 @@ export class InboundPipeline {
       const state = await verification.startMemberVerification(chat, user);
       if (state === "pending") return;
       this.pendingJoins.delete(pendingKey);
+      if (rules && raid && state !== "blocked") await rules.raidMute(target, user, raid.until);
       if (state !== "blocked") joined();
     }, "member verification");
   }

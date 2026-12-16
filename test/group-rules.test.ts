@@ -20,7 +20,7 @@ import {
 const ALICE = sender("7", { name: "Alice", username: "alice" });
 const BOB = sender("8", { name: "Bob" });
 
-function harness(rules: GroupRulesInput) {
+function harness(rules: GroupRulesInput, opts: { quiz?: (userId: string) => "pending" | "none" } = {}) {
   const repos = freshRepos();
   const { port, fake, channels } = makePort(repos);
   const admins = new AdminCache(channels, silentLog);
@@ -38,7 +38,10 @@ function harness(rules: GroupRulesInput) {
     timeZone: "UTC", repos, port, llm, auth, admins, executor, services, tasks, log: silentLog,
     shutdown: new AbortController().signal,
     verification: {
-      startMemberVerification: async (_chat, user) => void verified.push(user.id),
+      startMemberVerification: async (_chat, user) => {
+        verified.push(user.id);
+        return opts.quiz?.(user.id);
+      },
       startJoinRequestVerification: async () => undefined,
       cancelOnLeave: async () => undefined,
       handleAnswer: async () => undefined,
@@ -62,7 +65,7 @@ function harness(rules: GroupRulesInput) {
     expect(await tasks.idle(5_000)).toBe(true);
   };
   const records = () => repos.moderation.list(GROUP_SCOPE, 100).reverse();
-  return { repos, fake, llm, engine, clock, send, join, service, records, verified, pipeline, services };
+  return { repos, fake, channels, llm, engine, clock, send, join, service, records, verified, pipeline, services, tasks };
 }
 
 const groupMsg = (text: string, over: Partial<InboundMessage> = {}) => inbound({ text, chatId: GROUP_ID, sender: ALICE, mentionsSelf: true, ...over });
@@ -80,6 +83,8 @@ describe("rules as stored and as sent", () => {
 
   test("links are found in words, not in look-alikes", () => {
     for (const text of ["see https://x.test/a", "www.spam.example", "join t.me/somegroup", "go to cheap-pills.com now", "访问 example.cn/路径"]) expect(hasLink(text)).toBe(true);
+    // Punctuation after the host name does not hide it.
+    for (const text of ["spam.com,", "spam.com.", "spam.com!", "spam.com;", "spam.com\u2026", "visit spam.com, now", "(spam.io)"]) expect(hasLink(text)).toBe(true);
     for (const text of ["node.js and vue.js", "e.g. this", "mail me at a@b.com", "version 1.2.3", "just text"]) expect(hasLink(text)).toBe(false);
     expect(commandForOtherBot("/start@OtherBot", "tgseek_bot")).toBe(true);
     expect(commandForOtherBot("/start@tgseek_bot", "tgseek_bot")).toBe(false);
@@ -116,6 +121,45 @@ describe("locks and the blocklist", () => {
     await h.send(groupMsg("https://spam.example/x"));
     expect(h.fake.callsOf("deleteMessage")).toHaveLength(0);
     expect(h.records()).toMatchObject([{ rule: "lock", outcome: "skipped" }]);
+  });
+
+  test("a phrase in the blocklist is found across a line break or doubled spaces", async () => {
+    const h = harness({ blocklist: { enabled: true, words: ["free money"] } });
+    await h.send(groupMsg("get FREE\nmoney"));
+    await h.send(groupMsg("free   money here"));
+    expect(h.fake.callsOf("deleteMessage")).toHaveLength(2);
+  });
+
+  test("a platform slow to say who administers the group holds a message at most two seconds, then nothing is done", async () => {
+    const h = harness({ locks: { links: true } });
+    // The first question about the sender answers only after six seconds; listing the administrators fails.
+    let first = true;
+    h.fake.handlers.getMember = () => (first ? ((first = false), new Promise((resolve) => setTimeout(() => resolve(null), 6_000))) : null);
+    h.fake.handlers.listAdministrators = () => { throw new Error("platform down"); };
+    const started = Date.now();
+    await h.pipeline.handle({ type: "message", message: groupMsg("@bot see https://spam.example/x") });
+    expect(Date.now() - started).toBeLessThan(4_000);
+    expect(await h.tasks.idle(5_000)).toBe(true);
+    expect(h.fake.callsOf("deleteMessage")).toHaveLength(0);
+    expect(h.records()).toMatchObject([{ rule: "lock", outcome: "skipped" }]);
+    // The message was not silenced: it is answered as usual.
+    expect(h.llm.calls.length).toBe(1);
+  }, 15_000);
+
+  test("deleting runs on its own: a slow platform does not hold up the next event", async () => {
+    const h = harness({ locks: { links: true } });
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    h.fake.handlers.deleteMessage = async () => { await gate; return true; };
+    const msg = groupMsg("@bot see https://spam.example/x");
+    await h.pipeline.handle({ type: "message", message: msg });
+    // Silenced already, though the platform has not removed it yet.
+    expect(h.llm.calls).toHaveLength(0);
+    expect(h.records()).toEqual([]);
+    release();
+    expect(await h.tasks.idle(5_000)).toBe(true);
+    expect(h.records()).toMatchObject([{ rule: "lock", outcome: "done" }]);
+    expect(h.repos.messages.recent(GROUP_SCOPE, 10).map((m) => m.messageId)).not.toContain(msg.messageId);
   });
 
   test("the blocklist matches whole words of letters, anything else anywhere, case and width ignored", async () => {
@@ -189,6 +233,16 @@ describe("posts as a channel, linked channel pins, service messages", () => {
     expect(h.records().map((r) => `${r.rule}:${r.action}:${r.outcome}`)).toEqual(["sender_chat:delete:done", "sender_chat:ban:done", "unpin:unpin:done"]);
   });
 
+  test("posts as another chat are left alone by a driver that cannot tell the linked channel, and the group itself is never a stranger", async () => {
+    const h = harness({ senderChats: "delete" });
+    // This fake driver has no banSenderChat: it is taken for one that does not report linkedChannel either.
+    await h.send(groupMsg("ad", { sender: sender("-1001", { name: "Some Channel", kind: "chat" }), mentionsSelf: false }));
+    h.fake.port.moderation!.banSenderChat = async () => undefined;
+    await h.send(groupMsg("as the group", { sender: sender(GROUP_ID, { name: "Group", kind: "chat" }), mentionsSelf: false }));
+    expect(h.fake.callsOf("deleteMessage")).toHaveLength(0);
+    expect(h.records()).toEqual([]);
+  });
+
   test("service messages are removed only for the kinds the group chose", async () => {
     const h = harness({ serviceMessages: ["joined", "pinned"] });
     await h.service({ kind: "joined", messageId: "901" });
@@ -224,6 +278,40 @@ describe("joins: the raid switch and the welcome", () => {
     expect(h.records().filter((r) => r.rule === "raid").map((r) => r.action)).toEqual(["notice", "mute", "mute", "mute", "mute"]);
     // The quiz still runs for each of them.
     expect(h.verified).toEqual(["21", "22", "23", "24"]);
+  });
+
+  test("a newcomer the join quiz holds is left to the quiz during a raid", async () => {
+    const h = harness({ raid: { enabled: true, joins: 3, seconds: 60, muteMin: 10 } }, { quiz: (id) => (id === "42" || id === "45" ? "pending" : "none") });
+    for (const id of ["41", "42", "43", "44", "45"]) await h.join(sender(id));
+    expect(h.fake.callsOf("mute").map((c) => c.args[1]).sort()).toEqual(["41", "43", "44"]);
+  });
+
+  test("a name with a replacement pattern stays text, and one who joins again is not greeted again soon", async () => {
+    const h = harness({ welcome: { enabled: true, text: "Hi {name}! Rules are pinned." } });
+    await h.join(sender("51", { name: "$'$'$&" }));
+    const text = h.fake.sentTexts.at(-1)!;
+    expect(text).toContain("$'$'$&amp;");
+    expect(text.split("Rules are pinned").length).toBe(2);
+    await h.join(sender("51", { name: "$'$'$&" }));
+    expect(h.fake.sentTexts.filter((t) => t.startsWith("Hi ")).length).toBe(1);
+    h.clock.now += 11 * 60_000;
+    await h.join(sender("51", { name: "Back" }));
+    expect(h.fake.sentTexts.filter((t) => t.startsWith("Hi ")).length).toBe(2);
+  });
+
+  test("a removal whose channel is away waits, and is given up two days after it was asked for", async () => {
+    const h = harness({ welcome: { enabled: true, text: "Hi {name}", deleteAfterMin: 1 } });
+    await h.join(sender("61"));
+    h.clock.now += 61_000;
+    const adapter = h.channels.get(INSTANCE)!;
+    h.channels.unregister(INSTANCE);
+    expect(await h.engine.sweepDeletions()).toBe(0);
+    expect(h.repos.moderation.dueDeletions(h.clock.now + 60_000)).toHaveLength(1);
+    h.clock.now += 2 * 86_400_000;
+    h.channels.register(adapter);
+    expect(await h.engine.sweepDeletions()).toBe(0);
+    expect(h.repos.moderation.dueDeletions(h.clock.now + 86_400_000)).toEqual([]);
+    expect(h.fake.callsOf("deleteMessage")).toHaveLength(0);
   });
 
   test("the welcome fills in the names as text and is removed when the group says so", async () => {
