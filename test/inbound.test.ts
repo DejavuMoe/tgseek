@@ -573,6 +573,13 @@ describe("group conversation turns", () => {
     expect(messageTextOf(h.llm.calls[0]!.messages.at(-1)!.content)).toContain("[Why you were woken: the speaker mentioned you in the group]");
     expect(env).toContain("Version: tgseek v0.0.0-test; chat model: mock-model");
     expect(messageTextOf(h.llm.calls[0]!.messages[0]!.content)).toContain(GROUNDING_RULE);
+    // A member is not told about the owner's direct-chat tools; the owner in the group is, and not in their direct chat (DU-93).
+    const DM_ONLY = "work only in the owner's direct chat";
+    expect(env).not.toContain(DM_ONLY);
+    await h.send(mention("11", OWNER));
+    expect(messageTextOf(h.llm.calls[1]!.messages[1]!.content)).toContain(DM_ONLY);
+    await h.send(dm("12", OWNER, "在吗"));
+    expect(messageTextOf(h.llm.calls[2]!.messages[1]!.content)).not.toContain(DM_ONLY);
   });
 
   test("replies to the bot and wake keywords wake it; edits, bots and wordless media do not", async () => {

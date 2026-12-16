@@ -9,6 +9,7 @@ import { APP_REVISION, APP_VERSION, SLOT_DEFAULTS } from "../config";
 import type { Repos } from "../db/repo";
 import { defaultLocale, errorParam, errorText, joinList, LocalizedError, LOCALES, msg, t, type Locale, type Msg } from "../i18n";
 import type { Learning } from "../learning/wiring";
+import type { VerifyPool } from "../features/verify-pool";
 import { purgeDepartedChat } from "../db/repo/chat-purge";
 import type { ScheduledJob } from "../db/repo/jobs";
 import { MEMORY_CATEGORIES } from "../db/repo/memories";
@@ -137,6 +138,8 @@ export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "kbIndex" | "kbI
   multimodal?: Pick<MultimodalClient, "probe">;
   fallback?: Pick<FallbackManager, "status"> & Partial<Pick<FallbackManager, "pin" | "setChain" | "disable" | "setAuto" | "refresh" | "refreshing">>;
   runtimeInfo?: { startedAt: number; channels?(): RegistryHealth };
+  /** The library of join-verification questions (`/api/verification/pool`): counts and ages only, never a question. */
+  verifyPool?: Pick<VerifyPool, "status" | "generate" | "rotate">;
   /** Live plugin status, for views that only name plugins (vault consumers, templates). */
   plugins?: Pick<PluginManager, "status">;
   jobs: Pick<JobControl, "runNow" | "setEnabled" | "nextRun"> & Partial<Pick<JobControl, "create" | "update">> & {
@@ -959,6 +962,27 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       effective: chat.contextBudget ?? fallback,
       budgetTokens: chatBudget(repos.providers, chat.contextBudget, fallback, chat.modelOverride).budgetTokens,
     });
+  }
+
+  // The question library of join verification (DU-93): counts and ages per language, never a question or an answer.
+  if (resource === "verification" && id === "pool" && !action && method === "GET") {
+    if (!deps.verifyPool) throw new ApiError(404, msg("api.verifyPool.unavailable"));
+    return json({ libraries: deps.verifyPool.status() });
+  }
+  if (resource === "verification" && id === "pool" && !action && method === "POST") {
+    const pool = deps.verifyPool;
+    if (!pool) throw new ApiError(404, msg("api.verifyPool.unavailable"));
+    const input = await read(req, z.strictObject({
+      action: z.enum(["generate", "rotate"]),
+      count: z.number().int().min(1).max(50),
+      language: z.enum(LOCALES).optional(),
+    }));
+    if (!pool.status()[0]?.modelReady) throw new ApiError(409, msg("api.verifyPool.noModel"));
+    const locale = input.language ?? defaultLocale();
+    // Asked from the console: written on the installation's account, like the library's own top-ups.
+    if (input.action === "generate") pool.generate(locale, input.count);
+    else pool.rotate(locale, input.count);
+    return json({ libraries: pool.status() });
   }
 
   // Join verification of one conversation (the console is the only place to change it).

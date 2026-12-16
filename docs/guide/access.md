@@ -117,7 +117,8 @@ When join verification is on for a group, a new member answers one short multipl
 
 - **They accumulate.** A question stays in the library and is asked again, in random order and never twice in a row. Once the library is full (30 questions per language by default), verifying a new member costs no tokens.
 - **They wear out.** A question is dropped after it was asked 25 times, and one new question is written in its place, so answers that were passed around stop working.
-- **You can ask for more.** In your direct chat with the bot, say *"write 20 more verification questions"* or *"replace 10 verification questions"*; *"how many verification questions are there?"* shows the library. A language holds at most 200.
+- **You can ask for more.** In your direct chat with the bot or in a group, say *"write 20 more verification questions"* or *"replace 10 verification questions"*; *"how many verification questions are there?"* shows the library. The bot answers with counts only, never a question. A language holds at most 200.
+- **In the console**, **Agent & RBAC → RBAC & verification → Question library** shows how many questions each language holds and when they were written, with **Generate** and **Rotate**.
 - **Without a model** in the Join guard slot, questions come from built-in generators (dates, numbers, word meaning). They cost nothing and are different every time.
 
 ## The language of the bot's own notices

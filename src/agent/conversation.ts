@@ -231,6 +231,8 @@ export interface PromptInput {
   canSpawnBackground?: boolean;
   /** Kinds of action the speaker is offered nothing of here (`ToolExecutor.withheld`), named so a refusal can be truthful. */
   withheld?: readonly WithheldKind[];
+  /** The speaker is an owner outside their direct chat, and some of their tools exist only there (DU-93). */
+  ownerDmOnlyTools?: boolean;
 }
 
 /** One factual line on Vault / Playbooks / Web Admin status; owner DM only. `null` when nothing is known. */
@@ -254,6 +256,11 @@ function ownerCapabilityLine(rt: PromptRuntime | undefined): string | null {
   }
   return parts.length ? `- What is set up: ${parts.join("; ")}. State it as it is: do not overstate it and do not say it is missing.` : null;
 }
+
+const OWNER_DM_ONLY_HINT =
+  "Some of the owner's tools work only in the owner's direct chat (model providers and slots, the status overview, secrets, reading other conversations). " +
+  "When the owner asks here for something only those tools can do, say in one sentence that it is done in your direct chat. " +
+  "Do not work around it: no sandbox command, background task or scheduled job to get at it, and never read the service's source files to guess its state.";
 
 const BACKGROUND_TOOL_HINT =
   "Long multi-step research, coding or analysis can run in the background with spawn_background_task, on your own initiative or when the user asks. Once it has started, reply with the task id right away; the result is sent later.";
@@ -326,6 +333,7 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
     );
   }
   if (p.canSpawnBackground) env.push(`- ${BACKGROUND_TOOL_HINT}`);
+  if (p.ownerDmOnlyTools) env.push(`- ${OWNER_DM_ONLY_HINT}`);
   if (p.withheld?.length) {
     env.push(
       `- Not available to the speaker here: ${p.withheld.map((kind) => WITHHELD_LABELS[kind]).join("; ")}. A request for one of these is declined as that, in one sentence: never blame a tool or a glitch, never say it was done, and offer no workaround.`,

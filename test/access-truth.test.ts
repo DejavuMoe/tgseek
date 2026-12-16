@@ -195,6 +195,15 @@ describe("the prompt", () => {
     expect(environment(input({ withheld: [] }))).not.toContain("Not available to the speaker here");
   });
 
+  test("tells an owner outside their direct chat which tools wait there, and not to work around it (DU-93)", () => {
+    const owner = { caller: { id: OWNER_ID, name: "Owner", isOwner: true, isAdmin: false } };
+    const env = environment(input({ ...owner, ownerDmOnlyTools: true }));
+    const line = env.split("\n").find((l) => l.includes("work only in the owner's direct chat"))!;
+    expect(line).toContain("Do not work around it");
+    expect(line).toContain("never read the service's source files");
+    expect(environment(input({ ...owner }))).not.toContain("work only in the owner's direct chat");
+  });
+
   test("the labels are plain English without tool names", () => {
     for (const label of Object.values(WITHHELD_LABELS)) {
       expect(label).not.toMatch(/[a-z]+_[a-z]+/);
