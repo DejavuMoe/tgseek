@@ -11,7 +11,7 @@ import { KB_NOTE_MAX_BYTES, KnowledgeBase } from "../src/memory/kb";
 import { createToolExecutor } from "../src/tools";
 import type { ToolContext, ToolServices } from "../src/tools/types";
 import { TaskTracker } from "../src/util/tasks";
-import { dmScope, freshRepos, GROUP_SCOPE, groupScope, makePort, makeServices, OWNER_DM, silentLog, toolCtx } from "./helpers";
+import { INSTANCE, OWNER_ID, dmScope, freshRepos, GROUP_SCOPE, groupScope, makePort, makeServices, OWNER_DM, silentLog, toolCtx } from "./helpers";
 
 const GROUP_B = groupScope("-100999");
 const dirs: string[] = [];
@@ -42,9 +42,10 @@ function rig(opts: { withIndex?: boolean; withImport?: boolean } = {}): Rig {
     repos, files: kb, embedder: () => null, scrub: (text) => text, tasks: new TaskTracker(), signal: new AbortController().signal,
   });
   if (opts.withIndex !== false) {
-    kb.onChange = (scopeKey, path, content) => {
+    // Wired the way src/index.ts does it.
+    kb.onChange = (scopeKey, path, content, chargeTo) => {
       if (content === null) index.remove(scopeKey, path);
-      else index.indexContent(scopeKey, path, content);
+      else index.indexContent(scopeKey, path, content, chargeTo ? { chargeTo } : {});
     };
   }
   const fakeWeb = {
@@ -321,6 +322,18 @@ describe("kb_write", () => {
     const out = await r.json(mod(r), "kb_write", { path: "tips.md", content: "# Tips\n\nFeed the capybara at dawn." });
     expect(out).toMatchObject({ ok: true, path: "tips.md", searchable: true });
     expect((await r.json(member(r), "kb_search", { query: "capybara" })).count).toBe(1);
+  });
+
+  test("a member's writing counts against that member; an owner's live request does not", async () => {
+    const r = rig();
+    const charged: Array<[string, string | undefined]> = [];
+    const hook = r.kb.onChange!;
+    r.kb.onChange = (scopeKey, path, content, chargeTo) => { charged.push([path, chargeTo]); hook(scopeKey, path, content, chargeTo); };
+    await r.talk(mod(r), "kb_write", { path: "tips.md", content: "# Tips\n\nFeed the capybara at dawn." });
+    // The exemption is for an owner's live turn only: the same owner's scheduled or background work counts.
+    await r.talk({ ...ownerGroup(r), turn: {} } as ReturnType<typeof ownerGroup>, "kb_write", { path: "owner.md", content: "# Owner\n\nOwner text." });
+    await r.talk(ownerGroup(r), "kb_write", { path: "later.md", content: "# Later\n\nOwner text, not live." });
+    expect(charged).toEqual([["tips.md", `${INSTANCE}:user:24`], ["owner.md", undefined], ["later.md", `${INSTANCE}:user:${OWNER_ID}`]]);
   });
 
   test("model-supplied scope keys cannot redirect a write", async () => {

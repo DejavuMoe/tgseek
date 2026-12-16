@@ -32,7 +32,7 @@ import { LlmRegistry } from "./llm/registry";
 import { createPromiseCheck, SelfServiceGuide } from "./agent/self-service-guide";
 import { AccessGuide } from "./agent/access-guide";
 import { BudgetGuard } from "./agent/budget-guard";
-import { BudgetService } from "./llm/budget";
+import { BudgetExhaustedError, BudgetService } from "./llm/budget";
 import { chatLocale, setDefaultLocale } from "./i18n";
 import { containsRegisteredSecret, log, redact, setLogLevel, setLogViewRedactor } from "./logger";
 import { mcpResourceImporter } from "./mcp/kb-importer";
@@ -302,14 +302,23 @@ async function main(): Promise<void> {
     calibrator: memoryRecall.calibrator,
     scrub: (text) => privacy.forModel(text, false),
     maxChunks: () => settings.values.kbMaxChunks,
+    budgetStop: (subject) => {
+      try {
+        llm.budget?.assert(subject);
+        return null;
+      } catch (err) {
+        if (err instanceof BudgetExhaustedError) return err.stop.kind;
+        throw err;
+      }
+    },
     tasks,
     signal: embeddingShutdown.signal,
     log: log.child({ mod: "kb" }),
   });
-  kb.onChange = (scopeKey, path, content) => {
+  kb.onChange = (scopeKey, path, content, chargeTo) => {
     try {
       if (content === null) kbIndex.remove(scopeKey, path);
-      else kbIndex.indexContent(scopeKey, path, content);
+      else kbIndex.indexContent(scopeKey, path, content, chargeTo ? { chargeTo } : {});
     } catch (err) {
       // A full index leaves the file in place; the document row says why it is not searchable.
       log.debug("knowledge base file was not indexed", { scopeKey, path, err });

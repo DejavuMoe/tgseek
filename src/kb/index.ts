@@ -18,7 +18,7 @@ import { KB_GLOBAL_SCOPE, KbRepo, type KbChunkRow, type KbDocument, type KbReada
 import type { Logger } from "../logger";
 import { KnowledgeBaseError, type KnowledgeBase } from "../memory/kb";
 import { RESERVED_NOTE_PATHS } from "../memory/notes";
-import type { BudgetSubject } from "../llm/budget";
+import type { BudgetKind, BudgetSubject } from "../llm/budget";
 import { defaultThresholdFor, passesLexicalFloor, queryTermsOf, type MemoryEmbedder, type SimilarityCalibrator } from "../memory/search";
 import type { TaskTracker } from "../util/tasks";
 import { chunkMarkdown, HEADING_SEPARATOR, parseDocument } from "./chunk";
@@ -89,6 +89,8 @@ export interface KbIndexDeps {
   /** Redaction applied to text sent to the embedding provider. */
   scrub: (text: string) => string;
   maxChunks?: () => number;
+  /** The daily budget that is used up for this work, the widest first; null when it may run. Absent: no budgets. */
+  budgetStop?: (subject: BudgetSubject) => BudgetKind | null;
   tasks: Pick<TaskTracker, "spawn">;
   signal: AbortSignal;
   log?: Pick<Logger, "debug" | "warn">;
@@ -108,6 +110,12 @@ export interface KbDocumentMeta {
   sourceKind?: KbSourceKind;
   sourceRef?: string;
   createdBy?: string;
+  /**
+   * The member whose request wrote this text (`<instanceId>:user:<userId>`, from the trusted tool context): the
+   * embedding of it counts against their daily budget too. Kept in memory for a few hours only, so a later
+   * re-embedding (another model, an edit in the console) is never charged to them.
+   */
+  chargeTo?: string;
 }
 
 export class KbIndexError extends Error {
@@ -126,6 +134,11 @@ export class KbIndex {
   private get kb(): KbRepo {
     return this.deps.repos.kb;
   }
+
+  /** Documents whose embedding counts against the member who wrote them a moment ago (document id → member). */
+  private readonly charged = new Map<number, { callerKey: string; until: number }>();
+  /** Conversations (`s:<scope>`) and documents (`d:<id>`) waiting for a daily budget, with when to ask again. */
+  private readonly held = new Map<string, number>();
 
   private now(): number {
     return (this.deps.now ?? Date.now)();
@@ -184,6 +197,12 @@ export class KbIndex {
     }
     this.kb.replaceChunks(document.id, scopeKey, chunks, this.now());
     this.vectors.clear();
+    // The new text belongs to whoever wrote it now; an earlier writer is no longer charged for this document.
+    this.charged.delete(document.id);
+    if (meta.chargeTo) {
+      if (this.charged.size >= CHARGE_MAX) this.charged.delete(this.charged.keys().next().value!);
+      this.charged.set(document.id, { callerKey: meta.chargeTo, until: Date.now() + CHARGE_TTL_MS });
+    }
     this.embedPending();
     return this.kb.getDocument(scopeKey, path);
   }
@@ -241,16 +260,34 @@ export class KbIndex {
         for (;;) {
           const embedder = this.deps.embedder();
           if (!embedder || this.deps.signal.aborted) return;
-          const batch = this.kb.pendingEmbeddings(embedder.model, EMBED_BATCH);
+          // What waits for a budget is left out of the query and asked about again a few minutes later.
+          const now = Date.now();
+          for (const [key, until] of this.held) if (until <= now) this.held.delete(key);
+          const heldKeys = [...this.held.keys()];
+          const batch = this.kb.pendingEmbeddings(embedder.model, EMBED_BATCH, {
+            scopes: heldKeys.filter((key) => key.startsWith("s:")).map((key) => key.slice(2)),
+            documents: heldKeys.filter((key) => key.startsWith("d:")).map((key) => Number(key.slice(2))),
+          });
           if (batch.length === 0) {
-            this.sweptModel = embedder.model;
+            if (this.held.size === 0) this.sweptModel = embedder.model;
             return;
           }
           for (const chunk of batch) {
             if (this.deps.signal.aborted) return;
             try {
+              // Counted against the conversation, and against the member whose request just wrote the document.
+              const charge = this.charged.get(chunk.documentId);
+              if (charge && charge.until <= now) this.charged.delete(chunk.documentId);
+              const subject: BudgetSubject = { scopeKey: chunk.scopeKey, ...(charge && charge.until > now ? { callerKey: charge.callerKey } : {}) };
+              const stop = this.deps.budgetStop?.(subject) ?? null;
+              // The installation's budget stops everything; a conversation's or a member's only their own documents.
+              if (stop === "global" || (stop && this.held.size >= HELD_MAX)) return;
+              if (stop) {
+                this.held.set(stop === "chat" ? `s:${chunk.scopeKey}` : `d:${chunk.documentId}`, now + HOLD_MS);
+                break;
+              }
               const text = `${chunk.headingPath ? `${chunk.headingPath}\n` : ""}${chunk.text}`.slice(0, EMBED_TEXT_CHARS);
-              const raw = await embedder.embed(this.deps.scrub(text), { scopeKey: chunk.scopeKey });
+              const raw = await embedder.embed(this.deps.scrub(text), subject);
               const vector = raw && quantize(raw);
               // A chunk the provider returns nothing usable for would be asked again forever: stop this pass.
               if (!vector) return;
@@ -358,6 +395,13 @@ export class KbIndex {
     }
   }
 }
+
+/** How long the embedding of a document counts against the member who wrote it. */
+const CHARGE_TTL_MS = 6 * 60 * 60_000;
+const CHARGE_MAX = 500;
+/** How long a conversation or document that met a used-up budget is left alone before the budget is asked again. */
+const HOLD_MS = 5 * 60_000;
+const HELD_MAX = 200;
 
 function sourceKindOf(value: string | undefined): KbSourceKind | undefined {
   return value === "upload" || value === "url" || value === "import" ? value : undefined;

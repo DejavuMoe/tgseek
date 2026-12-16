@@ -8,6 +8,7 @@ import { baseHeaders, joinUrl, llmFetchOptions } from "./adapters/http";
 import { imageMime } from "./media";
 import { authHeaders, type LlmRegistry } from "./registry";
 import { type BudgetSubject, BudgetExhaustedError } from "./budget";
+import { estimateTokens } from "./tokens";
 import { usageCostMicroUsd } from "./model-catalog";
 import { retryAfterHeadersMs } from "./retry-hint";
 import { LlmError } from "./types";
@@ -354,10 +355,12 @@ export class MultimodalClient {
       for (const voice of voices) {
         for (const format of formats) {
           try {
-            const { value: bytes } = await this.run("tts", target, opts, async (signal) => {
+            const { value: bytes } = await this.run("tts", target, opts, async (signal, usage) => {
               const response = await this.post(target, "audio/speech", { model: target.modelId, input: text, voice, response_format: format }, signal);
               const bytes = await readBytes(response, MAX_GENERATED_BYTES);
               if (!bytes.length) throw new ToolError(msg("llm.media.noAudio"));
+              // A speech endpoint reports no usage: the text spoken is counted as input, so speech adds to the daily budgets.
+              usage.inputTokens = estimateTokens(text);
               return bytes;
             });
             if (format !== wanted) this.mp3Only.add(key);

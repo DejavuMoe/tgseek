@@ -1,6 +1,7 @@
 import type { ModelSlotName } from "../db/repo/providers";
 import { modelSupportsDocuments } from "../llm/presets";
 import { UNTRUSTED_DATA_RULE } from "../llm/prompts";
+import { BudgetExhaustedError } from "../llm/budget";
 import type { LlmClient } from "../llm/types";
 
 /** Largest PDF sent to a model as one document part. */
@@ -17,6 +18,7 @@ export const PDF_CONVERT_PROMPT = [
 ].join("\n");
 
 export type PdfConvertErrorCode =
+  | "PDF_BUDGET"
   | "PDF_NO_MODEL" | "PDF_TOO_LARGE" | "PDF_NOT_PDF" | "PDF_TRUNCATED" | "PDF_EMPTY" | "PDF_FAILED";
 
 export class PdfConvertError extends Error {
@@ -32,6 +34,9 @@ export interface PdfConvertDeps {
   slot: ModelSlotName | null;
   signal?: AbortSignal;
   scopeKey?: string;
+  /** Whom the conversion is for, and whether it is an owner's own live request (daily budgets). */
+  callerKey?: string;
+  budgetExempt?: boolean;
 }
 
 /** The first candidate whose model reads PDF documents, or null. */
@@ -83,6 +88,8 @@ export async function pdfToMarkdown(bytes: Uint8Array, filename: string | undefi
       purpose: "kb-import",
       requireDocuments: true,
       scopeKey: deps.scopeKey,
+      callerKey: deps.callerKey,
+      budgetExempt: deps.budgetExempt,
       abortSignal: deps.signal,
       messages: [
         { role: "system", content: PDF_CONVERT_PROMPT },
@@ -96,6 +103,8 @@ export async function pdfToMarkdown(bytes: Uint8Array, filename: string | undefi
       ],
     });
   } catch (cause) {
+    // A used-up daily budget is not a failed conversion.
+    if (cause instanceof BudgetExhaustedError) throw new PdfConvertError("PDF_BUDGET", `The PDF was not converted: ${cause.message}.`, { cause });
     const reason = cause instanceof Error ? cause.message : String(cause);
     throw new PdfConvertError("PDF_FAILED", `The model could not convert the PDF: ${reason}`, { cause });
   }

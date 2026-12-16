@@ -440,6 +440,74 @@ describe("embedding", () => {
     expect(f.repos.kb.coverage(A, null)).toEqual({ chunks: total, embedded: 0 });
   });
 
+  test("embedding counts against the conversation, and against the member whose request wrote the document", async () => {
+    const subjects: Array<{ scopeKey?: string | null; callerKey?: string | null }> = [];
+    const f = fixture({
+      embedder: () => ({ model: "fake-embed-1", embed: async (text, subject) => { subjects.push(subject ?? {}); return vectorOf(text); } }),
+    });
+    f.index.indexContent(A, "mine.md", "# Mine\n\nkitten text", { chargeTo: "tg:user:7" });
+    f.index.indexContent(A, "plain.md", "# Plain\n\npuppy text");
+    await f.settle();
+    expect(subjects).toEqual([{ scopeKey: A, callerKey: "tg:user:7" }, { scopeKey: A }]);
+
+    // Someone else's edit (the console, a sync) ends the charge: the member does not pay for text they did not write.
+    subjects.length = 0;
+    f.index.indexContent(A, "mine.md", "# Mine\n\nkitten text, edited in the console");
+    await f.settle();
+    expect(subjects).toEqual([{ scopeKey: A }]);
+    // What the document itself says about its source changes nothing.
+    subjects.length = 0;
+    f.index.indexContent(A, "claimed.md", "---\nsource_kind: import\n---\n# Claimed\n\nfoal text", { chargeTo: "tg:user:7" });
+    await f.settle();
+    expect(subjects).toEqual([{ scopeKey: A, callerKey: "tg:user:7" }]);
+  });
+
+  test("a member or a conversation whose budget is used up waits; everyone else's documents are still embedded", async () => {
+    const spent = new Set<string>();
+    const asked: string[] = [];
+    const f = fixture({
+      budgetStop: (subject) => {
+        asked.push(subject.callerKey ?? subject.scopeKey ?? "-");
+        if (spent.has("global")) return "global";
+        if (spent.has(subject.scopeKey ?? "")) return "chat";
+        return subject.callerKey && spent.has(subject.callerKey) ? "member" : null;
+      },
+    });
+    const pending = () => f.repos.kb.pendingEmbeddings("fake-embed-1", 1_000);
+    spent.add("tg:user:7");
+    f.index.indexContent(A, "seven.md", bigDoc(150), { chargeTo: "tg:user:7" });
+    f.index.indexContent(A, "eight.md", "# Eight\n\npuppy text", { chargeTo: "tg:user:8" });
+    await f.settle();
+    const seven = f.repos.kb.getDocument(A, "seven.md")!;
+    expect(pending().length).toBeGreaterThan(2);
+    expect(pending().every((chunk) => chunk.documentId === seven.id)).toBe(true);
+    // Only the other member's text went to the provider, and the budget was asked once for the waiting document.
+    expect(f.seen).toHaveLength(1);
+    expect(f.seen[0]).toContain("puppy");
+    expect(asked.filter((key) => key === "tg:user:7")).toHaveLength(1);
+    // While it waits, a tick neither asks the budget again nor walks the waiting chunks.
+    asked.length = 0;
+    f.index.tick();
+    await f.settle();
+    expect(asked).toEqual([]);
+    expect(f.repos.kb.pendingEmbeddings("fake-embed-1", 1_000, { documents: [seven.id] })).toHaveLength(0);
+    expect(f.repos.kb.pendingEmbeddings("fake-embed-1", 1_000, { scopes: [A] })).toHaveLength(0);
+
+    // A conversation's budget holds that conversation only.
+    spent.add(B);
+    f.index.indexContent(B, "b.md", "# B\n\nlamb text");
+    f.index.indexContent(A, "nine.md", "# Nine\n\ncalf text");
+    await f.settle();
+    expect(f.seen.some((text) => text.includes("lamb"))).toBe(false);
+    expect(f.seen.some((text) => text.includes("calf"))).toBe(true);
+
+    // The installation's budget stops everything.
+    spent.add("global");
+    f.index.indexContent(A, "ten.md", "# Ten\n\nfoal text");
+    await f.settle();
+    expect(f.seen.some((text) => text.includes("foal"))).toBe(false);
+  });
+
   test("tick embeds what was missing when a model is assigned", async () => {
     const f = fixture();
     f.state.model = null;

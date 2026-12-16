@@ -177,7 +177,9 @@ export const kbWrite = defineTool({
     const key = writeScope(ctx, scope);
     if (isReservedNote(path) && !ctx.caller.isOwner) throw new ToolError("This path is reserved for the bot's own notes.");
     if (Buffer.byteLength(content) > KB_NOTE_MAX_BYTES) throw new ToolError("A note written in one call is limited to 128 KiB.");
-    guarded(() => kb.write(key, path, content));
+    // A live owner request is exempt from the member budget; everyone else's writing counts against them.
+    const budget = toolBudget(ctx);
+    guarded(() => kb.write(key, path, content, budget.exempt ? undefined : budget.callerKey));
     const doc = ctx.services.kbIndex ? ctx.services.repos.kb.getDocument(key, path) : null;
     return { ok: true, path, searchable: doc ? doc.status === "ready" : undefined, problem: doc?.status === "failed" ? doc.error : undefined };
   },
@@ -278,7 +280,7 @@ export const kbImport = defineTool({
     const createdBy = ctx.caller.id ?? "anonymous";
     try {
       if (args.url) {
-        const done = await importer.importUrl({ scopeKey, url: args.url, createdBy, byOwner: ctx.caller.isOwner, path: args.path });
+        const done = await importer.importUrl({ scopeKey, url: args.url, createdBy, byOwner: ctx.caller.isOwner, path: args.path, budget: toolBudget(ctx) });
         return { ok: true, path: done.path, title: done.document.title, passages: done.document.chunkCount, replaced: done.replaced || undefined };
       }
       const documents = ctx.turn?.documents ?? [];
@@ -291,7 +293,7 @@ export const kbImport = defineTool({
         );
       }
       const bytes = await file.load(AbortSignal.timeout(30_000));
-      const done = await importer.importFile({ scopeKey, bytes, filename: file.filename, mime: file.mime, createdBy, sourceKind: "upload", path: args.path });
+      const done = await importer.importFile({ scopeKey, bytes, filename: file.filename, mime: file.mime, createdBy, sourceKind: "upload", path: args.path, budget: toolBudget(ctx) });
       return { ok: true, path: done.path, title: done.document.title, kind: done.kind, passages: done.document.chunkCount, replaced: done.replaced || undefined };
     } catch (err) {
       if (err instanceof KbImportError) throw new ToolError(err.message);
