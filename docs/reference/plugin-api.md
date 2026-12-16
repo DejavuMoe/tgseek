@@ -1184,7 +1184,8 @@ export interface PluginSpec<C = Record<string, never>> {
   description: string;
   /**
    * `name` and `description` in other languages (`{ "zh-CN": "…" }`), written into the manifest by the build; the
-   * console shows the one of its language. A core older than SDK 2.3 refuses a manifest that carries them.
+   * console shows the one of its language. A core before 0.6.9 refuses a manifest that carries them, so the build
+   * raises `minCoreVersion` to `0.6.9` for a plugin that declares them.
    */
   names?: Partial<Record<Locale, string>>;
   descriptions?: Partial<Record<Locale, string>>;

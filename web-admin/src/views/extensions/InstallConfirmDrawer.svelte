@@ -61,7 +61,7 @@
 </script>
 
 <Drawer title={upgrade ? t("install.titleUpgrade", { name: pluginName(item) }) : t("install.titleInstall", { name: pluginName(item) })}
-  subtitle={t("install.sub", { version: upgrade ? "v" + item.installedVersion + " → v" + item.version : "v" + item.version, source: sourceName }) + (item.author ? t("install.subAuthor", { author: item.author }) : "")} {busy} {onclose}>
+  subtitle={item.id + " · " + t("install.sub", { version: upgrade ? "v" + item.installedVersion + " → v" + item.version : "v" + item.version, source: sourceName }) + (item.author ? t("install.subAuthor", { author: item.author }) : "")} {busy} {onclose}>
   <div class="form">
     {#if pluginDesc(item)}<p class="fg-2">{pluginDesc(item)}</p>{/if}
     {#if item.kind === "skill"}

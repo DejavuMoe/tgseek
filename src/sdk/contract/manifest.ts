@@ -12,6 +12,11 @@ export const SDK_API_VERSION = 2;
 export const SDK_VERSION = "2.3.0";
 /** The first core release that serves this SDK version. */
 export const SDK_MIN_CORE_VERSION = "0.6.4";
+/**
+ * The first core release that accepts `names` / `descriptions` in a manifest (an older one refuses the manifest);
+ * the build tool raises `minCoreVersion` to it for a plugin that declares them.
+ */
+export const LOCALIZED_TEXT_MIN_CORE_VERSION = "0.6.9";
 /** Generation of the plugin manifest (`plugin.json` / `manifest.json`) and of `definePlugin`. */
 export const PLUGIN_SCHEMA_VERSION = 2;
 
@@ -156,9 +161,9 @@ export const pluginManifestSchema = z.strictObject({
   category: categorySchema,
   name: text(80),
   description: text(500),
-  /** `name` in other languages (`{ "zh-CN": "…" }`); an older core refuses a manifest that carries it (SDK 2.3). */
+  /** `name` in other languages (`{ "zh-CN": "…" }`); a core before `LOCALIZED_TEXT_MIN_CORE_VERSION` refuses a manifest that carries it. */
   names: localizedNamesSchema,
-  /** `description` in other languages; an older core refuses a manifest that carries it (SDK 2.3). */
+  /** `description` in other languages; a core before `LOCALIZED_TEXT_MIN_CORE_VERSION` refuses a manifest that carries it. */
   descriptions: localizedDescriptionsSchema,
   author: text(80),
   /** Source entry of the bundle, relative to the plugin directory in its repository. */

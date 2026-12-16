@@ -58,7 +58,7 @@
   const items = $derived.by(() => {
     const needle = query.trim().toLowerCase();
     return (store?.items ?? []).filter((item) => matchesCategory(item, category) && (!needle
-      || [pluginName(item), item.id, pluginDesc(item), item.author ?? "", item.category ?? ""].some((text) => text.toLowerCase().includes(needle))));
+      || [pluginName(item), item.name, item.id, pluginDesc(item), item.description ?? "", item.author ?? "", item.category ?? ""].some((text) => text.toLowerCase().includes(needle))));
   });
   const legacy = $derived((store?.sources ?? []).reduce((n, s) => n + (s.enabled ? (s.legacy ?? 0) : 0), 0));
   const filtered = $derived(query !== "" || category !== "all");

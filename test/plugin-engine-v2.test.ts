@@ -19,6 +19,7 @@ import { PlaybookRegistry } from "../src/playbooks";
 import { createPluginManager, MarketplaceService, OFFICIAL_SOURCE, PluginApprovalError, PluginEngine, PluginOperationError } from "../src/plugins";
 import { HOST_MODULES, inspectBundle, registerHostVirtualModules } from "../src/plugins/esm-loader";
 import { parseMarketplaceIndex } from "../src/plugins/marketplace";
+import { LOCALIZED_TEXT_MIN_CORE_VERSION, SDK_MIN_CORE_VERSION } from "../src/sdk/contract/manifest";
 import {
   assertApproved,
   diffPermissions,
@@ -311,6 +312,15 @@ describe("names and descriptions in other languages (DU-103)", () => {
     };
     const built = await buildPlugin({ cwd: project(`names: { "zh-CN": "演示" }, descriptions: { "zh-CN": "演示插件。" },`) });
     expect(built.manifest).toMatchObject({ name: "Demo", names: { "zh-CN": "演示" }, descriptions: { "zh-CN": "演示插件。" } });
+    // An older core would refuse the manifest, so the build says which core it needs.
+    expect(built.manifest.minCoreVersion).toBe(LOCALIZED_TEXT_MIN_CORE_VERSION);
+    expect(built.warnings).toEqual([]);
+    const pinned = await buildPlugin({ cwd: project(`descriptions: { en: "Demo plugin." },`), minCoreVersion: "0.6.5" });
+    expect(pinned.manifest.minCoreVersion).toBe(LOCALIZED_TEXT_MIN_CORE_VERSION);
+    expect(pinned.warnings.join(" ")).toContain("raised");
+    const plain = await buildPlugin({ cwd: project("") });
+    expect(plain.manifest.minCoreVersion).toBe(SDK_MIN_CORE_VERSION);
+    expect(plain.manifest.names).toBeUndefined();
     expect(await buildPlugin({ cwd: project(`names: { fr: "Démo" },`) }).catch((err: unknown) => err)).toBeInstanceOf(PluginBuildError);
   });
 

@@ -167,7 +167,10 @@ interface MountLifetime {
   track<T>(work: () => Promise<T>): Promise<T>;
 }
 
-/** `descriptions`: the manifest's description in other languages, shown beside a channel driver it registers. */
+/**
+ * `descriptions`: the manifest's description in other languages, shown beside a channel driver it registers; only
+ * for a plugin of one platform, since a plugin-wide text would read wrong beside each of several drivers.
+ */
 function createPluginApi(
   ctx: Context, plugin: AnyPlugin, grant: PermissionGrant, config: unknown, contributions: PluginContributions, lifetime: MountLifetime,
   descriptions?: PluginManifest["descriptions"],
@@ -659,7 +662,7 @@ function createPluginApi(
         driver,
         hosts: grant.permissions.network,
         secretKinds: grant.permissions.secrets,
-        ...(descriptions ? { descriptions } : {}),
+        ...(descriptions && grant.permissions.channel.length === 1 ? { descriptions } : {}),
         toolPermissions: grant.permissions.tools,
         context: (base) => createInstanceContext(ctx, pluginId, grant, base),
         // A channel tool lives as long as both the plugin and its instance.

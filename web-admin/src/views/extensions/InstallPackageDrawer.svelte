@@ -8,6 +8,7 @@
   import { t } from "../../lib/i18n.svelte";
   import type { PluginPreview, PluginView } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
+  import { pluginName } from "../labels";
   import { installedToast } from "./meta";
   import PermissionReview from "./PermissionReview.svelte";
 
@@ -101,7 +102,7 @@
         if (!pair) return;
         plugin = (await api<{ plugin: PluginView }>("plugins/install", "POST", { ...pair, bundleSha256: preview.sha256, ...approval })).plugin;
       }
-      toast(installedToast(preview.action, plugin.name, plugin.version ?? preview.version));
+      toast(installedToast(preview.action, pluginName(plugin), plugin.version ?? preview.version));
       oninstalled(plugin);
     } catch (err) {
       error = errorText(err);
