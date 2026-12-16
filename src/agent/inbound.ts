@@ -461,7 +461,7 @@ export interface InboundDeps {
   /** Daily model budgets: a turn does not start once one is used up; absent: no budget is kept. */
   budget?: BudgetGate | null;
   /** A group's rules that need no model (DU-92); absent: no group rules. */
-  rules?: Pick<GroupRuleEngine, "rules" | "inspect" | "enforce" | "onService" | "noteJoin" | "raidUntil" | "raidMute" | "welcome" | "removeNoticeLater"> | null;
+  rules?: Pick<GroupRuleEngine, "rules" | "inspect" | "enforce" | "onService" | "noteJoin" | "raidUntil" | "raidMute" | "welcome" | "removeNoticeLater" | "forgetRoles"> | null;
   /** Owner pairing codes redeemed in a direct message. */
   pairing?: Pick<OwnerPairing, "redeem">;
   /** Version, current chat-slot model and capability flags for the self-description line. */
@@ -2013,7 +2013,10 @@ export class InboundPipeline {
       title: ev.chatTitle,
       username: ev.chatUsername ?? null,
     };
-    if (ev.adminChanged || ev.kind === "self_added" || ev.kind === "self_removed") admins.invalidate(ref);
+    if (ev.adminChanged || ev.kind === "self_added" || ev.kind === "self_removed") {
+      admins.invalidate(ref);
+      if (ev.chatType === "group") this.deps.rules?.forgetRoles(scopeForChat(ev.instanceId, ev.chatId, ev.chatType).key);
+    }
     if (ev.chatType === "private" || ev.kind === "updated") return;
 
     if (ev.kind === "self_added" || ev.kind === "self_removed") {

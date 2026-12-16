@@ -116,6 +116,16 @@ describe("locks and the blocklist", () => {
     expect(h.llm.calls.length).toBe(2);
   });
 
+  test("a member made an administrator is asked about again as soon as the platform says so", async () => {
+    const h = harness({ locks: { links: true } });
+    await h.send(groupMsg("https://spam.example/1", { sender: BOB }));
+    expect(h.fake.callsOf("deleteMessage")).toHaveLength(1);
+    h.fake.admins = [{ id: BOB.id, status: "admin" }];
+    await h.pipeline.handle({ type: "member", event: { instanceId: INSTANCE, platform: PLATFORM, chatId: GROUP_ID, chatType: "group", chatTitle: "Test Group", kind: "updated", user: BOB, adminChanged: true, timestampMs: h.clock.now } });
+    await h.send(groupMsg("https://docs.example/2", { sender: BOB }));
+    expect(h.fake.callsOf("deleteMessage")).toHaveLength(1);
+  });
+
   test("a sender who cannot be confirmed as no administrator is left alone and the record says so", async () => {
     const h = harness({ locks: { links: true } });
     h.fake.handlers.getMember = () => { throw new Error("platform down"); };

@@ -359,6 +359,12 @@ export class GroupRuleEngine {
     return role;
   }
 
+  /** The group's administrators changed: the roles kept for it are asked again. */
+  forgetRoles(scopeKey: string): void {
+    const prefix = `${scopeKey}\n`;
+    for (const key of [...this.roles.keys()]) if (key.startsWith(prefix)) this.roles.delete(key);
+  }
+
   private async lookupRole(chat: ChatTarget, userId: string): Promise<"admin" | "member" | "unknown"> {
     let status: string | null = null;
     try {
