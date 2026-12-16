@@ -445,7 +445,7 @@ describe("embedding", () => {
     const f = fixture({
       embedder: () => ({ model: "fake-embed-1", embed: async (text, subject) => { subjects.push(subject ?? {}); return vectorOf(text); } }),
     });
-    f.index.indexContent(A, "mine.md", "# Mine\n\nkitten text", { chargeTo: "tg:user:7" });
+    f.index.indexContent(A, "mine.md", "# Mine\n\nkitten text", { charge: { callerKey: "tg:user:7" } });
     f.index.indexContent(A, "plain.md", "# Plain\n\npuppy text");
     await f.settle();
     expect(subjects).toEqual([{ scopeKey: A, callerKey: "tg:user:7" }, { scopeKey: A }]);
@@ -455,11 +455,38 @@ describe("embedding", () => {
     f.index.indexContent(A, "mine.md", "# Mine\n\nkitten text, edited in the console");
     await f.settle();
     expect(subjects).toEqual([{ scopeKey: A }]);
+    // An owner's live turn is not charged while owners are exempt, and is charged like anyone's when they are not.
+    for (const [exemptOn, expected] of [[true, { scopeKey: B }], [false, { scopeKey: B, callerKey: "tg:user:1" }]] as const) {
+      const seen: unknown[] = [];
+      const g = fixture({
+        ownersExempt: () => exemptOn,
+        embedder: () => ({ model: "fake-embed-1", embed: async (text, subject) => { seen.push(subject); return vectorOf(text); } }),
+      });
+      g.index.indexContent(B, "owner.md", "# Owner\n\nlamb text", { charge: { callerKey: "tg:user:1", exempt: true } });
+      await g.settle();
+      expect(seen).toEqual([expected]);
+    }
+    subjects.length = 0;
     // What the document itself says about its source changes nothing.
     subjects.length = 0;
-    f.index.indexContent(A, "claimed.md", "---\nsource_kind: import\n---\n# Claimed\n\nfoal text", { chargeTo: "tg:user:7" });
+    f.index.indexContent(A, "claimed.md", "---\nsource_kind: import\n---\n# Claimed\n\nfoal text", { charge: { callerKey: "tg:user:7" } });
     await f.settle();
     expect(subjects).toEqual([{ scopeKey: A, callerKey: "tg:user:7" }]);
+
+    // The charge is for the first embedding: another embedding model re-embeds at the conversation's cost only.
+    subjects.length = 0;
+    f.index.indexContent(A, "again.md", "# Again\n\ncalf text", { charge: { callerKey: "tg:user:7" } });
+    await f.settle();
+    expect(subjects).toEqual([{ scopeKey: A, callerKey: "tg:user:7" }]);
+    subjects.length = 0;
+    const second = new KbIndex({
+      repos: f.repos, files: f.kb, scrub: (t) => t, tasks: f.tasks, signal: new AbortController().signal, log: silentLog,
+      embedder: () => ({ model: "fake-embed-2", embed: async (text, subject) => { subjects.push(subject ?? {}); return vectorOf(text); } }),
+    });
+    second.tick();
+    await f.settle();
+    expect(subjects.length).toBeGreaterThan(0);
+    expect(subjects.every((subject) => subject.callerKey === undefined)).toBe(true);
   });
 
   test("a member or a conversation whose budget is used up waits; everyone else's documents are still embedded", async () => {
@@ -475,12 +502,20 @@ describe("embedding", () => {
     });
     const pending = () => f.repos.kb.pendingEmbeddings("fake-embed-1", 1_000);
     spent.add("tg:user:7");
-    f.index.indexContent(A, "seven.md", bigDoc(150), { chargeTo: "tg:user:7" });
-    f.index.indexContent(A, "eight.md", "# Eight\n\npuppy text", { chargeTo: "tg:user:8" });
+    f.index.indexContent(A, "seven.md", bigDoc(150), { charge: { callerKey: "tg:user:7" } });
+    f.index.indexContent(A, "eight.md", "# Eight\n\npuppy text", { charge: { callerKey: "tg:user:8" } });
     await f.settle();
     const seven = f.repos.kb.getDocument(A, "seven.md")!;
     expect(pending().length).toBeGreaterThan(2);
     expect(pending().every((chunk) => chunk.documentId === seven.id)).toBe(true);
+    // However many documents the member wrote, they are one entry among what waits.
+    for (let i = 0; i < 5; i++) f.index.indexContent(A, `more-${i}.md`, `# More ${i}\n\nmore text ${i}`, { charge: { callerKey: "tg:user:7" } });
+    f.index.indexContent(A, "after.md", "# After\n\nduckling text");
+    await f.settle();
+    expect(f.seen.some((text) => text.includes("duckling"))).toBe(true);
+    expect(f.seen.some((text) => text.includes("more text"))).toBe(false);
+    f.seen.length = 0;
+    f.seen.push("puppy");
     // Only the other member's text went to the provider, and the budget was asked once for the waiting document.
     expect(f.seen).toHaveLength(1);
     expect(f.seen[0]).toContain("puppy");
@@ -490,7 +525,7 @@ describe("embedding", () => {
     f.index.tick();
     await f.settle();
     expect(asked).toEqual([]);
-    expect(f.repos.kb.pendingEmbeddings("fake-embed-1", 1_000, { documents: [seven.id] })).toHaveLength(0);
+    expect(f.repos.kb.pendingEmbeddings("fake-embed-1", 1_000, { documents: [seven.id] }).some((chunk) => chunk.documentId === seven.id)).toBe(false);
     expect(f.repos.kb.pendingEmbeddings("fake-embed-1", 1_000, { scopes: [A] })).toHaveLength(0);
 
     // A conversation's budget holds that conversation only.

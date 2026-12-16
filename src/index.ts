@@ -302,6 +302,7 @@ async function main(): Promise<void> {
     calibrator: memoryRecall.calibrator,
     scrub: (text) => privacy.forModel(text, false),
     maxChunks: () => settings.values.kbMaxChunks,
+    ownersExempt: () => settings.values.budgetOwnersExempt,
     budgetStop: (subject) => {
       try {
         llm.budget?.assert(subject);
@@ -315,10 +316,10 @@ async function main(): Promise<void> {
     signal: embeddingShutdown.signal,
     log: log.child({ mod: "kb" }),
   });
-  kb.onChange = (scopeKey, path, content, chargeTo) => {
+  kb.onChange = (scopeKey, path, content, charge) => {
     try {
       if (content === null) kbIndex.remove(scopeKey, path);
-      else kbIndex.indexContent(scopeKey, path, content, chargeTo ? { chargeTo } : {});
+      else kbIndex.indexContent(scopeKey, path, content, charge ? { charge } : {});
     } catch (err) {
       // A full index leaves the file in place; the document row says why it is not searchable.
       log.debug("knowledge base file was not indexed", { scopeKey, path, err });

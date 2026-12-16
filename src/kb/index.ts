@@ -91,6 +91,8 @@ export interface KbIndexDeps {
   maxChunks?: () => number;
   /** The daily budget that is used up for this work, the widest first; null when it may run. Absent: no budgets. */
   budgetStop?: (subject: BudgetSubject) => BudgetKind | null;
+  /** Whether an owner's live request is exempt from the daily budgets (`budgetOwnersExempt`). */
+  ownersExempt?: () => boolean;
   tasks: Pick<TaskTracker, "spawn">;
   signal: AbortSignal;
   log?: Pick<Logger, "debug" | "warn">;
@@ -106,16 +108,23 @@ interface CachedVectors {
   matrix: Int8Array;
 }
 
+/** Whose request wrote a document, as the tool context states it. */
+export interface KbCharge {
+  callerKey?: string;
+  exempt?: boolean;
+}
+
 export interface KbDocumentMeta {
   sourceKind?: KbSourceKind;
   sourceRef?: string;
   createdBy?: string;
   /**
-   * The member whose request wrote this text (`<instanceId>:user:<userId>`, from the trusted tool context): the
-   * embedding of it counts against their daily budget too. Kept in memory for a few hours only, so a later
-   * re-embedding (another model, an edit in the console) is never charged to them.
+   * The member whose request wrote this text (`callerKey`: `<instanceId>:user:<userId>`, from the trusted tool
+   * context; `exempt`: an owner's live turn): the first embedding of it counts against their daily budget too,
+   * unless it is an owner's live turn and owners are exempt. Kept in memory only, for the embedding model of the
+   * moment, so a later re-embedding (another model, an edit in the console) is never charged to them.
    */
-  chargeTo?: string;
+  charge?: KbCharge;
 }
 
 export class KbIndexError extends Error {
@@ -136,8 +145,8 @@ export class KbIndex {
   }
 
   /** Documents whose embedding counts against the member who wrote them a moment ago (document id → member). */
-  private readonly charged = new Map<number, { callerKey: string; until: number }>();
-  /** Conversations (`s:<scope>`) and documents (`d:<id>`) waiting for a daily budget, with when to ask again. */
+  private readonly charged = new Map<number, { callerKey: string; until: number; model: string | null }>();
+  /** Conversations (`s:<scope>`) and members (`m:<callerKey>`) waiting for a daily budget, with when to ask again. */
   private readonly held = new Map<string, number>();
 
   private now(): number {
@@ -199,9 +208,10 @@ export class KbIndex {
     this.vectors.clear();
     // The new text belongs to whoever wrote it now; an earlier writer is no longer charged for this document.
     this.charged.delete(document.id);
-    if (meta.chargeTo) {
+    const callerKey = meta.charge?.exempt && this.deps.ownersExempt?.() ? undefined : meta.charge?.callerKey;
+    if (callerKey) {
       if (this.charged.size >= CHARGE_MAX) this.charged.delete(this.charged.keys().next().value!);
-      this.charged.set(document.id, { callerKey: meta.chargeTo, until: Date.now() + CHARGE_TTL_MS });
+      this.charged.set(document.id, { callerKey, until: Date.now() + CHARGE_TTL_MS, model: this.deps.embedder()?.model ?? null });
     }
     this.embedPending();
     return this.kb.getDocument(scopeKey, path);
@@ -263,10 +273,15 @@ export class KbIndex {
           // What waits for a budget is left out of the query and asked about again a few minutes later.
           const now = Date.now();
           for (const [key, until] of this.held) if (until <= now) this.held.delete(key);
-          const heldKeys = [...this.held.keys()];
+          // A charge is for the first embedding only: it ends with its time, and with another embedding model.
+          for (const [id, charge] of this.charged) {
+            if (charge.model === null) charge.model = embedder.model;
+            if (charge.until <= now || charge.model !== embedder.model) this.charged.delete(id);
+          }
           const batch = this.kb.pendingEmbeddings(embedder.model, EMBED_BATCH, {
-            scopes: heldKeys.filter((key) => key.startsWith("s:")).map((key) => key.slice(2)),
-            documents: heldKeys.filter((key) => key.startsWith("d:")).map((key) => Number(key.slice(2))),
+            scopes: [...this.held.keys()].filter((key) => key.startsWith("s:")).map((key) => key.slice(2)),
+            // A waiting member's documents are the ones still charged to them.
+            documents: [...this.charged].filter(([, charge]) => this.held.has(`m:${charge.callerKey}`)).map(([id]) => id),
           });
           if (batch.length === 0) {
             if (this.held.size === 0) this.sweptModel = embedder.model;
@@ -277,13 +292,13 @@ export class KbIndex {
             try {
               // Counted against the conversation, and against the member whose request just wrote the document.
               const charge = this.charged.get(chunk.documentId);
-              if (charge && charge.until <= now) this.charged.delete(chunk.documentId);
-              const subject: BudgetSubject = { scopeKey: chunk.scopeKey, ...(charge && charge.until > now ? { callerKey: charge.callerKey } : {}) };
+              const subject: BudgetSubject = { scopeKey: chunk.scopeKey, ...(charge ? { callerKey: charge.callerKey } : {}) };
               const stop = this.deps.budgetStop?.(subject) ?? null;
               // The installation's budget stops everything; a conversation's or a member's only their own documents.
               if (stop === "global" || (stop && this.held.size >= HELD_MAX)) return;
               if (stop) {
-                this.held.set(stop === "chat" ? `s:${chunk.scopeKey}` : `d:${chunk.documentId}`, now + HOLD_MS);
+                // A member stop without a charge cannot be: it would be held as the conversation's.
+                this.held.set(stop === "member" && charge ? `m:${charge.callerKey}` : `s:${chunk.scopeKey}`, now + HOLD_MS);
                 break;
               }
               const text = `${chunk.headingPath ? `${chunk.headingPath}\n` : ""}${chunk.text}`.slice(0, EMBED_TEXT_CHARS);

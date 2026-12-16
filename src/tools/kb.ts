@@ -177,9 +177,8 @@ export const kbWrite = defineTool({
     const key = writeScope(ctx, scope);
     if (isReservedNote(path) && !ctx.caller.isOwner) throw new ToolError("This path is reserved for the bot's own notes.");
     if (Buffer.byteLength(content) > KB_NOTE_MAX_BYTES) throw new ToolError("A note written in one call is limited to 128 KiB.");
-    // A live owner request is exempt from the member budget; everyone else's writing counts against them.
-    const budget = toolBudget(ctx);
-    guarded(() => kb.write(key, path, content, budget.exempt ? undefined : budget.callerKey));
+    // The first embedding of this text counts against whoever asked for it.
+    guarded(() => kb.write(key, path, content, toolBudget(ctx)));
     const doc = ctx.services.kbIndex ? ctx.services.repos.kb.getDocument(key, path) : null;
     return { ok: true, path, searchable: doc ? doc.status === "ready" : undefined, problem: doc?.status === "failed" ? doc.error : undefined };
   },

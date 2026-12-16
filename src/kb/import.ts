@@ -110,7 +110,7 @@ export class KbImporter {
       sourceKind: input.sourceKind ?? "upload",
       sourceRef: input.sourceRef ?? input.filename ?? "",
       createdBy: input.createdBy,
-      chargeTo: input.budget?.exempt ? undefined : input.budget?.callerKey,
+      charge: input.budget,
     });
   }
 
@@ -146,13 +146,13 @@ export class KbImporter {
       sourceKind: "url",
       sourceRef: fetched.url,
       createdBy: input.createdBy,
-      chargeTo: input.budget?.exempt ? undefined : input.budget?.callerKey,
+      charge: input.budget,
     });
   }
 
   private store(
     scopeKey: string,
-    doc: { markdown: string; title: string; kind: KbImportKind; path: string; sourceKind: KbSourceKind; sourceRef: string; createdBy: string; chargeTo?: string },
+    doc: { markdown: string; title: string; kind: KbImportKind; path: string; sourceKind: KbSourceKind; sourceRef: string; createdBy: string; charge?: KbImportFile["budget"] },
   ): KbImportResult {
     if (isReservedNote(doc.path)) throw new KbImportError("KB_PATH", "This path is reserved for the bot's own notes.");
     if (this.deps.carriesSecret(doc.markdown) || this.deps.carriesSecret(doc.sourceRef)) {
@@ -170,14 +170,15 @@ export class KbImporter {
     const replaced = this.deps.repos.kb.getDocument(scopeKey, doc.path) !== null;
     let stored: string;
     try {
-      stored = this.deps.files.write(scopeKey, doc.path, content, doc.chargeTo);
+      // No charge here: the passages this write indexes are replaced by the call below, which carries it.
+      stored = this.deps.files.write(scopeKey, doc.path, content);
     } catch (err) {
       if (err instanceof KnowledgeBaseError) throw new KbImportError(err.code, err.message, err.status, { cause: err });
       throw err;
     }
     try {
       // The write hook indexed it already; this call records where it came from (and reports a full index).
-      const document = this.deps.index.indexContent(scopeKey, doc.path, stored, { sourceKind: doc.sourceKind, sourceRef: doc.sourceRef, createdBy: doc.createdBy, chargeTo: doc.chargeTo });
+      const document = this.deps.index.indexContent(scopeKey, doc.path, stored, { sourceKind: doc.sourceKind, sourceRef: doc.sourceRef, createdBy: doc.createdBy, charge: doc.charge });
       if (!document) throw new KbImportError("KB_PATH", "This path is reserved for the bot's own notes.");
       return { document, path: doc.path, kind: doc.kind, replaced };
     } catch (err) {

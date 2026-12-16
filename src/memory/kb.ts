@@ -81,7 +81,7 @@ export class KnowledgeBase {
    * (`null`), so the document index follows the files. It must not throw: the
    * file operation has already happened.
    */
-  onChange?: (scope: string, path: string, content: string | null, chargeTo?: string) => void;
+  onChange?: (scope: string, path: string, content: string | null, charge?: { callerKey?: string; exempt?: boolean }) => void;
 
   constructor(
     dataDir: string,
@@ -96,9 +96,9 @@ export class KnowledgeBase {
     return this.scrub(redact(text));
   }
 
-  private changed(scope: string, path: string, content: string | null, chargeTo?: string): void {
+  private changed(scope: string, path: string, content: string | null, charge?: { callerKey?: string; exempt?: boolean }): void {
     try {
-      this.onChange?.(scope, path, content, chargeTo);
+      this.onChange?.(scope, path, content, charge);
     } catch {
       // The index is derived data: the next sync repairs it.
     }
@@ -180,8 +180,8 @@ export class KnowledgeBase {
     return content;
   }
 
-  /** `chargeTo`: the member whose request wrote it (`<instanceId>:user:<userId>`); the embedding of the new text counts against them. */
-  write(scope: string, path: string, content: string, chargeTo?: string): string {
+  /** `charge`: whose request wrote it, from the trusted tool context; the first embedding of the new text counts against them. */
+  write(scope: string, path: string, content: string, charge?: { callerKey?: string; exempt?: boolean }): string {
     const parts = this.pathParts(path);
     const name = parts.pop()!;
     if (Buffer.byteLength(content) > KB_MAX_FILE_BYTES) throw tooLarge();
@@ -211,7 +211,7 @@ export class KnowledgeBase {
         }
       });
     });
-    this.changed(scope, path, safe, chargeTo);
+    this.changed(scope, path, safe, charge);
     return safe;
   }
 
