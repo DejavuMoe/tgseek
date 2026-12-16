@@ -23,6 +23,7 @@ export const learning = messages(
     "learning.weekly.restAndPending": "其余 {n} 条和待确认的条目在管理后台 → 智能体与权限 → 学习。",
     "learning.weekly.pendingOnly": "其余和待确认的条目在管理后台 → 智能体与权限 → 学习。",
     "learning.weekly.undoHint": "点下面的编号可以撤销对应的一条。",
+    "learning.weekly.tidied": "🧹 每晚整理收起了 {n} 条经验（久未用上、常被纠正、工具已变或超出上限），可在管理后台 → 智能体与权限 → 学习撤销。",
     "learning.action.handled": "⚠️ 这一条已经处理过了。",
     "learning.action.gone": "⚠️ 这一条已经不存在了。",
     "learning.action.failed": "⚠️ 没能完成：{error}",
@@ -75,6 +76,8 @@ export const learning = messages(
       "The other {n} item and those waiting for approval are in the console under Agent & RBAC → Learning.|The other {n} items and those waiting for approval are in the console under Agent & RBAC → Learning.",
     "learning.weekly.pendingOnly": "The items waiting for approval are in the console under Agent & RBAC → Learning.",
     "learning.weekly.undoHint": "Tap a number below to undo that item.",
+    "learning.weekly.tidied":
+      "🧹 Nightly care put away {n} lessons (unused for a while, often corrected, their tool changed, or over the limit); undo any of them in the console under Agent & RBAC → Learning.",
     "learning.action.handled": "⚠️ This item was already handled.",
     "learning.action.gone": "⚠️ This item no longer exists.",
     "learning.action.failed": "⚠️ Could not finish: {error}",

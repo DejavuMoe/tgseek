@@ -18,7 +18,11 @@ export type LessonKind = (typeof LESSON_KINDS)[number];
 export const LESSON_SOURCES = ["turn", "reflection", "admin", "file"] as const;
 export type LessonSource = (typeof LESSON_SOURCES)[number];
 
-export const LESSON_RETIRE_REASONS = ["low-confidence", "merged", "replaced", "evicted", "removed", "undone", "forgotten"] as const;
+export const LESSON_RETIRE_REASONS = [
+  "low-confidence", "merged", "replaced", "evicted", "removed", "undone", "forgotten",
+  // DU-97: the nightly care of lessons.
+  "unused", "corrected", "tool-changed", "contradicts", "source-reading",
+] as const;
 export type LessonRetireReason = (typeof LESSON_RETIRE_REASONS)[number];
 
 export const MAX_LESSON_CHARS = 300;
@@ -54,6 +58,8 @@ export interface Lesson {
   correctedCount: number;
   /** How often a turn that carried it was later praised or liked. */
   praisedCount: number;
+  /** A tool lesson: the version of the tool's schema it was learned against (`''` when unknown). */
+  subjectVersion: string;
   lastUsedAt: number | null;
   createdAt: number;
   updatedAt: number;
@@ -74,6 +80,7 @@ export interface NewLesson extends LessonReach {
   source: LessonSource;
   evidence?: LessonEvidence;
   confidence?: number;
+  subjectVersion?: string;
   createdAt?: number;
 }
 
@@ -90,6 +97,7 @@ interface Row {
   use_count: number;
   corrected_count: number;
   praised_count: number;
+  subject_version: string;
   last_used_at: number | null;
   created_at: number;
   updated_at: number;
@@ -130,6 +138,7 @@ function toLesson(row: Row): Lesson {
     useCount: row.use_count,
     correctedCount: row.corrected_count,
     praisedCount: row.praised_count,
+    subjectVersion: row.subject_version ?? "",
     lastUsedAt: row.last_used_at,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -202,8 +211,8 @@ export class LessonsRepo {
     }
     const row = this.db
       .query<Row, Record<string, string | number>>(
-        `INSERT INTO lessons (kind, scope_key, subject, text, origin, source, evidence_json, confidence, created_at, updated_at)
-         VALUES ($kind, $scope, $subject, $text, $origin, $source, $evidence, $confidence, $now, $now) RETURNING *`,
+        `INSERT INTO lessons (kind, scope_key, subject, text, origin, source, evidence_json, confidence, subject_version, created_at, updated_at)
+         VALUES ($kind, $scope, $subject, $text, $origin, $source, $evidence, $confidence, $version, $now, $now) RETURNING *`,
       )
       .get({
         kind: reach.kind,
@@ -214,6 +223,7 @@ export class LessonsRepo {
         source: l.source,
         evidence: JSON.stringify(l.evidence ?? {}),
         confidence: clamp(l.confidence ?? 0.7),
+        version: l.subjectVersion ?? "",
         now,
       });
     if (!row) throw new Error("lesson insert returned no row");
@@ -291,14 +301,14 @@ export class LessonsRepo {
       .map(toLesson);
   }
 
-  update(id: number, patch: { text?: string; confidence?: number; evidence?: LessonEvidence; updatedAt?: number }): Lesson | null {
+  update(id: number, patch: { text?: string; confidence?: number; evidence?: LessonEvidence; subjectVersion?: string; updatedAt?: number }): Lesson | null {
     const current = this.get(id);
     if (!current) return null;
     const text = patch.text === undefined ? current.text : cleanLessonText(patch.text);
     if (!text) return null;
     const row = this.db
       .query<Row, Record<string, string | number>>(
-        `UPDATE lessons SET text = $text, confidence = $confidence, evidence_json = $evidence, updated_at = $now
+        `UPDATE lessons SET text = $text, confidence = $confidence, evidence_json = $evidence, subject_version = $version, updated_at = $now
          WHERE id = $id AND retired_at IS NULL RETURNING *`,
       )
       .get({
@@ -306,16 +316,30 @@ export class LessonsRepo {
         text,
         confidence: clamp(patch.confidence ?? current.confidence),
         evidence: JSON.stringify(patch.evidence ?? current.evidence),
+        version: patch.subjectVersion ?? current.subjectVersion,
         now: patch.updatedAt ?? Date.now(),
       });
     if (row) this.changed(row);
     return row ? toLesson(row) : null;
   }
 
+  /** Every live lesson a learning pass wrote (not the operator's, not `LESSONS.md`'s), oldest first: what nightly care looks at. */
+  learnedLive(limit = 10_000): Lesson[] {
+    return this.db
+      .query<Row, [number]>("SELECT * FROM lessons WHERE retired_at IS NULL AND source NOT IN ('admin', 'file') ORDER BY created_at ASC, id ASC LIMIT ?")
+      .all(limit)
+      .map(toLesson);
+  }
+
   /** Counts a use of each lesson (a turn carried it). */
   markUsed(ids: readonly number[], now = Date.now()): void {
     const stmt = this.db.query("UPDATE lessons SET use_count = use_count + 1, last_used_at = ? WHERE id = ? AND retired_at IS NULL");
     for (const id of new Set(ids)) stmt.run(now, id);
+  }
+
+  /** Starts a lesson's feedback count again (an owner put back a lesson nightly care retired for its corrections). */
+  resetFeedback(id: number): void {
+    this.db.query("UPDATE lessons SET corrected_count = 0, praised_count = 0 WHERE id = ?").run(id);
   }
 
   /**

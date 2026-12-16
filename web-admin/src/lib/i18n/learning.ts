@@ -99,6 +99,8 @@ export const learning = messages({
   "lrn.source.tool": "工具调用",
   "lrn.source.admin": "控制台",
   "lrn.source.autonomous": "自动任务",
+  "lrn.source.housekeeping": "每晚整理",
+  "lrn.source.plugin": "插件",
 
   "lsn.kind.global": "通用",
   "lsn.kind.chat": "整个会话",
@@ -123,6 +125,11 @@ export const learning = messages({
   "lsn.reason.removed": "手动移除",
   "lsn.reason.undone": "已撤销",
   "lsn.reason.forgotten": "按要求忘记",
+  "lsn.reason.unused": "30 天没用上",
+  "lsn.reason.corrected": "常被纠正",
+  "lsn.reason.tool-changed": "工具已变更或移除",
+  "lsn.reason.contradicts": "与规则或人设相反",
+  "lsn.reason.source-reading": "教读自身源码",
 
   "lsn.scope": "范围",
   "lsn.global": "全局经验",
@@ -276,6 +283,8 @@ export const learning = messages({
   "lrn.source.tool": "Tool call",
   "lrn.source.admin": "Console",
   "lrn.source.autonomous": "Automated run",
+  "lrn.source.housekeeping": "Nightly care",
+  "lrn.source.plugin": "Plugin",
 
   "lsn.kind.global": "General",
   "lsn.kind.chat": "Whole conversation",
@@ -300,6 +309,11 @@ export const learning = messages({
   "lsn.reason.removed": "Removed",
   "lsn.reason.undone": "Undone",
   "lsn.reason.forgotten": "Forgotten",
+  "lsn.reason.unused": "Unused for 30 days",
+  "lsn.reason.corrected": "Often corrected",
+  "lsn.reason.tool-changed": "Tool changed or gone",
+  "lsn.reason.contradicts": "Contradicts a rule or the persona",
+  "lsn.reason.source-reading": "Taught reading its own source",
 
   "lsn.scope": "Scope",
   "lsn.global": "Global lessons",

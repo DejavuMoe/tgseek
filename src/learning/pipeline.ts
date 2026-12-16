@@ -517,10 +517,10 @@ export class LearningPipeline {
         report.lessons.push({ status: "refused", reason: "no-reach" });
         continue;
       }
-      const result = this.deps.lessons.propose(
-        { text: item.text, about: item.about, subject: item.subject, basis, replaces: item.replaces && shownIds.has(item.replaces) ? item.replaces : null },
-        { author: { origin, scopeKey: turn.scopeKey, userId: turn.callerId }, source: "turn", eventSource: "turn", evidence, untrusted, trusted },
-      );
+      const candidate: LessonCandidate = { text: item.text, about: item.about, subject: item.subject, basis, replaces: item.replaces && shownIds.has(item.replaces) ? item.replaces : null };
+      const author = { origin, scopeKey: turn.scopeKey, userId: turn.callerId };
+      const nearId = await this.deps.lessons.nearOf(candidate, author);
+      const result = this.deps.lessons.propose(candidate, { author, source: "turn", eventSource: "turn", evidence, untrusted, trusted, nearId });
       report.lessons.push(result);
       if (result.status === "added" || result.status === "updated" || (result.status === "pending" && !result.folded)) stored++;
     }
