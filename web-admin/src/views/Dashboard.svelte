@@ -14,12 +14,13 @@
   import { compact, dayLabel, money, datetime, datetimeFull, duration, list, ms, percent, relative, splitModelKey } from "../lib/format";
   import { t } from "../lib/i18n.svelte";
   import type {
-    ChannelInstance, ChatAccess, DriverInfo, HealthHint, Job, OnboardingView, Overview, OwnerIdentity, Provider, Slot, TestMessageResult, TrendPoint,
+    ChannelInstance, ChatAccess, ChatSpend, DriverInfo, HealthHint, Job, OnboardingView, Overview, OwnerIdentity, Provider, Slot, TestMessageResult, TrendPoint,
+    UsageFailure,
   } from "../lib/types";
   import { navigate, toast } from "../lib/ui.svelte";
   import GroupAccessDrawer from "./agent/GroupAccessDrawer.svelte";
   import LearningWeekCard from "./agent/LearningWeekCard.svelte";
-  import { CHANNEL_TONE, channelError, channelStateLabel, jobStatusLabel, searchProblemLabel, usagePurposeLabel } from "./labels";
+  import { CHANNEL_TONE, channelError, channelStateLabel, jobStatusLabel, searchProblemLabel, usageErrorClassLabel, usagePurposeLabel } from "./labels";
 
   type Range = "24h" | "7d";
   type Metric = "tokens" | "calls" | "cost";
@@ -252,16 +253,12 @@
     return "UTC" + (total < 0 ? "−" : "+") + Math.floor(abs / 60) + (abs % 60 ? ":" + pad(abs % 60) : "");
   }
 
-  /** Days are UTC days (the service groups by them); the axis and the tooltip use the same date format. */
+  /** The service's local days, one point each (it sends every day, empty ones too); the axis and the tooltip use the same date format. */
   function daily(trend: TrendPoint[], days: number) {
-    const byDate = new Map(trend.map((p) => [p.date, p]));
-    const out = [];
-    for (let i = days - 1; i >= 0; i--) {
-      const key = utcDate(new Date(Date.now() - i * 86_400_000));
-      const label = dayLabel(key);
-      out.push({ label, full: label, p: byDate.get(key) });
-    }
-    return out;
+    return trend.slice(-days).map((p) => {
+      const label = dayLabel(p.date);
+      return { label, full: label, p };
+    });
   }
 
   /** UTC hours from the service, labelled with the local time at which each one starts. */
@@ -301,8 +298,8 @@
 
   // ---- Cost and budget ----
   const budget = $derived(overview?.budget ?? null);
-  const todayTrend = $derived(overview?.usageTrend.find((p) => p.date === utcDate(new Date())));
-  /** Spent since local midnight when the service keeps a budget (the same day its limits count), else the UTC day of the chart. */
+  const todayTrend = $derived(overview?.usageTrend.at(-1));
+  /** Spent since the service's local midnight: the budget's day, which is also the chart's last day. */
   const costToday = $derived(budget ? budget.spent.costMicroUsd : Number(todayTrend?.costMicroUsd ?? 0));
   const cost7d = $derived(Number(overview?.usage7d.costMicroUsd ?? 0));
   const unpriced7d = $derived(Number(overview?.usage7d.unpricedTokens ?? 0));
@@ -310,11 +307,14 @@
   const restingKeys = $derived((overview?.keyCooldowns ?? []).filter((c) => c.until > now));
   const restingCount = $derived(restingKeys.reduce((sum, c) => sum + c.resting, 0));
   const byChat = $derived(overview?.usageByChat ?? []);
+  /** A conversation by its title; `global` and a person's profile by what they are (they are not conversations). */
+  const spendName = (row: ChatSpend) =>
+    row.scopeKind === "global" ? t("lrn.scope.global") : row.scopeKind === "profile" ? t("lrn.scope.profile", { name: row.title }) : row.title || row.scopeKey;
   const budgetOn = $derived(Boolean(budget && Object.values(budget.limits).some((l) => l.usd > 0 || l.tokens > 0)));
   const costStats = $derived.by((): StatItem[] => {
     if (!overview) return [];
     return [
-      { label: t("dash.cost.today"), value: money(costToday), sub: budget ? t("dash.cost.todaySub") : t("dash.cost.todayUtcSub") },
+      { label: t("dash.cost.today"), value: money(costToday), sub: budget ? t("dash.cost.todaySub") : t("dash.cost.todayLocalSub", { zone: overview.timeZone ?? "UTC" }) },
       { label: t("dash.cost.week"), value: money(cost7d), sub: unpriced7d > 0 ? t("dash.cost.unpriced", { n: compact(unpriced7d) }) : t("dash.cost.weekSub") },
       { label: t("dash.cost.cache"), value: cacheRate7d, sub: t("dash.cost.cacheSub", { c: compact(overview.usage7d.cachedTokens), i: compact(overview.usage7d.inputTokens) }) },
       {
@@ -335,6 +335,10 @@
   const byPurpose = $derived(
     usage?.byPurpose ? [...usage.byPurpose].sort((a, b) => b.inputTokens + b.outputTokens - (a.inputTokens + a.outputTokens) || b.calls - a.calls) : [],
   );
+  const failures = $derived(overview ? (range === "24h" ? overview.usageFailures24h : overview.usageFailures7d) ?? [] : []);
+  /** The reasons of one row, most frequent first: "Timeout 12 · Rate limit 3". */
+  const reasons = (row: UsageFailure) =>
+    Object.entries(row.byClass).sort((a, b) => b[1] - a[1]).map(([cls, n]) => usageErrorClassLabel(cls) + " " + compact(n)).join(" · ");
   const shareOf = (tokens: number) => (purposeTokens > 0 ? Math.round((tokens / purposeTokens) * 1000) / 10 : 0);
   const cooling = $derived((overview?.cooldowns ?? []).filter((c) => c.until > now));
   const lastInbound = $derived(Math.max(0, ...channels.map((c) => c.health?.lastInboundAt ?? 0)) || null);
@@ -616,6 +620,34 @@
           </table>
         </div>
       {/if}
+      {#if failures.length}
+        <div class="card-band after-table"><span>{t("dash.usage.failures", { range: rangeLabel })}</span></div>
+        <div class="table-scroll">
+          <table class="table">
+            <thead>
+              <tr>
+                <th>{t("dash.usage.colModel")}</th>
+                <th>{t("dash.usage.colPurpose")}</th>
+                <th class="num">{t("dash.usage.colFailOf")}</th>
+                <th>{t("dash.usage.colClasses")}</th>
+                <th>{t("dash.usage.colLastFail")}</th>
+              </tr>
+            </thead>
+            <tbody>
+              {#each failures as row (row.providerId + "/" + row.modelId + "/" + row.purpose)}
+                <tr>
+                  <td><ModelName provider={row.providerId} model={row.modelId} /></td>
+                  <td class="cell-nowrap" title={row.purpose}>{usagePurposeLabel(row.purpose)}</td>
+                  <td class="num tnum"><span class="danger-fg">{compact(row.failures)}</span> / {compact(row.calls)}</td>
+                  <td class="cell-nowrap">{reasons(row)}</td>
+                  <td class="cell-nowrap" title={datetimeFull(row.lastAt)}>{usageErrorClassLabel(row.lastClass)} · <span class="tnum">{relative(row.lastAt)}</span></td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
+        </div>
+        <div class="card-footer fg-3">{t("dash.usage.failuresTip")}</div>
+      {/if}
     </div>
   </Section>
 
@@ -662,7 +694,7 @@
           <tbody>
             {#each byChat as row (row.scopeKey)}
               <tr>
-                <td class="cell-primary"><div class="cell"><span class="cell-title">{row.title || row.scopeKey}</span>{#if row.title}<span class="cell-sub mono">{row.scopeKey}</span>{/if}</div></td>
+                <td class="cell-primary"><div class="cell"><span class="cell-title">{spendName(row)}</span>{#if row.title || row.scopeKind === "global"}<span class="cell-sub mono">{row.scopeKey}</span>{/if}</div></td>
                 <td class="num">{compact(row.calls)}</td>
                 <td class="num">{compact(row.tokens)}</td>
                 <td class="num" class:muted={!row.costMicroUsd && Number(row.unpricedTokens ?? 0) > 0}>{!row.costMicroUsd && Number(row.unpricedTokens ?? 0) > 0 ? t("dash.cost.noPrice") : money(row.costMicroUsd)}</td>

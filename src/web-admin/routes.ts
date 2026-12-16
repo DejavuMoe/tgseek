@@ -7,6 +7,8 @@ import type { ActionPort } from "../channels/action-port";
 import type { RegistryHealth } from "../channels/registry";
 import { APP_REVISION, APP_VERSION, SLOT_DEFAULTS } from "../config";
 import type { Repos } from "../db/repo";
+import type { UsageTrendStep } from "../db/repo/usage";
+import { localDate } from "../util/time";
 import { defaultLocale, errorParam, errorText, joinList, LocalizedError, LOCALES, msg, t, type Locale, type Msg } from "../i18n";
 import type { Learning } from "../learning/wiring";
 import type { VerifyPool } from "../features/verify-pool";
@@ -547,6 +549,40 @@ const fallbackInput = z.discriminatedUnion("mode", [
   z.object({ mode: z.literal("off") }),
 ]);
 
+/** The last `days` local days in `timeZone`, oldest first, each with the usage of its 15-minute steps. */
+export function localDailyTrend(steps: readonly UsageTrendStep[], now: number, timeZone: string, days: number) {
+  const dates: string[] = [];
+  for (let i = days - 1; i >= 0; i--) {
+    const date = localDate(now - i * DAY, timeZone);
+    if (dates.at(-1) !== date) dates.push(date);
+  }
+  const byDate = new Map(dates.map((date) => [date, { date, calls: 0, tokens: 0, latencyMs: 0, costMicroUsd: 0, latencySum: 0 }]));
+  for (const step of steps) {
+    const day = byDate.get(localDate(step.at, timeZone));
+    if (!day) continue;
+    day.calls += step.calls;
+    day.tokens += step.tokens;
+    day.latencySum += step.latencyMs;
+    day.costMicroUsd += step.costMicroUsd;
+  }
+  return [...byDate.values()].map(({ latencySum, ...day }) => ({ ...day, latencyMs: day.calls ? Math.round(latencySum / day.calls) : 0 }));
+}
+
+/**
+ * How the console names a conversation key (DU-99): a chat by its title, `global` and a person's profile
+ * (`<instanceId>:user:<userId>`) by what they are, never as if they were conversations.
+ */
+export function scopeNaming(repos: Pick<Repos, "acl" | "channels" | "settings">, scopeKey: string): { title: string; scopeKind: "chat" | "global" | "profile" } {
+  if (scopeKey === "global") return { title: "", scopeKind: "global" };
+  const profile = /^([^:]+):user:(.+)$/.exec(scopeKey);
+  if (profile) {
+    const platform = repos.channels.platformOf(profile[1]!);
+    const user = platform ? repos.acl.getUser(platform, profile[2]!) : null;
+    return { title: user?.displayName || (user?.username ? `@${user.username}` : profile[2]!), scopeKind: "profile" };
+  }
+  return { title: repos.settings.getChat(scopeKey)?.title ?? "", scopeKind: "chat" };
+}
+
 async function overview(deps: WebAdminDeps) {
   const { repos, runtimeInfo, fallback, llm } = deps;
   const count = (table: string) => repos.db.query<{ count: number }, []>("SELECT COUNT(*) AS count FROM " + table).get()!.count;
@@ -555,11 +591,9 @@ async function overview(deps: WebAdminDeps) {
   const usage24h = repos.usage.summarize(now - DAY);
   const usage7d = repos.usage.summarize(now - 7 * DAY);
   const usage30d = repos.usage.summarize(now - 30 * DAY);
-  const usageTrend = repos.db.query(
-    "SELECT strftime('%Y-%m-%d', created_at / 1000, 'unixepoch') AS date, COUNT(*) AS calls, " +
-    "SUM(input_tokens + output_tokens) AS tokens, ROUND(AVG(latency_ms)) AS latencyMs, COALESCE(SUM(cost_micro_usd), 0) AS costMicroUsd " +
-    "FROM usage_events WHERE created_at >= ? GROUP BY date ORDER BY date",
-  ).all(now - 30 * DAY);
+  // Days are the service's local days, the same the daily budget counts (DU-99): one entry for each of the last 30.
+  const timeZone = deps.timeZone ?? "UTC";
+  const usageTrend = localDailyTrend(repos.usage.trendSteps(now - 31 * DAY), now, timeZone, 30);
   const usageTrendHourly = repos.db.query(
     "SELECT strftime('%Y-%m-%d %H:00', created_at / 1000, 'unixepoch') AS date, COUNT(*) AS calls, " +
     "SUM(input_tokens + output_tokens) AS tokens, ROUND(AVG(latency_ms)) AS latencyMs, COALESCE(SUM(cost_micro_usd), 0) AS costMicroUsd " +
@@ -578,7 +612,11 @@ async function overview(deps: WebAdminDeps) {
     },
     usage24h, usage7d, usage30d, usageTrend, usageTrendHourly,
     // The conversations that spent most in a week, by title.
-    usageByChat: repos.usage.byScope(now - 7 * DAY, 8).map((row) => ({ ...row, title: repos.settings.getChat(row.scopeKey)?.title ?? "" })),
+    usageByChat: repos.usage.byScope(now - 7 * DAY, 8).map((row) => ({ ...row, ...scopeNaming(repos, row.scopeKey) })),
+    // Failed calls by model and purpose with the class of the last failure, for the chosen range (DU-99).
+    usageFailures24h: repos.usage.failures(now - DAY, 20),
+    usageFailures7d: repos.usage.failures(now - 7 * DAY, 20),
+    timeZone,
     budget: deps.budget ? { limits: deps.budget.limits(), spent: deps.budget.spent(), dayStart: deps.budget.dayStart() } : null,
     fallback: backup,
     cooldowns: llm.cooldowns(),

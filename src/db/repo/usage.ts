@@ -15,6 +15,8 @@ interface UsageEvent {
   cachedTokens?: number;
   latencyMs?: number;
   ok?: boolean;
+  /** Why a failed call failed (`usageErrorClass`); empty for a call that worked. Never a provider's text. */
+  errorClass?: string;
   isFallback?: boolean;
   /** Whom the call was for (`<instanceId>:user:<userId>`); null for work nobody asked for in person. */
   callerKey?: string | null;
@@ -22,6 +24,31 @@ interface UsageEvent {
   costMicroUsd?: number | null;
   /** The scheduled job the call was made for; read from the running job when absent (`withJobAttribution`). */
   jobId?: string | null;
+}
+
+const TREND_STEP_MS = 15 * 60_000;
+
+/** One 15-minute step of usage (`UsageRepo.trendSteps`); `latencyMs` is the sum, to average over `calls`. */
+export interface UsageTrendStep {
+  at: number;
+  calls: number;
+  tokens: number;
+  latencyMs: number;
+  costMicroUsd: number;
+}
+
+/** Failed model calls of one model for one purpose (`UsageRepo.failures`). */
+export interface UsageFailureRow {
+  providerId: string;
+  modelId: string;
+  purpose: string;
+  calls: number;
+  failures: number;
+  /** When the last failure happened, and its class. */
+  lastAt: number;
+  lastClass: string;
+  /** Failures by class. */
+  byClass: Record<string, number>;
 }
 
 /** What a job's model calls used: in one run, or over a period. */
@@ -105,8 +132,8 @@ export class UsageRepo {
     this.db.query(`
       INSERT INTO usage_events (
         created_at, slot, purpose, scope_key, provider_id, model_id,
-        input_tokens, output_tokens, cached_tokens, latency_ms, ok, is_fallback, caller_key, cost_micro_usd, job_id
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        input_tokens, output_tokens, cached_tokens, latency_ms, ok, is_fallback, caller_key, cost_micro_usd, job_id, error_class
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       event.createdAt ?? Date.now(), event.slot, event.purpose ?? "other", event.scopeKey ?? null,
       event.providerId, event.modelId,
@@ -115,6 +142,7 @@ export class UsageRepo {
       event.callerKey ?? null,
       typeof event.costMicroUsd === "number" && Number.isFinite(event.costMicroUsd) ? Math.max(0, Math.round(event.costMicroUsd)) : null,
       event.jobId === undefined ? attributedJobId() ?? null : event.jobId,
+      event.ok === false ? (event.errorClass || "other") : "",
     );
     this.revision++;
   }
@@ -223,6 +251,44 @@ export class UsageRepo {
        FROM usage_events WHERE created_at >= ? GROUP BY provider_id, model_id ORDER BY provider_id, model_id`,
     ).all(sinceMs);
     return { ...totals, bySlot, byPurpose, byModel };
+  }
+
+  /**
+   * Usage in 15-minute steps since `sinceMs`, for a trend the caller groups by local day or hour: every time zone's
+   * offset is a whole number of quarter hours, so a step never straddles a local day or hour (DU-99).
+   */
+  trendSteps(sinceMs: number): UsageTrendStep[] {
+    return this.db.query<UsageTrendStep, [number, number, number]>(
+      `SELECT (created_at / ?) * ? AS at, COUNT(*) AS calls, COALESCE(SUM(${TOKENS}), 0) AS tokens,
+         COALESCE(SUM(latency_ms), 0) AS latencyMs, COALESCE(SUM(cost_micro_usd), 0) AS costMicroUsd
+       FROM usage_events WHERE created_at >= ? GROUP BY 1 ORDER BY 1`,
+    ).all(TREND_STEP_MS, TREND_STEP_MS, sinceMs);
+  }
+
+  /**
+   * Failed calls since `sinceMs` by model and purpose (DU-99): how many of how many failed, by class, and the class
+   * and time of the last failure. Failures written before classes were kept count as `other`.
+   */
+  failures(sinceMs: number, limit = 50): UsageFailureRow[] {
+    const rows = this.db.query<{ providerId: string; modelId: string; purpose: string; calls: number; failures: number; lastAt: number | null }, [number, number]>(
+      `SELECT provider_id AS providerId, model_id AS modelId, ${PURPOSE} AS purpose, COUNT(*) AS calls,
+         SUM(CASE WHEN ok = 0 THEN 1 ELSE 0 END) AS failures, MAX(CASE WHEN ok = 0 THEN created_at END) AS lastAt
+       FROM usage_events WHERE created_at >= ? GROUP BY 1, 2, 3 HAVING failures > 0
+       ORDER BY failures DESC, lastAt DESC LIMIT ?`,
+    ).all(sinceMs, limit);
+    const classes = this.db.query<{ errorClass: string; n: number; lastAt: number }, [number, string, string, string]>(
+      `SELECT CASE WHEN error_class = '' THEN 'other' ELSE error_class END AS errorClass, COUNT(*) AS n, MAX(created_at) AS lastAt
+       FROM usage_events WHERE created_at >= ? AND ok = 0 AND provider_id = ? AND model_id = ? AND ${PURPOSE} = ?
+       GROUP BY 1 ORDER BY n DESC, 1`,
+    );
+    return rows.map((row) => {
+      const byClass = classes.all(sinceMs, row.providerId, row.modelId, row.purpose);
+      const last = byClass.reduce<(typeof byClass)[number] | null>((best, c) => (!best || c.lastAt > best.lastAt ? c : best), null);
+      return {
+        ...row, lastAt: row.lastAt ?? 0, lastClass: last?.errorClass ?? "other",
+        byClass: Object.fromEntries(byClass.map((c) => [c.errorClass, c.n])),
+      };
+    });
   }
 
   /** Calls and tokens of one purpose since `sinceMs`, optionally in one conversation (for caps on background work). */

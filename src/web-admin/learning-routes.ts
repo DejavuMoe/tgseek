@@ -156,7 +156,9 @@ async function dispatch(req: Request, url: URL, deps: LearningApiDeps): Promise<
       } : null,
       budget: learning.budget.state(now),
       pending: learningEvents.countPending(),
-      lessons: lessons.stats(now - WEEK_MS, now),
+      // One source for the week's lesson figures (DU-99): the ledger, as in `weeks`, so the dashboard and this page agree
+      // and an undone change counts nowhere; how many are live comes from the lessons themselves.
+      lessons: { added: weeks.at(-1)!.lessonsAdded, retired: weeks.at(-1)!.lessonsRetired, live: lessons.stats(now - WEEK_MS, now).live },
       weeks,
     });
   }
