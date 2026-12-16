@@ -243,7 +243,6 @@ export const system = messages({
 
   "learn.title": "自主学习与进化",
   "learn.desc": "控制助手从对话、纠正和每日反思中学什么、怎么生效。保存后立即生效。",
-  "learn.ledgerLink": "查看学习记录",
   "learn.modesTitle": "学习方式",
   "learn.modesDesc": "每类内容可以单独设置：关闭表示从不学习；先征求同意表示先问所有者，在所有者私聊或“智能体与权限 → 学习”里批准后才生效；自动表示直接生效并记下来，随时可以撤销。",
   "learn.lm.off": "关闭",
@@ -868,7 +867,6 @@ export const system = messages({
 
   "learn.title": "Self-learning & evolution",
   "learn.desc": "What the assistant learns from conversations, corrections and the daily reflection, and how it takes effect. Changes apply as soon as they are saved.",
-  "learn.ledgerLink": "Open the learning log",
   "learn.modesTitle": "Learning modes",
   "learn.modesDesc": "Each kind is set on its own. Off: never learned. Ask first: an owner is asked and it takes effect once approved, in the owner's direct chat or under Agent & RBAC → Learning. Automatic: takes effect at once and is recorded, so it can be undone.",
   "learn.lm.off": "Off",

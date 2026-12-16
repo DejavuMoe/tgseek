@@ -28,6 +28,7 @@ export const learning = messages({
   "lrn.parts": "学习分区",
   "lrn.part.ledger": "学习记录",
   "lrn.part.lessons": "经验",
+  "lrn.part.settings": "设置",
 
   "lrn.filter.status": "按状态筛选",
   "lrn.filter.kind": "按类型筛选",
@@ -212,6 +213,7 @@ export const learning = messages({
   "lrn.parts": "Learning sections",
   "lrn.part.ledger": "Learning log",
   "lrn.part.lessons": "Lessons",
+  "lrn.part.settings": "Settings",
 
   "lrn.filter.status": "Filter by status",
   "lrn.filter.kind": "Filter by kind",

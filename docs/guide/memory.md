@@ -29,7 +29,7 @@ After a turn with real content, a small model call looks for facts worth keeping
 
 When a new fact is close to one the bot already has, it decides whether to add it, fold it into the old one, replace the old one or skip it. It can never replace a pinned memory, a rule from someone who may not set rules, or a memory about another person.
 
-Under **System & Security → General → Self-learning & evolution → Learning modes → Facts and profiles** you can set this to **Ask first** (each fact waits for an owner under **Agent & RBAC → Learning**) or **Off**. The same small call also notices when a message corrects or praises the answer before it; what the bot does with that is described in [Learning](learning.md).
+Under **Agent & RBAC → Learning → Settings → Learning modes → Facts and profiles** you can set this to **Ask first** (each fact waits for an owner under **Agent & RBAC → Learning**) or **Off**. The same small call also notices when a message corrects or praises the answer before it; what the bot does with that is described in [Learning](learning.md).
 
 ## Profiles: what the bot knows about a person
 
@@ -81,7 +81,7 @@ Later the person can ask *"What did you find when you checked the server last we
 
 In **Agent & RBAC → Memory & chats**, switch the view to **Sessions** and open the **Work records** tab. It lists the records of a conversation, deletes them, and has **Record now**, which writes the records of all finished work without waiting for the half hour.
 
-**System & Security → General → Self-learning & evolution → Work records** has the mode (the setting `episodeMode`):
+**Agent & RBAC → Learning → Settings → Work records** has the mode (the setting `episodeMode`):
 
 | Mode | What happens |
 | --- | --- |

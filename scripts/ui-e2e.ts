@@ -259,6 +259,9 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await usage.getByText(UNBROKEN_MODEL, { exact: true }).waitFor();
   await slots.getByText(UNBROKEN_MODEL, { exact: true }).waitFor();
   await check("Models slots, catalogs, fallback and usage", 4);
+  // DU-101: the usage table runs the full width below the fallback card, so model names are not cut beside it.
+  await heading(zh["usage.title"]).scrollIntoViewIfNeeded();
+  await check("Models usage below the fallback card", 4);
   await slots.getByRole("row").filter({ hasText: "日常对话与工具调用" }).getByRole("button", { name: zh["slots.change"], exact: true }).click();
   const slotDrawer = page.getByRole("dialog", { name: /^分配模型/ });
   await slotDrawer.waitFor();
@@ -525,6 +528,13 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await check("Lesson drawer");
   await lessonDrawer.locator(".drawer-header").getByRole("button", { name: zh["common.close"], exact: true }).click();
   await lessonDrawer.waitFor({ state: "detached" });
+  // DU-101: what the bot may learn is set where it is reviewed, not on System → General.
+  await tab(zh["lrn.parts"], zh["lrn.part.settings"]);
+  await visibleText(zh["learn.memoryTitle"]).waitFor();
+  await main.getByRole("switch", { name: zh["learn.kbAuto"], exact: true }).waitFor();
+  await main.getByRole("combobox", { name: zh["learn.fact"], exact: true }).waitFor();
+  await main.getByRole("switch", { name: zh["learn.weekly"], exact: true }).waitFor();
+  await check("Agent / Learning settings");
 
   await tab(zh["agent.tabs"], zh["agent.tab.rbac"]);
   await tableRows.getByText("alpha:" + MEMBER_ID, { exact: true }).waitFor();
@@ -757,10 +767,7 @@ async function verifyViewport(page: Page, width: number, height: number, browser
 
   await visit(zh["sys.tab.general"]);
   await visibleText(zh["gen.limits"]).waitFor();
-  await visibleText(zh["learn.memoryTitle"]).waitFor();
-  await main.getByRole("switch", { name: zh["learn.kbAuto"], exact: true }).waitFor();
-  await main.getByRole("combobox", { name: zh["learn.fact"], exact: true }).waitFor();
-  await main.getByRole("switch", { name: zh["learn.weekly"], exact: true }).waitFor();
+  assert.equal(await main.getByRole("combobox", { name: zh["learn.fact"], exact: true }).count(), 0, "the learning settings live on the Learning page only");
   await check("System / General");
   // A tab row wider than the screen fades on the side that has more tabs, and only there.
   if (width < 500) {
