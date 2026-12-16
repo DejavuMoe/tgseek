@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Changed
 
+- **Speech and knowledge-base work count against the daily budgets.** Speech output adds the text it read (as estimated tokens) to the budgets of the conversation and the person it was for; before, it was checked against them but added nothing. A PDF a member imports with `kb_import`, and the indexing of what a member has just written or imported, count against that member as well as the conversation. A conversation whose budget is used up no longer holds up the indexing of other conversations' documents.
 - **A tab row wider than a phone's screen** fades on the side that has more tabs and keeps the selected tab in view.
 
 ### Configuration Changes

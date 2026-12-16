@@ -108,6 +108,8 @@ test("OpenAI-compatible slots use provider auth and the multipart, speech, image
   expect(seen[3]!.body).toEqual({ model: "embedding", input: "Semantic query" });
   expect(seen.every(({ headers }) => headers.get("authorization") === `Bearer ${API_KEY}` && headers.get("x-vendor") === "configured")).toBe(true);
   expect(repos.usage.summarize(0).bySlot.find((x) => x.slot === "embedding")).toMatchObject({ calls: 1, failures: 0, inputTokens: 9 });
+  // A speech endpoint reports no usage: the text spoken is counted, so speech adds to the daily budgets.
+  expect(repos.usage.summarize(0).bySlot.find((x) => x.slot === "tts")).toMatchObject({ calls: 1, failures: 0, inputTokens: 3 });
 
   assign("image", "gpt-image-2");
   await multimodal.generateImage("Circle");

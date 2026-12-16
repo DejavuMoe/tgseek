@@ -59,6 +59,8 @@ export interface KbImportFile {
   mime?: string;
   /** Who imported it (a user id, or the console's actor). */
   createdBy: string;
+  /** Whose daily budgets the model work of the import counts against (a member's request through `kb_import`). */
+  budget?: { callerKey?: string; exempt?: boolean };
   sourceKind?: KbSourceKind;
   /** Target path inside the knowledge base; default `imports/<name>.md`. */
   path?: string;
@@ -87,9 +89,9 @@ export class KbImporter {
     let title = "";
     if (kind === "pdf") {
       try {
-        markdown = await pdfToMarkdown(input.bytes, input.filename, { llm: this.deps.llm, slot: this.deps.documentSlot(), signal: this.deps.signal, scopeKey: input.scopeKey });
+        markdown = await pdfToMarkdown(input.bytes, input.filename, { llm: this.deps.llm, slot: this.deps.documentSlot(), signal: this.deps.signal, scopeKey: input.scopeKey, callerKey: input.budget?.callerKey, budgetExempt: input.budget?.exempt });
       } catch (err) {
-        if (err instanceof PdfConvertError) throw new KbImportError(err.code, err.message, err.code === "PDF_NO_MODEL" ? 409 : 422, { cause: err });
+        if (err instanceof PdfConvertError) throw new KbImportError(err.code, err.message, err.code === "PDF_NO_MODEL" ? 409 : err.code === "PDF_BUDGET" ? 429 : 422, { cause: err });
         throw err;
       }
     } else {
@@ -108,11 +110,12 @@ export class KbImporter {
       sourceKind: input.sourceKind ?? "upload",
       sourceRef: input.sourceRef ?? input.filename ?? "",
       createdBy: input.createdBy,
+      charge: input.budget,
     });
   }
 
   /** Fetches a web page (through the usual outbound rules) and imports it. */
-  async importUrl(input: { scopeKey: string; url: string; createdBy: string; byOwner: boolean; path?: string }): Promise<KbImportResult> {
+  async importUrl(input: { scopeKey: string; url: string; createdBy: string; byOwner: boolean; path?: string; budget?: KbImportFile["budget"] }): Promise<KbImportResult> {
     let fetched: Awaited<ReturnType<WebFetcher["fetchDocument"]>>;
     try {
       fetched = await this.deps.web.fetchDocument(input.url, this.deps.signal, { byOwner: input.byOwner });
@@ -143,12 +146,13 @@ export class KbImporter {
       sourceKind: "url",
       sourceRef: fetched.url,
       createdBy: input.createdBy,
+      charge: input.budget,
     });
   }
 
   private store(
     scopeKey: string,
-    doc: { markdown: string; title: string; kind: KbImportKind; path: string; sourceKind: KbSourceKind; sourceRef: string; createdBy: string },
+    doc: { markdown: string; title: string; kind: KbImportKind; path: string; sourceKind: KbSourceKind; sourceRef: string; createdBy: string; charge?: KbImportFile["budget"] },
   ): KbImportResult {
     if (isReservedNote(doc.path)) throw new KbImportError("KB_PATH", "This path is reserved for the bot's own notes.");
     if (this.deps.carriesSecret(doc.markdown) || this.deps.carriesSecret(doc.sourceRef)) {
@@ -166,6 +170,7 @@ export class KbImporter {
     const replaced = this.deps.repos.kb.getDocument(scopeKey, doc.path) !== null;
     let stored: string;
     try {
+      // No charge here: the passages this write indexes are replaced by the call below, which carries it.
       stored = this.deps.files.write(scopeKey, doc.path, content);
     } catch (err) {
       if (err instanceof KnowledgeBaseError) throw new KbImportError(err.code, err.message, err.status, { cause: err });
@@ -173,7 +178,7 @@ export class KbImporter {
     }
     try {
       // The write hook indexed it already; this call records where it came from (and reports a full index).
-      const document = this.deps.index.indexContent(scopeKey, doc.path, stored, { sourceKind: doc.sourceKind, sourceRef: doc.sourceRef, createdBy: doc.createdBy });
+      const document = this.deps.index.indexContent(scopeKey, doc.path, stored, { sourceKind: doc.sourceKind, sourceRef: doc.sourceRef, createdBy: doc.createdBy, charge: doc.charge });
       if (!document) throw new KbImportError("KB_PATH", "This path is reserved for the bot's own notes.");
       return { document, path: doc.path, kind: doc.kind, replaced };
     } catch (err) {
