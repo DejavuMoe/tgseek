@@ -24,6 +24,7 @@ import {
   type InboundMessage,
   type InboundReaction,
   type InboundSender,
+  type InboundService,
 } from "../channels/types";
 import { normalizeThreadId } from "../db/repo/messages";
 import type { Repos } from "../db/repo";
@@ -31,6 +32,7 @@ import type { StoredAttachment, StoredMessage } from "../db/repo/messages";
 import type { ChatConfig } from "../db/repo/settings";
 import { spokenText } from "../format/spoken";
 import type { VerificationService } from "../features/verify";
+import { anyRuleOn, removesMessage, type GroupRuleEngine } from "../features/group-rules";
 import type { ActionTokenStore } from "../format/action-tokens";
 import { escapeHtml, mention } from "../format/html";
 import { chatLocale, defaultLocale, msg as message, t, td, type Key, type Locale, type Params } from "../i18n";
@@ -64,7 +66,7 @@ import {
   authorityOf, coversAuthority, foldLaneNote, laneDigests, lastEventId, renderLaneNote, renderTurnDigest, splitLaneTurns, TurnTranscript,
   type TurnAuthority,
 } from "./transcript";
-import { GLOBAL_SCOPE_KEY, isValidRawId, scopeForChat, type Capability, type Scope } from "../scope";
+import { GLOBAL_SCOPE_KEY, isValidRawId, parseScopeKey, scopeForChat, type Capability, type Scope } from "../scope";
 import type { ToolExecutor } from "../tools/executor";
 import { TOOL_LOAD } from "../tools/groups";
 import { intersectAccess, type Caller, type ToolContext, type ToolServices } from "../tools/types";
@@ -458,6 +460,8 @@ export interface InboundDeps {
   accessGuide?: Pick<AccessGuide, "refused" | "buttons"> | null;
   /** Daily model budgets: a turn does not start once one is used up; absent: no budget is kept. */
   budget?: BudgetGate | null;
+  /** A group's rules that need no model (DU-92); absent: no group rules. */
+  rules?: Pick<GroupRuleEngine, "rules" | "inspect" | "enforce" | "onService" | "onJoin" | "welcome" | "removeNoticeLater"> | null;
   /** Owner pairing codes redeemed in a direct message. */
   pairing?: Pick<OwnerPairing, "redeem">;
   /** Version, current chat-slot model and capability flags for the self-description line. */
@@ -733,6 +737,11 @@ export class InboundPipeline {
   /** Entry point handed to `ChannelRegistry.startAll()`; never throws. */
   readonly handle = async (event: InboundEvent): Promise<void> => {
     try {
+      // A service message names no one: only the group rules may remove it, and nothing of it is stored.
+      if (event.type === "service") {
+        this.onService(event.service);
+        return;
+      }
       // Ids become scope keys and ACL subjects: one that is not a plain raw id never enters the core.
       const actor = event.type === "message" ? event.message.sender : event.type === "member" ? event.event.user
         : event.type === "action" ? event.action.user : event.reaction.user;
@@ -808,6 +817,21 @@ export class InboundPipeline {
     }
     // A plugin that reads messages gets what was stored, after it was stored: it cannot hold a message back.
     if (!msg.isEdit) this.emitMessage(scope.key, msg);
+    // The group's rules (DU-92), decided by code. What they remove or silence wakes no one; the rest goes on.
+    if (scope.type === "chat" && this.deps.rules) {
+      const engine = this.deps.rules;
+      const rules = engine.rules(scope.key);
+      const hits = anyRuleOn(rules) ? engine.inspect({ scopeKey: scope.key, instanceId: msg.instanceId, chatId: msg.chatId }, msg, rules) : [];
+      if (hits.some(removesMessage)) {
+        if (await engine.enforce({ scopeKey: scope.key, instanceId: msg.instanceId, chatId: msg.chatId }, msg, hits, rules)) {
+          if (!msg.isEdit) this.followups.interrupted(scope.key, msg.threadId);
+          return;
+        }
+      } else if (hits.length) {
+        const chat = { scopeKey: scope.key, instanceId: msg.instanceId, chatId: msg.chatId };
+        this.background(() => engine.enforce(chat, msg, hits, rules), "group rules");
+      }
+    }
     // Edits refresh the archive only; channels and non-person senders never wake the bot.
     if (msg.isEdit || msg.chatType === "channel") return;
     if (msg.kind === "channel_post" || sender.isBot || sender.kind === "chat") {
@@ -1623,7 +1647,8 @@ export class InboundPipeline {
       try {
         await port.react(scopeKey, messageId, RATE_LIMITED_REACTION);
       } catch {
-        await port.sendHtml(scopeKey, this.text(scopeKey, "chat.rateLimited", { n: seconds }), { replyTo: messageId, threadId, record: false });
+        const ids = await port.sendHtml(scopeKey, this.text(scopeKey, "chat.rateLimited", { n: seconds }), { replyTo: messageId, threadId, record: false });
+        this.deps.rules?.removeNoticeLater(scopeKey, ids);
       }
     }, "rate-limit notice");
   }
@@ -2036,7 +2061,10 @@ export class InboundPipeline {
       return;
     }
     // Plugins hear of a join once nothing stands between the member and the group: at once, or after the quiz.
-    const joined = () => this.emitMember("joined", groupKey, user, ev.timestampMs);
+    const joined = () => {
+      this.emitMember("joined", groupKey, user, ev.timestampMs);
+      this.greet(groupKey, user);
+    };
     const goals = this.deps.goals;
     if (goals && ev.kind === "joined" && !user.isBot) {
       const event = { scopeKey: scopeForChat(ev.instanceId, ev.chatId, ev.chatType).key, userId: user.id, name: user.name };
@@ -2049,6 +2077,11 @@ export class InboundPipeline {
     const actor = ev.actor;
     if (actor && actor.id !== user.id && (auth.isOwner(ev.instanceId, actor.id) || (await admins.isAdmin(ref, actor.id)))) return joined();
     this.rememberUser(ev, user);
+    // The raid switch counts the join, and mutes the newcomer while a raid holds, before the quiz (whose own mute,
+    // without an end, then stands until the member passes).
+    if (this.deps.rules) {
+      await this.deps.rules.onJoin({ scopeKey: groupKey, instanceId: ev.instanceId, chatId: ev.chatId }, user).catch((err: unknown) => log.warn("raid rule failed", { scopeKey: groupKey, err }));
+    }
     this.background(async () => {
       const pendingKey = `${groupKey}\n${user.id}`;
       // Remembered before the quiz is posted, so a quick answer still finds who joined.
@@ -2067,6 +2100,30 @@ export class InboundPipeline {
     const pending = this.pendingJoins.get(key);
     this.pendingJoins.delete(key);
     this.emitMember("joined", scopeKey, { id: userId, name: pending?.name ?? "" }, this.now());
+    this.greet(scopeKey, { id: userId, name: pending?.name ?? "", isBot: false });
+  }
+
+  /** The group's welcome (DU-92) for a member who is in: at once, or after the join quiz. */
+  private greet(scopeKey: string, user: InboundSender): void {
+    const rules = this.deps.rules;
+    const scope = parseScopeKey(scopeKey);
+    if (!rules || !scope || scope.type !== "chat" || user.isBot) return;
+    const title = this.deps.repos.settings.getChat(scopeKey)?.title ?? "";
+    this.background(() => rules.welcome({ scopeKey, instanceId: scope.instanceId, chatId: scope.chatId }, user, title), "welcome");
+  }
+
+  /** A service message (DU-92): removed when the group's rules say so; never stored, never a turn. */
+  private onService(event: InboundService): void {
+    const rules = this.deps.rules;
+    if (!rules || event.chatType === "private" || event.chatType === "channel") return;
+    let scope: Scope;
+    try {
+      scope = scopeForChat(event.instanceId, event.chatId, event.chatType);
+    } catch {
+      return;
+    }
+    if (scope.type !== "chat") return;
+    this.background(() => rules.onService({ scopeKey: scope.key, instanceId: event.instanceId, chatId: event.chatId }, event), "service message rule");
   }
 
   private emitMember(kind: "joined" | "left", scopeKey: string, user: { id: string; name: string; isBot?: boolean }, at: number): void {

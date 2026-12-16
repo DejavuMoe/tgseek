@@ -1091,6 +1091,31 @@ function applyV13(db: Db): void {
   addColumn(db, "provider_models", "kind", "TEXT");
   // DU-91: USD per million characters a speech model reads aloud.
   addColumn(db, "provider_models", "price_per_mchars", "REAL");
+  // DU-92: a group's rules that need no model (`GroupRules`), what they did, and the notices they remove later.
+  addColumn(db, "chat_configs", "rules_json", "TEXT NOT NULL DEFAULT '{}'");
+  db.run(`CREATE TABLE IF NOT EXISTS moderation_actions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope_key TEXT NOT NULL,
+    rule TEXT NOT NULL,
+    action TEXT NOT NULL,
+    target_id TEXT,
+    target_name TEXT NOT NULL DEFAULT '',
+    message_id TEXT,
+    detail TEXT NOT NULL DEFAULT '',
+    outcome TEXT NOT NULL DEFAULT 'done',
+    error TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL
+  )`);
+  db.run("CREATE INDEX IF NOT EXISTS idx_moderation_actions_scope ON moderation_actions(scope_key, created_at DESC)");
+  db.run("CREATE INDEX IF NOT EXISTS idx_moderation_actions_created ON moderation_actions(created_at)");
+  db.run(`CREATE TABLE IF NOT EXISTS scheduled_deletions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope_key TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    due_at INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+  )`);
+  db.run("CREATE INDEX IF NOT EXISTS idx_scheduled_deletions_due ON scheduled_deletions(due_at)");
 }
 
 export const MIGRATIONS: readonly Migration[] = [

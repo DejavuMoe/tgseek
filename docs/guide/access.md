@@ -111,6 +111,24 @@ Giving `mod` to everyone lets members act on others. The chat tool refuses this 
 
 If a member asks for a disabled self-service action, the bot can notify owners at most once per group and category every 24 hours. The private notice contains the group name, the category and buttons. **Keep off** suppresses that suggestion for 30 days. Changing the group's self-service switches invalidates earlier buttons. A rule, persona or skill saved through a tool can also prompt a warning about a missing switch. The save succeeds and the switch stays unchanged.
 
+## Group rules
+
+Some moderation should happen on every message without asking a model: it costs no tokens and is the same every time. Each group has its own set of such rules, all off until you switch them on.
+
+- **Where:** **Agent & RBAC → RBAC & verification**, choose the group, **Group rules**. Change what you need and press **Save**. Only the console changes these rules; the bot cannot, whatever anyone tells it.
+- **Too many messages in a row:** a member who sends more than the set number of messages within a few seconds is muted for a while; optionally the burst is removed too.
+- **What members may not send:** links, forwarded messages, stickers, photos, videos and files, or commands meant for another bot. Such a message is removed; optionally the bot says why in the group.
+- **Blocked words:** a message with one of the words (one per line) is removed. Case and full-width or half-width forms do not matter. An English word counts only as a whole word (`ass` does not catch `class`); anything else counts wherever it appears.
+- **Welcome:** a greeting when someone joins, with `{name}` for the newcomer and `{group}` for the group. With join verification on, it is sent after the newcomer passed. It can remove itself after some minutes.
+- **Remove notices after a while:** the rules' own notices, and the "slow down" and "this group is not open" notices, are removed after the time you choose.
+- **@admin:** a member who writes `@admin` or `@admins` makes the bot mention the group's admins, at most once every 5 minutes per group.
+- **Raid:** when many people join within a short time, they and everyone who joins in the next minutes are muted until it is over. A restart ends a raid.
+- **On Telegram only** (needs `channel-telegram` `2.7.0` or newer): remove service messages (joined, left, pinned, title or photo changed, video chat, topics); a message sent as a channel that is not the group's own linked channel is removed, or removed and that channel banned; posts the linked channel pins in the group are unpinned.
+
+Who is never touched: owners, the group's admins, anonymous admins and other bots. The bot acts on a member only when the platform confirms they are not an admin; when it cannot tell, it does nothing and writes that down. The bot needs the platform's rights to delete messages, restrict members and pin; a channel that cannot moderate at all shows a notice above the rules.
+
+**Rule log**, below the rules, lists what the rules did in the last 30 days: the rule, what was done, to whom and whether it worked. A moderator of the group can also ask the bot (*"what did the rules do today?"*).
+
 ## Join verification questions
 
 When join verification is on for a group, a new member answers one short multiple-choice question. The questions are written by the model in the **Join guard** slot and kept in a library, one per language:

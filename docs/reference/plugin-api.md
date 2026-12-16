@@ -1458,6 +1458,11 @@ export interface ChannelModeration {
   unpin?(chatId: string, messageId?: string): Promise<void>;
   /** Unpins every pinned message in the chat. */
   unpinAll?(chatId: string): Promise<void>;
+  /**
+   * Stops a channel or another chat from posting in the group on its behalf (`InboundSender.kind` `chat`; Telegram's
+   * `banChatSenderChat`). The core's group rules use it; since SDK 2.3.0.
+   */
+  banSenderChat?(chatId: string, senderChatId: string): Promise<void>;
 }
 ```
 
@@ -1615,6 +1620,11 @@ export interface InboundSender {
    * of a channel or another chat. For the last two `id` is not a user id.
    */
   kind?: "user" | "anonymous_admin" | "chat";
+  /**
+   * For kind `chat`: the chat is the group's own linked channel (a post the platform copies into the discussion
+   * group, or a comment written as that channel). The core's group rules never act on it. Since SDK 2.3.0.
+   */
+  linkedChannel?: boolean;
 }
 ```
 
@@ -1692,6 +1702,11 @@ export interface InboundMessage {
   textAfterMention?: string;
   /** True for an edit of a message that was delivered before. */
   isEdit?: boolean;
+  /**
+   * True for a post of the group's linked channel that the platform copied into the group by itself (Telegram's
+   * `is_automatic_forward`, which it also pins). Since SDK 2.3.0.
+   */
+  automaticForward?: boolean;
   images?: InboundImage[];
   /** Non-image files (metadata plus a lazy loader); only their metadata is stored in history. */
   attachments?: InboundAttachment[];
@@ -1751,6 +1766,42 @@ export interface InboundAction {
 }
 ```
 
+### `SERVICE_MESSAGE_KINDS`
+
+What a service message announces.
+
+```ts
+export const SERVICE_MESSAGE_KINDS = ["joined", "left", "pinned", "chat_changed", "video_chat", "topic", "other"] as const;
+```
+
+### `ServiceMessageKind`
+
+```ts
+export type ServiceMessageKind = (typeof SERVICE_MESSAGE_KINDS)[number];
+```
+
+### `InboundService`
+
+A message the platform itself posts in a group: someone joined or left, a message was pinned, the title or the
+photo changed (`chat_changed`), a video chat started or ended, a topic was created or changed, or another such
+notice (`other`). The core's group rules may delete it; nothing of it is stored and it never wakes the bot.
+Since SDK 2.3.0; an older core ignores it.
+
+```ts
+export interface InboundService {
+  instanceId: string;
+  platform: PlatformId;
+  chatId: string;
+  chatType: ChatType;
+  chatTitle: string;
+  /** The service message itself, for `ChannelPort.deleteMessage`. */
+  messageId: string;
+  kind: ServiceMessageKind;
+  /** Epoch milliseconds. */
+  timestampMs: number;
+}
+```
+
 ### `MAX_REACTIONS_PER_EVENT`
 
 Most reactions one event may carry, and the longest one; more is cut by the core.
@@ -1802,7 +1853,8 @@ export type InboundEvent =
   | { type: "message"; message: InboundMessage }
   | { type: "member"; event: InboundMemberEvent }
   | { type: "action"; action: InboundAction }
-  | { type: "reaction"; reaction: InboundReaction };
+  | { type: "reaction"; reaction: InboundReaction }
+  | { type: "service"; service: InboundService };
 ```
 
 ### `inboundInstanceId`

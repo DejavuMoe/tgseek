@@ -367,6 +367,41 @@ export type Engagement = "strict" | "followup";
 export type StreamingMode = "auto" | "off";
 export type BusyMode = "queue" | "steer";
 export type VoiceReplyMode = "off" | "voice" | "always";
+/** A group's rules that need no model (DU-92), as `GET /api/chats/<key>/rules` returns them. */
+export interface GroupRules {
+  flood: { enabled: boolean; messages: number; seconds: number; muteMin: number; deleteMessages: boolean };
+  locks: { links: boolean; forwards: boolean; stickers: boolean; media: boolean; botCommands: boolean; warn: boolean };
+  blocklist: { enabled: boolean; words: string[]; warn: boolean };
+  welcome: { enabled: boolean; text: string; deleteAfterMin: number };
+  noticeDeleteAfterSec: number;
+  callAdmins: boolean;
+  raid: { enabled: boolean; joins: number; seconds: number; muteMin: number };
+  serviceMessages: string[];
+  senderChats: "off" | "delete" | "ban";
+  unpinChannelPosts: boolean;
+}
+
+export interface GroupRulesView {
+  scopeKey: string;
+  rules: GroupRules;
+  /** What the channel can do for the rules; null moderation when it has no moderation actions (or is offline). */
+  channel: { moderation: { unpin: boolean; banSenderChat: boolean } | null };
+}
+
+/** One thing a group rule did. */
+export interface ModerationRecord {
+  id: number;
+  rule: string;
+  action: string;
+  targetId: string | null;
+  targetName: string;
+  messageId: string | null;
+  detail: string;
+  outcome: "done" | "failed" | "skipped" | string;
+  error: string;
+  createdAt: number;
+}
+
 export interface ConversationView {
   scopeKey: string; chatType: ChatType;
   engagement: Engagement;
