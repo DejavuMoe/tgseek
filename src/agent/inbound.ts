@@ -1276,7 +1276,7 @@ export class InboundPipeline {
     // What the speaker is offered nothing of, so a refusal can say so; and whether a claimed mute or deletion could be true at all.
     const withheld = deps.executor.withheld(toolCtx, visible);
     // An owner outside their direct chat is told which of their tools wait there, so the model does not work around the scope.
-    const ownerDmOnlyTools = t.wake !== "random" && t.caller.isOwner && !isOwnerDm && deps.executor.specs().some((spec) => spec.ownerDmOnly);
+    const ownerDmOnlyTools = t.wake !== "random" && t.caller.isOwner && !isOwnerDm;
     const noMemberActions = t.wake === "random" || !deps.executor.offersMemberActions(toolCtx, visible);
     // Lessons: the caller's own, the conversation's, those of the tools on offer, and the global ones for an owner.
     const turnLessons = await this.lessonsFor({ scopeKey: scope.key, callerId: t.caller.id, includeGlobal: t.caller.isOwner, query: recallQuery.query, tools: visibleTools, now }, isOwnerDm, subject);

@@ -16,6 +16,7 @@ import {
   CHAT_MAX_ITERATIONS_MAX,
   CHAT_MAX_ITERATIONS_MIN,
 } from "../settings";
+import { scopeKeyOf } from "../scope";
 import { formatLocal } from "../util/time";
 import { resolveChat, scopeOfChat } from "./resolve";
 import { defaultLocale, LOCALES } from "../i18n";
@@ -573,11 +574,12 @@ export const sysVerifyQuestions = defineTool({
     count: z.number().int().min(1).max(50).optional().describe("generate / rotate: how many questions"),
     language: z.enum(LOCALES).optional().describe("Which language's questions; default: the installation's language"),
   }),
-  // Counts only: an owner may ask in a group as well as in their direct chat (DU-93).
+  // Counts only: an owner may ask in a group as well as in their direct chat (DU-93). Only in the owner's own
+  // live turn: a scheduled job, a goal wakeup or a background task does not write questions on its own.
   anyOf: ["system"],
   scopes: ["dm", "chat"],
   phase: 1,
-  visible: (ctx) => ctx.services.verifyPool !== undefined && ctx.caller.isOwner,
+  visible: (ctx) => ctx.services.verifyPool !== undefined && ctx.caller.isOwner && !!ctx.turn && !ctx.job && !ctx.goalId && !ctx.backgroundTaskId,
   async execute(args, ctx) {
     const pool = ctx.services.verifyPool;
     if (!pool) throw new ToolError("The question library is not available.");
@@ -594,7 +596,10 @@ export const sysVerifyQuestions = defineTool({
     if (args.count === undefined) throw new ToolError(`${args.action} requires count.`);
     const locale = args.language ?? defaultLocale();
     if (!pool.status()[0]?.modelReady) throw new ToolError("No model is assigned to the guard slot, so no question can be written. Verification uses the built-in question generators meanwhile.");
-    const { scopeKey, callerKey } = toolBudget(ctx);
+    const { callerKey } = toolBudget(ctx);
+    // The library serves every group: asked for in a group, it is paid as if asked in the owner's direct chat,
+    // so a group's own budget is not spent on it.
+    const scopeKey = ctx.scope.type === "dm" || ctx.caller.id === null ? ctx.scope.key : scopeKeyOf(ctx.scope.instanceId, "dm", ctx.caller.id);
     const payer = { scopeKey, ...(callerKey ? { callerKey } : {}) };
     const { oldestAt: _oldest, newestAt: _newest, ...after } = args.action === "generate" ? pool.generate(locale, args.count, payer) : pool.rotate(locale, args.count, payer);
     return {
