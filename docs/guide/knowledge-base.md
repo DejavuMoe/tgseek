@@ -115,7 +115,7 @@ For each document the view also shows:
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | Look up the knowledge base before answering (`kbAutoRetrieve`) | on | Questions get relevant passages without the bot having to search first. |
-| Knowledge base passage limit (`kbMaxChunks`) | 50 000 | Passages indexed across the whole installation. When it is reached, new documents are stored but not indexed until you delete others or raise the limit. |
+| Knowledge base passage limit (`kbMaxChunks`) | 50 000 | Passages indexed across the whole installation. One conversation's knowledge base may use at most a fifth of it (10 000 by default); the global knowledge base has no such share. When the limit or the share is reached, new documents are stored but not indexed until you delete others or raise the limit, and a new version of a document that does not fit leaves the indexed version searchable. |
 | Answer mode (per conversation) | Assist | **Strict** answers only from the knowledge base. |
 
 An embedding model is optional. Without it the search matches words, which works well for documents and questions in the same wording. With it, a question finds a passage that says the same thing in other words, or in another language.

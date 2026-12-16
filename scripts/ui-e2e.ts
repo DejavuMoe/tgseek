@@ -369,6 +369,14 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await files.getByText(KB_PATHS[0]!, { exact: true }).click();
   await main.getByLabel(zh["kb.content"], { exact: true }).waitFor();
   await check("Agent / Knowledge base");
+  if (width === 1440) {
+    // A conversation's knowledge base counts against its own share of the passage limit (DU-83).
+    await main.getByText("DM 9001", { exact: true }).first().click();
+    await main.locator(".kb-overview").getByText(new RegExp("^" + zh["kbo.passagesShare"].split("{p}")[0]!)).waitFor();
+    await check("Agent / Conversation knowledge base");
+    await main.getByText(zh["kb.global"], { exact: true }).first().click();
+    await files.getByText(KB_PATHS[0]!, { exact: true }).waitFor();
+  }
   await main.getByRole("button", { name: zh["kbi.open"], exact: true }).click();
   const importDrawer = page.getByRole("dialog", { name: zh["kbi.title"], exact: true });
   await importDrawer.getByRole("button", { name: zh["kbi.url"], exact: true }).click();
