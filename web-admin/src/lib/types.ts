@@ -175,6 +175,8 @@ export type JsonSchema = Record<string, unknown>;
 /** A channel driver registered by a channel plugin. */
 export interface DriverInfo {
   platform: string; pluginId: string; name: string; description: string;
+  /** The plugin's description in other languages (DU-103). */
+  descriptions?: Partial<Record<Locale, string>>;
   capabilities: ChannelCapabilities; configSchema: JsonSchema | null;
   /** Vault secret kinds the driver's plugin may read. */
   secretKinds?: string[];
@@ -708,6 +710,8 @@ export type PluginState = "registered" | "mounting" | "active" | "reloading" | "
 export type PluginSource = "compiled" | "installed";
 export interface PluginView {
   id: string; name: string; description?: string; kind?: "builtin" | "extension"; version?: string;
+  /** `name` and `description` in other languages, from the manifest (DU-103). */
+  names?: Partial<Record<Locale, string>>; descriptions?: Partial<Record<Locale, string>>;
   contributes?: PluginContributions; enabled: boolean; active: boolean;
   config?: Record<string, unknown>;
   /** JSON Schema of the settings; null when the plugin has none to show. */
@@ -827,6 +831,8 @@ export type MarketplaceKind = "plugin" | "template" | "skill";
 export type MarketplaceCategory = PluginCategory;
 interface MarketplaceItemBase {
   sourceId: string; schemaVersion: 2; id: string; name: string; description: string;
+  /** The name and description in other languages (DU-103). */
+  names?: Partial<Record<Locale, string>>; descriptions?: Partial<Record<Locale, string>>;
   version: string; minCoreVersion: string; risk: PluginRisk; category: MarketplaceCategory; author: string;
   permissions: PluginPermissions;
   installedVersion: string | null; updateAvailable: boolean; compatible: boolean;

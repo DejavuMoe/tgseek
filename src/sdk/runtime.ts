@@ -153,7 +153,7 @@ export function toPluginDefinition(plugin: AnyPlugin, options: PluginDefinitionO
         }
       }, "contributions");
       try {
-        await plugin.setup(createPluginApi(ctx, plugin, grant, config, mounted, lifetime));
+        await plugin.setup(createPluginApi(ctx, plugin, grant, config, mounted, lifetime, manifest?.descriptions));
         active = true;
       } finally { ready.resolve(); }
     },
@@ -167,7 +167,11 @@ interface MountLifetime {
   track<T>(work: () => Promise<T>): Promise<T>;
 }
 
-function createPluginApi(ctx: Context, plugin: AnyPlugin, grant: PermissionGrant, config: unknown, contributions: PluginContributions, lifetime: MountLifetime): PluginApi {
+/** `descriptions`: the manifest's description in other languages, shown beside a channel driver it registers. */
+function createPluginApi(
+  ctx: Context, plugin: AnyPlugin, grant: PermissionGrant, config: unknown, contributions: PluginContributions, lifetime: MountLifetime,
+  descriptions?: PluginManifest["descriptions"],
+): PluginApi {
   const pluginId = plugin.id;
   const log = ctx.log.child({ plugin: pluginId });
   const allow = (domain: PermissionDomain, entry: string) => {
@@ -655,6 +659,7 @@ function createPluginApi(ctx: Context, plugin: AnyPlugin, grant: PermissionGrant
         driver,
         hosts: grant.permissions.network,
         secretKinds: grant.permissions.secrets,
+        ...(descriptions ? { descriptions } : {}),
         toolPermissions: grant.permissions.tools,
         context: (base) => createInstanceContext(ctx, pluginId, grant, base),
         // A channel tool lives as long as both the plugin and its instance.

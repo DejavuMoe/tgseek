@@ -132,6 +132,13 @@ export const pluginPermissionsSchema = z.strictObject({
 });
 
 const text = (max: number) => z.string().trim().min(1).max(max);
+/**
+ * The same text in other languages, beside the English one (DU-103): the console shows the one of its own
+ * language and falls back to the English field. Only the languages the console speaks are accepted.
+ */
+const localizedText = (max: number) => z.strictObject({ "zh-CN": text(max).optional(), en: text(max).optional() }).optional();
+export const localizedNamesSchema = localizedText(80);
+export const localizedDescriptionsSchema = localizedText(500);
 export const pluginIdSchema = z.string().refine(isValidPluginId, "Invalid or reserved plugin id");
 export const semverSchema = z.string().regex(SEMVER_RE, "Expected a MAJOR.MINOR.PATCH version");
 export const riskSchema = z.enum(PLUGIN_RISKS);
@@ -149,6 +156,10 @@ export const pluginManifestSchema = z.strictObject({
   category: categorySchema,
   name: text(80),
   description: text(500),
+  /** `name` in other languages (`{ "zh-CN": "…" }`); an older core refuses a manifest that carries it (SDK 2.3). */
+  names: localizedNamesSchema,
+  /** `description` in other languages; an older core refuses a manifest that carries it (SDK 2.3). */
+  descriptions: localizedDescriptionsSchema,
   author: text(80),
   /** Source entry of the bundle, relative to the plugin directory in its repository. */
   entry: z.string().max(256).regex(ENTRY_RE),

@@ -12,7 +12,7 @@
   import type { MarketplaceItem, MarketplaceResponse, MarketplaceSkillItem, PluginView } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
   import InstallConfirmDrawer from "./InstallConfirmDrawer.svelte";
-  import { deprecationText } from "../labels";
+  import { deprecationText, pluginDesc, pluginName } from "../labels";
   import { CATEGORY_IDS, categoryName, type Category, kindLabel, matchesCategory, riskMeta } from "./meta";
   import SourcesDrawer from "./SourcesDrawer.svelte";
 
@@ -58,7 +58,7 @@
   const items = $derived.by(() => {
     const needle = query.trim().toLowerCase();
     return (store?.items ?? []).filter((item) => matchesCategory(item, category) && (!needle
-      || [item.name, item.id, item.description, item.author ?? "", item.category ?? ""].some((text) => text.toLowerCase().includes(needle))));
+      || [pluginName(item), item.id, pluginDesc(item), item.author ?? "", item.category ?? ""].some((text) => text.toLowerCase().includes(needle))));
   });
   const legacy = $derived((store?.sources ?? []).reduce((n, s) => n + (s.enabled ? (s.legacy ?? 0) : 0), 0));
   const filtered = $derived(query !== "" || category !== "all");
@@ -69,7 +69,7 @@
     try {
       const update = item.installedVersion !== null;
       await api("marketplace/install", "POST", { sourceId: item.sourceId, itemId: item.id });
-      toast(t(update ? "market.skillUpdated" : "market.skillInstalled", { name: item.name }));
+      toast(t(update ? "market.skillUpdated" : "market.skillInstalled", { name: pluginName(item) }));
       oninstalled();
       await load();
     } catch (err) {
@@ -123,7 +123,7 @@
         <article class="store-card">
           <header class="store-card-head">
             <span class="store-card-icon"><Icon name={item.kind === "plugin" ? "plug" : item.kind === "skill" ? "book" : "layers"} size={16} /></span>
-            <span class="grow stack"><span class="store-card-title truncate" title={item.name}>{item.name}</span><span class="mono fg-3 truncate" title={item.id}>{item.id}</span></span>
+            <span class="grow stack"><span class="store-card-title truncate" title={pluginName(item)}>{pluginName(item)}</span><span class="mono fg-3 truncate" title={item.id}>{item.id}</span></span>
           </header>
           <div class="row wrap">
             <Badge tone="accent">{kindLabel(item.kind)}</Badge>
@@ -132,7 +132,7 @@
             <Badge outline>{categoryName(item.category)}</Badge>
             {#if item.deprecated}<Badge tone="warn" title={deprecationText({ replacedBy: item.replacedBy ?? null })}>{t("deprecated.badge")}</Badge>{/if}
           </div>
-          <p class="store-card-desc clamp-3" title={item.description}>{item.description}</p>
+          <p class="store-card-desc clamp-3" title={pluginDesc(item)}>{pluginDesc(item)}</p>
           {#if item.deprecated}
             <span class="store-card-meta warn-fg"><Icon name="info" size={12} /><span class="break-anywhere">{deprecationText({ replacedBy: item.replacedBy ?? null })}</span></span>
           {/if}

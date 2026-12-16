@@ -21,6 +21,8 @@ export interface BundleSpec {
   undeclared?: boolean;
   /** Overrides what the code declares, to disagree with the manifest. */
   declared?: { version?: string; risk?: PluginRisk; permissions?: Partial<PluginPermissions> };
+  /** Further manifest fields, such as `names` and `descriptions`. */
+  manifestExtra?: Record<string, unknown>;
 }
 
 const EMPTY: PluginPermissions = { channel: [], tools: [], storage: [], network: [], secrets: [], automation: [] };
@@ -45,6 +47,7 @@ export function manifestOf(spec: BundleSpec = {}): Record<string, unknown> {
     author: "tests",
     entry: "index.ts",
     permissions: fullPermissions(spec.permissions),
+    ...spec.manifestExtra,
   };
 }
 

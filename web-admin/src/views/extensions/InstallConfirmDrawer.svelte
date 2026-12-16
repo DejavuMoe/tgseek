@@ -6,6 +6,7 @@
   import { t } from "../../lib/i18n.svelte";
   import type { MarketplaceItem, PluginPreview, PluginView } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
+  import { pluginDesc, pluginName } from "../labels";
   import { installedToast } from "./meta";
   import PermissionReview from "./PermissionReview.svelte";
 
@@ -49,7 +50,7 @@
         sourceId: item.sourceId, itemId: item.id,
         ...(preview?.requiresApproval ? { approved: true, permissionsHash: preview.permissionsHash } : {}),
       });
-      toast(installedToast(preview?.action ?? (upgrade ? "upgrade" : "install"), item.name, plugin.version ?? item.version));
+      toast(installedToast(preview?.action ?? (upgrade ? "upgrade" : "install"), pluginName(item), plugin.version ?? item.version));
       oninstalled(plugin);
     } catch (err) {
       error = errorText(err);
@@ -59,13 +60,13 @@
   }
 </script>
 
-<Drawer title={upgrade ? t("install.titleUpgrade", { name: item.name }) : t("install.titleInstall", { name: item.name })}
+<Drawer title={upgrade ? t("install.titleUpgrade", { name: pluginName(item) }) : t("install.titleInstall", { name: pluginName(item) })}
   subtitle={t("install.sub", { version: upgrade ? "v" + item.installedVersion + " → v" + item.version : "v" + item.version, source: sourceName }) + (item.author ? t("install.subAuthor", { author: item.author }) : "")} {busy} {onclose}>
   <div class="form">
-    {#if item.description}<p class="fg-2">{item.description}</p>{/if}
+    {#if pluginDesc(item)}<p class="fg-2">{pluginDesc(item)}</p>{/if}
     {#if item.kind === "skill"}
       <dl class="kv plain">
-        <dt>{t("install.skillName")}</dt><dd>{item.name}</dd>
+        <dt>{t("install.skillName")}</dt><dd>{pluginName(item)}</dd>
         <dt>{t("install.skillSha")}</dt><dd><span class="mono break-anywhere">{item.skillSha256}</span></dd>
       </dl>
       <p class="fg-3">{t("install.skillNote")}</p>

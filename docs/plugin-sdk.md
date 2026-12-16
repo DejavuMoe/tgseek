@@ -113,7 +113,7 @@ Install it in Web Admin → Extensions: **Manual install** (button in the page h
 
 Options: `--entry <file>` (default `src/index.ts`, or `tgseek.entry` in `package.json`), `--outdir <dir>` (default `dist`), `--author <name>` (default `author` in `package.json`), `--min-core <version>`, and for `dev` `--token-file <file>` and `--once`.
 
-There is no manifest file to keep in step: the build reads `definePlugin` and writes the manifest from it. It adds `kind: "plugin"`, `author`, `entry`, `minCoreVersion` (the lowest tgseek version able to run this SDK) and, when the plugin has a `configSchema`, the same schema as JSON Schema for the console's form. Domains the code leaves out are written as `[]`.
+There is no manifest file to keep in step: the build reads `definePlugin` and writes the manifest from it. It adds `kind: "plugin"`, `author`, `entry`, `minCoreVersion` (the lowest tgseek version able to run this SDK) and, when the plugin has a `configSchema`, the same schema as JSON Schema for the console's form. `names` and `descriptions`, when the plugin gives them, are copied as they are. Domains the code leaves out are written as `[]`.
 
 ```json
 {
@@ -254,6 +254,7 @@ The declarations with their doc comments are in the [generated API reference](re
 | `schemaVersion` | `2?` | Optional in code; always `2`. |
 | `id` | `string` | `^[a-z][a-z0-9-]{1,31}$`, not a reserved id. Also the storage namespace and the vault consumer `plugin:<id>`. |
 | `name` / `description` | `string` | Shown in the console. |
+| `names` / `descriptions` | `{ "zh-CN"?: string; en?: string }?` | The same in the console's other languages; the console shows the one of its language and falls back to the English field. Written into the manifest. A core older than SDK `2.3` refuses a manifest that carries them. |
 | `version` | `string` | `MAJOR.MINOR.PATCH`. |
 | `risk` | `"safe" \| "standard" \| "elevated"?` | Default `safe`. |
 | `category` | `"channel" \| "security" \| "monitoring" \| "productivity" \| "utility" \| "general"?` | Default `general`. |

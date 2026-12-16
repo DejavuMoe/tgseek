@@ -153,7 +153,7 @@ export async function buildPlugin(options: BuildPluginOptions = {}): Promise<Bui
   }
   const plugin = exported as {
     id?: unknown; name?: unknown; description?: unknown; version?: unknown; risk?: unknown; category?: unknown; permissions?: unknown;
-    configSchema?: unknown; setup?: unknown; schemaVersion?: unknown; sdk?: unknown;
+    configSchema?: unknown; setup?: unknown; schemaVersion?: unknown; sdk?: unknown; names?: unknown; descriptions?: unknown;
   } | null | undefined;
   try {
     if (!plugin || typeof plugin !== "object" || typeof plugin.setup !== "function" || plugin.schemaVersion !== PLUGIN_SCHEMA_VERSION || plugin.sdk !== SDK_API_VERSION) {
@@ -193,6 +193,9 @@ export async function buildPlugin(options: BuildPluginOptions = {}): Promise<Bui
       category: plugin.category ?? "general",
       name: plugin.name,
       description: plugin.description,
+      // The manifest schema checks them; a wrong language or an empty text stops the build.
+      ...(plugin.names !== undefined ? { names: plugin.names } : {}),
+      ...(plugin.descriptions !== undefined ? { descriptions: plugin.descriptions } : {}),
       author,
       entry,
       permissions,

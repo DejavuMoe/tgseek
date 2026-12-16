@@ -20,6 +20,7 @@
 import { z } from "zod";
 import { APP_VERSION } from "../config";
 import type { Repos } from "../db/repo";
+import type { Locale } from "../i18n";
 import type { InstalledPlugin } from "../db/repo/plugins";
 import type { AnyPluginDefinition, PluginManager, PluginStatus } from "../kernel/plugin-manager";
 import { redact, type Logger } from "../logger";
@@ -80,7 +81,18 @@ export interface PluginPreview {
   sha256?: string;
 }
 
+/** The name and description of a manifest in other languages, when it has them (DU-103). */
+function localizedOf(manifest: PluginManifest | undefined): Pick<PluginView, "names" | "descriptions"> {
+  return {
+    ...(manifest?.names ? { names: manifest.names } : {}),
+    ...(manifest?.descriptions ? { descriptions: manifest.descriptions } : {}),
+  };
+}
+
 export interface PluginView extends PluginStatus {
+  /** `name` and `description` in other languages, from the manifest. */
+  names?: Partial<Record<Locale, string>>;
+  descriptions?: Partial<Record<Locale, string>>;
   config: Record<string, unknown>;
   /** JSON Schema of the settings; null when there is none to show. */
   configSchema: Record<string, unknown> | null;
@@ -503,6 +515,7 @@ export class PluginEngine {
       config: status.kind === "extension" ? asRecord(this.manager.configOf(status.id) ?? row?.config) : {},
       configSchema: status.kind === "extension" ? manifest?.configSchema ?? jsonSchemaOf(def) : null,
       permissions: def?.permissions ?? null,
+      ...localizedOf(manifest),
       removable: Boolean(installed),
       installed: installed && manifest ? this.installedInfo(installed, manifest) : null,
     };
@@ -515,6 +528,7 @@ export class PluginEngine {
       id: row.id,
       name: manifest?.name ?? row.id,
       description: manifest?.description ?? "",
+      ...localizedOf(manifest),
       kind: "extension",
       source: "installed",
       version: row.version,

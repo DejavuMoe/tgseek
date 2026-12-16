@@ -1182,6 +1182,12 @@ export interface PluginSpec<C = Record<string, never>> {
   id: string;
   name: string;
   description: string;
+  /**
+   * `name` and `description` in other languages (`{ "zh-CN": "…" }`), written into the manifest by the build; the
+   * console shows the one of its language. A core older than SDK 2.3 refuses a manifest that carries them.
+   */
+  names?: Partial<Record<Locale, string>>;
+  descriptions?: Partial<Record<Locale, string>>;
   /** `MAJOR.MINOR.PATCH`. */
   version: string;
   /** Default `safe`. An installed bundle must agree with its manifest. */

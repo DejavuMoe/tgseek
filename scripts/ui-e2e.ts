@@ -7,7 +7,7 @@ import { EN as en, ZH as zh } from "../web-admin/src/lib/i18n";
 import {
   CHANNEL_NAMES, PERSONA_REPEAT_RULE, ENDED_GOAL_TITLE, ENDED_JOB_TITLE, EPISODE_TITLE, GOAL_TITLE, GROUP_TITLE, JOB_TITLE, KB_PATHS, KB_SOURCE_GROUP, KB_SOURCE_NAME, LEARNING_FACT, LEARNING_PENDING, LESSON_TEXT, LONG_MODEL, MEMBER_ID,
   MEMBER_LESSON, MEMORY_FACT, MODEL_IDS, OWNER_NAMES, PASSWORD, PERSON_NAME, PRIVATE_FACT, PROFILE_FACT, PURPOSES, RETIRED_FACT, RETIRED_LESSON,
-  GONE_PLUGIN_ID, GONE_SECRET_NAME, RETIRED_PLUGIN_ID, RETIRED_SKILL_NAME, SECRET_NAME, SKILL_NAME, SPEECH_MODEL,
+  CHANNEL_PLUGIN_DESCRIPTION_ZH, GONE_PLUGIN_ID, GONE_SECRET_NAME, RETIRED_PLUGIN_ID, RETIRED_SKILL_NAME, SECRET_NAME, SKILL_NAME, SPEECH_MODEL,
   TASK_SUMMARY, TASK_TITLE, TRANSCRIPT_REPLY, UNBROKEN_MODEL, UNBROKEN_TITLE, URL_FACT, USERNAME,
   seedBackgroundTask, seedStorage, startModelFixture,
 } from "./ui-e2e-fixture";
@@ -612,6 +612,8 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await check("Extensions / Marketplace");
   await tab(zh["ext.tabs"], zh["ext.tab.installed"]);
   await visibleText("Plugin e2e-chan").waitFor();
+  // The manifest's Chinese description replaces the English one in a Chinese console (DU-103).
+  await main.locator(".setting").filter({ hasText: "Plugin e2e-chan" }).getByText(CHANNEL_PLUGIN_DESCRIPTION_ZH, { exact: true }).first().waitFor();
   // A retired official plugin: the badge, the reason with the advice, and one uninstall button among the row's actions. An uploaded plugin has none.
   const retiredPlugin = main.locator(".setting").filter({ hasText: "Plugin " + RETIRED_PLUGIN_ID });
   await retiredPlugin.getByText(zh["retired.badge"], { exact: true }).waitFor();

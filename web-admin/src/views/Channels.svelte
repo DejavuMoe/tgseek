@@ -16,7 +16,7 @@
   import QrPanel from "./channels/QrPanel.svelte";
   import ChannelDrawer from "./channels/ChannelDrawer.svelte";
   import { reportStart } from "./channels/report";
-  import { CHANNEL_TONE, channelError, channelStateLabel, proxyModeLabel } from "./labels";
+  import { CHANNEL_TONE, channelError, channelStateLabel, pluginDesc, proxyModeLabel } from "./labels";
 
   let channels = $state<ChannelInstance[]>([]);
   let drivers = $state<DriverInfo[]>([]);
@@ -157,7 +157,7 @@
 
   {#each groups as group (group.driver.platform)}
     {@const capList = caps(group.driver)}
-    <Section title={group.driver.name} description={group.driver.description}>
+    <Section title={group.driver.name} description={pluginDesc(group.driver)}>
       {#snippet actions()}
         <Badge mono outline>{group.driver.platform}</Badge>
         <button class="btn sm" type="button" onclick={() => open(null, group.driver.platform)}><Icon name="plus" size={13} />{t("chan.group.add")}</button>

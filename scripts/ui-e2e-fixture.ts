@@ -364,10 +364,13 @@ export function startModelFixture() {
   });
 }
 
+/** The channel plugin's description in Chinese (DU-103): the console shows it instead of the English one. */
+export const CHANNEL_PLUGIN_DESCRIPTION_ZH = "用于界面测试的回环通道。";
+
 export async function seedBackgroundTask(request: APIRequestContext, csrfToken: string): Promise<void> {
   const headers = { "x-csrf-token": csrfToken };
   const multipart = {
-    manifest: JSON.stringify(channelPlugin.manifest),
+    manifest: JSON.stringify({ ...channelPlugin.manifest, descriptions: { "zh-CN": CHANNEL_PLUGIN_DESCRIPTION_ZH } }),
     bundle: { name: "bundle.mjs", mimeType: "text/javascript", buffer: Buffer.from(channelPlugin.bundle) },
     bundleSha256: channelPlugin.sha256,
   };

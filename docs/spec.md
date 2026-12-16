@@ -323,7 +323,7 @@ The history follows; the current time, the reason for waking and the reply marke
 
 ### 9.1 Bundles
 
-An installed plugin is one ES module at `<DATA_DIR>/plugins/<id>/<sha256>.mjs` beside its `manifest.json` (files `0600`, written atomically; bundle ≤ 8 MiB, manifest ≤ 256 KiB). The file name is the SHA-256 of its bytes, so every version has its own module identity. It is imported with `import(pathToFileURL(file).href)` in `esm-loader.ts` — the only runtime code loading in the process. Every start re-hashes stored bundles; a mismatch is marked broken and never imported.
+An installed plugin is one ES module at `<DATA_DIR>/plugins/<id>/<sha256>.mjs` beside its `manifest.json` (files `0600`, written atomically; bundle ≤ 8 MiB, manifest ≤ 256 KiB). The file name is the SHA-256 of its bytes, so every version has its own module identity. It is imported with `import(pathToFileURL(file).href)` in `esm-loader.ts` — the only runtime code loading in the process. Every start re-hashes stored bundles; a mismatch is marked broken and never imported. A manifest may carry `names` and `descriptions` (`zh-CN`, `en`; DU-103): the plugin view, the marketplace item and the channel driver list pass them on and the console shows the one of its language; a malformed one in an index is dropped without hiding the item.
 
 ### 9.2 Host modules
 

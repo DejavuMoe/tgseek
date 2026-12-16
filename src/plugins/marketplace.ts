@@ -27,6 +27,8 @@ import {
   categorySchema,
   compareVersions,
   isCoreCompatible,
+  localizedDescriptionsSchema,
+  localizedNamesSchema,
   pluginIdSchema,
   pluginPermissionsSchema,
   riskSchema,
@@ -70,6 +72,9 @@ const itemBase = {
   category: categorySchema,
   name: z.string().trim().min(1).max(80),
   description: z.string().trim().min(1).max(500),
+  /** The name and description in other languages (DU-103); an entry that does not fit is dropped, not the item. */
+  names: localizedNamesSchema.catch(undefined),
+  descriptions: localizedDescriptionsSchema.catch(undefined),
   author: z.string().trim().min(1).max(80),
   /** Still listed and installable, but its maintainers ask operators to move on. */
   deprecated: z.boolean().optional().catch(undefined),

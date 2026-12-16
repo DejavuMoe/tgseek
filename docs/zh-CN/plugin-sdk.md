@@ -113,7 +113,7 @@ export default definePlugin({
 
 选项：`--entry <file>`（默认 `src/index.ts`，或 `package.json` 里的 `tgseek.entry`）、`--outdir <dir>`（默认 `dist`）、`--author <name>`（默认 `package.json` 里的 `author`）、`--min-core <version>`，`dev` 另有 `--token-file <file>` 和 `--once`。
 
-不需要手动维护清单文件：构建时读取 `definePlugin`，据此写出清单。它会加上 `kind: "plugin"`、`author`、`entry`、`minCoreVersion`（能运行这个 SDK 的最低 tgseek 版本），插件有 `configSchema` 时，还会把同一个 schema 以 JSON Schema 的形式写入，供控制台的表单使用。代码里省略的域写成 `[]`。
+不需要手动维护清单文件：构建时读取 `definePlugin`，据此写出清单。它会加上 `kind: "plugin"`、`author`、`entry`、`minCoreVersion`（能运行这个 SDK 的最低 tgseek 版本），插件有 `configSchema` 时，还会把同一个 schema 以 JSON Schema 的形式写入，供控制台的表单使用。插件给出的 `names` 和 `descriptions` 原样写入。代码里省略的域写成 `[]`。
 
 ```json
 {
@@ -254,6 +254,7 @@ export default definePlugin({
 | `schemaVersion` | `2?` | 代码里可省略，固定为 `2`。 |
 | `id` | `string` | `^[a-z][a-z0-9-]{1,31}$`，不能是保留 id。同时是存储命名空间和保险箱使用方 `plugin:<id>`。 |
 | `name` / `description` | `string` | 显示在控制台里。 |
+| `names` / `descriptions` | `{ "zh-CN"?: string; en?: string }?` | 控制台其他语言下的名称和描述；控制台显示它当前语言的那一条，没有就用英文字段。会写入清单。早于 SDK `2.3` 的核心会拒绝带有这两个字段的清单。 |
 | `version` | `string` | `MAJOR.MINOR.PATCH`。 |
 | `risk` | `"safe" \| "standard" \| "elevated"?` | 默认 `safe`。 |
 | `category` | `"channel" \| "security" \| "monitoring" \| "productivity" \| "utility" \| "general"?` | 默认 `general`。 |
