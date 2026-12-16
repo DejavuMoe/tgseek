@@ -18,7 +18,7 @@ import { KB_GLOBAL_SCOPE, KbRepo, type KbChunkRow, type KbDocument, type KbReada
 import type { Logger } from "../logger";
 import { KnowledgeBaseError, type KnowledgeBase } from "../memory/kb";
 import { RESERVED_NOTE_PATHS } from "../memory/notes";
-import type { BudgetSubject } from "../llm/budget";
+import type { BudgetKind, BudgetSubject } from "../llm/budget";
 import { defaultThresholdFor, passesLexicalFloor, queryTermsOf, type MemoryEmbedder, type SimilarityCalibrator } from "../memory/search";
 import type { TaskTracker } from "../util/tasks";
 import { chunkMarkdown, HEADING_SEPARATOR, parseDocument } from "./chunk";
@@ -89,6 +89,10 @@ export interface KbIndexDeps {
   /** Redaction applied to text sent to the embedding provider. */
   scrub: (text: string) => string;
   maxChunks?: () => number;
+  /** The daily budget that is used up for this work, the widest first; null when it may run. Absent: no budgets. */
+  budgetStop?: (subject: BudgetSubject) => BudgetKind | null;
+  /** Whether an owner's live request is exempt from the daily budgets (`budgetOwnersExempt`). */
+  ownersExempt?: () => boolean;
   tasks: Pick<TaskTracker, "spawn">;
   signal: AbortSignal;
   log?: Pick<Logger, "debug" | "warn">;
@@ -104,10 +108,23 @@ interface CachedVectors {
   matrix: Int8Array;
 }
 
+/** Whose request wrote a document, as the tool context states it. */
+export interface KbCharge {
+  callerKey?: string;
+  exempt?: boolean;
+}
+
 export interface KbDocumentMeta {
   sourceKind?: KbSourceKind;
   sourceRef?: string;
   createdBy?: string;
+  /**
+   * The member whose request wrote this text (`callerKey`: `<instanceId>:user:<userId>`, from the trusted tool
+   * context; `exempt`: an owner's live turn): the first embedding of it counts against their daily budget too,
+   * unless it is an owner's live turn and owners are exempt. Kept in memory only, for the embedding model of the
+   * moment, so a later re-embedding (another model, an edit in the console) is never charged to them.
+   */
+  charge?: KbCharge;
 }
 
 export class KbIndexError extends Error {
@@ -126,6 +143,11 @@ export class KbIndex {
   private get kb(): KbRepo {
     return this.deps.repos.kb;
   }
+
+  /** Documents whose embedding counts against the member who wrote them a moment ago (document id → member). */
+  private readonly charged = new Map<number, { callerKey: string; until: number; model: string | null }>();
+  /** Conversations (`s:<scope>`) and members (`m:<callerKey>`) waiting for a daily budget, with when to ask again. */
+  private readonly held = new Map<string, number>();
 
   private now(): number {
     return (this.deps.now ?? Date.now)();
@@ -184,6 +206,13 @@ export class KbIndex {
     }
     this.kb.replaceChunks(document.id, scopeKey, chunks, this.now());
     this.vectors.clear();
+    // The new text belongs to whoever wrote it now; an earlier writer is no longer charged for this document.
+    this.charged.delete(document.id);
+    const callerKey = meta.charge?.exempt && this.deps.ownersExempt?.() ? undefined : meta.charge?.callerKey;
+    if (callerKey) {
+      if (this.charged.size >= CHARGE_MAX) this.charged.delete(this.charged.keys().next().value!);
+      this.charged.set(document.id, { callerKey, until: Date.now() + CHARGE_TTL_MS, model: this.deps.embedder()?.model ?? null });
+    }
     this.embedPending();
     return this.kb.getDocument(scopeKey, path);
   }
@@ -241,16 +270,39 @@ export class KbIndex {
         for (;;) {
           const embedder = this.deps.embedder();
           if (!embedder || this.deps.signal.aborted) return;
-          const batch = this.kb.pendingEmbeddings(embedder.model, EMBED_BATCH);
+          // What waits for a budget is left out of the query and asked about again a few minutes later.
+          const now = Date.now();
+          for (const [key, until] of this.held) if (until <= now) this.held.delete(key);
+          // A charge is for the first embedding only: it ends with its time, and with another embedding model.
+          for (const [id, charge] of this.charged) {
+            if (charge.model === null) charge.model = embedder.model;
+            if (charge.until <= now || charge.model !== embedder.model) this.charged.delete(id);
+          }
+          const batch = this.kb.pendingEmbeddings(embedder.model, EMBED_BATCH, {
+            scopes: [...this.held.keys()].filter((key) => key.startsWith("s:")).map((key) => key.slice(2)),
+            // A waiting member's documents are the ones still charged to them.
+            documents: [...this.charged].filter(([, charge]) => this.held.has(`m:${charge.callerKey}`)).map(([id]) => id),
+          });
           if (batch.length === 0) {
-            this.sweptModel = embedder.model;
+            if (this.held.size === 0) this.sweptModel = embedder.model;
             return;
           }
           for (const chunk of batch) {
             if (this.deps.signal.aborted) return;
             try {
+              // Counted against the conversation, and against the member whose request just wrote the document.
+              const charge = this.charged.get(chunk.documentId);
+              const subject: BudgetSubject = { scopeKey: chunk.scopeKey, ...(charge ? { callerKey: charge.callerKey } : {}) };
+              const stop = this.deps.budgetStop?.(subject) ?? null;
+              // The installation's budget stops everything; a conversation's or a member's only their own documents.
+              if (stop === "global" || (stop && this.held.size >= HELD_MAX)) return;
+              if (stop) {
+                // A member stop without a charge cannot be: it would be held as the conversation's.
+                this.held.set(stop === "member" && charge ? `m:${charge.callerKey}` : `s:${chunk.scopeKey}`, now + HOLD_MS);
+                break;
+              }
               const text = `${chunk.headingPath ? `${chunk.headingPath}\n` : ""}${chunk.text}`.slice(0, EMBED_TEXT_CHARS);
-              const raw = await embedder.embed(this.deps.scrub(text), { scopeKey: chunk.scopeKey });
+              const raw = await embedder.embed(this.deps.scrub(text), subject);
               const vector = raw && quantize(raw);
               // A chunk the provider returns nothing usable for would be asked again forever: stop this pass.
               if (!vector) return;
@@ -358,6 +410,13 @@ export class KbIndex {
     }
   }
 }
+
+/** How long the embedding of a document counts against the member who wrote it. */
+const CHARGE_TTL_MS = 6 * 60 * 60_000;
+const CHARGE_MAX = 500;
+/** How long a conversation or document that met a used-up budget is left alone before the budget is asked again. */
+const HOLD_MS = 5 * 60_000;
+const HELD_MAX = 200;
 
 function sourceKindOf(value: string | undefined): KbSourceKind | undefined {
   return value === "upload" || value === "url" || value === "import" ? value : undefined;

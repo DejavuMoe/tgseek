@@ -6,6 +6,7 @@ import type { ModelSlotName } from "../src/db/repo/providers";
 import { KB_IMPORT_MAX_BYTES, importPathFor } from "../src/kb/convert";
 import { KbImportError, KbImporter, type KbImportDeps } from "../src/kb/import";
 import { KbIndex } from "../src/kb/index";
+import { BudgetExhaustedError } from "../src/llm/budget";
 import { KnowledgeBase } from "../src/memory/kb";
 import { TaskTracker } from "../src/util/tasks";
 import { FakeLlm, freshRepos, groupScope, silentLog } from "./helpers";
@@ -213,6 +214,22 @@ describe("PDF", () => {
     expect(t.kb.read(SCOPE, result.path)).toContain("The narwhal report.");
     expect(await t.search("narwhal")).toEqual([result.path]);
     expect(t.repos.kb.getDocument(SCOPE, result.path)!.sourceRef).toBe("Report.pdf");
+    // The conversion is model work of the conversation; without a member it is charged to no one.
+    expect(t.llm.calls[0]).toMatchObject({ scopeKey: SCOPE, purpose: "kb-import" });
+    expect(t.llm.calls[0]!.callerKey).toBeUndefined();
+  });
+
+  test("a member's import counts against that member's daily budget", async () => {
+    const t = setup({ slot: "chat" });
+    await t.importer.importFile(upload({ filename: "Report.pdf", mime: "application/pdf", bytes: pdfBytes(), budget: { callerKey: "tg:user:7", exempt: false } }));
+    expect(t.llm.calls[0]).toMatchObject({ scopeKey: SCOPE, callerKey: "tg:user:7", budgetExempt: false });
+  });
+
+  test("a used-up budget is reported as that, not as a failed conversion", async () => {
+    const t = setup({ slot: "chat", llm: new FakeLlm(() => { throw new BudgetExhaustedError({ kind: "member" } as ConstructorParameters<typeof BudgetExhaustedError>[0]); }) });
+    const err = await fail(t.importer.importFile(upload({ filename: "Report.pdf", mime: "application/pdf", bytes: pdfBytes() })));
+    expect(err).toMatchObject({ code: "PDF_BUDGET", status: 429 });
+    expect(err.message).toContain("budget is used up");
   });
 
   test("without a model slot the import fails with PDF_NO_MODEL (409)", async () => {

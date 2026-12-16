@@ -364,14 +364,23 @@ export class KbRepo {
   // ---------------------------------------------------------------- embeddings
 
   /** Chunks without a vector of `model`, oldest first. */
-  pendingEmbeddings(model: string, limit: number): Array<{ scopeKey: string; id: number; headingPath: string; text: string }> {
+  /** Chunks without a vector of `model`, oldest first, leaving out the conversations and documents in `skip`. */
+  pendingEmbeddings(
+    model: string,
+    limit: number,
+    skip: { scopes?: readonly string[]; documents?: readonly number[] } = {},
+  ): Array<{ scopeKey: string; id: number; documentId: number; headingPath: string; text: string }> {
+    const scopes = skip.scopes ?? [];
+    const documents = skip.documents ?? [];
+    const marks = (count: number) => Array.from({ length: count }, () => "?").join(", ");
     return this.db
-      .query<{ scope_key: string; id: number; heading_path: string; text: string }, [string, number]>(
-        `SELECT c.scope_key, c.id, c.heading_path, c.text FROM kb_chunks c LEFT JOIN kb_embeddings e ON e.chunk_id = c.id AND e.model = ?
-         WHERE e.chunk_id IS NULL ORDER BY c.id ASC LIMIT ?`,
+      .query<{ scope_key: string; id: number; document_id: number; heading_path: string; text: string }, Array<string | number>>(
+        `SELECT c.scope_key, c.id, c.document_id, c.heading_path, c.text FROM kb_chunks c LEFT JOIN kb_embeddings e ON e.chunk_id = c.id AND e.model = ?
+         WHERE e.chunk_id IS NULL${scopes.length ? ` AND c.scope_key NOT IN (${marks(scopes.length)})` : ""}${documents.length ? ` AND c.document_id NOT IN (${marks(documents.length)})` : ""}
+         ORDER BY c.id ASC LIMIT ?`,
       )
-      .all(model, limit)
-      .map((row) => ({ scopeKey: row.scope_key, id: row.id, headingPath: row.heading_path, text: row.text }));
+      .all(model, ...scopes, ...documents, limit)
+      .map((row) => ({ scopeKey: row.scope_key, id: row.id, documentId: row.document_id, headingPath: row.heading_path, text: row.text }));
   }
 
   /** Stores the vector of a chunk that still exists. */
