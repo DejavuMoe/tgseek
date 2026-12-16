@@ -300,6 +300,17 @@ describe("names and descriptions in other languages (DU-103)", () => {
     expect(w.channelDrivers.list()).toMatchObject([{ platform: "echo", name: "Echo", description: "Loopback channel.", descriptions: LOCALIZED.descriptions }]);
   });
 
+  test("a plugin of several platforms keeps its description off its drivers", async () => {
+    const w = world();
+    const pkg = pluginPackage({ ...CHANNEL_PLUGIN, permissions: { ...CHANNEL_PLUGIN.permissions, channel: ["echo", "echo-two"] }, manifestExtra: LOCALIZED });
+    await w.engine.install(pkg, approve(pkg));
+    await w.channels.startAll(() => undefined);
+    await w.engine.enable("demo");
+    const [driver] = w.channelDrivers.list();
+    expect(driver).toMatchObject({ platform: "echo", description: "Loopback channel." });
+    expect(driver?.descriptions).toBeUndefined();
+  });
+
   test("the build tool writes them from definePlugin and refuses a language the console does not speak", async () => {
     const { buildPlugin, PluginBuildError } = await import("../packages/sdk/src/build-plugin");
     const project = (spec: string) => {
