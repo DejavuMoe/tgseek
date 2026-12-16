@@ -115,7 +115,7 @@
     <button class="btn primary sm" type="button" disabled={!chats.length} onclick={() => (creating = true)}><Icon name="plus" size={14} />{t("goal.create")}</button>
   </div>
   {#if loaded && (groups.ended.length || groups.archived.length)}
-    <div class="tab-subtabs"><Tabs label={t("goal.filterTabs")} value={filter} onchange={(v) => (filter = v)} options={[
+    <div class="tab-subtabs"><Tabs pills label={t("goal.filterTabs")} value={filter} onchange={(v) => (filter = v)} options={[
       { value: "current", label: t("goal.filter.current"), count: groups.current.length },
       { value: "ended", label: t("goal.filter.ended"), count: groups.ended.length },
       ...(groups.archived.length ? [{ value: "archived" as const, label: t("goal.filter.archived"), count: groups.archived.length }] : []),
@@ -126,6 +126,10 @@
   {:else}
     <div class="card table-scroll">
       <table class="table">
+        <!-- Fixed widths for the short columns, so switching the filter or holding a button never moves the columns. -->
+        <colgroup>
+          <col /><col class="col-status" /><col class="col-target" /><col class="col-wake" /><col class="col-next" /><col class="col-latest" /><col />
+        </colgroup>
         <thead>
           <tr>
             <th>{t("goal.col.goal")}</th><th class="cell-nowrap">{t("goal.col.status")}</th><th>{t("goal.col.scope")}</th><th>{t("goal.col.wake")}</th>

@@ -2,9 +2,13 @@
   /**
    * Tab strip with a roving tab index: Tab reaches the selected tab only, Left/Right (and Home/End) move between
    * tabs and select them, as in every desktop tab control.
+   *
+   * The one control that switches what a page shows: a page's sections as a line (default), and a filter or a view
+   * inside a section as pills (`pills`), so the two levels never look alike. Choosing a value (a setting, a chart's
+   * metric) is `Segmented`, never this.
    */
-  let { options, value, onchange, label }: {
-    options: Array<{ value: T; label: string; count?: number }>; value: T; onchange: (value: T) => void; label: string;
+  let { options, value, onchange, label, pills = false }: {
+    options: Array<{ value: T; label: string; count?: number; title?: string }>; value: T; onchange: (value: T) => void; label: string; pills?: boolean;
   } = $props();
 
   let list = $state<HTMLElement>();
@@ -34,9 +38,9 @@
   }
 </script>
 
-<div class="tabs" role="tablist" aria-label={label} tabindex="-1" bind:this={list} {onkeydown}>
+<div class="tabs" class:pills role="tablist" aria-label={label} tabindex="-1" bind:this={list} {onkeydown}>
   {#each options as option (option.value)}
-    <button class="tab" type="button" role="tab" aria-selected={option.value === value} tabindex={option.value === value ? 0 : -1}
+    <button class="tab" type="button" role="tab" aria-selected={option.value === value} title={option.title} tabindex={option.value === value ? 0 : -1}
       onclick={() => onchange(option.value)}>
       {option.label}{#if option.count !== undefined}<span class="count">{option.count}</span>{/if}
     </button>

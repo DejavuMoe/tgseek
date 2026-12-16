@@ -150,7 +150,7 @@
   {#if drivers.length === 0 && channels.length === 0}
     <div class="card">
       <Empty icon="hub" title={t("chan.noDrivers.title")} hint={t("chan.noDrivers.body")}>
-        {#snippet action()}<button class="btn primary" type="button" onclick={() => navigateSafely("extensions", "marketplace")}>{t("chan.noDrivers.cta")}<Icon name="arrow-right" size={14} /></button>{/snippet}
+        {#snippet action()}<button class="btn" type="button" onclick={() => navigateSafely("extensions", "marketplace")}>{t("chan.noDrivers.cta")}<Icon name="arrow-right" size={14} /></button>{/snippet}
       </Empty>
     </div>
   {/if}

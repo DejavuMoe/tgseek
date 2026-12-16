@@ -141,7 +141,7 @@
 
   {#if loaded}
     <div class="tab-subtabs lrn-parts anchor-target" bind:this={parts}>
-      <Tabs label={t("lrn.parts")} value={part} onchange={switchPart} options={[
+      <Tabs pills label={t("lrn.parts")} value={part} onchange={switchPart} options={[
         { value: "ledger", label: t("lrn.part.ledger"), count: pending > 0 ? pending : undefined },
         { value: "lessons", label: t("lrn.part.lessons"), count: overview ? overview.lessons.live : undefined },
         { value: "settings", label: t("lrn.part.settings") },

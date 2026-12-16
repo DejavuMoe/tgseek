@@ -156,7 +156,7 @@
         </div>
       </header>
       <div class="card-body ep-body">
-        <dl class="ep-kv" class:folded>
+        <dl class="kv compact ep-kv" class:folded>
           {#if episode.request}<dt>{t("ep.request")}</dt><dd>{episode.request}</dd>{/if}
           {#if actions}<dt>{t("ep.actions")}</dt><dd>{actions}</dd>{/if}
           {#if episode.result}<dt>{t("ep.result")}</dt><dd>{episode.result}</dd>{/if}
@@ -202,17 +202,15 @@
   .eps-head > .panel-note { flex: 1 1 320px; }
   .ep-title { flex: 1 1 240px; min-width: 0; }
   .ep-body { display: grid; gap: 12px; }
-  /* Label and value share a baseline; a value is a column of readable width, not the whole card. */
-  .ep-kv { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 10px 12px; align-items: baseline; margin: 0; }
-  .ep-kv dt { font-size: 12.5px; line-height: 22px; color: var(--fg-3); }
-  .ep-kv dd { margin: 0; max-width: 72ch; line-height: 22px; white-space: pre-wrap; overflow-wrap: anywhere; }
-  .ep-kv.folded dd { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
+  /* A fixed label column, so "show all" lines up under the values; a value is a column of readable width, not the whole card. */
+  .kv.ep-kv { grid-template-columns: 72px minmax(0, 1fr); font-size: 13.5px; line-height: 22px; }
+  .ep-kv > dd { max-width: 72ch; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .ep-kv.folded > dd { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
   .ep-more { justify-self: start; margin: -4px 0 0 76px; }
   .ep-id { margin-left: auto; }
   .more { display: flex; justify-content: center; }
   @media (max-width: 860px) {
-    .ep-kv { grid-template-columns: minmax(0, 1fr); gap: 2px; }
-    .ep-kv dd + dt { margin-top: 8px; }
+    .kv.ep-kv { grid-template-columns: minmax(0, 1fr); }
     .ep-more { margin-left: -8px; }
   }
 </style>
