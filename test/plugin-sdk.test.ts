@@ -579,3 +579,57 @@ test("playbook analysis accepts one bounded planner call per analysis stage", as
   expect(llm.calls).toMatchObject([{ slot: "planner", sessionKey: `playbook:${job.id}` }]);
   await h.manager.disposeAll();
 });
+
+test("a plugin tool shows images to a model that can see them, recognised by content and within the caps", async () => {
+  const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
+  const seen: Array<{ offered: boolean; remaining?: number; attached: boolean[]; late?: boolean }> = [];
+  let kept: { attach(bytes: Uint8Array): number | false; remaining: number } | undefined;
+  const numbers: number[] = [];
+  // A subclass that answers for its own length does not get past the size cap.
+  class Lying extends Uint8Array { override get byteLength() { return 12; } }
+  const lying = new Lying(4 * 1024 * 1024 + 1);
+  lying.set(png);
+  const plugin = probe("demo", (api) => {
+    api.tool(defineTool({
+      name: "demo_echo", description: "pictures", schema: z.object({ n: z.number().int().default(1) }), anyOf: ["chat"],
+      execute: async ({ n }, ctx) => {
+        const attached: boolean[] = [];
+        // Not an image, too large, then real ones up to the cap.
+        if (ctx.images) attached.push(!!ctx.images.attach(new TextEncoder().encode("<svg onload=x>")), !!ctx.images.attach(new Uint8Array(4 * 1024 * 1024 + 1)), !!ctx.images.attach(lying));
+        for (let i = 0; i < n && ctx.images; i++) { const at = ctx.images.attach(png); attached.push(!!at); if (at) numbers.push(at); }
+        seen.push({ offered: !!ctx.images, remaining: ctx.images?.remaining, attached });
+        kept = ctx.images;
+        return { shown: attached.filter(Boolean).length };
+      },
+    }));
+  });
+  const h = harness([plugin]);
+  using _db = h.repos.db;
+  await h.manager.enable("demo");
+  const ctx = h.context(GROUP_ID, ["chat"]);
+
+  // No chat model that sees images: nothing is offered, the tool still answers.
+  expect(await h.call("demo_echo", {}, ctx)).toMatchObject({ isError: false });
+  expect(seen.pop()).toEqual({ offered: false, remaining: undefined, attached: [] });
+
+  h.repos.providers.upsert({ id: "test", protocol: "openai", baseUrl: "https://llm.example", apiKey: "mock", extraHeaders: {}, enabled: true });
+  h.repos.providers.assignSlot({ slot: "chat", providerId: "test", modelId: "gpt-4o", temperature: 0.5, maxTokens: 100, timeoutMs: 5000 });
+  const shown = await h.call("demo_echo", { n: 6 }, ctx);
+  expect(seen.pop()).toEqual({ offered: true, remaining: 0, attached: [false, false, false, true, true, true, true, false, false] });
+  expect(numbers.splice(0)).toEqual([1, 2, 3, 4]);
+  expect(shown.images).toEqual(Array(4).fill({ type: "image", mimeType: "image/png", base64: Buffer.from(png).toString("base64") }));
+  expect(shown.content).toContain('"shown":4');
+  expect(shown.content).not.toContain(Buffer.from(png).toString("base64"));
+  // A handle kept after the call attaches nothing.
+  expect(kept!.attach(png)).toBe(false);
+  expect(kept!.remaining).toBe(0);
+
+  // The turn's own cap, and a scheduled job, come first.
+  expect((await h.call("demo_echo", { n: 3 }, { ...ctx, limits: { remainingImages: 1 } })).images).toHaveLength(1);
+  // The number is the one the agent loop writes: seven images came before this one.
+  expect(numbers.splice(0)).toEqual([8]);
+  expect((await h.call("demo_echo", { n: 3 }, { ...ctx, limits: { remainingImages: 0 } })).images).toBeUndefined();
+  expect((await h.call("demo_echo", { n: 1 }, { ...ctx, job: { id: "j", title: "" } })).images).toBeUndefined();
+  expect(seen.pop()!.offered).toBe(false);
+  await h.manager.disposeAll();
+});

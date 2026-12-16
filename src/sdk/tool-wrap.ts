@@ -10,13 +10,18 @@ import { z } from "zod";
 import { TOOL_NAME_RE } from "../plugins/ids";
 import type { ScopeType } from "../scope";
 import type { AnyToolSpec } from "../tools/executor";
-import type { ToolContext } from "../tools/types";
+import { imageMime, MAX_IMAGE_BYTES, MAX_IMAGES_PER_TURN } from "../llm/media";
+import type { LlmImagePart } from "../llm/types";
+import { turnModelsSeeImages } from "../llm/vision";
+import { ToolImageOutput, type ToolContext } from "../tools/types";
 import { PluginToolError } from "./errors";
 import type { PluginHttp, PluginStorage, PluginToolContext, PluginToolSpec } from "./types";
 
 export const DEFAULT_TOOL_TIMEOUT_MS = 30_000;
 export const MAX_TOOL_TIMEOUT_MS = 120_000;
 const DEFAULT_SCOPES: readonly ScopeType[] = ["chat", "dm"];
+/** Images one plugin tool call may show the model. */
+export const MAX_TOOL_IMAGES_PER_CALL = 4;
 
 /** How long a wrapped tool may live and run. */
 export interface ToolLifetime {
@@ -43,6 +48,35 @@ export function validatePluginTool(spec: PluginToolSpec, pluginId: string): void
   if (!Array.isArray(spec.anyOf) || !spec.anyOf.length) throw new Error(`${where}: anyOf needs at least one capability`);
   if (!(spec.schema instanceof z.ZodObject)) throw new Error(`${where}: schema must be a z.object`);
   if (typeof spec.execute !== "function") throw new Error(`${where}: execute must be a function`);
+}
+
+const TYPED_ARRAY_LENGTH = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), "byteLength")!.get as (this: unknown) => number;
+
+/**
+ * The host's own copy of what a plugin handed over, or nothing when it is not a byte array of an acceptable size.
+ * The length is read from the array itself (a proxy or a subclass cannot answer for it), and everything after
+ * works on the copy, so the bytes that were checked are the bytes that are sent.
+ */
+function ownBytes(bytes: unknown): Uint8Array | undefined {
+  try {
+    if (!(bytes instanceof Uint8Array)) return undefined;
+    const length = TYPED_ARRAY_LENGTH.call(bytes);
+    if (length === 0 || length > MAX_IMAGE_BYTES) return undefined;
+    const copy = new Uint8Array(length);
+    copy.set(bytes);
+    return copy.byteLength === length ? copy : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Whether a tool image would be seen; a failed look-up offers none instead of failing the tool. */
+function seesImages(t: ToolContext): boolean {
+  try {
+    return turnModelsSeeImages(t.services.repos);
+  } catch {
+    return false;
+  }
 }
 
 /** The core tool of a plugin tool; the executor's RBAC, scope and privacy rules apply unchanged. */
@@ -86,6 +120,26 @@ export function wrapPluginTool(spec: PluginToolSpec, pluginId: string, lifetime:
         storage: bindings.storageFor(t.scope.key),
         http: bindings.httpFor(t.caller.isOwner, name),
       };
+      // Images for the model: only what a vision model can take, recognised by content, within the turn's own cap,
+      // and only while the call runs. Like every tool image they are never stored and reach the model as untrusted.
+      const images: LlmImagePart[] = [];
+      let open = true;
+      const left = Math.max(0, t.limits?.remainingImages ?? MAX_IMAGES_PER_TURN);
+      const room = t.job || left === 0 || !seesImages(t) ? 0 : Math.min(MAX_TOOL_IMAGES_PER_CALL, left);
+      if (room > 0) {
+        ctx.images = {
+          get remaining() { return open ? room - images.length : 0; },
+          attach(bytes: Uint8Array): number | false {
+            if (!open || images.length >= room) return false;
+            const own = ownBytes(bytes);
+            const mimeType = own && imageMime(own);
+            if (!own || !mimeType) return false;
+            images.push({ type: "image", mimeType, base64: Buffer.from(own.buffer, own.byteOffset, own.byteLength).toString("base64") });
+            // The number the agent loop writes beside this image: it counts every image of the turn.
+            return MAX_IMAGES_PER_TURN - left + images.length;
+          },
+        };
+      }
       let timer: ReturnType<typeof setTimeout> | undefined;
       const timeout = new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
@@ -94,8 +148,12 @@ export function wrapPluginTool(spec: PluginToolSpec, pluginId: string, lifetime:
         }, timeoutMs);
       });
       try {
-        return await lifetime.track(() => Promise.race([execute.call(spec, args as never, ctx), timeout]));
+        const result = await lifetime.track(() => Promise.race([execute.call(spec, args as never, ctx), timeout]));
+        return images.length ? new ToolImageOutput(result, [...images]) : result;
       } finally {
+        open = false;
+        // A context the plugin keeps holds no picture.
+        images.length = 0;
         clearTimeout(timer);
       }
     },
