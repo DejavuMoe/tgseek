@@ -9,12 +9,20 @@
   import Section from "../../components/Section.svelte";
   import { api, errorText } from "../../lib/api";
   import { t } from "../../lib/i18n.svelte";
-  import type { AuthState } from "../../lib/types";
+  import type { AuthState, RuntimeSettingsValues } from "../../lib/types";
   import { downloadText, markUnsaved, toast } from "../../lib/ui.svelte";
   import { groupedKey, MIN_ADMIN_PASSWORD_LENGTH, passwordLength, RECOVERY_CODES_FILE } from "../labels";
 
   /** At or below this many recovery codes the tab suggests getting a new set. */
   const LOW_CODES = 2;
+  /** The same rule and cap as the `adminHosts` setting on the service. */
+  const HOST_NAME = /^(?=.{1,253}$)[a-z0-9-]+(?:\.[a-z0-9-]+)*$/;
+  const MAX_HOSTS = 20;
+  /** An IP address and `localhost` always reach the console. */
+  function hostAlwaysAllowed(name: string): boolean {
+    const host = name.toLowerCase();
+    return host === "localhost" || host.startsWith("[") || /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host);
+  }
 
   /** The admin account: password and the optional authenticator (TOTP). */
   let me = $state<AuthState | null>(null);
@@ -33,13 +41,22 @@
   let disabling = $state(false);
   let disablePassword = $state("");
 
+  /** Host names the console answers to (`adminHosts`): the saved list and the text being edited, one per line. */
+  let savedHosts = $state<string[] | null>(null);
+  let hostsText = $state("");
+  const hostList = $derived(hostsText.split(/\s+/).map((item) => item.trim().toLowerCase().replace(/\.$/, "")).filter(Boolean));
+  const badHost = $derived(hostList.find((item) => !HOST_NAME.test(item)) ?? "");
+  const hostsChanged = $derived(savedHosts !== null && hostList.join("\n") !== savedHosts.join("\n"));
+  /** The name this page was opened with would be refused after saving (an address and localhost always pass). */
+  const hostLeftOut = $derived(hostList.length > 0 && !hostAlwaysAllowed(location.hostname) && !hostList.includes(location.hostname.toLowerCase()));
+
   const tooShort = $derived(passwordLength(newPassword) < MIN_ADMIN_PASSWORD_LENGTH);
   /** Shown once the second entry is complete or left, not on every keystroke. */
   const mismatch = $derived(confirm !== "" && confirm !== newPassword && (confirmTouched || confirm.length >= newPassword.length));
   const codesLeft = $derived(me?.recoveryCodesLeft ?? 0);
   // Typed passwords, a half-finished authenticator setup and recovery codes not yet confirmed as saved.
   const unsaved = $derived(
-    currentPassword !== "" || newPassword !== "" || confirm !== "" || pending !== null || recoveryCodes.length > 0 ||
+    currentPassword !== "" || newPassword !== "" || confirm !== "" || pending !== null || recoveryCodes.length > 0 || hostsChanged ||
     (disabling && (disablePassword !== "" || code !== "")),
   );
 
@@ -56,6 +73,29 @@
     }
   }
   load();
+
+  function takeHosts(values: RuntimeSettingsValues) {
+    savedHosts = values.adminHosts ?? [];
+    hostsText = savedHosts.join("\n");
+  }
+
+  async function loadHosts() {
+    try {
+      takeHosts((await api<{ settings: RuntimeSettingsValues }>("settings")).settings);
+    } catch (err) {
+      error = errorText(err);
+    }
+  }
+  loadHosts();
+
+  const saveHosts = (event: SubmitEvent) => {
+    event.preventDefault();
+    if (badHost || hostList.length > MAX_HOSTS) return;
+    return run(async () => {
+      takeHosts((await api<{ settings: RuntimeSettingsValues }>("settings", "PUT", { adminHosts: [...new Set(hostList)] })).settings);
+      toast(t("acct.hosts.saved"));
+    });
+  };
 
   async function run(action: () => Promise<void>) {
     if (busy) return;
@@ -230,4 +270,19 @@
       </div>
     </form>
   </div>
+  <form class="card" onsubmit={saveHosts}>
+    <div class="card-body form">
+      <span class="form-section-title">{t("acct.hosts.title")}</span>
+      <span class="field-hint">{t("acct.hosts.desc")}</span>
+      <Field label={t("acct.hosts.label")} optional hint={t("acct.hosts.hint", { n: MAX_HOSTS })}
+        error={badHost ? t("acct.hosts.bad", { host: badHost }) : hostList.length > MAX_HOSTS ? t("acct.hosts.tooMany", { n: MAX_HOSTS }) : ""}>
+        <textarea class="textarea mono" rows="3" spellcheck="false" autocapitalize="off" placeholder="tgseek.example.com" bind:value={hostsText} disabled={savedHosts === null}></textarea>
+      </Field>
+      {#if hostLeftOut}<Notice tone="warn">{t("acct.hosts.leftOut", { host: location.hostname })}</Notice>{/if}
+    </div>
+    <div class="card-footer">
+      <span class="grow"></span>
+      <button class="btn primary" type="submit" disabled={busy || !hostsChanged || Boolean(badHost) || hostList.length > MAX_HOSTS}>{t("common.save")}</button>
+    </div>
+  </form>
 </Section>

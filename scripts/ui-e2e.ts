@@ -797,6 +797,11 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await tab(zh["sys.tabs"], zh["sys.tab.account"]);
   await heading(zh["acct.title"]).waitFor();
   await visibleText(USERNAME).waitFor();
+  // The console address list (DU-86): a name with a port is refused before saving; nothing is saved here.
+  const hosts = main.getByRole("textbox", { name: zh["acct.hosts.label"] });
+  await hosts.fill("console.example.com:8787");
+  await visibleText(zh["acct.hosts.bad"].replace("{host}", "console.example.com:8787")).waitFor();
+  await hosts.fill("");
   await check("System / Account");
   await tab(zh["sys.tabs"], zh["sys.tab.vault"]);
   await tableRows.getByText(SECRET_NAME, { exact: true }).waitFor();

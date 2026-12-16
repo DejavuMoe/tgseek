@@ -58,6 +58,8 @@ Run this checklist on a VPS after deploying `v0.6.x`. Quoted phrases (*"…"*) a
 | 2.5 ⚠️ | Sign out. Sign in with the token; then with username + password only | Token refused (spent). Password alone answers "enter the 6-digit code". |
 | 2.6 | Sign in with password + TOTP; sign out; sign in with password + one recovery code; try the same recovery code again | Both work; the used recovery code is refused. **System & Security → Account** shows seven codes left. |
 | 2.7 ⚠️ | Five wrong passwords in a row | The sixth attempt answers `429` (locked for 15 minutes). |
+| 2.7a ⚠️ | Sign in once in browser A and sign out. In a private window on the same network (browser B), enter five wrong passwords; then sign in again in A | B is locked (`429`); A signs in at once. |
+| 2.7b ⚠️ | **System & Security → Account → Console address**: enter the domain name you use, save; then open the console through `http://127.0.0.1:8787` and through a name that is not listed (for example an `/etc/hosts` alias) | The listed name and `127.0.0.1` work; the unlisted name answers `421`. Clear the list afterwards if you do not want it. |
 | 2.8 ⚠️ | `docker compose restart tgseek` | No banner. The account, settings and data are kept. |
 
 ---

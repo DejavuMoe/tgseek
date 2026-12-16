@@ -128,6 +128,12 @@ export const runtimeSettingsSchema = z.strictObject({
   webDirectAccess: z.enum(["owner", "all", "none"]).default("owner"),
   /** Extra values (IPs, domains, host names) never shown outside an owner's direct chat. */
   sensitiveValues: z.array(z.string().trim().min(1).max(253)).max(200).default([]),
+  /**
+   * Host names the console answers to (DU-86); empty answers to any. A name not listed is refused, so a web page
+   * whose name was pointed at this server (DNS rebinding) cannot use the console. An IP address and `localhost`
+   * are always accepted, so a mistake here never locks the operator out. Channel webhooks are not affected.
+   */
+  adminHosts: z.array(z.string().trim().toLowerCase().min(1).max(253).regex(/^[a-z0-9-]+(?:\.[a-z0-9-]+)*$/, "a host name: letters, digits, dots and hyphens, no port")).max(20).default([]),
   /** Ask Cloudflare for the server's public addresses so they can be hidden. */
   detectPublicIp: z.boolean().default(true),
   /** Allows plugins and MCP tools flagged as dangerous. */
