@@ -667,7 +667,7 @@ describe("JobScheduler", () => {
     expect(r.fake.callsOf("unlockChat").at(-1)?.args).toEqual([GROUP_ID, { previous: "members" }]);
   });
 
-  function schedulerWorld(run: (job: ScheduledJob, action?: string) => Promise<{ status: "done" | "skipped"; detail: string }>, shutdown = new AbortController().signal) {
+  function schedulerWorld(run: (job: ScheduledJob, action?: string, signal?: AbortSignal) => Promise<{ status: "done" | "skipped"; detail: string }>, shutdown = new AbortController().signal) {
     const w = world();
     const tasks = new TaskTracker();
     const runs: Array<{ id: string; action?: string }> = [];
@@ -677,7 +677,7 @@ describe("JobScheduler", () => {
       runner: {
         run: async (job, opts) => {
           runs.push({ id: job.id, action: opts?.action });
-          return run(job, opts?.action);
+          return run(job, opts?.action, opts?.signal);
         },
       },
       port: w.port,
@@ -714,6 +714,80 @@ describe("JobScheduler", () => {
     expect(s.repos.jobs.get(job.id)?.lastRunAt).not.toBeNull();
     await s.scheduler.setEnabled(job.id, false);
     expect(s.scheduler.nextRun(job.id)).toBeNull();
+    s.scheduler.stop();
+  });
+
+  test("every run leaves a line of history, and its model calls carry the job's id (DU-94)", async () => {
+    let outcome: "done" | "skipped" | "fail" = "done";
+    const s = schedulerWorld(async (job) => {
+      // A model call made deep inside the run: the usage row is tagged without anyone passing the id.
+      await Bun.sleep(1);
+      s.repos.usage.record({ createdAt: CLOCK, slot: "agent", providerId: "p", modelId: "m", inputTokens: 100, outputTokens: 20, costMicroUsd: 50 });
+      if (outcome === "fail") throw new Error("boom");
+      return { status: outcome, detail: job.id };
+    });
+    const CLOCK = Date.now();
+    s.setNow(CLOCK);
+    s.scheduler.start();
+    const job = s.scheduler.create(s.input({ jobKind: "agent", instructionPrompt: "x" }));
+    for (const next of ["done", "skipped", "fail"] as const) {
+      outcome = next;
+      s.scheduler.runNow(job.id);
+      await s.tasks.idle(2000);
+    }
+    const runs = s.repos.taskStates.listRuns(job.id);
+    expect(runs.map((r) => r.status)).toEqual(["failed", "skipped", "success"]);
+    expect(runs[0]!.error).toContain("boom");
+    // A call outside a run carries no job.
+    s.repos.usage.record({ slot: "chat", providerId: "p", modelId: "m", inputTokens: 5 });
+    expect(s.repos.usage.jobSpend(job.id, 0)).toEqual({ calls: 3, tokens: 360, costMicroUsd: 150, unpricedTokens: 0 });
+    expect(s.repos.usage.spendByJob(0).get(job.id)?.calls).toBe(3);
+    const first = runs[2]!;
+    // The run's window holds its own calls (all three runs share the frozen clock here).
+    expect(s.repos.usage.jobSpend(job.id, first.startedAt, first.finishedAt).calls).toBe(3);
+    expect(s.repos.usage.jobSpend(job.id, first.finishedAt + 1).calls).toBe(0);
+    s.scheduler.stop();
+  });
+
+  test("deleting a job stops its run in progress, and its error text is masked (DU-94)", async () => {
+    let started!: () => void;
+    const running = new Promise<void>((resolve) => (started = resolve));
+    let sawAbort = false;
+    const s = schedulerWorld(async (_job, _action, signal) => {
+      started();
+      await new Promise<void>((resolve) => signal!.addEventListener("abort", () => resolve(), { once: true }));
+      sawAbort = true;
+      throw new Error("aborted");
+    });
+    s.scheduler.start();
+    const job = s.scheduler.create(s.input({ jobKind: "agent", instructionPrompt: "x" }));
+    s.scheduler.runNow(job.id);
+    await running;
+    expect(await s.scheduler.remove(job.id)).toBe(true);
+    await s.tasks.idle(2000);
+    expect(sawAbort).toBe(true);
+    expect(s.repos.jobs.get(job.id)).toBeNull();
+    s.scheduler.stop();
+
+    const t = schedulerWorld(async () => {
+      throw new Error("upstream said Authorization: Bearer sk-live-0123456789abcdef0123");
+    });
+    t.scheduler.start();
+    const failing = t.scheduler.create(t.input({ jobKind: "agent", instructionPrompt: "x" }));
+    t.scheduler.runNow(failing.id);
+    await t.tasks.idle(2000);
+    expect(t.repos.taskStates.listRuns(failing.id)[0]!.error).not.toContain("sk-live-0123456789abcdef0123");
+    t.scheduler.stop();
+  });
+
+  test("an idle-chat check or a curfew that had nothing to do leaves no history line", async () => {
+    const s = schedulerWorld(async () => ({ status: "skipped", detail: "quiet" }));
+    s.scheduler.start();
+    const job = s.scheduler.create(s.input({ jobKind: "active_chat", cronExpr: null, params: {} }));
+    s.scheduler.runNow(job.id);
+    await s.tasks.idle(2000);
+    expect(s.runs).toHaveLength(1);
+    expect(s.repos.taskStates.listRuns(job.id)).toEqual([]);
     s.scheduler.stop();
   });
 

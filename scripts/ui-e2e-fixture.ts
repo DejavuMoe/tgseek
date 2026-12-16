@@ -120,10 +120,14 @@ export async function seedStorage(dataDir: string, baseUrl: string): Promise<voi
     repos.acl.upsertUser({ platform: "e2e", userId: MEMBER_ID, displayName: "浏览器验证成员", isBot: false, lastSeenScope: group.scopeKey });
     repos.acl.setRule("global", "user", "alpha:" + MEMBER_ID, ["chat"], OWNER_ID);
     repos.acl.setRule(other.scopeKey, "role", "everyone", ["chat"], OWNER_ID);
-    repos.jobs.create({
+    const agentJob = repos.jobs.create({
       title: JOB_TITLE, scopeKey: group.scopeKey, jobKind: "agent", cronExpr: null,
       runAt: Date.now() + 86_400_000, instructionPrompt: "Review the operating notes.", allowedTools: [], params: {}, createdBy: OWNER_ID,
     });
+    // DU-94: what the job's model calls used this week shows in its row.
+    const ranAt = Date.now() - 7_200_000;
+    repos.usage.record({ slot: "agent", purpose: "job", providerId: "opencode-go", modelId: MODEL_IDS[0], inputTokens: 1800, outputTokens: 420, latencyMs: 900, jobId: agentJob.id, createdAt: ranAt + 1000 });
+    repos.taskStates.recordOutcome({ jobId: agentJob.id, startedAt: ranAt, finishedAt: ranAt + 5000, status: "success" });
     const paused = repos.jobs.create({
       title: "已暂停的状态报告", scopeKey: other.scopeKey, jobKind: "digest", cronExpr: "0 4 * * 1",
       runAt: null, instructionPrompt: "", allowedTools: [], params: {}, createdBy: OWNER_ID,

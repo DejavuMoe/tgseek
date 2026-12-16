@@ -19,7 +19,7 @@ import { z } from "zod";
 import type { Repos } from "../db/repo";
 import type { EpisodeOutcome, EpisodeTool, NewEpisode } from "../db/repo/episodes";
 import type { SessionEvent, SessionTurn } from "../db/repo/session-events";
-import { UNTRUSTED_DATA_RULE } from "../llm/prompts";
+import { isSkipMarker, UNTRUSTED_DATA_RULE } from "../llm/prompts";
 import { generateStructured } from "../llm/structured";
 import type { LlmClient } from "../llm/types";
 import type { Logger } from "../logger";
@@ -152,6 +152,23 @@ export function outlineOf(turns: readonly SessionTurn[]): NewEpisode | null {
     startedAt: events[0]!.createdAt,
     endedAt: events[events.length - 1]!.createdAt,
   };
+}
+
+/** Runs of a scheduled job (DU-94): kept only when they failed or their result changed, and never summarized by a model. */
+export function scheduledLane(laneKey: string): boolean {
+  return laneKey.startsWith("job:");
+}
+
+const sameText = (a: string, b: string) => a.replace(/\s+/g, " ").trim() === b.replace(/\s+/g, " ").trim();
+
+/**
+ * Whether a stretch of a scheduled job's lane is a record worth keeping: a run that failed in part or in full is,
+ * a run that had nothing to say is not, and a run that said what the last recorded run of the job said is not.
+ */
+export function scheduledRunWorthRecord(outline: Pick<NewEpisode, "outcome" | "result">, previous: { result: string } | undefined): boolean {
+  if (outline.outcome !== "done") return true;
+  if (isSkipMarker(outline.result)) return false;
+  return !previous || !sameText(previous.result, outline.result);
 }
 
 /** A stretch that did real work is worth a model call; small talk keeps its outline. */
@@ -293,11 +310,13 @@ export class EpisodeWriter {
         .laneRange(lane.laneKey, lane.coveredId)
         .filter((turn) => turn.events.length > 0 && turn.events[turn.events.length - 1]!.createdAt >= since);
       // The newest turn of a lane that is still talking may be running right now: it is read once it is over.
-      const stretches = splitStretches(quiet ? turns : turns.slice(0, -1));
+      // A scheduled job's lane is read run by run: each run is kept or dropped on its own result (DU-94).
+      const maxTurns = scheduledLane(lane.laneKey) ? 1 : EPISODE_MAX_TURNS;
+      const stretches = splitStretches(quiet ? turns : turns.slice(0, -1), EPISODE_IDLE_MS, maxTurns);
       for (const [i, stretch] of stretches.entries()) {
         if (this.deps.signal?.aborted) break;
         // The newest stretch of a lane that is still talking stays open until it is quiet or full.
-        if (i === stretches.length - 1 && !quiet && stretch.length < EPISODE_MAX_TURNS) break;
+        if (i === stretches.length - 1 && !quiet && stretch.length < maxTurns) break;
         const outline = outlineOf(stretch);
         if (!outline) {
           // Nothing to record (no request in it): the lane still moves on, or it would be picked again on every pass.
@@ -305,8 +324,14 @@ export class EpisodeWriter {
           episodes.advance(last.laneKey, last.scopeKey, last.events[last.events.length - 1]!.id, now);
           continue;
         }
+        const scheduled = scheduledLane(outline.laneKey);
+        if (scheduled && !scheduledRunWorthRecord(outline, episodes.forLanes([outline.laneKey], { from: 0, limit: 1 })[0])) {
+          // A repeat of the job's last recorded run, or a run with nothing to say: the lane moves on, no record (DU-94).
+          episodes.advance(outline.laneKey, outline.scopeKey, outline.lastEventId, now);
+          continue;
+        }
         let episode = outline;
-        if (mode === "summary" && worthSummary(outline) && this.deps.summaryAvailable()) {
+        if (mode === "summary" && !scheduled && worthSummary(outline) && this.deps.summaryAvailable()) {
           // Out of budget for this pass: the rest of the lane waits for the next one (episodes of a lane are written in order).
           if (asked >= EPISODE_SWEEP_SUMMARIES) break;
           asked++;

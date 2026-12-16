@@ -673,6 +673,22 @@ async function verifyViewport(page: Page, width: number, height: number, browser
     await tableRows.getByText(content, { exact: true }).waitFor();
     await check("Automation / Jobs / " + zh[key], 1);
   }
+  // DU-94: a job's row shows its week's use, and its name and instruction can be edited.
+  const jobRow = tableRows.filter({ hasText: JOB_TITLE });
+  await jobRow.getByText("2.2k", { exact: true }).waitFor();
+  await jobRow.getByText(zh["hist.unpriced"], { exact: true }).waitFor();
+  await jobRow.getByRole("button", { name: zh["auto.edit"], exact: true }).click();
+  const jobDrawer = page.getByRole("dialog", { name: zh["job.edit.title"], exact: true });
+  assert.equal(await jobDrawer.getByLabel(zh["job.edit.instruction"], { exact: true }).inputValue(), "Review the operating notes.", "The drawer shows the instruction");
+  await check("Automation / Job edit", 1);
+  await jobDrawer.locator(".drawer-header").getByRole("button", { name: zh["common.close"], exact: true }).click();
+  await jobDrawer.waitFor({ state: "detached" });
+  await jobRow.getByRole("button", { name: zh["auto.history"], exact: true }).click();
+  const historyDrawer = page.getByRole("dialog", { name: zh["hist.title"], exact: true });
+  await historyDrawer.getByText(zh["hist.runSpend"].replace("{tokens}", "2.2k").replace("{cost}", zh["hist.unpriced"]), { exact: true }).waitFor();
+  await check("Automation / Job history", 1);
+  await historyDrawer.locator(".drawer-header").getByRole("button", { name: zh["common.close"], exact: true }).click();
+  await historyDrawer.waitFor({ state: "detached" });
   // DU-95: ended one-time jobs are out of the default list.
   assert.equal(await tableRows.getByText(ENDED_JOB_TITLE, { exact: true }).count(), 0, "An ended one-time job is not in the default list");
   await tab(zh["auto.sections"], zh["auto.section.goals"]);

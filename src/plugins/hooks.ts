@@ -8,6 +8,7 @@
  * oldest waiting events are dropped. Nothing a handler returns or throws can
  * block or change a message.
  */
+import { detachedFromJob } from "../util/attribution";
 import type { Logger } from "../logger";
 import type { Capability, Scope, ScopeType } from "../scope";
 import type { Locale } from "../i18n";
@@ -172,7 +173,8 @@ export class PluginHooks {
         clearTimeout(timer);
       }
     });
-    if (!q.running) void this.drain(q);
+    // The queue is shared by every conversation: its drain is never part of a job's run.
+    if (!q.running) void detachedFromJob(() => this.drain(q));
   }
 
   private async drain(queue: Queue): Promise<void> {

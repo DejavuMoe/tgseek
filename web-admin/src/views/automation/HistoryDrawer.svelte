@@ -3,7 +3,8 @@
   import Drawer from "../../components/Drawer.svelte";
   import Empty from "../../components/Empty.svelte";
   import { api, enc, errorText } from "../../lib/api";
-  import { datetime, ms } from "../../lib/format";
+  import { datetime, ms, tokensShort } from "../../lib/format";
+  import { spendCost } from "./spend";
   import { t } from "../../lib/i18n.svelte";
   import type { Job, TaskRun } from "../../lib/types";
   import { confirmAction, toast } from "../../lib/ui.svelte";
@@ -54,6 +55,8 @@
     <dt>{t("hist.id")}</dt><dd class="mono">{job.id}</dd>
     <dt>{t("hist.lastRun")}</dt><dd class="tnum">{datetime(job.lastRunAt)}</dd>
     {#if job.lastError}<dt>{t("hist.lastError")}</dt><dd class="danger-fg"><span class="pre-wrap">{job.lastError}</span></dd>{/if}
+    <dt>{t("hist.spend7d")}</dt><dd class="tnum">{job.spend7d.calls ? t("hist.spendLine", { calls: job.spend7d.calls, tokens: tokensShort(job.spend7d.tokens), cost: spendCost(job.spend7d) }) : t("hist.noSpend")}</dd>
+    {#if job.jobKind === "agent" && job.instructionPrompt}<dt>{t("hist.instruction")}</dt><dd><span class="pre-wrap break-anywhere">{job.instructionPrompt}</span></dd>{/if}
   </dl>
 
   <div class="block-title">{t("hist.recent")}</div>
@@ -69,6 +72,7 @@
               <Badge tone={TONE[run.status] ?? "neutral"}>{label(run.status)}</Badge>
               <span class="tnum">{datetime(run.startedAt)}</span>
               <span class="tnum">{t("hist.took", { time: ms(run.finishedAt - run.startedAt) })}</span>
+              {#if run.spend?.calls}<span class="tnum" title={t("hist.spendTip", { calls: run.spend.calls })}>{t("hist.runSpend", { tokens: tokensShort(run.spend.tokens), cost: spendCost(run.spend) })}</span>{/if}
               {#if run.coverageGaps.length}<Badge tone="warn">{t("hist.gaps", { n: run.coverageGaps.length })}</Badge>{/if}
             </div>
             {#if run.summary}<div class="pre-wrap">{run.summary}</div>{/if}
@@ -79,10 +83,13 @@
     </div>
   {/if}
 
-  <div class="block-title">{t("hist.baseline")}</div>
-  {#if baseline}<pre class="pre">{JSON.stringify(baseline, null, 2)}</pre>{:else if loaded}<p class="fg-3">{t("hist.noBaseline")}</p>{/if}
+  <!-- Only a template job keeps what it saw last time. -->
+  {#if job.playbookId}
+    <div class="block-title">{t("hist.baseline")}</div>
+    {#if baseline}<pre class="pre">{JSON.stringify(baseline, null, 2)}</pre>{:else if loaded}<p class="fg-3">{t("hist.noBaseline")}</p>{/if}
+  {/if}
   {#snippet footer()}
-    <button class="btn danger start" type="button" disabled={!baseline} onclick={reset}>{t("hist.reset")}</button>
+    {#if job.playbookId}<button class="btn danger start" type="button" disabled={!baseline} onclick={reset}>{t("hist.reset")}</button>{/if}
     <button class="btn primary" type="button" onclick={onclose}>{t("common.close")}</button>
   {/snippet}
 </Drawer>
