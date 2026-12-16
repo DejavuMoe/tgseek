@@ -446,13 +446,14 @@ a.btn { text-decoration: none; }
 .tab:first-child[aria-selected="true"]::after { left: 2px; }
 .tab .count { margin-left: 6px; color: var(--fg-3); font-weight: 400; font-variant-numeric: tabular-nums; }
 .tab:focus-visible { box-shadow: inset 0 0 0 2px var(--accent-line); border-radius: var(--r-sm); }
-/* A filter row under a tab strip: pills, so the two levels never look alike. */
-.tab-subtabs .tabs { gap: 6px; border-bottom: 0; }
-.tab-subtabs .tab { height: 30px; padding: 0 12px; border-radius: 999px; font-size: 13px; }
-.tab-subtabs .tab:first-child { padding-left: 12px; }
-.tab-subtabs .tab:hover { background: var(--fill-1); }
-.tab-subtabs .tab[aria-selected="true"] { background: var(--fill-2); }
-.tab-subtabs .tab[aria-selected="true"]::after { display: none; }
+/* A filter or a view inside a section (`Tabs pills`): pills, so the two levels never look alike; as tall as the small controls beside them. */
+.tabs.pills { gap: 4px; border-bottom: 0; }
+.tabs.pills .tab { height: var(--h-sm); padding: 0 12px; border-radius: 999px; font-size: 13px; }
+.tabs.pills .tab:first-child { padding-left: 12px; }
+.tabs.pills .tab:hover { background: var(--fill-1); }
+.tabs.pills .tab[aria-selected="true"] { background: var(--fill-2); }
+.tabs.pills .tab[aria-selected="true"]::after { display: none; }
+.tabs.pills .tab:focus-visible { border-radius: 999px; }
 
 /* ---------- App shell: sidebar | (main + log terminal) ---------- */
 .app { display: grid; grid-template-columns: 240px minmax(0, 1fr); height: 100dvh; }
@@ -545,6 +546,16 @@ a.btn { text-decoration: none; }
 .band-title { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; font-weight: 600; color: var(--fg); }
 .table tbody tr.row-muted .cell-title { color: var(--fg-2); }
 .job-target { display: inline-block; max-width: 220px; vertical-align: middle; }
+/* Column widths of the job and goal tables (`<colgroup>`): a floor for each short column, so its width does not
+   follow whichever rows the filter shows. */
+.table col.col-status { width: 104px; }
+.table col.col-target { width: 160px; }
+.table col.col-time { width: 168px; }
+.table col.col-wake { width: 152px; }
+.table col.col-next { width: 120px; }
+.table col.col-spend { width: 96px; }
+.table col.col-switch { width: 72px; }
+.table col.col-latest { width: 168px; }
 
 /* ---------- Card ---------- */
 .card { background: var(--bg); border-radius: var(--r-lg); box-shadow: 0 0 0 1px var(--border); overflow: hidden; }
@@ -655,6 +666,12 @@ table.table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
 .kv.plain > dt { padding-left: 0; }
 .kv.plain > dd { padding-right: 0; }
 .kv.plain { grid-template-columns: 112px minmax(0, 1fr); }
+/* A small key-value list inside a row or a drawer (an episode, a learned change, the reasons of a retirement):
+   no rules between pairs, label and value on one baseline; on a phone each label sits above its value. */
+.kv.compact { grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; align-items: baseline; margin: 0; font-size: 13px; line-height: 20px; }
+.kv.compact > dt, .kv.compact > dd { display: block; min-height: 0; padding: 0; border: 0; line-height: inherit; }
+.kv.compact > dt { color: var(--fg-3); font-size: inherit; }
+.kv.compact > dd { margin: 0; }
 
 /* ---------- Settings rows ---------- */
 .settings { display: grid; }
@@ -797,10 +814,11 @@ pre.pre {
 .rail-item .meta.truncate { max-width: 45%; }
 .rail-note { padding: 12px 8px; color: var(--fg-3); font-size: 13px; }
 .rail-switch { display: grid; padding: 0 0 6px; }
-/* One row at every width: segments share the rail by their label length and never wrap; a label that still
-   does not fit ends in an ellipsis (its full name is the button's title). */
-.rail-switch .segmented { display: flex; flex-wrap: nowrap; width: 100%; }
-.rail-switch .segmented button { display: block; flex: 1 1 auto; min-width: 0; padding: 0 6px; line-height: 24px; text-align: center; overflow: hidden; text-overflow: ellipsis; }
+/* One row at every width: the views share the rail by their label length and never wrap or scroll; a label that
+   still does not fit ends in an ellipsis (its full name is the tab's title). */
+.rail-switch .tabs { width: 100%; overflow: hidden; }
+.rail-switch .tabs .tab { flex: 1 1 auto; min-width: 0; padding: 0 6px; text-align: center; overflow: hidden; text-overflow: ellipsis; }
+.rail-switch .tabs .tab:first-child { padding-left: 6px; }
 .workspace-alert { flex-shrink: 0; padding: 16px 24px 0; }
 .notice-row { display: flex; align-items: center; gap: 16px; }
 .notice-row .btn { flex-shrink: 0; }
@@ -1063,6 +1081,8 @@ pre.pre {
 }
 @media (max-width: 860px) {
   .app { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .kv.compact { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .kv.compact > dd + dt { margin-top: 8px; }
   /* Master/detail stacks: the page scrolls, not a short box inside it. */
   .split { min-height: 0; }
   .workspace-body { flex: none; overflow: visible; }

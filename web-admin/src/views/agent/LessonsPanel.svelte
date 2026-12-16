@@ -5,7 +5,7 @@
   import Icon from "../../components/Icon.svelte";
   import IdText from "../../components/IdText.svelte";
   import Notice from "../../components/Notice.svelte";
-  import Segmented from "../../components/Segmented.svelte";
+  import Tabs from "../../components/Tabs.svelte";
   import Select from "../../components/Select.svelte";
   import { errorText, learningApi } from "../../lib/api";
   import { count, datetime, datetimeFull, oneLine } from "../../lib/format";
@@ -155,9 +155,9 @@
 <div class="lsn">
   <div class="toolbar">
     <Select size="sm" class="lsn-scope" label={t("lsn.scope")} bind:value={scope} options={scopeOptions} />
-    <Segmented label={t("lsn.view")} value={view} onchange={(next) => (view = next)} options={[
-      { value: "live", label: t("lsn.view.live", { n: count(current.live) }) },
-      { value: "retired", label: t("lsn.view.retired", { n: count(current.retired) }) },
+    <Tabs pills label={t("lsn.view")} value={view} onchange={(next) => (view = next)} options={[
+      { value: "live", label: t("lsn.view.live"), count: current.live },
+      { value: "retired", label: t("lsn.view.retired"), count: current.retired },
     ]} />
     <span class="grow"></span>
     <button class="btn primary sm" type="button" onclick={() => (editing = { lesson: null })}><Icon name="plus" size={14} />{t("lsn.add")}</button>

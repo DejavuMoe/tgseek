@@ -188,7 +188,7 @@
               </span>
               <span class="list-text break-anywhere">{event.summary}</span>
               {#if before && after && before !== after}
-                <dl class="lrn-diff">
+                <dl class="kv compact lrn-diff">
                   <dt>{t("lrn.before")}</dt><dd class="pre-wrap fg-3">{before}</dd>
                   <dt>{t("lrn.after")}</dt><dd class="pre-wrap">{after}</dd>
                 </dl>
@@ -231,14 +231,11 @@
   .lrn-ledger { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; }
   .lrn-ledger > :global(*) { margin-top: 0; }
   .lrn-ledger :global(.lrn-filter) { width: 200px; max-width: 100%; }
-  .lrn-diff { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 0; padding: 8px 12px; border-radius: var(--r); background: var(--bg-subtle); font-size: 13px; line-height: 1.6; }
-  .lrn-diff dt { color: var(--fg-3); }
-  .lrn-diff dd { margin: 0; min-width: 0; }
+  /* Before and after stand in a tinted box, apart from the row's own text. */
+  .lrn-diff { padding: 8px 12px; border-radius: var(--r); background: var(--bg-subtle); }
   .lrn-why { font-size: 13px; }
   .lrn-more { display: flex; justify-content: center; }
   @media (max-width: 640px) {
     .lrn-ledger :global(.lrn-filter) { width: auto; flex: 1 1 140px; }
-    .lrn-diff { grid-template-columns: minmax(0, 1fr); gap: 0; }
-    .lrn-diff dd + dt { margin-top: 6px; }
   }
 </style>

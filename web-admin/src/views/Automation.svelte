@@ -167,7 +167,7 @@
   </Notice>
 {/if}
 
-<div class="tab-subtabs"><Tabs label={t("auto.filterTabs")} value={filter} onchange={(v) => (filter = v)} options={[
+<div class="tab-subtabs"><Tabs pills label={t("auto.filterTabs")} value={filter} onchange={(v) => (filter = v)} options={[
   { value: "all", label: t("auto.filter.all"), count: counts.all },
   { value: "scheduled", label: t("auto.filter.scheduled"), count: counts.scheduled },
   { value: "disabled", label: t("auto.filter.disabled"), count: counts.disabled },
@@ -182,6 +182,10 @@
   {:else}
     <div class="card table-scroll">
       <table class="table">
+        <!-- Fixed widths for the short columns, so switching the filter or holding a button never moves the columns. -->
+        <colgroup>
+          <col /><col class="col-status" /><col class="col-target" /><col class="col-time" /><col class="col-next" /><col class="col-spend" /><col class="col-switch" /><col />
+        </colgroup>
         <thead>
           <tr>
             <th>{t("auto.col.task")}</th><th class="cell-nowrap">{t("auto.col.status")}</th><th>{t("auto.col.target")}</th><th class="cell-nowrap" title={timeZone ? t("auto.zoneTip", { zone: timeZone }) : undefined}>{timeZone ? t("auto.col.timeZone", { zone: timeZone }) : t("auto.col.time")}</th>

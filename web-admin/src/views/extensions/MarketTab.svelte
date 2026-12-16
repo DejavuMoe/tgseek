@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Tabs from "../../components/Tabs.svelte";
   import Badge from "../../components/Badge.svelte";
   import Empty from "../../components/Empty.svelte";
   import Icon from "../../components/Icon.svelte";
@@ -96,9 +97,8 @@
 
   <div class="toolbar store-toolbar">
     <div class="search grow"><Icon name="search" size={14} /><input class="input sm" type="search" placeholder={t("market.search")} aria-label={t("market.search")} bind:value={query} /></div>
-    <div class="segmented" role="group" aria-label={t("market.category")}>
-      {#each CATEGORY_IDS as option (option)}<button type="button" aria-pressed={category === option} onclick={() => (category = option)}>{categoryName(option)}</button>{/each}
-    </div>
+    <Tabs pills label={t("market.category")} value={category} onchange={(next) => (category = next)}
+      options={CATEGORY_IDS.map((option) => ({ value: option, label: categoryName(option) }))} />
   </div>
 
   {#if !store && loading}

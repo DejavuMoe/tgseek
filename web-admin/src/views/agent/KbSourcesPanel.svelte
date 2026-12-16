@@ -4,7 +4,7 @@
   import Empty from "../../components/Empty.svelte";
   import Icon from "../../components/Icon.svelte";
   import Notice from "../../components/Notice.svelte";
-  import Segmented from "../../components/Segmented.svelte";
+  import Tabs from "../../components/Tabs.svelte";
   import Switch from "../../components/Switch.svelte";
   import { ApiError, errorText, kbSourcesApi } from "../../lib/api";
   import { count, datetimeFull, minutes, relative } from "../../lib/format";
@@ -157,8 +157,8 @@
       </Notice>
     {/if}
     <div class="kbsrc-toolbar">
-      <Segmented label={t("kbsrc.show")} value={show} onchange={(next) => (show = next)}
-        options={[{ value: "here", label: t("kbsrc.show.here") }, { value: "all", label: t("kbsrc.show.all", { n: sources.length }) }]} />
+      <Tabs pills label={t("kbsrc.show")} value={show} onchange={(next) => (show = next)}
+        options={[{ value: "here", label: t("kbsrc.show.here") }, { value: "all", label: t("kbsrc.show.allTab"), count: sources.length }]} />
       <span class="grow"></span>
       <button class="btn sm primary" type="button" disabled={!loaded || !limits || full} title={full && limits ? t("kbsrc.full", { n: limits.maxSources }) : undefined}
         onclick={() => (editing = "new")}><Icon name="plus" size={14} />{t("kbsrc.add")}</button>

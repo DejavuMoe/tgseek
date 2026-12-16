@@ -327,10 +327,10 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await main.locator(".rail-list").getByRole("button", { name: new RegExp(UNBROKEN_TITLE) }).waitFor();
   await main.locator(".list-item").filter({ hasText: PERSONA_REPEAT_RULE }).getByText(zh["mem.repeatsPersona"], { exact: true }).waitFor();
   await check("Agent / Global memory");
-  await checkSwitcher("Memory view switcher (zh-CN)", ".rail-switch .segmented");
+  await checkSwitcher("Memory view switcher (zh-CN)", ".rail-switch .tabs");
   await setLanguage("en");
-  await main.getByRole("button", { name: en["kb.markdown"], exact: true }).waitFor();
-  await checkSwitcher("Memory view switcher (en)", ".rail-switch .segmented");
+  await main.getByRole("tab", { name: en["kb.markdown"], exact: true }).waitFor();
+  await checkSwitcher("Memory view switcher (en)", ".rail-switch .tabs");
   await check("Agent / Global memory (en)");
   await setLanguage("zh-CN");
 
@@ -362,7 +362,7 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await person.waitFor();
 
   // Knowledge: documents with their index state, the search test, sharing, then a conversation's answer mode.
-  await main.getByRole("button", { name: zh["kb.markdown"], exact: true }).click();
+  await main.getByRole("tab", { name: zh["kb.markdown"], exact: true }).click();
   const files = main.locator(".kb-files");
   for (const path of KB_PATHS) await files.getByText(path, { exact: true }).waitFor();
   await main.locator(".kb-overview").getByText(zh["kbo.passages"], { exact: true }).waitFor();
@@ -399,7 +399,7 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await handbookSource.getByText(zh["kbsrc.err.unavailable"], { exact: true }).waitFor();
   assert.ok(await handbookSource.getByRole("button", { name: zh["kbsrc.run"], exact: true }).isDisabled(), "A source without its importer cannot sync");
   await check("Agent / Knowledge sync sources");
-  await sourcesPanel.getByRole("button", { name: zh["kbsrc.show.all"].replace("{n}", "2"), exact: true }).click();
+  await sourcesPanel.getByRole("tab", { name: new RegExp("^" + zh["kbsrc.show.allTab"] + "\\s*2$") }).click();
   const faqSource = sourcesPanel.locator(".list-item").filter({ hasText: KB_SOURCE_GROUP });
   await faqSource.getByText(zh["kbsrc.paused"], { exact: true }).waitFor();
   await faqSource.getByRole("button", { name: zh["common.delete"], exact: true }).click();
@@ -445,7 +445,7 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await check("Agent / Group knowledge base");
 
   // Sessions: transcripts and work records, with "Record now".
-  await main.getByRole("button", { name: zh["sess.mode"], exact: true }).click();
+  await main.getByRole("tab", { name: zh["sess.mode"], exact: true }).click();
   // The replay of a conversation: its turns are cards with their full height (they once collapsed to their borders).
   // The conversations that have records are the list beside it; another one may have been active more recently.
   await main.locator(".rail-item", { hasText: GROUP_TITLE }).click();
@@ -466,7 +466,7 @@ async function verifyViewport(page: Page, width: number, height: number, browser
     await check("Agent / Work records after recording");
   }
 
-  await main.getByRole("button", { name: zh["kb.structured"], exact: true }).click();
+  await main.getByRole("tab", { name: zh["kb.structured"], exact: true }).click();
   await group.click();
   await visibleText(MEMORY_FACT).waitFor();
   await check("Agent / Group memory");
@@ -535,7 +535,7 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await page.getByRole("option", { name: new RegExp("^" + GROUP_TITLE) }).click();
   await lessons.getByText(MEMBER_LESSON, { exact: true }).waitFor();
   await check("Agent / Conversation lessons");
-  await lessons.getByRole("button", { name: zh["lsn.view.retired"].replace("{n}", "1"), exact: true }).click();
+  await lessons.getByRole("tab", { name: new RegExp("^" + zh["lsn.view.retired"] + "\\s*1$") }).click();
   await lessons.getByText(RETIRED_LESSON, { exact: true }).waitFor();
   await check("Agent / Retired lessons");
   await lessons.getByRole("button", { name: zh["lsn.add"], exact: true }).click();

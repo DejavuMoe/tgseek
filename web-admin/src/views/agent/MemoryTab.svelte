@@ -3,7 +3,6 @@
   import Empty from "../../components/Empty.svelte";
   import Icon from "../../components/Icon.svelte";
   import Notice from "../../components/Notice.svelte";
-  import Segmented from "../../components/Segmented.svelte";
   import Tabs from "../../components/Tabs.svelte";
   import { api, errorText } from "../../lib/api";
   import { chatKind, count, relative } from "../../lib/format";
@@ -201,7 +200,7 @@
     <nav class="rail" aria-label={t(mode === "markdown" ? "kb.scope" : "mem.rail")}>
       <div class="rail-group">
         <div class="rail-switch">
-          <Segmented label={t("kb.mode")} value={mode} onchange={switchMode} options={[
+          <Tabs pills label={t("kb.mode")} value={mode} onchange={switchMode} options={[
             { value: "structured", label: t("kb.structured"), title: t("kb.structuredTip") },
             { value: "markdown", label: t("kb.markdown"), title: t("kb.markdownTip") },
             { value: "sessions", label: t("sess.mode"), title: t("sess.modeTip") },

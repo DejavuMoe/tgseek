@@ -73,7 +73,7 @@
     <details class="manual">
       <summary>{t("ret.reasons")}</summary>
       <div class="manual-body">
-        <dl class="reasons">
+        <dl class="kv compact">
           {#each RETIRE_REASONS as reason (reason)}<dt>{retireReasonLabel(reason)}</dt><dd>{retireReasonHint(reason)}</dd>{/each}
         </dl>
       </div>
@@ -129,12 +129,5 @@
 
 <style>
   .retired { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
-  .reasons { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 16px; margin: 0; font-size: 13px; line-height: 20px; }
-  .reasons dt { font-weight: 500; }
-  .reasons dd { margin: 0; color: var(--fg-2); overflow-wrap: anywhere; }
   .more { display: flex; justify-content: center; }
-  @media (max-width: 640px) {
-    .reasons { grid-template-columns: minmax(0, 1fr); gap: 2px; }
-    .reasons dd + dt { margin-top: 8px; }
-  }
 </style>
