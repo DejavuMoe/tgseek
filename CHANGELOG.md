@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
+- **Channel posts no longer stay pinned in the discussion group** (`channel-telegram` `2.6.0`): the instance field `unpinChannelPosts` unpins the posts of a linked channel that Telegram pins in its discussion group by itself. The plugin does it on its own: no model call, no scheduled job.
 - **Where a reply's time went.** Session replay (**Memory & chats → Session records**) shows how long each turn took and how long each tool ran. A reply that runs out of time writes one log line (`chat turn ran out of time`) with the limit, the time of every model call (the one that never answered is marked) and of every tool.
 
 - **The bot can look at a Telegram sticker set** (`channel-telegram` `2.5.0`): `tg_sticker` has a `view` action that shows the model the pictures of a set, a few at a time; an animated sticker is shown as a still. It needs a chat model that sees images.
