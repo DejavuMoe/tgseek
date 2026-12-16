@@ -19,6 +19,10 @@
  *   below the floor the lesson is retired (and can be restored).
  * - `global/LESSONS.md` mirrors the global lessons, both ways: the file is
  *   rewritten when they change, and an edit of the file is taken over.
+ * - `care` looks after them every night (DU-97): a lesson nobody used for 30
+ *   days, one corrected more than praised, and a tool lesson whose tool is
+ *   gone or changed are retired, and the global lessons are kept near a soft
+ *   target. Each step is a ledger entry with undo, told only in the weekly summary.
  */
 import { createHash } from "node:crypto";
 import type { Repos } from "../db/repo";
@@ -34,8 +38,9 @@ import { KnowledgeBaseError, type KnowledgeBase } from "../memory/kb";
 import { GLOBAL_SCOPE_KEY } from "../scope";
 import type { LearnMode } from "../settings";
 import { LedgerError, type LearningLedger } from "./ledger";
-import { mayReach, reachFor, screenLearnedText, type LessonAbout, type LessonAuthor, type ScreenRefusal } from "./safety";
-import { jaccard, relevance, termsOf } from "./text";
+import { loadPersona, PERSONA_LAYERS } from "../llm/persona";
+import { mayReach, reachFor, screenLearnedText, teachesSourceReading, type LessonAbout, type LessonAuthor, type ScreenRefusal } from "./safety";
+import { contradicted, jaccard, negations, relevance, sentences, termsOf } from "./text";
 
 export const LESSONS_FILE = "LESSONS.md";
 /** `kv_settings` key: hash of the `LESSONS.md` text the table and the file last agreed on. */
@@ -52,6 +57,18 @@ export const PRAISED_DELTA = 0.05;
 export const LESSON_FLOOR = 0.3;
 /** Two lessons of one reach that share this much of their terms say the same thing. */
 export const SAME_LESSON_SIMILARITY = 0.7;
+/** By meaning (cosine), a lesson this close to a live one of the same reach is that lesson again, said differently. */
+export const NEAR_LESSON_SIMILARITY = 0.88;
+/** A near lesson sharing this much of its words (and saying "no" alike) is reinforced; otherwise it is rewritten. */
+const NEAR_SAME_WORDS = 0.5;
+/** Nightly care: a lesson not carried by any turn for this long is retired. */
+export const LESSON_UNUSED_MS = 30 * 86_400_000;
+/** Nightly care: corrected at least this often, and more often than praised, it is retired. */
+export const LESSON_CORRECTED_LIMIT = 2;
+/** Nightly care: the live global lessons are kept near this many, the least used retired first. */
+export const GLOBAL_LESSON_TARGET = 60;
+/** A tool missing at two nightly passes this far apart is gone (an MCP server may be down for a while). */
+const TOOL_GONE_MS = 20 * 3_600_000;
 
 /** What one turn carries at most. */
 export const TURN_LESSON_LINES = 8;
@@ -89,6 +106,8 @@ export interface ProposeContext {
    * in the console, so no text of a moderator or member reaches an owner's chat.
    */
   confirm?: "owner-chat" | "console";
+  /** A live lesson of the same reach that means nearly the same (by meaning, `proposeNear`): reinforced or rewritten. */
+  nearId?: number;
   now?: number;
 }
 
@@ -96,7 +115,7 @@ export type ProposeResult =
   /** `folded`: the same proposal was already waiting; `event` is that entry and nothing new was recorded or announced. */
   | { status: "added" | "updated" | "pending"; lesson?: Lesson; event: LearningEvent; folded?: true }
   | { status: "reinforced"; lesson: Lesson }
-  | { status: "refused"; reason: ScreenRefusal | "off" | "no-reach" | "unknown-subject" | "duplicate" };
+  | { status: "refused"; reason: ScreenRefusal | "off" | "no-reach" | "unknown-subject" | "duplicate" | "source-reading" | "contradicts" };
 
 export interface TurnLessonQuery {
   scopeKey: string;
@@ -161,7 +180,7 @@ export interface TurnLessons {
 }
 
 export interface LessonStoreDeps {
-  repos: Pick<Repos, "lessons" | "settings" | "learningEvents">;
+  repos: Pick<Repos, "lessons" | "settings" | "learningEvents"> & Partial<Pick<Repos, "memories">>;
   ledger: LearningLedger;
   /** The `lessonLearningMode` runtime setting. */
   mode: () => LearnMode;
@@ -170,7 +189,11 @@ export interface LessonStoreDeps {
   /** Redaction a lesson must pass unchanged (server details, sensitive values). */
   scrub?: (text: string) => string;
   toolExists?: (name: string) => boolean;
+  /** The version of a tool's schema (a hash), null when no such tool is registered now; tool lessons are bound to it. */
+  toolVersion?: (name: string) => string | null;
   skillExists?: (id: string) => boolean;
+  /** Similarity by meaning of live lessons to a text (the embedding index); absent or empty: words only. */
+  similarities?: (candidates: readonly Lesson[], text: string) => Promise<Map<number, number>>;
   log?: Pick<Logger, "debug" | "info" | "warn">;
   now?: () => number;
 }
@@ -224,6 +247,9 @@ export function parseLessonsFile(markdown: string): Array<{ kind: "global" | "to
 }
 
 export class LessonStore {
+  /** Tool lessons whose tool was missing at a nightly pass, and since when (kept for this process only). */
+  private readonly toolMissing = new Map<number, number>();
+
   constructor(private readonly deps: LessonStoreDeps) {
     deps.ledger.registerKind("lesson", {
       apply: (event) => this.applyPending(event),
@@ -247,6 +273,10 @@ export class LessonStore {
       maxChars: MAX_LESSON_CHARS, scrub: this.deps.scrub, untrusted: ctx.untrusted, trusted: ctx.trusted,
     });
     if (!screened.ok) return { status: "refused", reason: screened.reason };
+    // What the service runs, has or allows is told by the prompt and its tools, never guessed from its source.
+    if (teachesSourceReading(screened.text)) return { status: "refused", reason: "source-reading" };
+    // A lesson saying the opposite of a pinned rule or the persona would only fight it.
+    if (contradicted(screened.text, this.standing())) return { status: "refused", reason: "contradicts" };
     const reach = reachFor(ctx.author, candidate.about, candidate.subject);
     if (!reach || !validReach(reach)) return { status: "refused", reason: "no-reach" };
     if (reach.kind === "tool" && this.deps.toolExists && !this.deps.toolExists(reach.subject ?? "")) return { status: "refused", reason: "unknown-subject" };
@@ -260,10 +290,18 @@ export class LessonStore {
       source: ctx.eventSource, evidence: ctx.evidence ?? {}, createdAt: now,
     };
 
-    // A lesson the reach already holds is reinforced, not stored twice.
-    const same = lessons.findDuplicate(reach, text) ?? this.similar(reach, text);
-    const target = candidate.replaces ? lessons.get(candidate.replaces) : null;
-    const rewrites = target && target.kind === reach.kind && target.scopeKey === reach.scopeKey && target.subject === (reach.subject ?? "") ? target : null;
+    // A lesson the reach already holds is reinforced, not stored twice. One that means nearly the same (by meaning) is
+    // reinforced when it is also worded alike, and rewritten otherwise; the operator's own lessons are never rewritten.
+    // Without the index, a lesson worded alike but in the opposite sense is the one a correction rewrites.
+    const near = ctx.nearId ? lessons.get(ctx.nearId) : this.similar(reach, text, "opposite");
+    const nearInReach = near && near.kind === reach.kind && near.scopeKey === reach.scopeKey && near.subject === (reach.subject ?? "")
+      && !operatorWrote(near) ? near : null;
+    const nearSame = nearInReach && (negations(nearInReach.text) > 0) === (negations(text) > 0)
+      && jaccard(termsOf(text), termsOf(nearInReach.text)) >= NEAR_SAME_WORDS ? nearInReach : null;
+    const same = lessons.findDuplicate(reach, text) ?? this.similar(reach, text) ?? nearSame;
+    const target = candidate.replaces ? lessons.get(candidate.replaces) : same ? null : nearInReach;
+    const rewrites = target && target.kind === reach.kind && target.scopeKey === reach.scopeKey && target.subject === (reach.subject ?? "")
+      && !operatorWrote(target) ? target : null;
     // Only a real rewrite of the named lesson goes on; anything else that is already said counts as said again.
     const isRewrite = rewrites !== null && (!same || (same.id === rewrites.id && normalizeFact(same.text) !== normalizeFact(text)));
     if (same && !isRewrite) {
@@ -286,8 +324,11 @@ export class LessonStore {
       }, { silent: ctx.confirm === "console" });
       return { status: "pending", event };
     }
+    const subjectVersion = reach.kind === "tool" ? this.deps.toolVersion?.(reach.subject ?? "") ?? "" : "";
     if (rewrites) {
-      const updated = lessons.update(rewrites.id, { text, confidence: Math.max(rewrites.confidence, confidence), updatedAt: now });
+      const updated = lessons.update(rewrites.id, {
+        text, confidence: Math.max(rewrites.confidence, confidence), updatedAt: now, ...(subjectVersion ? { subjectVersion } : {}),
+      });
       if (!updated) return { status: "refused", reason: "no-reach" };
       const event = this.deps.ledger.record({
         ...base, action: "update", status: "applied", summary: text, targetId: String(updated.id),
@@ -296,7 +337,9 @@ export class LessonStore {
       this.changed(updated);
       return { status: "updated", lesson: updated, event };
     }
-    const { lesson, evicted } = lessons.add({ ...reach, text, origin: ctx.author.origin, source: ctx.source, evidence: ctx.evidence, confidence, createdAt: now });
+    const { lesson, evicted } = lessons.add({
+      ...reach, text, origin: ctx.author.origin, source: ctx.source, evidence: ctx.evidence, confidence, subjectVersion, createdAt: now,
+    });
     const event = this.deps.ledger.record({
       ...base, action: "add", status: "applied", summary: text, targetId: String(lesson.id), after: lessonState(lesson),
     });
@@ -327,12 +370,145 @@ export class LessonStore {
     return null;
   }
 
-  private similar(reach: LessonReach, text: string): Lesson | null {
+  /** The sentences a lesson must not contradict: the owner's pinned global rules and the global persona. */
+  private standing(): string[] {
+    const rules = this.deps.repos.memories?.listPinned(GLOBAL_SCOPE_KEY, 20).map((m) => m.fact) ?? [];
+    const persona = loadPersona(this.deps.repos.settings);
+    return [...rules, ...PERSONA_LAYERS.map((layer) => persona[layer])].flatMap(sentences);
+  }
+
+  /**
+   * The live lesson of the same reach that means nearly the same as a candidate, by the embedding index (DU-97 a),
+   * for `propose`'s `nearId`: a reworded lesson then reinforces or rewrites it instead of being added beside it.
+   * Asked before anything is stored, so a caller that counts its places keeps no wait between the count and the
+   * proposals. `undefined` without an index, when it fails, or when nothing is close enough: the words decide then.
+   */
+  async nearOf(candidate: Pick<LessonCandidate, "text" | "about" | "subject" | "replaces">, author: LessonAuthor): Promise<number | undefined> {
+    if (!this.deps.similarities || candidate.replaces || this.deps.mode() === "off") return undefined;
+    const reach = reachFor(author, candidate.about, candidate.subject);
+    if (!reach || !validReach(reach)) return undefined;
+    // Text that would be refused is never sent to the embedding provider.
+    const screened = screenLearnedText(cleanLessonText(candidate.text), { maxChars: MAX_LESSON_CHARS, scrub: this.deps.scrub });
+    if (!screened.ok || teachesSourceReading(screened.text)) return undefined;
+    try {
+      const live = this.deps.repos.lessons.live(reach).filter((lesson) => !operatorWrote(lesson));
+      if (live.length === 0) return undefined;
+      const scores = await this.deps.similarities(live, screened.text);
+      let nearId: number | undefined;
+      let best = NEAR_LESSON_SIMILARITY;
+      for (const [id, score] of scores) {
+        if (score >= best) {
+          best = score;
+          nearId = id;
+        }
+      }
+      return nearId;
+    } catch (err) {
+      this.deps.log?.debug("lesson similarity by meaning failed; words only", { err });
+      return undefined;
+    }
+  }
+
+  /**
+   * Nightly care of the lessons a learning pass wrote (DU-97 b, c, e); the operator's own lessons and `LESSONS.md`'s
+   * are left alone. Retires, in this order, a tool lesson whose tool is gone (missing at two passes) or whose schema
+   * changed since it was learned, a lesson corrected at least twice and more often than praised, and one no turn
+   * carried for 30 days; then, above the soft target of global lessons, the least used global ones. Each is a ledger
+   * entry with undo (source `housekeeping`) and is told only in the weekly summary.
+   */
+  care(now = this.now()): { retired: number; stamped: number } {
+    const { lessons } = this.deps.repos;
+    let retired = 0;
+    let stamped = 0;
+    const retire = (lesson: Lesson, reason: "unused" | "corrected" | "tool-changed" | "evicted" | "contradicts" | "source-reading") => {
+      if (!lessons.retire(lesson.id, reason, { at: now })) return;
+      retired++;
+      this.deps.ledger.record({
+        kind: "lesson", action: "retire", status: "applied", scopeKey: lesson.scopeKey, targetId: String(lesson.id),
+        summary: lesson.text, before: lessonState(lesson), after: { ...lessonState(lesson), retiredReason: reason },
+        origin: lesson.origin, source: "housekeeping", evidence: { reason }, createdAt: now,
+      });
+      this.changed(lesson);
+    };
+    const live = lessons.learnedLive();
+    const seen = new Set<number>();
+    const standing = this.standing();
+    // A lesson a person put back after nightly care retired it is theirs to judge: its text is not screened again.
+    const restored = new Set(this.deps.repos.learningEvents.list({ kind: "lesson", status: "undone", source: "housekeeping", limit: 500 }).map((e) => e.targetId));
+    for (const lesson of live) {
+      seen.add(lesson.id);
+      if (lesson.kind === "tool" && this.deps.toolVersion) {
+        const version = this.deps.toolVersion(lesson.subject);
+        if (version === null) {
+          const since = this.toolMissing.get(lesson.id);
+          if (since === undefined) this.toolMissing.set(lesson.id, now);
+          else if (now - since >= TOOL_GONE_MS) {
+            this.toolMissing.delete(lesson.id);
+            retire(lesson, "tool-changed");
+            continue;
+          }
+        } else {
+          this.toolMissing.delete(lesson.id);
+          if (!lesson.subjectVersion) {
+            // Learned before versions were kept: bound to the tool as it is now.
+            if (lessons.update(lesson.id, { subjectVersion: version, updatedAt: lesson.updatedAt })) stamped++;
+          } else if (lesson.subjectVersion !== version) {
+            retire(lesson, "tool-changed");
+            continue;
+          }
+        }
+      }
+      // Learned before these checks existed, or before the rule or persona it now contradicts.
+      if (!restored.has(String(lesson.id))) {
+        if (teachesSourceReading(lesson.text)) {
+          retire(lesson, "source-reading");
+          continue;
+        }
+        if (contradicted(lesson.text, standing)) {
+          retire(lesson, "contradicts");
+          continue;
+        }
+      }
+      if (lesson.correctedCount >= LESSON_CORRECTED_LIMIT && lesson.correctedCount > lesson.praisedCount) {
+        retire(lesson, "corrected");
+        continue;
+      }
+      // Learned, said again, restored or carried by a turn within 30 days: still fresh.
+      if (now - Math.max(lesson.createdAt, lesson.updatedAt, lesson.lastUsedAt ?? 0) >= LESSON_UNUSED_MS) {
+        retire(lesson, "unused");
+      }
+    }
+    for (const id of this.toolMissing.keys()) if (!seen.has(id)) this.toolMissing.delete(id);
+    // The soft target counts every live global lesson, the operator's too, but only learned ones make room, and only
+    // after their first 30 days (counted from when they were learned, said again or restored): a new lesson has had
+    // no chance to be used yet.
+    const global = { kind: "global" as const, scopeKey: GLOBAL_SCOPE_KEY };
+    let over = lessons.count(global) - GLOBAL_LESSON_TARGET;
+    if (over > 0) {
+      const leastUsed = lessons.learnedLive()
+        .filter((l) => l.kind === "global" && l.scopeKey === GLOBAL_SCOPE_KEY && now - Math.max(l.createdAt, l.updatedAt) >= LESSON_UNUSED_MS)
+        .sort((a, b) => a.useCount - b.useCount || (a.lastUsedAt ?? 0) - (b.lastUsedAt ?? 0) || a.confidence - b.confidence || a.id - b.id);
+      for (const lesson of leastUsed) {
+        if (over <= 0) break;
+        retire(lesson, "evicted");
+        over--;
+      }
+    }
+    return { retired, stamped };
+  }
+
+  /**
+   * The live lesson of the reach worded most alike: in the same sense, or (`opposite`) with the negation turned
+   * around ("use tables" against "do not use tables"), which is a correction of it and never a repetition.
+   */
+  private similar(reach: LessonReach, text: string, sense: "same" | "opposite" = "same"): Lesson | null {
     const terms = termsOf(text);
     if (terms.size < 3) return null;
+    const negated = negations(text) > 0;
     let best: Lesson | null = null;
     let bestScore = SAME_LESSON_SIMILARITY;
     for (const lesson of this.deps.repos.lessons.live(reach)) {
+      if ((negations(lesson.text) > 0 === negated) !== (sense === "same")) continue;
       const score = jaccard(terms, termsOf(lesson.text));
       if (score >= bestScore) {
         best = lesson;
@@ -398,7 +574,8 @@ export class LessonStore {
     const adjusted = lessons.adjustConfidence(lessonIds, feedback < 0 ? CORRECTED_DELTA : PRAISED_DELTA, now);
     const retired: Lesson[] = [];
     for (const lesson of adjusted) {
-      if (lesson.confidence >= LESSON_FLOOR || !lessons.retire(lesson.id, "low-confidence", { at: now })) continue;
+      // The operator's own lessons stay: their confidence still shows how they fare.
+      if (lesson.confidence >= LESSON_FLOOR || operatorWrote(lesson) || !lessons.retire(lesson.id, "low-confidence", { at: now })) continue;
       const gone: Lesson = { ...lesson, retiredAt: now, retiredReason: "low-confidence" };
       this.recordRetired(gone, "turn");
       retired.push(gone);
@@ -458,6 +635,12 @@ export class LessonStore {
       if (before === null || !lessons.update(id, { text: before })) throw new LedgerError("the lesson no longer exists", "FAILED");
     } else if (event.action === "retire" || event.action === "merge") {
       if (!lessons.restore(id)) throw new LedgerError("the lesson is in use again or was deleted", "FAILED");
+      // Put back by a person after nightly care retired it: it starts afresh, or the next night would retire it again.
+      if (event.source === "housekeeping") {
+        const reason = event.after?.retiredReason;
+        if (reason === "corrected") lessons.resetFeedback(id);
+        if (reason === "tool-changed") lessons.update(id, { subjectVersion: "" });
+      }
     } else {
       throw new LedgerError(`a lesson ${event.action} cannot be undone`, "UNSUPPORTED", 501);
     }
@@ -636,4 +819,9 @@ export class LessonStore {
     if (content !== null && content.trim()) this.onFileChanged(content);
     else if (this.globalLessons().length > 0) this.writeMirror();
   }
+}
+
+/** A lesson the operator wrote (the console or `LESSONS.md`): no automatic pass retires or rewrites it. */
+function operatorWrote(lesson: Pick<Lesson, "source">): boolean {
+  return lesson.source === "admin" || lesson.source === "file";
 }

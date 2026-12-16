@@ -11,7 +11,7 @@ import type { AuthService, OwnerDirectory } from "../auth";
 import type { ActionPort } from "../channels/action-port";
 import type { Repos } from "../db/repo";
 import { LEDGER_PENDING_MS } from "../db/repo/learning-events";
-import { LESSON_RETIRED_RETENTION_MS } from "../db/repo/lessons";
+import { LESSON_RETIRED_RETENTION_MS, type Lesson } from "../db/repo/lessons";
 import type { ActionTokenStore } from "../format/action-tokens";
 import { t } from "../i18n";
 import type { LlmClient, ModelSlotName } from "../llm/types";
@@ -52,7 +52,9 @@ export interface LearningWiringDeps {
   skills: SkillManager;
   /** The owner's sandbox workspace, where a skill draft reads the scripts the work wrote and ran (SK-3). */
   scripts?: SkillLifecycleDeps["scripts"];
-  executor: Pick<ToolExecutor, "has" | "visibleNames" | "onFailure">;
+  executor: Pick<ToolExecutor, "has" | "visibleNames" | "onFailure" | "schemaVersion">;
+  /** Lessons that mean nearly the same by the embedding index (DU-97); without it, word overlap alone. */
+  lessonSimilarities?: (candidates: readonly Lesson[], text: string) => Promise<Map<number, number>>;
   recall?: AutoExtractDeps["recall"];
   onOwnerRule?: AutoExtractDeps["onOwnerRule"];
   tasks: TaskTracker;
@@ -121,6 +123,8 @@ export function createLearning(deps: LearningWiringDeps): Learning {
     kb: deps.kb,
     scrub: deps.scrub,
     toolExists: (name) => deps.executor.has(name),
+    toolVersion: (name) => deps.executor.schemaVersion(name),
+    similarities: deps.lessonSimilarities,
     skillExists: (id) => skills.get(id) !== null,
     log: log.child({ mod: "lessons" }),
     now,
@@ -256,8 +260,9 @@ export function createLearning(deps: LearningWiringDeps): Learning {
         const ledgerPruned = { lapsed: pruned.lapsed + lapsedFirst, deleted: pruned.deleted };
         const lessonsPurged = repos.lessons.purgeRetired(at - LESSON_RETIRED_RETENTION_MS);
         const skillsRetired = skillLifecycle.retireStale(at);
-        if (outcomes || ledgerPruned.lapsed || ledgerPruned.deleted || lessonsPurged || skillsRetired) {
-          log.info("learning housekeeping done", { outcomes, ...ledgerPruned, lessonsPurged, skillsRetired });
+        const care = lessons.care(at);
+        if (outcomes || ledgerPruned.lapsed || ledgerPruned.deleted || lessonsPurged || skillsRetired || care.retired || care.stamped) {
+          log.info("learning housekeeping done", { outcomes, ...ledgerPruned, lessonsPurged, skillsRetired, lessonsRetired: care.retired, lessonsStamped: care.stamped });
         }
       } catch (err) {
         log.warn("learning housekeeping failed", { err });

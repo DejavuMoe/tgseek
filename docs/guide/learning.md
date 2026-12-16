@@ -40,7 +40,21 @@ The review may write one to three lessons. Later, the few lessons that fit a mes
 
 A lesson has a **confidence**. It rises when the lesson is confirmed again or the answer is praised, and drops when a turn that used the lesson is corrected. A lesson with very low confidence is **retired**: the bot stops using it, and you can restore it for 90 days.
 
-Every lesson also keeps a **record** of its own: how often it was **carried** into a turn, how often the turn that carried it was **praised** or **corrected**, and when it was last used. The record is shown under **Agent & RBAC → Learning → Lessons**, and a lesson that is corrected more often than it is praised gets a warning badge. It is evidence for you to judge a lesson by; retire the ones that keep being corrected.
+Every lesson also keeps a **record** of its own: how often it was **carried** into a turn, how often the turn that carried it was **praised** or **corrected**, and when it was last used. The record is shown under **Agent & RBAC → Learning → Lessons**, and a lesson that is corrected more often than it is praised gets a warning badge. It is evidence for you to judge a lesson by.
+
+### Lessons look after themselves
+
+You rarely need to tidy lessons by hand. Each night the bot puts away the lessons it learned (never the ones you wrote, in the console or in `global/LESSONS.md`) that stopped helping:
+
+- no turn used it for 30 days (learning it again, or restoring it, counts as use),
+- it was corrected at least twice and more often than praised,
+- it is about a tool that is gone (missing at two nightly checks in a row, at least 20 hours apart) or whose arguments changed since the lesson was learned (a reworded description does not count),
+- it contradicts a pinned global rule or the persona, or tells the bot to read its own source code (lessons learned before these checks existed),
+- there are more than 60 general lessons: the least used go first, but never one in its first 30 days.
+
+A new lesson that says nearly the same as one in use strengthens that one; one that says it differently, or says the opposite, rewrites it. The bot compares by meaning when an embedding model is set up, and by words otherwise. A lesson is not kept at all when it contradicts a pinned global rule or the persona, or when it tells the bot to read its own source code to answer questions about itself: what the bot runs, has and allows is in its prompt and its tools.
+
+Everything put away is a line in the **Learning log** (source "Nightly care") with **Undo**, and is counted in the weekly summary; no message is sent for it on its own. A lesson you restore starts afresh and is not put away again the next night (a tool lesson whose tool is still gone is put away again after two more checks).
 
 ## Who can teach the bot what
 

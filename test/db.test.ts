@@ -390,7 +390,7 @@ describe("schema v13", () => {
     expect(db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM goals").get()?.n).toBe(1);
   });
 
-  test("v12 upgrades to v13 on a populated database: usage kept with no job, the index made, the step can run again", () => {
+  test("v12 upgrades to v13 on a populated database: usage kept with no job, lessons with no tool version, the index made, the step can run again", () => {
     using db = openDatabase(":memory:");
     for (const migration of MIGRATIONS.slice(0, 12)) {
       db.transaction(() => {
@@ -400,7 +400,10 @@ describe("schema v13", () => {
     }
     db.run("PRAGMA user_version = 12");
     db.run("INSERT INTO usage_events (created_at, slot, provider_id, model_id, input_tokens, output_tokens) VALUES (1, 'chat', 'p', 'm', 5, 2)");
+    db.run("INSERT INTO lessons (kind, scope_key, subject, text, origin, source, created_at, updated_at) VALUES ('tool', 'global', 'web_fetch', 'Pass the full URL', 'owner', 'turn', 1, 1)");
     expect(migrate(db)).toEqual({ from: 12, to: 13 });
+    // A tool lesson learned before versions were kept is bound to its tool by the first nightly care.
+    expect(db.query<{ subject_version: string }, []>("SELECT subject_version FROM lessons").get()).toEqual({ subject_version: "" });
     expect(columnsOf(db, "usage_events")).toContain("job_id");
     expect(db.query<{ job_id: string | null }, []>("SELECT job_id FROM usage_events").get()).toEqual({ job_id: null });
     expect(db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_usage_events_job'").get()?.name)
@@ -413,6 +416,7 @@ describe("schema v13", () => {
       })();
     }
     expect(db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM usage_events").get()?.n).toBe(1);
+    expect(db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM lessons").get()?.n).toBe(1);
   });
 
   test("a v14 database is refused by this binary and left untouched", () => {

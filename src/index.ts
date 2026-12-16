@@ -470,6 +470,9 @@ async function main(): Promise<void> {
     skills,
     scripts: sandbox,
     executor,
+    // Counted against the conversation the lessons belong to, under a short wait: words alone when it runs out.
+    lessonSimilarities: (candidates, text) =>
+      semanticRecall.lessonSimilarities({ candidates, query: text, subject: { scopeKey: candidates[0]?.scopeKey ?? null }, embedBudgetMs: 3000 }),
     recall: (query) => memoryRecall.recall(query),
     // A rule picked up from an owner's direct chat is only a proposal until the owner pins it.
     onOwnerRule: (memory, turn) => {

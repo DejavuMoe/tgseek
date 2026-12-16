@@ -99,3 +99,41 @@ export function copiedShare(text: string, source: string, size = 5): number {
   for (const gram of own) if (theirs.has(gram)) shared++;
   return shared / own.size;
 }
+
+// i18n-exempt-begin: CJK sentence ends and negation characters, matched against stored text
+/** The pieces of a longer text (a persona layer, a set of rules): its lines and sentences, without list marks. */
+export function sentences(text: string): string[] {
+  return text
+    .split(/\n+|(?<=[.!?。！？；;])\s*/u)
+    .map((piece) => piece.replace(/^[\s\-*•\d.)]+/u, "").trim())
+    .filter(Boolean);
+}
+
+// Chinese by word, not by character: 非常, 别人, 无论, 不同 and the like say no "no".
+const NEGATION =
+  /\b(?:not|no|never|don't|doesn't|won't|cannot|can't|without|avoid|nor)\b|不(?![仅断同少过错久止但论管然如免禁])|别(?![人的处名致样])|勿|没有|没(?=[用说写给加做])|无需|无须|禁止|切莫/giu;
+// i18n-exempt-end
+
+/** How many times a text says "no": two texts alike in words that differ in it say different things. */
+export function negations(text: string): number {
+  return fold(text).match(NEGATION)?.length ?? 0;
+}
+
+/** Texts this alike in words, one saying "no" where the other does not, contradict each other. */
+const CONTRADICT_SIMILAR = 0.5;
+
+/**
+ * The first of `against` (sentences of rules or a persona) that a text contradicts: much the same words, but one says
+ * "no" and the other does not. Lexical only; it catches "do X" against "never do X", not a contradiction in other words.
+ */
+export function contradicted(text: string, against: readonly string[]): string | null {
+  const terms = termsOf(text);
+  if (terms.size < 3) return null;
+  const no = negations(text) > 0;
+  for (const piece of against) {
+    const other = termsOf(piece);
+    if (other.size < 3 || (negations(piece) > 0) === no) continue;
+    if (jaccard(terms, other) >= CONTRADICT_SIMILAR) return piece;
+  }
+  return null;
+}

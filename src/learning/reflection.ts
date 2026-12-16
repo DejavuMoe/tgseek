@@ -52,7 +52,7 @@ import { MAX_SKILL_BYTES, SkillError, type SkillManager } from "../skills/manage
 import type { TaskTracker } from "../util/tasks";
 import { localDate } from "../util/time";
 import { collectEvidence, NO_EVIDENCE, type GroupEvidence } from "./evidence";
-import type { LessonStore } from "./lessons";
+import type { LessonCandidate, LessonStore } from "./lessons";
 import type { PreferenceLearner } from "./preferences";
 import type { LearningBudget, LessonAuthor } from "./safety";
 import type { SkillLifecycle } from "./skills";
@@ -179,7 +179,7 @@ export interface ReflectionDeps {
   repos: Pick<Repos, "traces" | "memories" | "lessons" | "settings"> & Partial<Pick<Repos, "episodes" | "sessionEvents" | "outcomes">>;
   llm: LlmClient;
   slotAvailable: (slot: ModelSlotName) => boolean;
-  lessons: Pick<LessonStore, "propose" | "reviewRetire">;
+  lessons: Pick<LessonStore, "propose" | "reviewRetire" | "nearOf">;
   preferences?: Pick<PreferenceLearner, "propose"> | null;
   skillLifecycle?: Pick<SkillLifecycle, "propose"> | null;
   skills: Pick<SkillManager, "list" | "get">;
@@ -504,10 +504,9 @@ export class ReflectionService {
       }
       const author = authorOf(cited);
       const evidence = evidenceOf(cited);
-      const result = this.deps.lessons.propose(
-        { text: item.text, about: item.about, subject: item.subject, basis: "reflection", replaces: item.replaces && shownIds.has(item.replaces) ? item.replaces : null },
-        { author, source: "reflection", eventSource: "reflection", evidence, untrusted, trusted, now },
-      );
+      const candidate: LessonCandidate = { text: item.text, about: item.about, subject: item.subject, basis: "reflection", replaces: item.replaces && shownIds.has(item.replaces) ? item.replaces : null };
+      const nearId = await this.deps.lessons.nearOf(candidate, author);
+      const result = this.deps.lessons.propose(candidate, { author, source: "reflection", eventSource: "reflection", evidence, untrusted, trusted, now, nearId });
       if (result.status === "refused") {
         report.rejected++;
         continue;

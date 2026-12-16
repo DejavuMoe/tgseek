@@ -479,7 +479,7 @@ export type LearningKind = "fact" | "profile" | "lesson" | "skill" | "preference
 export type LearningAction = "add" | "update" | "supersede" | "merge" | "retire" | "create" | "disable" | "append";
 /** `pending` waits for an owner, `applied` is in effect, `rejected` was declined, `undone` was taken back. */
 export type LearningStatus = "pending" | "applied" | "rejected" | "undone";
-export type LearningSource = "turn" | "reflection" | "skill-lifecycle" | "tool" | "admin" | "autonomous";
+export type LearningSource = "turn" | "reflection" | "skill-lifecycle" | "tool" | "admin" | "plugin" | "autonomous" | "housekeeping";
 /** Whose evidence it is: `autonomous` is a goal, background or scheduled run, `untrusted` text from a tool result or a page. */
 export type LearningOrigin = "owner" | "moderator" | "member" | "autonomous" | "untrusted";
 export interface LearningEvidence { turnId?: string; turns?: string[]; traces?: number[]; episodes?: number[]; reason?: string }
@@ -505,7 +505,7 @@ export interface LearningEventsResponse { events: LearningEvent[]; pending: numb
 /** How far a lesson reaches: the subject is a user id (`member`), a tool name (`tool`) or a skill id (`skill`). */
 export type LessonKind = "global" | "chat" | "member" | "tool" | "skill";
 export type LessonSource = "turn" | "reflection" | "admin" | "file";
-export type LessonRetireReason = "low-confidence" | "merged" | "replaced" | "evicted" | "removed" | "undone" | "forgotten";
+export type LessonRetireReason = "low-confidence" | "merged" | "replaced" | "evicted" | "removed" | "undone" | "forgotten" | "unused" | "corrected" | "tool-changed" | "contradicts" | "source-reading";
 export interface Lesson {
   id: number; kind: LessonKind; scopeKey: string; subject: string;
   /** For a `member` lesson: the member's name, when known. */

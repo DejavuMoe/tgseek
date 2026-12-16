@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { Context } from "cordis";
 import { z } from "zod";
 import type { ToolRunOutcome, ToolRunner } from "../llm/agent-loop";
@@ -90,6 +91,16 @@ export class ToolExecutor {
   /** Whether a tool with this name is currently registered. */
   has(name: string): boolean {
     return this.byName.has(name) || name === TOOL_LOAD;
+  }
+
+  /**
+   * A short fingerprint of a registered tool's argument schema, or `null` when no tool has the name: a tool lesson is
+   * bound to it and retired when it changes (DU-97). The description is left out; rewording does not change a tool.
+   */
+  schemaVersion(name: string): string | null {
+    const spec = this.lookup(name);
+    if (!spec) return null;
+    return createHash("sha256").update(JSON.stringify(schemaShape(this.jsonSchemaOf(spec)))).digest("hex").slice(0, 16);
   }
 
   /** A registered tool, or the executor's own `tool_load` (never part of `specs()`: it exists only in a turn with deferred groups). */
@@ -391,4 +402,23 @@ export class ToolExecutor {
     }
     return schema;
   }
+}
+
+/** Words about a schema that do not change what a tool takes: left out of its fingerprint. */
+const SCHEMA_PROSE = new Set(["description", "title", "examples", "$comment"]);
+
+/** Keywords whose value maps names (an argument called `title`, say) to schemas. */
+const SCHEMA_MAPS = new Set(["properties", "patternProperties", "$defs", "definitions", "dependentSchemas"]);
+
+/** A schema without its prose, keys in order: what a tool's fingerprint is taken over. */
+function schemaShape(value: unknown, names = false): unknown {
+  if (Array.isArray(value)) return value.map((item) => schemaShape(item));
+  if (!value || typeof value !== "object") return value;
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(value).sort()) {
+    if (!names && SCHEMA_PROSE.has(key)) continue;
+    const child = (value as Record<string, unknown>)[key];
+    out[key] = names ? schemaShape(child) : schemaShape(child, SCHEMA_MAPS.has(key));
+  }
+  return out;
 }
