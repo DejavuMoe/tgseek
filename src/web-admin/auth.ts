@@ -8,6 +8,15 @@ import { KeyedSerialQueue } from "../util/tasks";
 import { generateRecoveryCodes, generateTotpSecret, hashRecoveryCode, otpauthUri, verifyTotp } from "./totp";
 
 const COOKIE = "tgseek_admin";
+/**
+ * A browser that signed in before (DU-86): its failures count against itself, not against its address, so behind
+ * a reverse proxy (one address for everyone) a stranger's failures never lock the operator out. Signed with the
+ * session subkey and bound to the current username and password, so it dies with a password change or a reset.
+ */
+const DEVICE_COOKIE = "tgseek_device";
+const DEVICE_COOKIE_SECONDS = 30 * 86_400;
+/** Failures from all addresses without a known browser within `LOCK_MS` that pause them all (overall back-off). */
+const MAX_GLOBAL_FAILURES = 20;
 const ADMIN_SESSION_SECONDS = 43_200;
 /** A setup session only has to last long enough to fill in the form. */
 const SETUP_SESSION_SECONDS = 1_800;
@@ -98,30 +107,63 @@ export function formatSetupBanner(token: string, port: number, reason: "first-bo
   ].join("\n");
 }
 
+/**
+ * Failed sign-ins: `MAX_FAILURES` within `LOCK_MS` lock one key (a known browser, else an address) for `LOCK_MS`;
+ * `MAX_GLOBAL_FAILURES` failures of pooled attempts (unknown browsers, from any address) pause every pooled attempt
+ * for `LOCK_MS` (many addresses guessing together). A known browser and the setup token are never pooled. Pooled
+ * attempts still being checked hold a place, so guesses sent together from many addresses cannot all slip in
+ * before the failures are counted.
+ */
 class LoginAttempts {
   private readonly clients = new Map<string, { failures: number[]; lockedUntil: number }>();
+  private globalFailures: number[] = [];
+  private globalLockedUntil = 0;
+  private inflight = 0;
   private sweptAt = 0;
 
-  retryAfter(ip: string, now: number): number {
+  /** Takes a place for one pooled attempt being checked; false when the failures and the places fill the budget. */
+  reserve(now: number): boolean {
+    this.globalFailures = this.globalFailures.filter((at) => at > now - LOCK_MS);
+    if (this.globalFailures.length + this.inflight >= MAX_GLOBAL_FAILURES) return false;
+    this.inflight += 1;
+    return true;
+  }
+
+  release(): void {
+    this.inflight = Math.max(0, this.inflight - 1);
+  }
+
+  retryAfter(key: string, now: number, pooled: boolean): number {
     if (now >= this.sweptAt + LOCK_MS) {
-      for (const [key, entry] of this.clients) {
-        if (entry.lockedUntil <= now && (entry.failures.at(-1) ?? 0) <= now - LOCK_MS) this.clients.delete(key);
+      for (const [entryKey, entry] of this.clients) {
+        if (entry.lockedUntil <= now && (entry.failures.at(-1) ?? 0) <= now - LOCK_MS) this.clients.delete(entryKey);
       }
+      this.globalFailures = this.globalFailures.filter((at) => at > now - LOCK_MS);
       this.sweptAt = now;
     }
-    return Math.max(0, Math.ceil(((this.clients.get(ip)?.lockedUntil ?? 0) - now) / 1000));
+    const own = this.clients.get(key)?.lockedUntil ?? 0;
+    const until = pooled ? Math.max(own, this.globalLockedUntil) : own;
+    return Math.max(0, Math.ceil((until - now) / 1000));
   }
 
-  fail(ip: string, now: number): number {
-    const failures = (this.clients.get(ip)?.failures ?? []).filter((at) => at > now - LOCK_MS);
+  fail(key: string, now: number, pooled: boolean): number {
+    const failures = (this.clients.get(key)?.failures ?? []).filter((at) => at > now - LOCK_MS);
     failures.push(now);
     const lockedUntil = failures.length >= MAX_FAILURES ? now + LOCK_MS : 0;
-    this.clients.set(ip, { failures: lockedUntil ? [] : failures, lockedUntil });
-    return lockedUntil ? LOCK_MS / 1000 : 0;
+    this.clients.set(key, { failures: lockedUntil ? [] : failures, lockedUntil });
+    if (pooled) {
+      this.globalFailures = this.globalFailures.filter((at) => at > now - LOCK_MS);
+      this.globalFailures.push(now);
+      if (this.globalFailures.length >= MAX_GLOBAL_FAILURES) {
+        this.globalLockedUntil = now + LOCK_MS;
+        this.globalFailures = [];
+      }
+    }
+    return this.retryAfter(key, now, pooled);
   }
 
-  clear(ip: string): void {
-    this.clients.delete(ip);
+  clear(key: string): void {
+    this.clients.delete(key);
   }
 }
 
@@ -212,29 +254,74 @@ export class AdminAuth {
     const throttled = (retryAfterSec: number) => fail(429, t(locale, "api.auth.tooManyLogins"), "TOO_MANY_ATTEMPTS", { retryAfterSec }, {
       "Retry-After": String(retryAfterSec),
     });
+    // A browser that signed in with the current credentials is counted by itself; every other one by its address.
+    const device = this.knownDevice(req);
+    const key = device !== null ? "device:" + device : "ip:" + ip;
+    // The overall pause covers unknown browsers only, and never the setup token (256 random bits): otherwise
+    // someone guessing from many addresses could keep the operator out even after `--reset-admin`.
+    const pooled = device === null && !this.setupRequired;
     let response: Response | undefined;
-    const pending = this.logins.enqueue(ip, async () => {
-      const retry = this.attempts.retryAfter(ip, Date.now());
+    const pending = this.logins.enqueue(key, async () => {
+      const retry = this.attempts.retryAfter(key, Date.now(), pooled);
       if (retry) {
         response = throttled(retry);
         return;
       }
-      const result = await this.authenticate(await readJson(req), locale);
-      if ("scope" in result) {
-        this.attempts.clear(ip);
-        response = this.startSession(req, result.scope);
+      if (pooled && !this.attempts.reserve(Date.now())) {
+        response = throttled(this.attempts.retryAfter(key, Date.now(), pooled) || 1);
         return;
       }
-      if (!result.countsAsFailure) {
-        response = result.response;
-        return;
+      try {
+        const result = await this.authenticate(await readJson(req), locale);
+        if ("scope" in result) {
+          this.attempts.clear(key);
+          response = this.startSession(req, result.scope);
+          if (result.scope === "admin") response.headers.append("Set-Cookie", this.deviceCookie(req));
+          return;
+        }
+        if (!result.countsAsFailure) {
+          response = result.response;
+          return;
+        }
+        const retryAfter = this.attempts.fail(key, Date.now(), pooled);
+        response = retryAfter ? throttled(retryAfter) : result.response;
+      } finally {
+        if (pooled) this.attempts.release();
       }
-      const retryAfter = this.attempts.fail(ip, Date.now());
-      response = retryAfter ? throttled(retryAfter) : result.response;
     });
-    if (!pending) return throttled(this.attempts.retryAfter(ip, Date.now()) || 1);
+    if (!pending) return throttled(this.attempts.retryAfter(key, Date.now(), pooled) || 1);
     await pending;
     return response!;
+  }
+
+  /** The id of the browser's device cookie when it is valid for the current credentials, else null. */
+  private knownDevice(req: Request): string | null {
+    const account = this.deps.adminAuth.get();
+    if (!account || account.mustSetup || !account.passwordHash) return null;
+    const cookie = req.headers.get("cookie")?.split(/;\s*/).find((item) => item.startsWith(DEVICE_COOKIE + "="));
+    const match = /^([A-Za-z0-9_-]{43})\.(\d{1,12})\.([A-Za-z0-9_-]{43})$/.exec(cookie?.slice(DEVICE_COOKIE.length + 1) ?? "");
+    if (!match) return null;
+    const [, id, issued, tag] = match as unknown as [string, string, string, string];
+    // The cookie's own age is checked here too: a copied cookie stops counting after 30 days whatever the browser says.
+    const age = Math.floor(Date.now() / 1000) - Number(issued);
+    if (age < -60 || age > DEVICE_COOKIE_SECONDS) return null;
+    return timingSafeEqual(this.deviceTag(id, issued, account.username, account.passwordHash), Buffer.from(tag, "base64url")) ? id : null;
+  }
+
+  private deviceTag(id: string, issued: string, username: string, passwordHash: string): Buffer {
+    return createHmac("sha256", this.deps.keys.session)
+      .update(`tgseek-admin-device:${id}:${issued}:${sha256Hex(username + "\0" + passwordHash)}`).digest();
+  }
+
+  /** A fresh device cookie for the current credentials, sent only to the sign-in route. */
+  private deviceCookie(req: Request): string {
+    const account = this.deps.adminAuth.get();
+    if (!account?.passwordHash) return "";
+    const id = randomToken();
+    const issued = String(Math.floor(Date.now() / 1000));
+    const value = `${id}.${issued}.${this.deviceTag(id, issued, account.username, account.passwordHash).toString("base64url")}`;
+    const secure = new URL(req.url).protocol === "https:" || req.headers.get("x-forwarded-proto") === "https";
+    return DEVICE_COOKIE + "=" + value + "; HttpOnly; SameSite=Strict; Path=/api/auth/login; Max-Age=" + DEVICE_COOKIE_SECONDS + (secure ? "; Secure" : "");
   }
 
   private async authenticate(
@@ -449,23 +536,28 @@ export class AdminAuth {
     }
     // Every setup session (this one included) ends here; the caller gets a fresh admin session.
     this.deps.adminSessions.revokeAll();
-    return this.startSession(req, "admin", {
+    const response = this.startSession(req, "admin", {
       ok: true,
       username,
       totpEnabled: Boolean(enrolment),
       ...(enrolment ? { recoveryCodes: enrolment.recoveryCodes } : {}),
     });
+    // The browser that finished the setup is known from now on.
+    response.headers.append("Set-Cookie", this.deviceCookie(req));
+    return response;
   }
 
-  async changePassword(req: Request, session: AdminSession, ip: string): Promise<Response> {
+  async changePassword(req: Request, session: AdminSession, _ip: string): Promise<Response> {
     const locale = requestLocale(req);
-    const retry = this.attempts.retryAfter(ip, Date.now());
+    // A signed-in session is counted by itself: a stranger's failures on the same address never block it (DU-86).
+    const key = "session:" + session.nonce;
+    const retry = this.attempts.retryAfter(key, Date.now(), false);
     if (retry) return fail(429, t(locale, "api.auth.tooManyAttempts"), "TOO_MANY_ATTEMPTS", { retryAfterSec: retry }, { "Retry-After": String(retry) });
     const body = await readJson(req);
     const account = this.deps.adminAuth.get();
     const current = field(body, "currentPassword");
     if (!account?.passwordHash || !current || !(await verifyPassword(current, account.passwordHash))) {
-      this.attempts.fail(ip, Date.now());
+      this.attempts.fail(key, Date.now(), false);
       return fail(401, t(locale, "api.auth.currentPasswordInvalid"), "INVALID_CREDENTIALS");
     }
     const next = field(body, "newPassword");
@@ -475,7 +567,8 @@ export class AdminAuth {
     registerSecret(passwordHash);
     this.deps.adminAuth.update({ passwordHash });
     const signedOut = this.deps.adminSessions.revokeAll(session.nonce);
-    return Response.json({ ok: true, otherSessionsSignedOut: signedOut });
+    // The old device cookies end with the old password; this browser gets a new one.
+    return Response.json({ ok: true, otherSessionsSignedOut: signedOut }, { headers: { "Set-Cookie": this.deviceCookie(req) } });
   }
 
   async totpEnable(req: Request, session: AdminSession): Promise<Response> {
@@ -498,9 +591,10 @@ export class AdminAuth {
   }
 
   /** Turning the second factor off needs the password and a current code or recovery code. */
-  async totpDisable(req: Request, _session: AdminSession, ip: string): Promise<Response> {
+  async totpDisable(req: Request, session: AdminSession, _ip: string): Promise<Response> {
     const locale = requestLocale(req);
-    const retry = this.attempts.retryAfter(ip, Date.now());
+    const key = "session:" + session.nonce;
+    const retry = this.attempts.retryAfter(key, Date.now(), false);
     if (retry) return fail(429, t(locale, "api.auth.tooManyAttempts"), "TOO_MANY_ATTEMPTS", { retryAfterSec: retry }, { "Retry-After": String(retry) });
     const account = this.deps.adminAuth.get();
     if (!account?.totpEnabled) return fail(409, t(locale, "api.auth.totpNotEnabled"), "TOTP_NOT_ENABLED");
@@ -509,7 +603,7 @@ export class AdminAuth {
     const code = field(body, "code") ?? field(body, "totp") ?? field(body, "recoveryCode");
     const passwordOk = Boolean(password && account.passwordHash && (await verifyPassword(password, account.passwordHash)));
     if (!passwordOk || !code || !this.checkSecondFactor(code)) {
-      this.attempts.fail(ip, Date.now());
+      this.attempts.fail(key, Date.now(), false);
       return fail(401, t(locale, "api.auth.passwordOrCodeInvalid"), "INVALID_CREDENTIALS");
     }
     this.deps.adminAuth.update({ totpSecretEnc: null, totpEnabled: false, recoveryCodeHashes: [] });

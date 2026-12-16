@@ -656,7 +656,10 @@ export class MemoriesRepo {
     `).all(model, afterId, now, limit).map(toMemory);
   }
 
-  /** Include scopes that have summary threads even when they have no long-term memories. */
+  /**
+   * Include scopes that have summary threads even when they have no long-term memories. `unreviewed` leaves out
+   * rules: the nightly pass never reviews them (DU-86).
+   */
   scopeStats(now = Date.now()) {
     type Counts = { scopeKey: string; active: number; expired: number; pinned: number; unreviewed: number; retired: number };
     type Thread = { threadId: string; msgCount: number; updatedAt: number };
@@ -664,7 +667,7 @@ export class MemoriesRepo {
       SUM(superseded_at IS NULL AND (expires_at IS NULL OR expires_at > ?1)) AS active,
       SUM(superseded_at IS NULL AND expires_at IS NOT NULL AND expires_at <= ?1) AS expired,
       SUM(superseded_at IS NULL AND pinned = 1) AS pinned,
-      SUM(superseded_at IS NULL AND pinned=0 AND consolidated_at IS NULL AND (expires_at IS NULL OR expires_at > ?1)) AS unreviewed,
+      SUM(superseded_at IS NULL AND pinned=0 AND category != 'rule' AND consolidated_at IS NULL AND (expires_at IS NULL OR expires_at > ?1)) AS unreviewed,
       SUM(superseded_at IS NOT NULL) AS retired
       FROM memories GROUP BY scope_key`).all(now);
     const scopes = new Map(counts.map(row => [row.scopeKey, { ...row, summaryThreads: [] as Thread[] }]));
