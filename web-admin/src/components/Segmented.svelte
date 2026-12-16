@@ -1,5 +1,9 @@
 <script lang="ts" generics="T extends string">
-  /** `title`: the longer name of an option whose label is abbreviated (shown on hover). */
+  /**
+   * Chooses one value (a setting, a chart's metric or range, a form's source). To switch what a page or a section shows,
+   * use `Tabs` (with `pills` inside a section) instead.
+   * `title`: the longer name of an option whose label is abbreviated (shown on hover).
+   */
   let { options, value, onchange, label }: {
     options: Array<{ value: T; label: string; title?: string }>; value: T; onchange: (value: T) => void; label: string;
   } = $props();

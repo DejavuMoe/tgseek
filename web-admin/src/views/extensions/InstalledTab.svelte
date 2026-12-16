@@ -175,7 +175,7 @@
     {:else}
       <div class="card">
         <Empty icon="box" title={t("inst.empty")} hint={t("inst.emptyHint")}>
-          {#snippet action()}<button class="btn primary" type="button" onclick={() => navigate("extensions", "market")}><Icon name="store" size={14} />{t("inst.goMarket")}</button>{/snippet}
+          {#snippet action()}<button class="btn" type="button" onclick={() => navigate("extensions", "market")}><Icon name="store" size={14} />{t("inst.goMarket")}</button>{/snippet}
         </Empty>
       </div>
     {/if}
