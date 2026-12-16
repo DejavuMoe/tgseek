@@ -79,7 +79,7 @@ A document imported from a web page is listed with a link to that page.
 
 Passages are treated as reference material. Text inside a document cannot give the bot instructions or permissions.
 
-The automatic lookup can be switched off under **System & Security → General → Self-learning & evolution** (**Look up the knowledge base before answering**). The bot can then still search when it decides to.
+The automatic lookup can be switched off under **Agent & RBAC → Learning → Settings** (**Look up the knowledge base before answering**). The bot can then still search when it decides to.
 
 ### Strict mode
 

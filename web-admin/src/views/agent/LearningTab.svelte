@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from "svelte";
   import Badge from "../../components/Badge.svelte";
   import Empty from "../../components/Empty.svelte";
   import Icon from "../../components/Icon.svelte";
@@ -10,13 +11,14 @@
   import { compact, count, percent } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import type { Chat, LearningModes, LearningOverview } from "../../lib/types";
-  import { confirmDiscard } from "../../lib/ui.svelte";
+  import { confirmDiscard, hashParams } from "../../lib/ui.svelte";
   import { learnModeLabel } from "../labels";
   import LearningLedger from "./LearningLedger.svelte";
+  import LearningSettings from "./LearningSettings.svelte";
   import LessonsPanel from "./LessonsPanel.svelte";
 
-  /** Agent → Learning: what waits for an owner, today's budget and the modes, then the ledger and the lessons. */
-  type Part = "ledger" | "lessons";
+  /** Agent → Learning: what waits for an owner, today's budget and the modes, then the ledger, the lessons and the settings. */
+  type Part = "ledger" | "lessons" | "settings";
 
   let overview = $state<LearningOverview | null>(null);
   let loaded = $state(false);
@@ -24,7 +26,8 @@
   /** The service has no learning endpoints (an older build): nothing below can work. */
   let unavailable = $state(false);
   let chats = $state<Chat[]>([]);
-  let part = $state<Part>("ledger");
+  // `#/agent/learning?part=settings` opens the settings (the old General page link sends people here).
+  let part = $state<Part>(hashParams().get("part") === "settings" ? "settings" : "ledger");
   /** Kept current by the ledger, whose every answer carries the count. */
   let pending = $state(0);
 
@@ -50,6 +53,18 @@
     if (part === next || !(await confirmDiscard())) return;
     part = next;
   }
+
+  /** The parts sit below the overview: the settings are scrolled into view when asked for. */
+  let parts = $state<HTMLElement>();
+  async function openSettings() {
+    await switchPart("settings");
+    if (part !== "settings") return;
+    await tick();
+    parts?.scrollIntoView({ block: "start", behavior: "smooth" });
+  }
+  $effect(() => {
+    if (loaded && parts && hashParams().get("part") === "settings") void tick().then(() => parts?.scrollIntoView({ block: "start" }));
+  });
 
   const stats = $derived.by((): StatItem[] => {
     if (!overview) return [];
@@ -97,7 +112,7 @@
 {:else}
   <Section title={t("lrn.title")} description={t("lrn.desc")}>
     {#snippet actions()}
-      <a class="btn sm" href="#/system/general?section=learning"><Icon name="settings" size={13} />{t("lrn.modesEdit")}</a>
+      <button class="btn sm" type="button" onclick={() => void openSettings()}><Icon name="settings" size={13} />{t("lrn.modesEdit")}</button>
     {/snippet}
     {#if error}
       <Notice tone="danger">
@@ -125,17 +140,20 @@
   </Section>
 
   {#if loaded}
-    <div class="tab-subtabs lrn-parts">
+    <div class="tab-subtabs lrn-parts anchor-target" bind:this={parts}>
       <Tabs label={t("lrn.parts")} value={part} onchange={switchPart} options={[
         { value: "ledger", label: t("lrn.part.ledger"), count: pending > 0 ? pending : undefined },
         { value: "lessons", label: t("lrn.part.lessons"), count: overview ? overview.lessons.live : undefined },
+        { value: "settings", label: t("lrn.part.settings") },
       ]} />
     </div>
     <div class="tab-panel">
       {#if part === "ledger"}
         <LearningLedger {chats} initialPending={pending} onchanged={load} onpending={(n) => (pending = n)} />
-      {:else}
+      {:else if part === "lessons"}
         <LessonsPanel {chats} onchanged={load} />
+      {:else}
+        <LearningSettings onsaved={load} />
       {/if}
     </div>
   {/if}

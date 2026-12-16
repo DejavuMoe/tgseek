@@ -136,7 +136,7 @@ Also check that the person has the permission: owners depend on the **Who can us
 
 See [Memory](memory.md) for how the layers work.
 
-- **Nothing is learned**: check **System & Security → General → Self-learning & evolution → Learning modes** (a kind set to **Off** is never learned, one set to **Ask first** waits under **Agent & RBAC → Learning**), that the conversation's own **Learning** switch is on, that today's learning budget is not used up (**Agent & RBAC → Learning**), and that a model answers for the `fast` slot (**Models** shows which slot stands in when it is empty).
+- **Nothing is learned**: check **Agent & RBAC → Learning → Settings → Learning modes** (a kind set to **Off** is never learned, one set to **Ask first** waits under **Agent & RBAC → Learning**), that the conversation's own **Learning** switch is on, that today's learning budget is not used up (**Agent & RBAC → Learning**), and that a model answers for the `fast` slot (**Models** shows which slot stands in when it is empty).
 - **A fact from one group is unknown in another**: this is by design. Memory is kept per conversation. Only what a person says about how to address and answer them follows that person.
 - **An old fact came back, or a memory disappeared**: open the conversation under **Agent & RBAC → Memory & chats** and press **Retired (n)**. Retired memories can be restored for 30 days.
 - **A member's "rule" was not kept**: only an owner, a moderator or a person in their own direct chat can set a rule.

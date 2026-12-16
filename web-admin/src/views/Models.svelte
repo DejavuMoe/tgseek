@@ -343,85 +343,84 @@
 
   {#if overviewError}{@render retry("warn", t("fb.overviewFailed", { error: overviewError }))}{/if}
 
-  <div class="two-col">
-    <Section title={t("fb.title")} description={t("fb.desc")}>
-      {#snippet actions()}
-        {#if cooling.length > 0}<button class="btn sm" type="button" onclick={clearCooldowns}>{t("fb.clearCooldown")}</button>{/if}
-        {#if overview?.fallback?.mode === "auto"}
-          <button class="btn sm" type="button" disabled={probing} onclick={refreshFallback}>
-            <span class:spin={probing}><Icon name={probing ? "loader" : "refresh"} size={13} /></span>{probing ? t("fb.probing") : t("fb.refresh")}
-          </button>
-        {/if}
-        <!-- The drawer starts from the current setting: without the overview it would show defaults as if they were saved. -->
-        <button class="btn sm" type="button" disabled={!overview} onclick={() => (fallbackEdit = true)}>{t("fb.configure")}</button>
-      {/snippet}
-      <div class="card">
-        {#if overview}
-          <dl class="kv">
-            <dt>{t("fb.mode")}</dt>
-            <dd>{#if overview.fallback}<Badge tone={overview.fallback.mode === "off" ? "neutral" : "accent"}>{t(overview.fallback.mode === "auto" ? "fb.auto" : overview.fallback.mode === "manual" ? "fb.manual" : "fb.off")}</Badge>{:else}<Badge>{t("fb.disabled")}</Badge>{/if}</dd>
-            <dt>{t("fb.current")}</dt>
-            <dd>{#if overview.fallback?.modelId}<span class="dot ok"></span><ModelName provider={overview.fallback.providerId ?? ""} model={overview.fallback.modelId} />{:else}<span class="fg-3">{t("fb.none")}</span>{/if}</dd>
-            <dt>{t("fb.backups")}</dt>
-            <dd>
-              {#if overview.fallback?.backups.length}
-                <!-- The order requests try them in. -->
-                <ol class="model-chain">
-                  {#each overview.fallback.backups as backup, index (backup.providerId + "/" + backup.modelId)}
-                    <li><span class="chain-index">{index + 1}</span><ModelName provider={backup.providerId} model={backup.modelId} /></li>
-                  {/each}
-                </ol>
-              {:else}<span class="fg-3">{t("fb.none")}</span>{/if}
-            </dd>
-            <dt>{t("fb.cooldowns")}</dt>
-            <dd>
-              {#each cooling as item (item.target)}
-                {@const target = splitModelKey(item.target)}
-                <span class="row" title={datetimeFull(item.until)}><ModelName provider={target.provider} model={target.model} /><Badge tone="warn">{t("fb.cooldownEnds", { when: relative(item.until, now) })}</Badge></span>
-              {:else}<span class="fg-3">{t("fb.noCooldowns")}</span>{/each}
-            </dd>
-            {#if restingKeys.length}
-              <dt>{t("keys.resting")}</dt>
-              <dd>
-                {#each restingKeys as item (item.providerId)}
-                  <span class="row" title={datetimeFull(item.until)}><span class="mono">{item.providerId}</span><Badge tone="warn">{t("keys.restingOf", { n: item.resting, total: item.keys, when: relative(item.until, now) })}</Badge></span>
+  <!-- One below the other: the usage table needs the full width for model names. -->
+  <Section title={t("fb.title")} description={t("fb.desc")}>
+    {#snippet actions()}
+      {#if cooling.length > 0}<button class="btn sm" type="button" onclick={clearCooldowns}>{t("fb.clearCooldown")}</button>{/if}
+      {#if overview?.fallback?.mode === "auto"}
+        <button class="btn sm" type="button" disabled={probing} onclick={refreshFallback}>
+          <span class:spin={probing}><Icon name={probing ? "loader" : "refresh"} size={13} /></span>{probing ? t("fb.probing") : t("fb.refresh")}
+        </button>
+      {/if}
+      <!-- The drawer starts from the current setting: without the overview it would show defaults as if they were saved. -->
+      <button class="btn sm" type="button" disabled={!overview} onclick={() => (fallbackEdit = true)}>{t("fb.configure")}</button>
+    {/snippet}
+    <div class="card">
+      {#if overview}
+        <dl class="kv">
+          <dt>{t("fb.mode")}</dt>
+          <dd>{#if overview.fallback}<Badge tone={overview.fallback.mode === "off" ? "neutral" : "accent"}>{t(overview.fallback.mode === "auto" ? "fb.auto" : overview.fallback.mode === "manual" ? "fb.manual" : "fb.off")}</Badge>{:else}<Badge>{t("fb.disabled")}</Badge>{/if}</dd>
+          <dt>{t("fb.current")}</dt>
+          <dd>{#if overview.fallback?.modelId}<span class="dot ok"></span><ModelName provider={overview.fallback.providerId ?? ""} model={overview.fallback.modelId} />{:else}<span class="fg-3">{t("fb.none")}</span>{/if}</dd>
+          <dt>{t("fb.backups")}</dt>
+          <dd>
+            {#if overview.fallback?.backups.length}
+              <!-- The order requests try them in. -->
+              <ol class="model-chain">
+                {#each overview.fallback.backups as backup, index (backup.providerId + "/" + backup.modelId)}
+                  <li><span class="chain-index">{index + 1}</span><ModelName provider={backup.providerId} model={backup.modelId} /></li>
                 {/each}
-              </dd>
-            {/if}
-          </dl>
-          {#if overview.fallback?.checkedAt}<div class="card-footer fg-3" title={datetimeFull(overview.fallback.checkedAt)}>{t("fb.checkedAt", { when: relative(overview.fallback.checkedAt, now) })}</div>{/if}
-        {:else}
-          <Empty icon="alert" title={t("common.loadFailed")} />
-        {/if}
-      </div>
-    </Section>
-
-    <Section title={t("usage.title")} description={t("usage.desc")}>
-      <div class="card table-scroll">
-        {#if overview}
-          <table class="table">
-            <thead><tr><th>{t("usage.col.model")}</th><th class="num">{t("usage.col.calls")}</th><th class="num">{t("usage.col.fail")}</th><th class="num">{t("usage.col.in")} / {t("usage.col.out")}</th><th class="num">{t("usage.col.latency")}</th></tr></thead>
-            <tbody>
-              {#each byModel as row (row.providerId + "/" + row.modelId)}
-                <tr>
-                  <td><ModelName provider={row.providerId} model={row.modelId} strong /></td>
-                  <td class="num">{compact(row.calls)}</td>
-                  <td class="num" class:danger-fg={row.failures > 0}>{row.failures ? compact(row.failures) : "—"}</td>
-                  <td class="num">{compact(row.inputTokens)} / {compact(row.outputTokens)}</td>
-                  <!-- The service already averages the latency per model. -->
-                  <td class="num">{ms(row.latencyMs)}</td>
-                </tr>
-              {:else}
-                <tr><td class="empty-cell" colspan="5"><Empty icon="chart" title={t("usage.empty")} /></td></tr>
+              </ol>
+            {:else}<span class="fg-3">{t("fb.none")}</span>{/if}
+          </dd>
+          <dt>{t("fb.cooldowns")}</dt>
+          <dd>
+            {#each cooling as item (item.target)}
+              {@const target = splitModelKey(item.target)}
+              <span class="row" title={datetimeFull(item.until)}><ModelName provider={target.provider} model={target.model} /><Badge tone="warn">{t("fb.cooldownEnds", { when: relative(item.until, now) })}</Badge></span>
+            {:else}<span class="fg-3">{t("fb.noCooldowns")}</span>{/each}
+          </dd>
+          {#if restingKeys.length}
+            <dt>{t("keys.resting")}</dt>
+            <dd>
+              {#each restingKeys as item (item.providerId)}
+                <span class="row" title={datetimeFull(item.until)}><span class="mono">{item.providerId}</span><Badge tone="warn">{t("keys.restingOf", { n: item.resting, total: item.keys, when: relative(item.until, now) })}</Badge></span>
               {/each}
-            </tbody>
-          </table>
-        {:else}
-          <Empty icon="alert" title={t("common.loadFailed")} />
-        {/if}
-      </div>
-    </Section>
-  </div>
+            </dd>
+          {/if}
+        </dl>
+        {#if overview.fallback?.checkedAt}<div class="card-footer fg-3" title={datetimeFull(overview.fallback.checkedAt)}>{t("fb.checkedAt", { when: relative(overview.fallback.checkedAt, now) })}</div>{/if}
+      {:else}
+        <Empty icon="alert" title={t("common.loadFailed")} />
+      {/if}
+    </div>
+  </Section>
+
+  <Section title={t("usage.title")} description={t("usage.desc")}>
+    <div class="card table-scroll">
+      {#if overview}
+        <table class="table">
+          <thead><tr><th>{t("usage.col.model")}</th><th class="num">{t("usage.col.calls")}</th><th class="num">{t("usage.col.fail")}</th><th class="num">{t("usage.col.in")} / {t("usage.col.out")}</th><th class="num">{t("usage.col.latency")}</th></tr></thead>
+          <tbody>
+            {#each byModel as row (row.providerId + "/" + row.modelId)}
+              <tr>
+                <td><ModelName provider={row.providerId} model={row.modelId} strong /></td>
+                <td class="num">{compact(row.calls)}</td>
+                <td class="num" class:danger-fg={row.failures > 0}>{row.failures ? compact(row.failures) : "—"}</td>
+                <td class="num">{compact(row.inputTokens)} / {compact(row.outputTokens)}</td>
+                <!-- The service already averages the latency per model. -->
+                <td class="num">{ms(row.latencyMs)}</td>
+              </tr>
+            {:else}
+              <tr><td class="empty-cell" colspan="5"><Empty icon="chart" title={t("usage.empty")} /></td></tr>
+            {/each}
+          </tbody>
+        </table>
+      {:else}
+        <Empty icon="alert" title={t("common.loadFailed")} />
+      {/if}
+    </div>
+  </Section>
 
   <Section title={t("providers.title")} description={t("providers.desc")}>
     {#each providers as provider (provider.id)}

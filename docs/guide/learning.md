@@ -124,7 +124,7 @@ In chat, the owner gets:
 
 ## Settings
 
-**System & Security → General → Self-learning & evolution → Learning modes** sets each kind on its own:
+**Agent & RBAC → Learning → Settings → Learning modes** sets each kind on its own:
 
 | Kind | Default | Off means |
 | --- | --- | --- |

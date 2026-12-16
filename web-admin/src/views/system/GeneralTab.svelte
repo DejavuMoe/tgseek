@@ -8,12 +8,11 @@
   import Select from "../../components/Select.svelte";
   import Setting from "../../components/Setting.svelte";
   import Switch from "../../components/Switch.svelte";
-  import { tick } from "svelte";
   import { api, errorText } from "../../lib/api";
   import { LANGS, t } from "../../lib/i18n.svelte";
-  import type { ContextBudget, EpisodeMode, LearningMode, LearnMode, Locale, LogLevel, RuntimeSettingsValues, SandboxEnvironment, SandboxMode } from "../../lib/types";
+  import type { ContextBudget, Locale, LogLevel, RuntimeSettingsValues, SandboxEnvironment, SandboxMode } from "../../lib/types";
   import { confirmAction, hashParams, markUnsaved, toast } from "../../lib/ui.svelte";
-  import { learnModeLabel, logLevelLabel } from "../labels";
+  import { logLevelLabel } from "../labels";
   import SandboxActivityPanel from "./SandboxActivityPanel.svelte";
   import SandboxFilesPanel from "./SandboxFilesPanel.svelte";
   import ToolboxPanel from "./ToolboxPanel.svelte";
@@ -84,18 +83,6 @@
   const ENV_RESERVED = new Set(["PATH", "LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "HOME", "TMPDIR"]);
   const ENV_MAX = 50;
   const ENV_VALUE_MAX = 2048;
-  interface LearningForm {
-    factLearningMode: LearnMode; lessonLearningMode: LearnMode; preferenceLearningMode: LearnMode; learningMode: LearningMode;
-    reflectionEnabled: boolean; learningWeeklySummary: boolean; autonomousLearningEnabled: boolean;
-    episodeMode: EpisodeMode; kbAutoRetrieve: boolean;
-    /** A cleared number input binds null; the field then shows its error and Save stays off. */
-    kbMaxChunks: number | null;
-    learningDailyTokens: number | null;
-  }
-  /** Same bounds as `kbMaxChunks` in src/settings.ts. */
-  const KB_MAX_CHUNKS = { min: 1_000, max: 500_000 } as const;
-  /** Same bounds and default as `learningDailyTokens` in src/settings.ts (0 = no limit). */
-  const LEARNING_TOKENS = { min: 0, max: 100_000_000, default: 200_000 } as const;
 
   /** Daily limits on what model use may cost or spend; 0 = no limit. A cleared number input binds null (the field then shows its error). */
   interface BudgetForm {
@@ -123,30 +110,11 @@
   let sandboxError = $state("");
   /** What the kernel enforces (`GET /api/sandbox/status`); null until known or from an older service. */
   let sandboxStatus = $state<SandboxEnvironment | null>(null);
-  let learning = $state<LearningForm | null>(null);
-  let learningBusy = $state(false);
-  let learningError = $state("");
 
   const modes = $derived<Array<{ value: SandboxMode; label: string; hint?: string }>>([
     { value: "off", label: t("sbx.mode.off"), hint: t("sbx.mode.offHint") },
     { value: "owner_dm", label: t("sbx.mode.ownerDm"), hint: t("sbx.mode.ownerDmHint") },
     { value: "owner_anywhere", label: t("sbx.mode.ownerAnywhere"), hint: t("sbx.mode.ownerAnywhereHint") },
-  ]);
-  /** Facts, lessons and owner preferences share one set of modes: never, after an owner approves, or at once with an undo. */
-  const learnModes = $derived<Array<{ value: LearnMode; label: string; hint?: string }>>([
-    { value: "off", label: learnModeLabel("off"), hint: t("learn.lm.offHint") },
-    { value: "confirm", label: learnModeLabel("confirm"), hint: t("learn.lm.confirmHint") },
-    { value: "auto", label: learnModeLabel("auto"), hint: t("learn.lm.autoHint") },
-  ]);
-  const learningModes = $derived<Array<{ value: LearningMode; label: string; hint?: string }>>([
-    { value: "off", label: learnModeLabel("off"), hint: t("learn.mode.offHint") },
-    { value: "confirm", label: learnModeLabel("confirm"), hint: t("learn.mode.confirmHint") },
-    { value: "auto", label: learnModeLabel("auto"), hint: t("learn.mode.autoHint") },
-  ]);
-  const episodeModes = $derived<Array<{ value: EpisodeMode; label: string; hint?: string }>>([
-    { value: "summary", label: t("learn.episode.summary"), hint: t("learn.episode.summaryHint") },
-    { value: "outline", label: t("learn.episode.outline"), hint: t("learn.episode.outlineHint") },
-    { value: "off", label: t("learn.episode.off"), hint: t("learn.episode.offHint") },
   ]);
 
   function generalOf(values: Settings): GeneralForm {
@@ -231,18 +199,6 @@
     return typeof value === "number" && Number.isFinite(value) && value >= TOOLBOX_GIB.min && value <= TOOLBOX_GIB.max ? "" : t("sbx.toolboxCapInvalid");
   });
 
-  function learningOf(values: Settings): LearningForm {
-    return {
-      // A service from before v0.6.2 only knows the extraction switch.
-      factLearningMode: values.factLearningMode ?? (values.autoExtractEnabled === false ? "off" : "auto"),
-      lessonLearningMode: values.lessonLearningMode ?? "auto", preferenceLearningMode: values.preferenceLearningMode ?? "confirm",
-      learningMode: values.learningMode, reflectionEnabled: values.reflectionEnabled, learningWeeklySummary: values.learningWeeklySummary ?? true,
-      autonomousLearningEnabled: values.autonomousLearningEnabled ?? true,
-      learningDailyTokens: values.learningDailyTokens ?? LEARNING_TOKENS.default,
-      episodeMode: values.episodeMode ?? "summary", kbAutoRetrieve: values.kbAutoRetrieve ?? true, kbMaxChunks: values.kbMaxChunks ?? 50_000,
-    };
-  }
-
   /**
    * Only the fields the operator changed. A save then never writes back values that changed elsewhere in the
    * meantime (another tab, or an owner asking the bot in chat to change the iteration budgets).
@@ -261,7 +217,6 @@
     : {});
   // Comparing the converted values means an untouched KiB field is never rounded and sent back.
   const sandboxPatch = $derived<Partial<Settings>>(saved && sandbox ? changed(sandboxSettings(sandbox), sandboxSettings(sandboxOf(saved))) : {});
-  const learningPatch = $derived<Partial<LearningForm>>(saved && learning ? changed({ ...learning }, learningOf(saved)) : {});
   const budgetPatch = $derived<Partial<BudgetForm>>(saved && budget ? changed({ ...budget }, budgetOf(saved)) : {});
   const budgetDirty = $derived(Object.keys(budgetPatch).length > 0);
   const usdError = (key: (typeof USD_KEYS)[number]) => {
@@ -277,20 +232,11 @@
   const sandboxDirty = $derived(Object.keys(sandboxPatch).length > 0);
   const envError = $derived(sandbox ? parseEnv(sandbox.env).error : "");
   const sandboxInvalid = $derived(Boolean(envError) || Boolean(toolboxCapError) || (Object.keys(SBX_LIMITS) as SandboxLimitKey[]).some((key) => limitError(key)));
-  const learningDirty = $derived(Object.keys(learningPatch).length > 0);
-  const kbMaxError = $derived.by(() => {
-    const value = learning?.kbMaxChunks;
-    return typeof value === "number" && Number.isInteger(value) && value >= KB_MAX_CHUNKS.min && value <= KB_MAX_CHUNKS.max ? "" : t("learn.kbMaxInvalid");
-  });
-  const learnBudgetError = $derived.by(() => {
-    const value = learning?.learningDailyTokens;
-    return typeof value === "number" && Number.isInteger(value) && value >= LEARNING_TOKENS.min && value <= LEARNING_TOKENS.max ? "" : t("learn.budgetInvalid");
-  });
   /** Public-address detection is read when the process starts. */
   const needsRestart = $derived(!!saved && !!draft && draft.detectPublicIp !== saved.detectPublicIp);
 
   $effect(() => {
-    markUnsaved("system-general", dirty || sandboxDirty || learningDirty || budgetDirty);
+    markUnsaved("system-general", dirty || sandboxDirty || budgetDirty);
     return () => markUnsaved("system-general", false);
   });
 
@@ -298,33 +244,29 @@
    * Takes a new answer from the service. `own` is the form that was just saved (or `all` on load): it shows
    * the stored values; the other forms keep their unsaved edits and only follow the service when untouched.
    */
-  function rebase(values: Settings, own: "general" | "sandbox" | "learning" | "budget" | "all") {
+  function rebase(values: Settings, own: "general" | "sandbox" | "budget" | "all") {
     const keepGeneral = own !== "general" && own !== "all" && dirty;
     const keepSandbox = own !== "sandbox" && own !== "all" && sandboxDirty;
-    const keepLearning = own !== "learning" && own !== "all" && learningDirty;
     const keepBudget = own !== "budget" && own !== "all" && budgetDirty;
     saved = values;
     if (!keepGeneral) { draft = generalOf(values); sensitive = values.sensitiveValues.join("\n"); }
     if (!keepSandbox) sandbox = sandboxOf(values);
-    if (!keepLearning) learning = learningOf(values);
     if (!keepBudget) budget = budgetOf(values);
   }
-
-  /** `#/system/general?section=learning` (the Learning tab's link) scrolls to the learning form once it is shown. */
-  let learningSection = $state<HTMLElement>();
 
   async function load() {
     loading = true;
     loadError = "";
     try {
       rebase((await api<{ settings: Settings }>("settings")).settings, "all");
-      if (hashParams().get("section") === "learning") void tick().then(() => learningSection?.scrollIntoView({ block: "start" }));
     } catch (err) {
       loadError = errorText(err);
     } finally {
       loading = false;
     }
   }
+  // The learning settings moved to Agent → Learning (DU-101); an old link to them lands there.
+  if (hashParams().get("section") === "learning") location.hash = "#/agent/learning?part=settings";
   void load();
 
   async function loadSandboxStatus() {
@@ -384,22 +326,6 @@
     }
   }
 
-  async function saveLearning(event: SubmitEvent) {
-    event.preventDefault();
-    if (!learning || learningBusy || !learningDirty || kbMaxError || learnBudgetError) return;
-    learningBusy = true;
-    learningError = "";
-    try {
-      const data = await api<{ settings: Settings }>("settings", "PUT", { ...learningPatch });
-      rebase(data.settings, "learning");
-      toast(t("gen.saved"));
-    } catch (err) {
-      learningError = errorText(err);
-    } finally {
-      learningBusy = false;
-    }
-  }
-
   async function saveBudget(event: SubmitEvent) {
     event.preventDefault();
     if (!budget || budgetBusy || !budgetDirty || budgetInvalid) return;
@@ -442,7 +368,7 @@
 </Section>
 
 <!-- The three forms below share one load: while it runs or after it failed, one placeholder stands in for all of them. -->
-{#if !saved || !draft || !sandbox || !learning}
+{#if !saved || !draft || !sandbox}
   <Section title={t("gen.title")} description={t("gen.desc")}>
     {#if loadError}
       <div class="card">
@@ -546,73 +472,6 @@
       </div>
     </form>
   </Section>
-
-  <div id="learning" class="anchor-target" bind:this={learningSection}>
-  <Section title={t("learn.title")} description={t("learn.desc")}>
-    {#snippet actions()}<a class="btn sm" href="#/agent/learning">{t("learn.ledgerLink")}<Icon name="arrow-right" size={13} /></a>{/snippet}
-    {#if learningError}<Notice tone="danger">{learningError}</Notice>{/if}
-    <form class="card" onsubmit={saveLearning}>
-      <div class="card-body form">
-        <span class="form-section-title">{t("learn.modesTitle")}</span>
-        <span class="field-hint">{t("learn.modesDesc")}</span>
-        <div class="form-grid">
-          <Field label={t("learn.fact")} hint={t("learn.factHint")}>
-            <Select label={t("learn.fact")} options={learnModes} bind:value={learning.factLearningMode} />
-          </Field>
-          <Field label={t("learn.lesson")} hint={t("learn.lessonHint")}>
-            <Select label={t("learn.lesson")} options={learnModes} bind:value={learning.lessonLearningMode} />
-          </Field>
-          <Field label={t("learn.preference")} hint={t("learn.preferenceHint")}>
-            <Select label={t("learn.preference")} options={learnModes} bind:value={learning.preferenceLearningMode} />
-          </Field>
-          <Field label={t("learn.mode")} hint={t("learn.modeHint")}>
-            <Select label={t("learn.mode")} options={learningModes} bind:value={learning.learningMode} />
-          </Field>
-        </div>
-        <div class="form-grid">
-          <Field label={t("learn.budget")} hint={t("learn.budgetHint")} error={learnBudgetError}>
-            <input class="input tnum" type="number" min={LEARNING_TOKENS.min} max={LEARNING_TOKENS.max} step="1" inputmode="numeric"
-              bind:value={learning.learningDailyTokens} aria-invalid={Boolean(learnBudgetError)} required />
-          </Field>
-        </div>
-      </div>
-      <div class="settings">
-        <Setting title={t("learn.reflection")} description={t("learn.reflectionDesc")}>
-          <Switch checked={learning.reflectionEnabled} label={t("learn.reflection")} onchange={(v) => { if (learning) learning.reflectionEnabled = v; }} />
-        </Setting>
-        <Setting title={t("learn.weekly")} description={t("learn.weeklyDesc")}>
-          <Switch checked={learning.learningWeeklySummary} label={t("learn.weekly")} onchange={(v) => { if (learning) learning.learningWeeklySummary = v; }} />
-        </Setting>
-        <Setting title={t("learn.autonomous")} description={t("learn.autonomousDesc")}>
-          <Switch checked={learning.autonomousLearningEnabled} label={t("learn.autonomous")} onchange={(v) => { if (learning) learning.autonomousLearningEnabled = v; }} />
-        </Setting>
-      </div>
-      <div class="card-body form">
-        <span class="form-section-title">{t("learn.memoryTitle")}</span>
-        <span class="field-hint">{t("learn.memoryDesc")}</span>
-        <div class="form-grid">
-          <Field label={t("learn.episodeMode")} hint={t("learn.episodeModeHint")}>
-            <Select label={t("learn.episodeMode")} options={episodeModes} bind:value={learning.episodeMode} />
-          </Field>
-          <Field label={t("learn.kbMax")} hint={t("learn.kbMaxHint")} error={kbMaxError}>
-            <input class="input tnum" type="number" min={KB_MAX_CHUNKS.min} max={KB_MAX_CHUNKS.max} step="1" inputmode="numeric"
-              bind:value={learning.kbMaxChunks} aria-invalid={Boolean(kbMaxError)} required />
-          </Field>
-        </div>
-      </div>
-      <div class="settings">
-        <Setting title={t("learn.kbAuto")} description={t("learn.kbAutoDesc")}>
-          <Switch checked={learning.kbAutoRetrieve} label={t("learn.kbAuto")} onchange={(v) => { if (learning) learning.kbAutoRetrieve = v; }} />
-        </Setting>
-      </div>
-      <div class="card-footer">
-        <span class="grow"></span>
-        <button class="btn" type="button" disabled={learningBusy || !learningDirty} onclick={() => { if (saved) learning = learningOf(saved); }}>{t("common.revert")}</button>
-        <button class="btn primary" type="submit" disabled={learningBusy || !learningDirty || Boolean(kbMaxError) || Boolean(learnBudgetError)}>{learningBusy ? t("common.saving") : t("common.save")}</button>
-      </div>
-    </form>
-  </Section>
-  </div>
 
   {#if budget}
   <Section title={t("bud.title")} description={t("bud.desc")}>
