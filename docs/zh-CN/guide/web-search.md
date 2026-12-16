@@ -19,7 +19,7 @@
 | 方式 | 机器人怎么做 |
 | --- | --- |
 | **关闭**（默认） | 不联网搜索。 |
-| **自动** | 用你配置的搜索服务；没有配置时，用对话模型供应商自带的搜索，但只限下面列出的几家已知供应商。 |
+| **自动** | 用你配置的搜索服务；没有配置时，用对话模型供应商自带的搜索，前提是已经确认它可用（见下）。 |
 | **模型自带搜索** | 始终让对话模型的供应商去搜索，费用由供应商计算。 |
 | **搜索服务** | 始终用下面配置的搜索服务。 |
 
@@ -31,7 +31,9 @@
 | **Brave Search** | Brave Search 的 API Key。 |
 | **Tavily** | Tavily 的 API Key。 |
 
-模型自带的搜索只适用于这几种组合：`api.anthropic.com` 的 Anthropic 接口、`api.openai.com` 的 OpenAI Responses 接口、`generativelanguage.googleapis.com` 的 Gemini 接口。**自动**对这几个主机使用它；模型在别的地址后面时，要先在**当前状态**里点**检测**并且搜索返回了来源（或者在**模型**里把该模型标为自带搜索），**自动**才会使用它。模型在别的地址（比如网关）后面时，**模型自带搜索**在这三种协议上也能用。其他供应商没有自带搜索。
+模型自带的搜索由模型供应商执行并计费。`api.anthropic.com` 的 Anthropic 接口、`api.openai.com` 的 OpenAI Responses 接口和 `generativelanguage.googleapis.com` 的 Gemini 接口，**自动**会直接使用。其他模型（在网关后面的，或者走 OpenAI 兼容的 Chat Completions 接口的）要先在**当前状态**里点**检测**：它会真实搜索一次，返回了来源之后，**自动**就会使用这个模型的自带搜索。在**模型**里把该模型标为自带搜索，效果相同，但不做检测。
+
+OpenAI 兼容接口的各家供应商，搜索的写法各不相同。**检测**会依次尝试（最多五次模型调用），找出这个模型用哪一种：DeepSeek 的 `deepseek_web_search` 工具（`api.deepseek.com` 上的 `deepseek-flash`）、`web_search_options`（OpenAI 的搜索模型，以及会透传它的网关）、OpenRouter 的 `web` 插件、智谱 GLM 的 `web_search` 工具，以及自己就会搜索的模型（Perplexity Sonar）。检测成功的写法会按模型记住。在此之前，OpenAI 兼容网关后面的模型不会用于搜索，**自动**和**模型自带搜索**都一样，状态卡上会出现**检测**；如果用的是供应商自己的地址（`api.deepseek.com`、`openrouter.ai`、`open.bigmodel.cn`、`api.perplexity.ai`、`api.openai.com`），写法是已知的，**模型自带搜索**不用检测就能用。兼容接口不返回来源的供应商（例如 DashScope 上的通义千问）不能这样用，请接入一个搜索服务。
 
 点**保存**后设置立即生效。
 

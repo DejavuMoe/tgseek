@@ -13,6 +13,8 @@
 - **机器人可以看 Telegram 贴纸包了**（`channel-telegram` `2.5.0`）：`tg_sticker` 新增 `view` 动作，把贴纸包里的图片分批交给模型看；动态贴纸显示为静态图。需要能看图的对话模型。
 - **插件工具可以给模型看图片**（`@tgseek/sdk` `2.3.0`）：在工具结果之外用 `ctx.images.attach(bytes)` 附上图片。每次调用最多 4 张，每张最大 4 MiB，按内容只接受 JPEG、PNG、WebP 和 GIF；不保存。
 
+- **OpenAI 兼容供应商的模型自带搜索。** 通过 Chat Completions 接入的模型现在也能用自己的搜索：DeepSeek（`deepseek_web_search`）、OpenAI 的搜索模型（`web_search_options`）、OpenRouter（web 插件）、智谱 GLM（它的 `web_search` 工具），以及总是自己搜索的模型（Perplexity Sonar 等）。**系统与安全 → 联网搜索 → 检测** 会依次用这些写法各做一次真实搜索，并记住能返回来源的那一种。通义千问的兼容模式不在其中：它不返回来源。
+
 ### 变更
 
 - **手机上比屏幕宽的标签行**会在还有标签的一侧渐隐，并让选中的标签保持可见。

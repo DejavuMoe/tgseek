@@ -1,5 +1,6 @@
 import type { Provider } from "../../db/repo/providers";
-import { documentFilename, LlmError, type AdapterRequest, type LlmGenerateResult, type LlmMessage, type LlmToolCall, type ProtocolAdapter } from "../types";
+import { applyChatSearch, chatSearchCitations, guessChatSearchDialects, isChatSearchDialect } from "../search-dialects";
+import { documentFilename, LlmError, uniqueCitations, type AdapterRequest, type LlmGenerateResult, type LlmMessage, type LlmToolCall, type ProtocolAdapter } from "../types";
 import { baseHeaders, cleanSchema, eventJson, joinUrl, requestJson, requestStream, strictJsonSchema, streamError } from "./http";
 
 interface OpenAiToolCall {
@@ -84,7 +85,6 @@ interface OpenAiChunk {
 
 function build(req: AdapterRequest): { url: string; headers: Record<string, string>; body: Record<string, unknown> } {
   const { target } = req;
-  if (req.nativeSearch) throw new LlmError("the Chat Completions protocol has no web search of its own");
   const reasoningModel = /^(?:o[134]|gpt-[5-9])(?:[-./]|$)/i.test(target.modelId) ||
     /^openai\/(?:o[134]|gpt-[5-9])/i.test(target.modelId);
   const body: Record<string, unknown> = {
@@ -104,6 +104,11 @@ function build(req: AdapterRequest): { url: string; headers: Record<string, stri
     }));
     body.tool_choice = req.toolChoice ?? "auto";
   }
+  // The provider's own search, in the way this provider takes it.
+  if (req.nativeSearch) {
+    const dialect = isChatSearchDialect(req.nativeSearch.dialect) ? req.nativeSearch.dialect : guessChatSearchDialects(target.provider.baseUrl, target.modelId)[0]!;
+    applyChatSearch(body, dialect, req.nativeSearch.maxUses);
+  }
   const format = req.jsonSchema ? strictJsonSchema(req.jsonSchema.schema, true) : null;
   if (format) body.response_format = { type: "json_schema", json_schema: { name: req.jsonSchema?.name ?? "answer", schema: format, strict: true } };
   else if (req.jsonMode) body.response_format = { type: "json_object" };
@@ -114,8 +119,9 @@ function build(req: AdapterRequest): { url: string; headers: Record<string, stri
   return { url: joinUrl(target.provider.baseUrl, "chat/completions"), headers, body };
 }
 
-function parse(raw: OpenAiResponse): Omit<LlmGenerateResult, "latencyMs"> {
+function parse(raw: OpenAiResponse, searched = false): Omit<LlmGenerateResult, "latencyMs"> {
   const choice = raw.choices?.[0];
+  const citations = searched ? uniqueCitations(chatSearchCitations(raw)) : [];
   if (!choice?.message) throw new LlmError("OpenAI response has no choices[0].message");
   const toolCalls: LlmToolCall[] = (choice.message.tool_calls ?? [])
     .filter((tc) => tc.function?.name)
@@ -137,6 +143,7 @@ function parse(raw: OpenAiResponse): Omit<LlmGenerateResult, "latencyMs"> {
           cachedTokens: raw.usage.prompt_tokens_details?.cached_tokens,
         }
       : undefined,
+    ...(citations.length ? { citations } : {}),
   };
 }
 
@@ -144,7 +151,7 @@ function parse(raw: OpenAiResponse): Omit<LlmGenerateResult, "latencyMs"> {
 export const openAiAdapter: ProtocolAdapter = {
   async generate(req: AdapterRequest) {
     const { url, headers, body } = build(req);
-    return parse((await requestJson("POST", url, headers, body, req.signal, req.target.provider.id)) as OpenAiResponse);
+    return parse((await requestJson("POST", url, headers, body, req.signal, req.target.provider.id)) as OpenAiResponse, !!req.nativeSearch);
   },
 
   async stream(req, onDelta) {

@@ -58,7 +58,7 @@ const SLOW_ROUTES: ReadonlyArray<readonly [method: string, path: RegExp]> = [
   ["PUT", /^\/api\/llm\/fallback$/],
   // The egress latency test waits on the proxy and the probe target (10 s each, side by side).
   ["POST", /^\/api\/proxy\/test$/],
-  // One real search through a search service or the chat model (up to 60 s).
+  // One real search through a search service or the chat model (up to 140 s: a Chat Completions model is asked in up to five ways).
   ["POST", /^\/api\/search\/(detect|test)$/],
   ["DELETE", /^\/api\/plugins\/[^/]+$/],
 ];

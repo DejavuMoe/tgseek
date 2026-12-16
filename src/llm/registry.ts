@@ -7,6 +7,7 @@ import { geminiAdapter } from "./adapters/gemini";
 import { baseHeaders, requestJson, sessionHeaderValue } from "./adapters/http";
 import { openAiResponsesAdapter } from "./adapters/openai-responses";
 import { openAiAdapter } from "./adapters/openai";
+import { guessChatSearchDialects, knownChatSearchDialect, type ChatSearchDialect } from "./search-dialects";
 import { backupAllowed, type FallbackEvent, loadFallbackState, type ModelInfo, parseModelList } from "./fallback";
 import { BudgetExhaustedError, type BudgetService } from "./budget";
 import { MAX_RETRY_HINT_MS } from "./retry-hint";
@@ -283,6 +284,11 @@ export class LlmRegistry implements LlmClient {
   }
 
   /** What the gateway knows about one model of one provider: the operator's row, then the catalog, then the family name. */
+  /** How a Chat Completions model is known to take a request for its provider's own search, if it is. */
+  searchDialect(provider: Pick<Provider, "id" | "baseUrl">, modelId: string): ChatSearchDialect | undefined {
+    return knownChatSearchDialect(this.repos.settings, provider, modelId);
+  }
+
   capabilities(provider: Pick<Provider, "id" | "protocol">, modelId: string): ModelCapabilities {
     return modelCapabilities(provider, modelId, this.repos.providers.getModel(provider.id, modelId));
   }
@@ -477,7 +483,11 @@ export class LlmRegistry implements LlmClient {
   private attemptOrder(primary: ResolvedTarget, fallbacks: ResolvedTarget[], needs: { documents?: boolean; nativeSearch?: boolean } = {}): ResolvedTarget[] {
     const suits = (target: ResolvedTarget): boolean => {
       const caps = this.capabilities(target.provider, target.modelId);
-      return !(needs.documents && !caps.documents) && !(needs.nativeSearch && caps.nativeSearch === false);
+      if (needs.documents && !caps.documents) return false;
+      if (!needs.nativeSearch) return true;
+      if (caps.nativeSearch === false) return false;
+      // A Chat Completions backup searches only when it is known how: an unknown one would answer from memory.
+      return target === primary || target.provider.protocol !== "openai" || (caps.nativeSearch === true && this.searchDialect(target.provider, target.modelId) !== undefined);
     };
     const all = [primary, ...fallbacks].filter(suits);
     const now = this.now();
@@ -610,7 +620,8 @@ export class LlmRegistry implements LlmClient {
     const { target: primary, own } = this.targetFor(params.slot, params.model);
     const fallbacks = this.resolveFallbacks(primary, params.slot, own);
     const keyOf = (target: ResolvedTarget) => `m:${target.provider.id}/${target.modelId}`;
-    const order = this.attemptOrder(primary, fallbacks, { documents: params.requireDocuments, nativeSearch: !!params.nativeSearch });
+    const probe = params.nativeSearch?.probe === true;
+    const order = probe ? [primary] : this.attemptOrder(primary, fallbacks, { documents: params.requireDocuments, nativeSearch: !!params.nativeSearch });
     for (let i = 0; ; i++) {
       const target = order[i] as ResolvedTarget;
       // Other conversations share the record: only the rest this attempt saw may be lifted by its success.
@@ -624,7 +635,8 @@ export class LlmRegistry implements LlmClient {
         const next = order[i + 1];
         // A provider edited while the request ran is asked afresh next time.
         const unchanged = this.repos.providers.get(target.provider.id)?.updatedAt === target.provider.updatedAt;
-        if (unchanged && restsModel(err)) this.cooling.set(keyOf(target), this.now() + cooldownFor(err));
+        // A refused way of asking for search says nothing about the model's health.
+        if (unchanged && !probe && restsModel(err)) this.cooling.set(keyOf(target), this.now() + cooldownFor(err));
         if (!next || (target === primary && !shouldFallBack(err))) throw err;
         if (dirty) params.onDelta?.({ type: "reset" });
         if (target === primary && unchanged) {
@@ -763,7 +775,10 @@ export class LlmRegistry implements LlmClient {
         jsonSchema: wantsSchema ? params.jsonSchema : undefined,
         reasoningEffort: caps.reasoning ? (params.reasoningEffort ?? target.reasoningEffort ?? undefined) : undefined,
         cacheKey: CACHE_KEY_HOSTS.test(target.provider.baseUrl) && params.sessionKey ? sessionHeaderValue(keyFingerprint(params.sessionKey)) : undefined,
-        nativeSearch: params.nativeSearch,
+        // On Chat Completions the search is asked for in the way found for this model.
+        nativeSearch: params.nativeSearch && target.provider.protocol === "openai"
+          ? { ...params.nativeSearch, dialect: (params.nativeSearch.probe ? params.nativeSearch.dialect : undefined) ?? this.searchDialect(target.provider, target.modelId) ?? guessChatSearchDialects(target.provider.baseUrl, target.modelId)[0] }
+          : params.nativeSearch,
       };
       let streamed = caps.streaming && sink !== undefined && !this.streamRefused(providerTarget);
       let result: Omit<LlmGenerateResult, "latencyMs">;

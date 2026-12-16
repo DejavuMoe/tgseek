@@ -210,7 +210,7 @@
       ++checkSeq;
       status = found.status;
       detection = found;
-      if (found.result === "works") toast(t("srch.detect.works"));
+      if (found.result === "works") toast(found.dialect ? t("srch.detect.worksVia", { dialect: found.dialect }) : t("srch.detect.works"));
     } catch (err) {
       toast(errorText(err), "danger");
     } finally {
