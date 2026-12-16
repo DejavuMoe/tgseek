@@ -26,6 +26,8 @@ export {
   effectiveRisk,
   EMPTY_PERMISSIONS,
   hostAllowed,
+  localizedDescriptionsSchema,
+  localizedNamesSchema,
   MAX_PERMISSION_ENTRIES,
   minimumRisk,
   needsConversationOptIn,

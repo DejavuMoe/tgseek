@@ -6,6 +6,7 @@
   import { t } from "../../lib/i18n.svelte";
   import type { PluginView } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
+  import { pluginName } from "../labels";
 
   let { plugin, onclose, onsaved }: { plugin: PluginView; onclose: () => void; onsaved: (next: PluginView) => void } = $props();
 
@@ -26,7 +27,7 @@
     busy = true;
     try {
       const next = (await api<{ plugin: PluginView }>("plugins/" + enc(plugin.id) + "/config", "PUT", { config })).plugin;
-      toast(t(wasEnabled ? "pcfg.savedOn" : "pcfg.savedOff", { name: plugin.name }));
+      toast(t(wasEnabled ? "pcfg.savedOn" : "pcfg.savedOff", { name: pluginName(plugin) }));
       onsaved(next);
     } catch (err) {
       error = errorText(err);
@@ -36,10 +37,10 @@
   }
 </script>
 
-<Drawer title={t("pcfg.title", { name: plugin.name })} subtitle={wasEnabled ? t("pcfg.subOn") : t("pcfg.subOff")} wide {dirty} {busy} {onclose}>
+<Drawer title={t("pcfg.title", { name: pluginName(plugin) })} subtitle={wasEnabled ? t("pcfg.subOn") : t("pcfg.subOff")} wide {dirty} {busy} {onclose}>
   <form id="plugin-config-form" class="form" onsubmit={save}>
     {#if !wasEnabled}<Notice>{t("pcfg.noteOff")}</Notice>{/if}
-    <ConfigEditor schema={plugin.configSchema ?? null} bind:value={config} bind:valid label={t("pcfg.label", { name: plugin.name })} />
+    <ConfigEditor schema={plugin.configSchema ?? null} bind:value={config} bind:valid label={t("pcfg.label", { name: pluginName(plugin) })} />
     {#if error}<p class="form-error" role="alert">{error}</p>{/if}
   </form>
   {#snippet footer()}

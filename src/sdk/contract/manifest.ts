@@ -12,6 +12,11 @@ export const SDK_API_VERSION = 2;
 export const SDK_VERSION = "2.3.0";
 /** The first core release that serves this SDK version. */
 export const SDK_MIN_CORE_VERSION = "0.6.4";
+/**
+ * The first core release that accepts `names` / `descriptions` in a manifest (an older one refuses the manifest);
+ * the build tool raises `minCoreVersion` to it for a plugin that declares them.
+ */
+export const LOCALIZED_TEXT_MIN_CORE_VERSION = "0.6.9";
 /** Generation of the plugin manifest (`plugin.json` / `manifest.json`) and of `definePlugin`. */
 export const PLUGIN_SCHEMA_VERSION = 2;
 
@@ -132,6 +137,13 @@ export const pluginPermissionsSchema = z.strictObject({
 });
 
 const text = (max: number) => z.string().trim().min(1).max(max);
+/**
+ * The same text in other languages, beside the English one (DU-103): the console shows the one of its own
+ * language and falls back to the English field. Only the languages the console speaks are accepted.
+ */
+const localizedText = (max: number) => z.strictObject({ "zh-CN": text(max).optional(), en: text(max).optional() }).optional();
+export const localizedNamesSchema = localizedText(80);
+export const localizedDescriptionsSchema = localizedText(500);
 export const pluginIdSchema = z.string().refine(isValidPluginId, "Invalid or reserved plugin id");
 export const semverSchema = z.string().regex(SEMVER_RE, "Expected a MAJOR.MINOR.PATCH version");
 export const riskSchema = z.enum(PLUGIN_RISKS);
@@ -149,6 +161,10 @@ export const pluginManifestSchema = z.strictObject({
   category: categorySchema,
   name: text(80),
   description: text(500),
+  /** `name` in other languages (`{ "zh-CN": "…" }`); a core before `LOCALIZED_TEXT_MIN_CORE_VERSION` refuses a manifest that carries it. */
+  names: localizedNamesSchema,
+  /** `description` in other languages; a core before `LOCALIZED_TEXT_MIN_CORE_VERSION` refuses a manifest that carries it. */
+  descriptions: localizedDescriptionsSchema,
   author: text(80),
   /** Source entry of the bundle, relative to the plugin directory in its repository. */
   entry: z.string().max(256).regex(ENTRY_RE),

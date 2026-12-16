@@ -16,6 +16,7 @@ import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import {
   effectiveRisk,
+  LOCALIZED_TEXT_MIN_CORE_VERSION,
   minimumRisk,
   normalizePermissions,
   permissionsHash,
@@ -26,6 +27,7 @@ import {
   pluginManifestSchema,
   SDK_API_VERSION,
   SDK_MIN_CORE_VERSION,
+  semverSchema,
   type PluginManifest,
 } from "../../../src/sdk/contract/manifest";
 
@@ -153,7 +155,7 @@ export async function buildPlugin(options: BuildPluginOptions = {}): Promise<Bui
   }
   const plugin = exported as {
     id?: unknown; name?: unknown; description?: unknown; version?: unknown; risk?: unknown; category?: unknown; permissions?: unknown;
-    configSchema?: unknown; setup?: unknown; schemaVersion?: unknown; sdk?: unknown;
+    configSchema?: unknown; setup?: unknown; schemaVersion?: unknown; sdk?: unknown; names?: unknown; descriptions?: unknown;
   } | null | undefined;
   try {
     if (!plugin || typeof plugin !== "object" || typeof plugin.setup !== "function" || plugin.schemaVersion !== PLUGIN_SCHEMA_VERSION || plugin.sdk !== SDK_API_VERSION) {
@@ -182,7 +184,15 @@ export async function buildPlugin(options: BuildPluginOptions = {}): Promise<Bui
     }
     const author = options.author ?? authorOf(pkg);
     if (!author) throw new PluginBuildError('The manifest needs an author: set "author" in package.json or pass --author.');
-    const minCoreVersion = options.minCoreVersion ?? (typeof pkg.tgseek?.minCoreVersion === "string" ? pkg.tgseek.minCoreVersion : SDK_MIN_CORE_VERSION);
+    let minCoreVersion = options.minCoreVersion ?? (typeof pkg.tgseek?.minCoreVersion === "string" ? pkg.tgseek.minCoreVersion : SDK_MIN_CORE_VERSION);
+    // An older core refuses a manifest with texts in other languages; say so in the manifest, so its marketplace does not offer the plugin.
+    const localized = plugin.names !== undefined || plugin.descriptions !== undefined;
+    if (localized && semverSchema.safeParse(minCoreVersion).success && Bun.semver.order(minCoreVersion, LOCALIZED_TEXT_MIN_CORE_VERSION) < 0) {
+      if (minCoreVersion !== SDK_MIN_CORE_VERSION) {
+        warnings.push(`minCoreVersion ${minCoreVersion} was raised to ${LOCALIZED_TEXT_MIN_CORE_VERSION}: an older core refuses a manifest with names or descriptions in other languages.`);
+      }
+      minCoreVersion = LOCALIZED_TEXT_MIN_CORE_VERSION;
+    }
     const parsed = pluginManifestSchema.safeParse({
       schemaVersion: PLUGIN_SCHEMA_VERSION,
       id: plugin.id,
@@ -193,6 +203,9 @@ export async function buildPlugin(options: BuildPluginOptions = {}): Promise<Bui
       category: plugin.category ?? "general",
       name: plugin.name,
       description: plugin.description,
+      // The manifest schema checks them; a wrong language or an empty text stops the build.
+      ...(plugin.names !== undefined ? { names: plugin.names } : {}),
+      ...(plugin.descriptions !== undefined ? { descriptions: plugin.descriptions } : {}),
       author,
       entry,
       permissions,
