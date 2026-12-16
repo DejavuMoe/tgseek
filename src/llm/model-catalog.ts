@@ -1,4 +1,4 @@
-import type { ModelMeta, Protocol, ProviderModel } from "../db/repo/providers";
+import type { ModelKind, ModelMeta, ModelSlotName, Protocol, ProviderModel } from "../db/repo/providers";
 import { MODEL_CATALOG, type CatalogRow } from "./model-catalog.data";
 
 export { MODEL_CATALOG_DATE } from "./model-catalog.data";
@@ -35,8 +35,55 @@ export interface ModelCapabilities {
   priceCached: number | null;
   contextWindow: number | null;
   maxOutputTokens: number | null;
+  /** What the model is for: the operator's word, else its name, else a chat model (DU-98). */
+  kind: ModelKind;
+  /** Whether `kind` is known (stated, said by the name, or a model of the bundled chat catalog) rather than assumed. */
+  kindKnown: boolean;
+  /** USD per million characters a speech model reads aloud; null when not stated (DU-91). */
+  pricePerMChars: number | null;
   /** Whether the bundled catalog knows this model (by its exact id). */
   listed: boolean;
+}
+
+/**
+ * What a model is for, read from its name: the optional slots have their own endpoints, and a connection test that
+ * sends a chat request to a speech or an embedding model says nothing about it. Null: a text model as far as the name tells.
+ */
+export function mediaKindOf(modelId: string): Exclude<ModelKind, "chat"> | null {
+  const id = modelId.toLowerCase();
+  // Speech recognition first: a recognition model's name may say "speech" too (TeleSpeechASR, granite-speech).
+  if (/whisper|transcri|speech-?to-?text|granite-speech|(?:^|[^a-z])stt(?:[^a-z]|$)|asr(?:[^a-z]|$)/.test(id)) return "stt";
+  if (/(?:^|[^a-z])tts(?:[^a-z]|$)|speech|(?:^|[^a-z])voice(?:[^a-z]|$)/.test(id)) return "tts";
+  if (/embed|(?:^|[^a-z])(?:bge|e5|gte)(?:[^a-z]|$)/.test(id)) return "embedding";
+  if (/dall-e|gpt-image|chatgpt-image|imagen|stable-diffusion|sdxl|seedream|cogview|kolors|wanx|(?:^|[^a-z])(?:flux|image)(?:[^a-z]|$)/.test(id)) return "image";
+  return null;
+}
+
+/** The kind of model a slot takes: the text slots take chat models, each optional slot its own kind. */
+export function slotKind(slot: ModelSlotName): ModelKind {
+  return slot === "stt" || slot === "tts" || slot === "image" || slot === "embedding" ? slot : "chat";
+}
+
+/**
+ * Whether a model of `kind` may serve `slot`: a model of the slot's own kind, or a chat model on the `stt` slot of
+ * the Gemini protocol, which transcribes through `generateContent` with a chat model (it has no speech models).
+ */
+export function kindServes(kind: ModelKind, slot: ModelSlotName, protocol: Protocol | string): boolean {
+  return kind === slotKind(slot) || (slot === "stt" && protocol === "gemini" && kind === "chat");
+}
+
+/**
+ * The kind of a model that may not serve `slot`, or null when it may: one whose kind nobody knows (an unlisted name
+ * that says nothing) is let through, since the operator can state it (DU-98).
+ */
+export function kindMismatch(
+  provider: { id: string; protocol: Protocol | string },
+  modelId: string,
+  row: ProviderModel | null | undefined,
+  slot: ModelSlotName,
+): ModelKind | null {
+  const { kind, kindKnown } = modelCapabilities(provider, modelId, row);
+  return !kindKnown || kindServes(kind, slot, row?.protocol ?? provider.protocol) ? null : kind;
 }
 
 /** Providers whose models read images unless their name says otherwise. */
@@ -129,6 +176,9 @@ export function modelCapabilities(
     priceCached: row?.priceCached ?? (row?.priceIn == null ? (exact?.[2] ?? null) : null),
     contextWindow: row?.contextWindow ?? exact?.[3] ?? null,
     maxOutputTokens: row?.maxOutputTokens ?? exact?.[4] ?? null,
+    kind: row?.kind ?? mediaKindOf(modelId) ?? "chat",
+    kindKnown: Boolean(row?.kind) || mediaKindOf(modelId) !== null || family !== undefined,
+    pricePerMChars: row?.pricePerMChars ?? null,
     listed: exact !== undefined,
   };
 }

@@ -16,6 +16,8 @@ import { LlmError } from "./types";
 import type { LlmUsage, MultimodalSlotName, ResolvedTarget } from "./types";
 
 export const MAX_TRANSCRIPTION_BYTES = 10 * 1024 * 1024;
+/** Token counts a media call reports, and for speech the characters it read aloud. */
+type MediaUsage = Partial<LlmUsage> & { chars?: number };
 /** How long a failed embedding call waits before its one retry. */
 const EMBED_RETRY_MS = 400;
 const MAX_GENERATED_BYTES = 16 * 1024 * 1024;
@@ -27,18 +29,8 @@ const DEFAULT_VOICE = "alloy";
 /** A refusal that is about what was asked (a voice or a format the service does not have), not about the service. */
 const REFUSED_REQUEST = new Set([400, 415, 422]);
 
-/**
- * What a model is for, read from its name: the optional slots have their own endpoints, and a connection test that
- * sends a chat request to a speech or an embedding model says nothing about it. Null: a text model as far as the name tells.
- */
-export function mediaKindOf(modelId: string): MultimodalSlotName | null {
-  const id = modelId.toLowerCase();
-  if (/(?:^|[^a-z])tts(?:[^a-z]|$)|speech|(?:^|[^a-z])voice(?:[^a-z]|$)/.test(id)) return "tts";
-  if (/whisper|transcri|(?:^|[^a-z])(?:stt|asr)(?:[^a-z]|$)/.test(id)) return "stt";
-  if (/embed|(?:^|[^a-z])(?:bge|e5|gte)(?:[^a-z]|$)/.test(id)) return "embedding";
-  if (/dall-e|gpt-image|chatgpt-image|imagen|stable-diffusion|sdxl|(?:^|[^a-z])flux(?:[^a-z]|$)/.test(id)) return "image";
-  return null;
-}
+/** Moved to the model catalog with the stored kind (DU-98); kept here for its callers. */
+export { mediaKindOf } from "./model-catalog";
 const INPUT_MIMES: Record<string, string> = {
   mp3: "audio/mpeg", mpga: "audio/mpeg", mpeg: "audio/mpeg", ogg: "audio/ogg", oga: "audio/ogg", opus: "audio/ogg",
   wav: "audio/wav", webm: "audio/webm", m4a: "audio/mp4", mp4: "audio/mp4", flac: "audio/flac", aac: "audio/aac",
@@ -228,13 +220,13 @@ export class MultimodalClient {
     slot: MultimodalSlotName,
     target: ResolvedTarget,
     { signal, subject = {} }: { signal?: AbortSignal; subject?: BudgetSubject },
-    operation: (signal: AbortSignal, usage: Partial<LlmUsage>) => Promise<T>,
+    operation: (signal: AbortSignal, usage: MediaUsage) => Promise<T>,
   ): Promise<{ value: T; latencyMs: number }> {
     this.llm.budget?.assert(subject);
     const started = performance.now();
     const timeout = AbortSignal.timeout(target.timeoutMs);
     const deadline = signal ? AbortSignal.any([timeout, signal]) : timeout;
-    const usage: Partial<LlmUsage> = {};
+    const usage: MediaUsage = {};
     let ok = false;
     let failure: UsageErrorClass = "other";
     try {
@@ -251,12 +243,16 @@ export class MultimodalClient {
       throw new ToolError(msg("llm.media.failed", { slot }));
     } finally {
       try {
+        const { chars, ...tokens } = usage;
+        const capabilities = this.llm.capabilities(target.provider, target.modelId);
         this.repos.usage.record({
           slot, purpose: slot === "embedding" ? "embedding" : "media", providerId: target.provider.id, modelId: target.modelId, ok, errorClass: ok ? "" : failure,
           scopeKey: subject.scopeKey ?? undefined, callerKey: subject.callerKey ?? undefined,
-          costMicroUsd: usage.inputTokens === undefined && usage.outputTokens === undefined ? null
-            : usageCostMicroUsd(this.llm.capabilities(target.provider, target.modelId), { inputTokens: 0, outputTokens: 0, ...usage }, target.provider.protocol),
-          latencyMs: Math.round(performance.now() - started), ...usage,
+          // A speech model priced per character costs what it read aloud (DU-91); otherwise its tokens are priced.
+          costMicroUsd: chars !== undefined && capabilities.pricePerMChars !== null ? Math.max(0, Math.round(chars * capabilities.pricePerMChars))
+            : tokens.inputTokens === undefined && tokens.outputTokens === undefined ? null
+            : usageCostMicroUsd(capabilities, { inputTokens: 0, outputTokens: 0, ...tokens }, target.provider.protocol),
+          latencyMs: Math.round(performance.now() - started), ...tokens,
         });
       } catch {
         // Telemetry must never change the inference result.
@@ -362,8 +358,10 @@ export class MultimodalClient {
               const response = await this.post(target, "audio/speech", { model: target.modelId, input: text, voice, response_format: format }, signal);
               const bytes = await readBytes(response, MAX_GENERATED_BYTES);
               if (!bytes.length) throw new ToolError(msg("llm.media.noAudio"));
-              // A speech endpoint reports no usage: the text spoken is counted as input, so speech adds to the daily budgets.
+              // A speech endpoint reports no usage: the text spoken is counted as input, so speech adds to the daily budgets,
+              // and its characters are what a price per million characters is charged on.
               usage.inputTokens = estimateTokens(text);
+              usage.chars = [...text].length;
               return bytes;
             });
             if (format !== wanted) this.mp3Only.add(key);

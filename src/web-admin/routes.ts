@@ -15,11 +15,11 @@ import type { VerifyPool } from "../features/verify-pool";
 import { purgeDepartedChat } from "../db/repo/chat-purge";
 import { ENDED_ARCHIVE_MS, jobEndedAt, type ScheduledJob } from "../db/repo/jobs";
 import { MEMORY_CATEGORIES } from "../db/repo/memories";
-import { maskedModel, maskedUrl, ProviderUrlKeyError, MAX_EXTRA_API_KEYS, MAX_SLOT_FALLBACKS, MODEL_SLOTS, MULTIMODAL_SLOTS, PROTOCOLS, REASONING_EFFORTS, TEXT_MODEL_SLOTS, type ModelMeta, type Provider } from "../db/repo/providers";
+import { maskedModel, maskedUrl, ProviderUrlKeyError, MAX_EXTRA_API_KEYS, MAX_SLOT_FALLBACKS, MODEL_SLOTS, MULTIMODAL_SLOTS, PROTOCOLS, REASONING_EFFORTS, TEXT_MODEL_SLOTS, MODEL_KINDS, type ModelKind, type ModelMeta, type ModelSlotName, type Provider } from "../db/repo/providers";
 import { chatBudget, CONTEXT_BUDGET_PRESETS, DEFAULT_CONTEXT_BUDGET } from "../agent/context";
 import { ENGAGEMENT_MODES, FOLLOWUP_WINDOW_MAX_SEC, FOLLOWUP_WINDOW_MIN_SEC, SELF_DELETE_LIMIT_MIN, BUSY_MODES, SELF_MUTE_LIMIT_SEC, STREAMING_MODES, VOICE_REPLY_MODES, type ChatConfig } from "../db/repo/settings";
 import type { BudgetService } from "../llm/budget";
-import { modelCapabilities } from "../llm/model-catalog";
+import { kindMismatch, mediaKindOf, modelCapabilities, slotKind } from "../llm/model-catalog";
 import type { ActionTokenStore } from "../format/action-tokens";
 import { ChannelDriverError, type ChannelDriverRegistry } from "../channels/drivers";
 import type { ChannelManager } from "../channels/manager";
@@ -41,7 +41,7 @@ import { personaRepeat } from "../memory/rule-merge";
 import { loadPersona } from "../llm/persona";
 import type { LlmRegistry } from "../llm/registry";
 import { LlmError } from "../llm/types";
-import { mediaKindOf, type MultimodalClient } from "../llm/multimodal";
+import type { MultimodalClient } from "../llm/multimodal";
 import { log, redact, registerSecret } from "../logger";
 import { describeTemplate, PlaybookRunner, type PlaybookRunnerDeps, type PlaybookRegistry, TemplateError, validateTemplateParams } from "../playbooks";
 import type { JobControl } from "../scheduler/jobs";
@@ -354,6 +354,10 @@ const providerModelInput = z.object({
   priceIn: modelPrice.nullable().optional(),
   priceOut: modelPrice.nullable().optional(),
   priceCached: modelPrice.nullable().optional(),
+  /** What the model is for; null clears it (its name decides then). */
+  kind: z.enum(MODEL_KINDS).nullable().optional(),
+  /** USD per million characters a speech model reads aloud; null clears it. */
+  pricePerMChars: modelPrice.nullable().optional(),
 });
 const modelRefInput = z.strictObject({ providerId: name, modelId: name });
 const slotInput = z.object({
@@ -699,9 +703,25 @@ export async function handleAdminApi(req: Request, url: URL, deps: WebAdminDeps)
   }
 }
 
+/** The name of each model kind in an API error (DU-98). */
+const KIND_NAMES = {
+  chat: "api.kind.chat", embedding: "api.kind.embedding", stt: "api.kind.stt", tts: "api.kind.tts", image: "api.kind.image",
+} as const satisfies Record<ModelKind, string>;
+
 async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Response> {
   const { repos, llm, jobs, secrets, pluginEngine, marketplace } = deps;
   const locale = requestLocale(req);
+  /** Refuses a model whose kind (stated, else read from its name) may not serve `slot` (DU-98). */
+  const assertKind = (ref: { providerId: string; modelId: string }, slot: ModelSlotName, field: string) => {
+    const provider = repos.providers.get(ref.providerId);
+    if (!provider) return;
+    const kind = kindMismatch(provider, ref.modelId, repos.providers.getModel(provider.id, ref.modelId), slot);
+    if (kind) {
+      throw new ApiError(400, msg("api.slots.wrongKind", {
+        model: ref.providerId + "/" + ref.modelId, kind: msg(KIND_NAMES[kind]), wanted: msg(KIND_NAMES[slotKind(slot)]),
+      }), "MODEL_KIND", field);
+    }
+  };
   const agent = await handleAgentApi(req, url, { ...deps, retiredSkill: (skill) => marketplace?.retirements.forSkill(skill) ?? null });
   if (agent) return agent;
   const memory = await handleMemoryApi(req, url, { repos, recordEpisodes: deps.recordEpisodes });
@@ -1040,7 +1060,12 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         /** The model this conversation answers with; null goes back to the chat slot's. */
         modelOverride: modelRefInput.nullable().optional(),
       }));
-      if (input.modelOverride) found(repos.providers.get(input.modelOverride.providerId));
+      if (input.modelOverride) {
+        found(repos.providers.get(input.modelOverride.providerId));
+        // A conversation answers with a chat model (DU-98); the model it already uses is not judged again.
+        const held = chat.modelOverride;
+        if (held?.providerId !== input.modelOverride.providerId || held?.modelId !== input.modelOverride.modelId) assertKind(input.modelOverride, "chat", "modelOverride");
+      }
       chat = found(repos.settings.updateChatConfig(chatKey, input));
     }
     return json({
@@ -1212,7 +1237,10 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         const row = repos.providers.getSlot(slot);
         return !!row && [{ providerId: row.providerId, modelId: row.modelId }, ...row.fallbacks].some((ref) => ref.providerId === id && ref.modelId === modelId);
       };
-      const kind = MULTIMODAL_SLOTS.find(uses) ?? (TEXT_MODEL_SLOTS.some(uses) ? null : mediaKindOf(modelId));
+      // A kind the operator stated wins over the name (DU-98).
+      const stated = repos.providers.getModel(id, modelId)?.kind ?? null;
+      const named = stated ? (stated === "chat" ? null : stated) : mediaKindOf(modelId);
+      const kind = MULTIMODAL_SLOTS.find(uses) ?? (TEXT_MODEL_SLOTS.some(uses) ? null : named);
       if (kind && deps.multimodal) {
         const started = performance.now();
         try {
@@ -1304,6 +1332,8 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
           priceIn: input.priceIn,
           priceOut: input.priceOut,
           priceCached: input.priceCached,
+          kind: input.kind,
+          pricePerMChars: input.pricePerMChars,
           metaSource: "manual",
         });
         llm.clearCooldown(id);
@@ -1325,6 +1355,11 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       const input = await read(req, multimodalSlot.safeParse(slot).success ? optionalSlotInput : slotInput);
       found(repos.providers.get(input.providerId));
       for (const backup of input.fallbacks ?? []) found(repos.providers.get(backup.providerId));
+      // DU-98: a slot takes only models of its kind (the model's stated kind, else its name). What the slot already
+      // holds is not judged again, so a slot set up before kinds existed can still have its other settings changed.
+      const current = repos.providers.getSlot(slot);
+      const held = new Set(current ? [current, ...current.fallbacks].map((ref) => ref.providerId + "/" + ref.modelId) : []);
+      for (const ref of [input, ...(input.fallbacks ?? [])]) if (!held.has(ref.providerId + "/" + ref.modelId)) assertKind(ref, slot, "providerId");
       const saved = repos.providers.assignSlot({ slot, ...SLOT_DEFAULTS[slot], ...input });
       llm.clearCooldown(input.providerId);
       return json(saved);
@@ -1363,9 +1398,12 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         if (new Set(input.chain.map((target) => target.providerId + "/" + target.modelId)).size !== input.chain.length) {
           throw new ApiError(400, msg("api.fallback.duplicate"), "INVALID_INPUT", "chain");
         }
+        // The chain stands in for chat: only chat models; one already in the chain is not judged again (DU-98).
+        const inChain = new Set(manager.status().backups.map((backup) => backup.providerId + "/" + backup.modelId));
         for (const target of input.chain) {
           const provider = found(repos.providers.get(target.providerId), msg("api.fallback.providerNotFound", { provider: target.providerId }));
           if (!provider.enabled) throw new ApiError(400, msg("api.fallback.providerOff", { provider: target.providerId }));
+          if (!inChain.has(target.providerId + "/" + target.modelId)) assertKind(target, "chat", "chain");
         }
         const { failed } = await manager.setChain(input.chain);
         if (failed) {
@@ -1379,6 +1417,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         if (!input.providerId || !input.modelId) throw new ApiError(400, msg("api.common.invalidInput"), "INVALID_INPUT", "modelId");
         const provider = found(repos.providers.get(input.providerId), msg("api.fallback.providerMissing"));
         if (!provider.enabled) throw new ApiError(400, msg("api.fallback.providerDisabled"));
+        assertKind({ providerId: input.providerId, modelId: input.modelId }, "chat", "modelId");
         const { probe } = await manager.pin(input.providerId, input.modelId);
         if (probe && !probe.ok) {
           const failed = probe.steps.find((step) => !step.ok);

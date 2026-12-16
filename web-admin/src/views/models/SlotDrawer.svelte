@@ -10,7 +10,7 @@
   import type { ModelRef, Provider, ReasoningEffort, Slot, SlotName } from "../../lib/types";
   import { confirmAction, toast } from "../../lib/ui.svelte";
   import { list } from "../../lib/format";
-  import { isMultimodalSlot, OPTIONAL_TEXT_SLOTS, protocolLabel, SLOT_STAND_INS, slotLabel } from "../labels";
+  import { isMultimodalSlot, modelKindLabel, OPTIONAL_TEXT_SLOTS, fitsSlot, protocolLabel, SLOT_STAND_INS, slotLabel, slotModelKind } from "../labels";
 
   let { slot, current, providers, onclose, onsaved }: {
     slot: SlotName; current: Slot | null; providers: Provider[]; onclose: () => void; onsaved: () => void;
@@ -20,7 +20,7 @@
   // A disabled provider is offered only when the slot already uses it (calls to it fail until it is enabled).
   const initialProvider = current?.providerId ?? providers.find((p) => p.enabled)?.id ?? "";
   const initialCatalog = providers.find((p) => p.id === initialProvider)?.models ?? [];
-  const initialModel = current?.modelId ?? initialCatalog[0]?.modelId ?? "";
+  const initialModel = current?.modelId ?? initialCatalog.find((m) => fitsSlot(m, slot))?.modelId ?? "";
   const inCatalog = initialCatalog.some((m) => m.modelId === initialModel);
 
   const slotDefaults: Record<SlotName, { temperature: number; maxTokens: number; timeoutSec: number }> = {
@@ -53,7 +53,9 @@
   /** The slot's own backup models, tried in this order before the shared backup chain (at most `MAX_SLOT_FALLBACKS`). */
   const MAX_BACKUPS = 5;
   let backups = $state<ModelRef[]>((current?.fallbacks ?? []).map(({ providerId, modelId }) => ({ providerId, modelId })));
-  const usable = providers.filter((p) => p.enabled).map((p) => ({ ...p, models: p.models.filter((m) => m.enabled) }));
+  /** DU-98: a slot offers only models of its kind (the model's stated kind, else its name), and those whose kind nobody knows; the service refuses the others. */
+  const wanted = slotModelKind(slot);
+  const usable = providers.filter((p) => p.enabled).map((p) => ({ ...p, models: p.models.filter((m) => m.enabled && fitsSlot(m, slot)) }));
   let backupProvider = $state(usable[0]?.id ?? "");
   let backupChoice = $state((usable[0]?.models ?? [])[0]?.modelId ?? CUSTOM);
   let backupCustom = $state("");
@@ -96,7 +98,11 @@
   let submitted = $state(false);
   let error = $state("");
 
-  const catalog = $derived(providers.find((p) => p.id === providerId)?.models ?? []);
+  // The model the slot holds now stays listed even when it is of another kind, so the drawer can say so.
+  const catalog = $derived((providers.find((p) => p.id === providerId)?.models ?? [])
+    .filter((m) => fitsSlot(m, slot) || (providerId === current?.providerId && m.modelId === current?.modelId)));
+  const pickedModel = $derived(providers.find((p) => p.id === providerId)?.models.find((m) => m.modelId === modelId));
+  const wrongKind = $derived(pickedModel && !fitsSlot(pickedModel, slot) ? pickedModel.effective.kind : null);
   const modelId = $derived(choice === CUSTOM || catalog.length === 0 ? custom.trim() : choice);
   const picked = $derived(providers.find((p) => p.id === providerId));
   /** Only chat-style slots and speech-to-text take a temperature and an output limit. */
@@ -129,7 +135,7 @@
 
   function changeProvider(id: string) {
     providerId = id;
-    choice = (providers.find((p) => p.id === id)?.models ?? [])[0]?.modelId ?? CUSTOM;
+    choice = (providers.find((p) => p.id === id)?.models ?? []).find((m) => fitsSlot(m, slot))?.modelId ?? CUSTOM;
     custom = "";
   }
 
@@ -189,6 +195,9 @@
       <Notice tone="warn">{t("fbdrawer.noProvider")}</Notice>
     {:else if picked && !picked.enabled}
       <Notice tone="warn">{t("sdrawer.providerOff", { id: picked.id })}</Notice>
+    {/if}
+    {#if wrongKind}
+      <Notice tone="warn">{t("sdrawer.wrongKind", { model: modelId, kind: modelKindLabel(wrongKind), wanted: modelKindLabel(wanted) })}</Notice>
     {/if}
     <div class="form-grid">
       <Field label={t("sdrawer.provider")}>

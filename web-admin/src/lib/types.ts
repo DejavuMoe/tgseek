@@ -79,6 +79,10 @@ export interface ProviderModel {
   supportsReasoning: boolean | null; supportsJsonSchema: boolean | null; nativeSearch: boolean | null;
   /** US dollars per million tokens; null = not stated. */
   priceIn: number | null; priceOut: number | null; priceCached: number | null;
+  /** What the model is for; null = not stated, its name decides (see `effective.kind`). */
+  kind: ModelKind | null;
+  /** US dollars per million characters a speech model reads aloud; null = not stated. */
+  pricePerMChars: number | null;
   /** Where the stored values came from: typed in here, read from the provider's own listing, or a built-in preset. */
   metaSource: MetaSource;
   /** What the gateway assumes now: the model's row, then the built-in catalog, then its name. */
@@ -87,6 +91,7 @@ export interface ProviderModel {
   effective: EffectiveCapabilities;
 }
 export type MetaSource = "manual" | "provider" | "preset";
+export type ModelKind = "chat" | "embedding" | "stt" | "tts" | "image";
 export interface EffectiveCapabilities {
   vision: boolean; documents: boolean; tools: boolean; streaming: boolean; reasoning: boolean; jsonSchema: boolean;
   fixedSampling: boolean;
@@ -94,6 +99,9 @@ export interface EffectiveCapabilities {
   nativeSearch: boolean | null;
   priceIn: number | null; priceOut: number | null; priceCached: number | null;
   contextWindow: number | null; maxOutputTokens: number | null;
+  kind: ModelKind; pricePerMChars: number | null;
+  /** False when the kind is only assumed (an unlisted name that says nothing): such a model is offered to every slot. */
+  kindKnown: boolean;
   /** The built-in catalog lists this exact model. */
   listed: boolean;
 }

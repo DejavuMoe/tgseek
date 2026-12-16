@@ -4,6 +4,7 @@ import type { Repos } from "../db/repo";
 import { defaultLocale, errorParam, errorText, joinList, t, td, type Key, type Locale, type Param } from "../i18n";
 import type { ModelMeta, Protocol, Provider } from "../db/repo/providers";
 import type { Logger } from "../logger";
+import { mediaKindOf } from "./model-catalog";
 import type { ProbeReport } from "./registry";
 import { TRAINING_REJECTED_RE } from "./types";
 
@@ -335,7 +336,8 @@ export function rankCandidates(candidates: FallbackCandidate[], allowTraining: b
   const native = (c: FallbackCandidate) => (c.model.apis.length === 0 || c.model.apis.includes(NATIVE_API[c.provider.protocol]) ? 0 : 1);
   return candidates
     .map((c, index) => ({ c, index }))
-    .filter(({ c }) => c.model.free === true && (c.model.type === null || c.model.type === "chat") && c.model.tools !== false)
+    // A model whose name says it is for speech, images or embeddings is not a stand-in for chat (DU-98).
+    .filter(({ c }) => c.model.free === true && (c.model.type === null || c.model.type === "chat") && c.model.tools !== false && mediaKindOf(c.model.id) === null)
     .filter(({ c }) => allowTraining || c.model.training === false)
     .sort(
       (a, b) =>
