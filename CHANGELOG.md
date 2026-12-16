@@ -13,6 +13,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **The bot can look at a Telegram sticker set** (`channel-telegram` `2.5.0`): `tg_sticker` has a `view` action that shows the model the pictures of a set, a few at a time; an animated sticker is shown as a still. It needs a chat model that sees images.
 - **A plugin tool can show the model images** (`@tgseek/sdk` `2.3.0`): `ctx.images.attach(bytes)` beside the tool's result. At most 4 images per call, each at most 4 MiB, JPEG, PNG, WebP or GIF by content; never stored.
 
+- **The chat model's own search on OpenAI-compatible providers.** A model reached through Chat Completions can now search by itself: DeepSeek (`deepseek_web_search`), OpenAI search models (`web_search_options`), OpenRouter (the web plugin), Zhipu GLM (its `web_search` tool) and models that always search (Perplexity Sonar and the like). **System & Security → Web search → Check** tries these ways in turn with one real search each and keeps the one that returns sources. Qwen's compatible mode is not covered: it returns no sources.
+
 ### Changed
 
 - **A tab row wider than a phone's screen** fades on the side that has more tabs and keeps the selected tab in view.

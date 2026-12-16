@@ -325,7 +325,7 @@ export interface SearchSettings {
 }
 export interface SearchStatus { mode: SearchMode; provider: SearchProvider | null; problem?: SearchProblem; /** One real search can find out whether the chat model searches by itself. */ detectable?: true }
 /** `POST /api/search/detect`: what one real search told about the chat model's own search. */
-export interface SearchDetection { result: "works" | "unsupported" | "unclear"; sources: number; answer?: string; httpStatus?: number; status: SearchStatus }
+export interface SearchDetection { result: "works" | "unsupported" | "unclear"; sources: number; answer?: string; httpStatus?: number; /** On an OpenAI-compatible API: the way of asking that returned sources. */ dialect?: string; status: SearchStatus }
 /** A search provider a running plugin offers (`GET /api/search/status`). */
 export interface PluginSearchProvider { pluginId: string; name: string }
 export interface SearchResult { title: string; url: string; snippet: string; publishedAt?: string }

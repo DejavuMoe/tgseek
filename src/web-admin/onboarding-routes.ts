@@ -130,7 +130,7 @@ async function dispatch(req: Request, url: URL, deps: OnboardingApiDeps): Promis
   if (action === "status" && method === "GET") return json({ status: deps.search.status(), pluginProviders: deps.search.pluginProviders?.() ?? [] });
   // One real search that finds out whether the chat model's own search works, and keeps the answer on the model's row.
   if (action === "detect" && method === "POST" && deps.search.detectNative) {
-    const { status: httpStatus, answer, ...found } = await deps.search.detectNative(AbortSignal.any([req.signal, AbortSignal.timeout(60_000)]));
+    const { status: httpStatus, answer, ...found } = await deps.search.detectNative(AbortSignal.any([req.signal, AbortSignal.timeout(140_000)]));
     return json({ ...found, ...(answer ? { answer: redact(answer).slice(0, 600) } : {}), ...(httpStatus ? { httpStatus } : {}), status: deps.search.status() });
   }
   if (action === "test" && method === "POST") {

@@ -8,6 +8,7 @@
  * data. Requests follow the web proxy policy and fail closed with it.
  */
 import type { Provider } from "../../db/repo/providers";
+import { guessChatSearchDialects, type ChatSearchDialect } from "../../llm/search-dialects";
 import { LlmError, protocolHasNativeSearch, type LlmGenerateParams, type LlmGenerateResult, type ResolvedTarget } from "../../llm/types";
 import type { ResolvedSecret, SecretTarget } from "../../secrets/vault";
 import type { SearchSettings } from "../../settings";
@@ -56,7 +57,7 @@ export const SEARCH_PROBLEMS = {
   no_key: "the search API key is missing",
   no_vault: "the secrets vault is not available",
   no_chat_model: "no chat model is configured",
-  no_native_search: "the chat model's protocol has no web search of its own",
+  no_native_search: "the chat model is set as having no web search of its own",
   native_unknown: "the chat model is not known to have web search of its own",
   nothing_available: "no search backend is configured and the chat model is not known to have web search of its own",
   no_plugin: "no search plugin is chosen",
@@ -89,10 +90,14 @@ export interface SearchServiceDeps {
   llm: {
     resolveForRequest(slot: "chat"): ResolvedTarget;
     capabilities?(provider: ResolvedTarget["provider"], modelId: string): { nativeSearch: boolean | null };
+    /** How a Chat Completions model is known to take a search request; absent: not asked. */
+    searchDialect?(provider: ResolvedTarget["provider"], modelId: string): string | undefined;
     generate(params: LlmGenerateParams): Promise<LlmGenerateResult>;
   };
   /** Keeps what a real search told about a model's own search on its row (`provider_models.native_search`). */
   noteNativeSearch?(providerId: string, modelId: string, works: boolean): void;
+  /** Keeps the way a Chat Completions model was found to search (`rememberChatSearchDialect`). */
+  noteSearchDialect?(providerId: string, modelId: string, dialect: ChatSearchDialect): void;
   /** `ProxyRouter.route("webAndPlugins")`. */
   route?: () => EgressRoute;
   /** Removes server details and secrets from a query before it leaves. */
@@ -159,6 +164,8 @@ export class SearchService {
     if (!protocolHasNativeSearch(target.provider.protocol)) return "no_native_search";
     const enabled = this.deps.llm.capabilities?.(target.provider, target.modelId).nativeSearch;
     if (enabled === false) return "no_native_search";
+    // A Chat Completions model searches only once it is known how its provider takes the request.
+    if (target.provider.protocol === "openai" && this.deps.llm.searchDialect && !this.deps.llm.searchDialect(target.provider, target.modelId)) return "native_unknown";
     if (enabled !== true && detectedOnly && !detectsNativeSearch(target.provider)) return "native_unknown";
     return undefined;
   }
@@ -183,22 +190,41 @@ export class SearchService {
    * model's row, so `auto` mode stops guessing: a refusal may come from a backup model, a key or a balance, and is
    * reported without being kept. The console's own check: not charged against a chat.
    */
-  async detectNative(signal?: AbortSignal): Promise<{ result: NativeDetection; answer?: string; sources: number; status?: number }> {
+  async detectNative(signal?: AbortSignal): Promise<{ result: NativeDetection; answer?: string; sources: number; status?: number; dialect?: ChatSearchDialect }> {
     const target = this.chatTarget();
     if (!target || !protocolHasNativeSearch(target.provider.protocol)) return { result: "unsupported", sources: 0 };
-    try {
-      const answeredBy: { target?: string } = {};
-      const outcome = await this.native({ query: "today's date and one news headline from today", count: 3 }, { scopeKey: null, signal }, answeredBy);
-      // Sources from a backup model say nothing about the chat model itself.
-      const own = answeredBy.target === undefined || answeredBy.target === `${target.provider.id}/${target.modelId}`;
-      const works = own && outcome.results.length > 0;
-      if (works) this.deps.noteNativeSearch?.(target.provider.id, target.modelId, true);
-      return { result: works ? "works" : "unclear", sources: outcome.results.length, ...(outcome.answer ? { answer: outcome.answer } : {}) };
-    } catch (err) {
-      if (!(err instanceof SearchError)) throw err;
-      const refused = err.status !== undefined && NATIVE_REFUSALS.has(err.status);
-      return { result: refused ? "unsupported" : "unclear", sources: 0, ...(err.status ? { status: err.status } : {}) };
+    // A Chat Completions provider searches in one of a few ways: each is tried until one returns sources.
+    const dialects: Array<ChatSearchDialect | undefined> = target.provider.protocol === "openai"
+      ? guessChatSearchDialects(target.provider.baseUrl, target.modelId)
+      : [undefined];
+    let last: { result: NativeDetection; answer?: string; sources: number; status?: number } = { result: "unclear", sources: 0 };
+    let refusals = 0;
+    for (const dialect of dialects) {
+      try {
+        const answeredBy: { target?: string } = {};
+        const outcome = await this.native({ query: "today's date and one news headline from today", count: 3 }, { scopeKey: null, signal }, answeredBy, dialect, true);
+        // Sources from a backup model say nothing about the chat model itself.
+        const own = answeredBy.target === undefined || answeredBy.target === `${target.provider.id}/${target.modelId}`;
+        if (own && outcome.results.length > 0) {
+          if (dialect) this.deps.noteSearchDialect?.(target.provider.id, target.modelId, dialect);
+          this.deps.noteNativeSearch?.(target.provider.id, target.modelId, true);
+          return { result: "works", sources: outcome.results.length, ...(outcome.answer ? { answer: outcome.answer } : {}), ...(dialect ? { dialect } : {}) };
+        }
+        last = { result: "unclear", sources: 0, ...(outcome.answer ? { answer: outcome.answer } : {}) };
+        // A backup answered: the chat model itself is not reachable, another way of asking changes nothing.
+        if (!own) break;
+      } catch (err) {
+        if (!(err instanceof SearchError)) throw err;
+        if (signal?.aborted) return { result: "unclear", sources: 0 };
+        const refused = err.status !== undefined && NATIVE_REFUSALS.has(err.status);
+        if (refused) refusals++;
+        last = { result: refused ? "unsupported" : "unclear", sources: 0, ...(err.status ? { status: err.status } : {}) };
+        // A key, a limit or an outage is not about how the search is asked for.
+        if (!refused) break;
+      }
     }
+    // "Unsupported" only when every way was refused; one that answered without sources leaves it open.
+    return refusals === dialects.length ? { ...last, result: "unsupported" } : last.result === "unsupported" ? { ...last, result: "unclear" } : last;
   }
 
   /** Whether the `web_search` tool is offered to this caller. */
@@ -285,7 +311,7 @@ export class SearchService {
     return value;
   }
 
-  private async native(query: SearchQuery, context: { scopeKey: string | null; callerKey?: string; budgetExempt?: boolean; signal?: AbortSignal }, answeredBy?: { target?: string }): Promise<SearchOutcome> {
+  private async native(query: SearchQuery, context: { scopeKey: string | null; callerKey?: string; budgetExempt?: boolean; signal?: AbortSignal }, answeredBy?: { target?: string }, dialect?: ChatSearchDialect, probe = false): Promise<SearchOutcome> {
     const hints = [
       query.freshness ? `Prefer pages from the last ${query.freshness}.` : "",
       query.site ? `Only use pages from ${query.site}.` : "",
@@ -299,7 +325,7 @@ export class SearchService {
         callerKey: context.callerKey, budgetExempt: context.budgetExempt,
         ...(context.scopeKey ? { scopeKey: context.scopeKey } : {}),
         abortSignal: context.signal,
-        nativeSearch: { maxUses: NATIVE_SEARCH_MAX_USES, ...(query.site ? { site: query.site } : {}) },
+        nativeSearch: { maxUses: NATIVE_SEARCH_MAX_USES, ...(query.site ? { site: query.site } : {}), ...(dialect ? { dialect } : {}), ...(probe ? { probe } : {}) },
         messages: [
           { role: "system", content: NATIVE_SEARCH_PROMPT },
           { role: "user", content: `Search request: ${query.site && !query.query.includes("site:") ? `${query.query} site:${query.site}` : query.query}${hints ? `\n${hints}` : ""}` },
