@@ -287,6 +287,7 @@ describe("web_inspect_images", () => {
         return { text: "done", latencyMs: 0, toolCalls: [] };
       },
     }, {
+      purpose: "chat",
       slot: "chat", sessionKey: "vision", messages: [{ role: "user", content: [image] }], signal,
       tools: w.executor.runner(w.ctxFor("7", ["chat"])),
     });

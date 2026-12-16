@@ -21,6 +21,8 @@ Only choose backups you trust with the same conversation data. Check their price
 
 Look at the **Dashboard** for the time range, model, conversation, purpose and cached input. For example, 10,000 fresh input tokens at $2 per million and 1,000 output tokens at $8 per million cost about **$0.028**. Cached input can have its own rate. Anthropic input totals include both cache reads and writes.
 
+The days of the usage chart and of "today" are the service's local days (its time zone, `TZ`), the same days the daily budgets count. Every call carries what it was for; **Not recorded (older calls)** holds only calls from before purposes were kept. When calls fail, **Why calls failed** lists each model and purpose with how many of its calls failed, the reasons (timeout, rate limit, refused for its content, too long for the model, bad request, key or credit, model not found, provider error, network, budget used up and a few more) and the last one. Only the reason is kept, never the provider's own message, which may contain a key or part of a prompt. Spending of the global scope and of a person's profile is shown under those names, not as conversations.
+
 The amount is an estimate. A missing price or missing usage is unknown. It does not establish that a call was free. Compare the estimate with the provider's bill, especially for media billed by image, second or character.
 
 ## Limit a busy group

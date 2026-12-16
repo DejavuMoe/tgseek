@@ -11,6 +11,7 @@ import { type BudgetSubject, BudgetExhaustedError } from "./budget";
 import { estimateTokens } from "./tokens";
 import { usageCostMicroUsd } from "./model-catalog";
 import { retryAfterHeadersMs } from "./retry-hint";
+import { usageErrorClass, type UsageErrorClass } from "./error-class";
 import { LlmError } from "./types";
 import type { LlmUsage, MultimodalSlotName, ResolvedTarget } from "./types";
 
@@ -235,6 +236,7 @@ export class MultimodalClient {
     const deadline = signal ? AbortSignal.any([timeout, signal]) : timeout;
     const usage: Partial<LlmUsage> = {};
     let ok = false;
+    let failure: UsageErrorClass = "other";
     try {
       deadline.throwIfAborted();
       const value = await operation(deadline, usage);
@@ -242,6 +244,7 @@ export class MultimodalClient {
       ok = true;
       return { value, latencyMs: Math.round(performance.now() - started) };
     } catch (err) {
+      failure = usageErrorClass(err, { aborted: signal?.aborted === true, timedOut: timeout.aborted });
       if (deadline.aborted) throw new ToolError(msg("llm.media.timeout"));
       if (err instanceof ToolError) throw err;
       // HTTP bodies, URLs and fetch errors can contain credentials or private media.
@@ -249,7 +252,7 @@ export class MultimodalClient {
     } finally {
       try {
         this.repos.usage.record({
-          slot, purpose: slot === "embedding" ? "embedding" : "media", providerId: target.provider.id, modelId: target.modelId, ok,
+          slot, purpose: slot === "embedding" ? "embedding" : "media", providerId: target.provider.id, modelId: target.modelId, ok, errorClass: ok ? "" : failure,
           scopeKey: subject.scopeKey ?? undefined, callerKey: subject.callerKey ?? undefined,
           costMicroUsd: usage.inputTokens === undefined && usage.outputTokens === undefined ? null
             : usageCostMicroUsd(this.llm.capabilities(target.provider, target.modelId), { inputTokens: 0, outputTokens: 0, ...usage }, target.provider.protocol),

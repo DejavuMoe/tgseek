@@ -26,7 +26,7 @@ describe("agent loop (§5.3)", () => {
 
   test("returns plain answers directly", async () => {
     const llm = new FakeLlm(() => ({ text: "你好" }));
-    const r = await runAgentLoop(llm, { slot: "chat", sessionKey: "s", messages: [{ role: "user", content: "hi" }], tools: tools([]) });
+    const r = await runAgentLoop(llm, { purpose: "chat", slot: "chat", sessionKey: "s", messages: [{ role: "user", content: "hi" }], tools: tools([]) });
     expect(r.text).toBe("你好");
     expect(r.llmCalls).toBe(1);
     expect(r.guardFired).toBe(false);
@@ -39,7 +39,7 @@ describe("agent loop (§5.3)", () => {
         ? { toolCalls: [{ id: "a", name: "noop", argumentsJson: "{}" }, { id: "b", name: "boom", argumentsJson: "{}" }] }
         : { text: "done" },
     );
-    const r = await runAgentLoop(llm, { slot: "chat", sessionKey: "s", messages: [{ role: "user", content: "go" }], tools: tools(ran) });
+    const r = await runAgentLoop(llm, { purpose: "chat", slot: "chat", sessionKey: "s", messages: [{ role: "user", content: "go" }], tools: tools(ran) });
     expect(ran).toEqual(["noop", "boom"]);
     expect(r.text).toBe("done");
     const second = llm.calls[1]?.messages ?? [];
@@ -55,7 +55,7 @@ describe("agent loop (§5.3)", () => {
     const llm = new FakeLlm((p) =>
       p.toolChoice === "none" ? { text: "总结" } : { toolCalls: [{ id: "x", name: "noop", argumentsJson: "{}" }] },
     );
-    const r = await runAgentLoop(llm, { slot: "chat", sessionKey: "s", messages: [{ role: "user", content: "loop" }], tools: tools(ran) });
+    const r = await runAgentLoop(llm, { purpose: "chat", slot: "chat", sessionKey: "s", messages: [{ role: "user", content: "loop" }], tools: tools(ran) });
     expect(ran.length).toBe(MAX_TOOL_ITERATIONS);
     expect(r.hitIterationLimit).toBe(true);
     expect(r.llmCalls).toBe(MAX_TOOL_ITERATIONS + 1);
@@ -83,6 +83,7 @@ describe("agent loop (§5.3)", () => {
       return { text: "这次真的封禁并写入全局记忆了。" };
     });
     const r = await runAgentLoop(llm, {
+      purpose: "chat",
       slot: "chat",
       sessionKey: "s",
       messages: [{ role: "user", content: "这种是广告 碰见直接封禁 写入全局记忆" }],
@@ -100,6 +101,7 @@ describe("agent loop (§5.3)", () => {
       i === 0 ? { text: "已经处理好了，已删除。" } : { text: "抱歉，刚才没调工具，目前无法删除。" },
     );
     const r = await runAgentLoop(llm, {
+      purpose: "chat",
       slot: "chat",
       sessionKey: "s",
       messages: [{ role: "user", content: "删掉" }],
@@ -138,7 +140,7 @@ describe("agent loop (§5.3)", () => {
         const step = script[Math.min(i, script.length - 1)]!;
         return step.call ? { toolCalls: [{ id: `c${i}`, name: step.call, argumentsJson: "{}" }] } : { text: step.text! };
       });
-      const r = await runAgentLoop(llm, { slot: "chat", sessionKey: "s", messages: [{ role: "user", content: "ban the spammer" }], tools: runner(ran) });
+      const r = await runAgentLoop(llm, { purpose: "chat", slot: "chat", sessionKey: "s", messages: [{ role: "user", content: "ban the spammer" }], tools: runner(ran) });
       return { r, ran, llm };
     };
 
@@ -287,7 +289,7 @@ describe("protocol adapters (§5.1)", () => {
       const registry = new LlmRegistry(repos, silentLog);
       const dest = { ...target("openai", ""), modelId: "gpt-4o" };
       const params: LlmGenerateParams = {
-        slot: "chat", sessionKey: "vision", messages: [{ role: "user", toolImages: true,
+        slot: "chat", purpose: "chat", sessionKey: "vision", messages: [{ role: "user", toolImages: true,
           content: [{ type: "image", mimeType: "image/png", base64 }] }],
       };
       expect((await registry.generateWith({ ...dest, modelId: "deepseek-chat" }, params)).text).toBe("echo [image data]");
@@ -443,6 +445,7 @@ describe("protocol adapters (§5.1)", () => {
     repos.providers.assignSlot({ ...dest, slot: "chat", providerId: dest.provider.id });
     const registry = new LlmRegistry(repos, silentLog);
     const result = await runAgentLoop(registry, {
+      purpose: "chat",
       slot: "chat", sessionKey: "s", messages: [{ role: "user", content: "hello" }],
       tools: { definitions: () => req(dest).tools!, run: async () => ({ content: "found", isError: false }) },
     });
@@ -455,7 +458,7 @@ describe("protocol adapters (§5.1)", () => {
     ]);
     await registry.generateWith(
       { ...dest, modelId: "backup" },
-      { sessionKey: "s", messages: [
+      { purpose: "chat", sessionKey: "s", messages: [
         { role: "user", content: "hello" },
         { role: "assistant", content: "Checking", providerTarget: "mock/test-model", providerBlocks: [thinking, redacted] },
       ] },

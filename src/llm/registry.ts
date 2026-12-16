@@ -12,6 +12,7 @@ import { backupAllowed, type FallbackEvent, loadFallbackState, type ModelInfo, p
 import { BudgetExhaustedError, type BudgetService } from "./budget";
 import { MAX_RETRY_HINT_MS } from "./retry-hint";
 import { modelCapabilities, usageCostMicroUsd, type ModelCapabilities } from "./model-catalog";
+import { usageErrorClass, type UsageErrorClass } from "./error-class";
 import { OPENCODE_GO_BASE_URLS } from "./presets";
 import { isContextOverflowError } from "./tokens";
 import {
@@ -702,7 +703,7 @@ export class LlmRegistry implements LlmClient {
         // A new attempt restarts the whole search. Settle any completed
         // pause_turn responses from the previous attempt before spending again.
         if (partial) {
-          recordUsage(partial, false);
+          recordUsage(partial, false, "other");
           partial = undefined;
           checkBudget();
         }
@@ -713,10 +714,11 @@ export class LlmRegistry implements LlmClient {
     const hasToolImages = params.messages.some((message) => message.role === "user" && message.toolImages);
     if (params.requireDocuments && !caps.documents) throw new LlmError("This model cannot read documents.", undefined, undefined, { kind: "unsuitable" });
     if (params.nativeSearch && caps.nativeSearch === false) throw new LlmError("Native search is disabled for this model.", undefined, undefined, { kind: "unsuitable" });
+    let failure: UsageErrorClass = "other";
     let partial: LlmUsage | undefined;
     const supportsVision = caps.vision;
     const wantsSchema = params.jsonSchema !== undefined && caps.jsonSchema && !this.streamRefused(`${SCHEMA_REFUSAL_PREFIX}${providerTarget}`);
-    const recordUsage = (billed: LlmUsage | undefined, ok: boolean) => {
+    const recordUsage = (billed: LlmUsage | undefined, ok: boolean, errorClass: UsageErrorClass | "" = "") => {
       try {
         this.repos.usage.record({
           createdAt: this.now(),
@@ -729,6 +731,7 @@ export class LlmRegistry implements LlmClient {
           modelId: target.modelId,
           latencyMs: Math.round(performance.now() - started),
           ok,
+          errorClass: ok ? "" : errorClass,
           isFallback,
           ...billed,
           // Everything that was sent, on every protocol: Anthropic reports what it read from and wrote to the cache apart.
@@ -846,10 +849,11 @@ export class LlmRegistry implements LlmClient {
         latencyMs: Math.round(performance.now() - started),
         err,
       });
+      failure = usageErrorClass(err, { timedOut, aborted: params.abortSignal?.aborted === true });
       if (timedOut && !(err instanceof LlmError)) throw new LlmError("provider request timed out");
       throw err;
     } finally {
-      recordUsage(completed?.usage ?? partial, completed !== undefined);
+      recordUsage(completed?.usage ?? partial, completed !== undefined, failure);
     }
   }
 
@@ -899,6 +903,7 @@ export class LlmRegistry implements LlmClient {
     try {
       const r = await this.generateWith(target, {
         quiet: true,
+        purpose: "probe",
         sessionKey,
         messages: [
           { role: "system", content: "You are a connectivity probe. Follow the instruction exactly." },
@@ -931,7 +936,7 @@ export class LlmRegistry implements LlmClient {
           { role: "system", content: "You are a connectivity probe. Use the provided tool when asked." },
           { role: "user", content: `Call the ping_probe tool with nonce "${nonce}", then reply with the word DONE.` },
         ];
-        const first = await this.generateWith(target, { quiet: true, sessionKey, messages, tools: [PROBE_TOOL] });
+        const first = await this.generateWith(target, { quiet: true, purpose: "probe", sessionKey, messages, tools: [PROBE_TOOL] });
         const call = first.toolCalls.find((c) => c.name === "ping_probe");
         if (!call) throw new LlmError(`model did not call ping_probe (reply: ${redact(first.text).slice(0, 80)})`);
         let echoed = "";
@@ -950,7 +955,7 @@ export class LlmRegistry implements LlmClient {
           toolName: call.name,
           content: JSON.stringify({ status: "pong", nonce }),
         });
-        const second = await this.generateWith(target, { quiet: true, sessionKey, messages, tools: [PROBE_TOOL] });
+        const second = await this.generateWith(target, { quiet: true, purpose: "probe", sessionKey, messages, tools: [PROBE_TOOL] });
         steps.push({
           name: "tool_calling",
           ok: true,

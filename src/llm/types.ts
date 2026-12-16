@@ -127,7 +127,7 @@ export interface LlmGenerateParams {
   jsonMode?: boolean;
   abortSignal?: AbortSignal;
   /** Recorded with the usage of this call; `other` when absent. */
-  purpose?: UsagePurpose;
+  purpose: UsagePurpose;
   /** Conversation this call belongs to, recorded with its usage. */
   scopeKey?: string;
   /**

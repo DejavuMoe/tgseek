@@ -172,6 +172,7 @@ describe("tool groups (MG-5)", () => {
       return { text: "pong it is" };
     });
     const result = await runAgentLoop(llm, {
+      purpose: "chat",
       slot: "chat", sessionKey: "s", messages: [{ role: "user", content: "ping" }],
       tools: executor.runner(ownerDm, undefined, { lane: "lane-a" }),
     });
