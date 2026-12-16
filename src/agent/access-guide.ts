@@ -42,6 +42,8 @@ export interface AccessGuideDeps {
   ownerDms: (instanceId: string) => Scope[];
   log?: Pick<Logger, "warn" | "info">;
   now?: () => number;
+  /** Removes the member notice later when the group's rules say so (DU-92). */
+  removeNoticeLater?: (scopeKey: string, messageIds: readonly string[]) => void;
 }
 
 export class AccessGuide {
@@ -90,7 +92,7 @@ export class AccessGuide {
     const sends: Array<Promise<unknown>> = [
       port.sendHtml(scope.key, t(chatLocale(repos.settings, scope.key), "access.member.notEnabled"), {
         replyTo: input.messageId, threadId: input.threadId, record: false, markdown: false,
-      }),
+      }).then((ids) => this.deps.removeNoticeLater?.(scope.key, ids)),
     ];
     if (!(scope.key in closedChats(repos.settings))) {
       for (const owner of this.deps.ownerDms(scope.instanceId)) {

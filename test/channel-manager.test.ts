@@ -34,6 +34,7 @@ function harness(egress: ConstructorParameters<typeof ChannelDriverRegistry>[2] 
     verifications: { get: (scopeKey, userId) => (pending.has(`${scopeKey}/${userId}`) ? { expiresAt: Date.now() + 1000 } : null) },
   });
   const contexts = new Map<string, InstanceBase>();
+  const sinks = new Map<string, (event: InboundEvent) => Promise<void> | void>();
   const events: string[] = [];
   const registration: DriverRegistration = {
     pluginId: "multi-plugin",
@@ -48,7 +49,7 @@ function harness(egress: ConstructorParameters<typeof ChannelDriverRegistry>[2] 
       createInstance(ctx: ChannelInstanceContext) {
         const id = ctx.instanceId;
         return {
-          async start() { events.push(`start:${id}`); },
+          async start(sink: (event: InboundEvent) => Promise<void> | void) { sinks.set(id, sink); events.push(`start:${id}`); },
           async stop() { events.push(`stop:${id}`); },
           async handleWebhook(req: Request) { return new Response(`hook:${id}:${new URL(req.url).pathname}`); },
           port: { identity: { platform: "multi", id: `bot-${id}`, name: id }, async send() { return "1"; } },
@@ -66,12 +67,12 @@ function harness(egress: ConstructorParameters<typeof ChannelDriverRegistry>[2] 
   };
   const manager = new ChannelManager({ drivers, repo: repos.channels, channels, log: silentLog });
   disposers.push(() => drivers.stopAll());
-  return { repos, channels, drivers, manager, registration, contexts, events };
+  return { repos, channels, drivers, manager, registration, contexts, events, sinks };
 }
 
 describe("ChannelManager", () => {
   test("runs several instances of one driver side by side, each with its own lifecycle", async () => {
-    const { channels, drivers, manager, registration, contexts, events } = harness();
+    const { channels, drivers, manager, registration, contexts, events, sinks } = harness();
     const received: InboundEvent[] = [];
     await channels.startAll((event) => { received.push(event); });
 
@@ -109,6 +110,11 @@ describe("ChannelManager", () => {
     expect(received).toHaveLength(1);
     await expect(a.inbound.dispatch({ type: "message", message: inbound({ text: "spoof", instanceId: "beta" }) })).rejects.toThrow("cannot dispatch events of beta");
     expect(received).toHaveLength(1);
+    // The sink handed to start() checks the same: a service event naming another instance never reaches its rules.
+    const service = { instanceId: "beta", platform: "multi", chatId: "-2", chatType: "group", chatTitle: "B", messageId: "9", kind: "other", timestampMs: 1 } as const;
+    await expect(Promise.resolve(sinks.get("alpha")!({ type: "service", service }))).rejects.toThrow("cannot deliver events of beta");
+    await sinks.get("alpha")!({ type: "message", message: inbound({ text: "own", instanceId: "alpha" }) });
+    expect(received).toHaveLength(2);
 
     // Button tokens and pending verifications of other instances are invisible.
     expect(a.actions.lookup("tok-a")).toMatchObject({ kind: "verify", scopeKey: "alpha:chat:-1" });

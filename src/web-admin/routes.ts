@@ -12,6 +12,7 @@ import { localDate } from "../util/time";
 import { defaultLocale, errorParam, errorText, joinList, LocalizedError, LOCALES, msg, t, type Locale, type Msg } from "../i18n";
 import type { Learning } from "../learning/wiring";
 import type { VerifyPool } from "../features/verify-pool";
+import { groupRulesSchema, readGroupRules } from "../features/group-rules";
 import { purgeDepartedChat } from "../db/repo/chat-purge";
 import { ENDED_ARCHIVE_MS, jobEndedAt, type ScheduledJob } from "../db/repo/jobs";
 import { MEMORY_CATEGORIES } from "../db/repo/memories";
@@ -91,7 +92,7 @@ export interface AdminSummary {
 }
 
 export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "kbIndex" | "kbImport" | "embeddingModel" | "kbMaxChunks" | "background" | "sandboxJobs" | "goals" | "reflection" | "proxyTest"> {
-  repos: Pick<Repos, "db" | "usage" | "settings" | "providers" | "acl" | "memories" | "jobs" | "taskStates" | "channels" | "owners"> & Partial<Pick<Repos, "episodes" | "learningEvents" | "lessons" | "outcomes" | "plugins">> & {
+  repos: Pick<Repos, "db" | "usage" | "settings" | "providers" | "acl" | "memories" | "jobs" | "taskStates" | "channels" | "owners"> & Partial<Pick<Repos, "episodes" | "learningEvents" | "lessons" | "outcomes" | "plugins" | "moderation">> & {
     summaries?: {
       list(limit?: number, scopeKey?: string): AdminSummary[];
       get?(scopeKey: string, threadId?: string | null): AdminSummary | null;
@@ -151,7 +152,7 @@ export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "kbIndex" | "kbI
     detachPurgedJob?(id: string): void;
   };
   /** Live lookups on connected channels (bot membership, chat administrators). */
-  port?: Pick<ActionPort, "directory" | "identity"> & Partial<Pick<ActionPort, "sendHtml">>;
+  port?: Pick<ActionPort, "directory" | "identity"> & Partial<Pick<ActionPort, "sendHtml" | "moderation">>;
   actions?: Pick<ActionTokenStore, "forgetScope">;
   /** Bot time zone for cron validation of jobs created here. */
   timeZone?: string;
@@ -1084,6 +1085,37 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       modelOverride: chat.modelOverride,
       defaultLocale: deps.runtimeSettings?.values.defaultLocale ?? defaultLocale(),
     });
+  }
+
+  // A group's rules that need no model (DU-92): edited here only, never by a model.
+  if (resource === "chats" && id && action === "rules" && (method === "GET" || method === "PUT")) {
+    const chatKey = validate(scopeKey.refine((key) => key !== GLOBAL_SCOPE_KEY), id);
+    const store = found(repos.moderation);
+    found(repos.settings.getChat(chatKey));
+    if (parseScopeKey(chatKey)?.type !== "chat") throw new ApiError(400, msg("api.rules.groupOnly"));
+    if (method === "PUT") {
+      const input = await read(req, groupRulesSchema);
+      store.saveRulesJson(chatKey, JSON.stringify(input));
+    }
+    // What the channel can do for the rules: without moderation actions they can only report.
+    let moderation: { unpin: boolean; banSenderChat: boolean } | null = null;
+    try {
+      const actions = deps.port?.moderation?.(chatKey).moderation;
+      if (actions) moderation = { unpin: typeof actions.unpin === "function", banSenderChat: typeof actions.banSenderChat === "function" };
+    } catch {
+      moderation = null;
+    }
+    return json({ scopeKey: chatKey, rules: readGroupRules(store.rulesJson(chatKey)), channel: { moderation } });
+  }
+
+  // What the group's rules did there, newest first (DU-92).
+  if (resource === "chats" && id && action === "moderation" && method === "GET") {
+    const chatKey = validate(scopeKey.refine((key) => key !== GLOBAL_SCOPE_KEY), id);
+    const store = found(repos.moderation);
+    found(repos.settings.getChat(chatKey));
+    const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit")) || 50));
+    const before = Number(url.searchParams.get("before")) || undefined;
+    return json({ items: store.list(chatKey, limit, before) });
   }
 
   // Context budget of one conversation: its own preset, or null to follow the runtime setting.

@@ -16,13 +16,14 @@ import { llm } from "./llm";
 import { misc } from "./misc";
 import { net } from "./net";
 import { plugins } from "./plugins";
+import { rules } from "./rules";
 import { search } from "./search";
 import { skills } from "./skills";
 import { stream } from "./stream";
 import { tools } from "./tools";
 import { verify } from "./verify";
 
-const AREAS = [access, api, channels, chat, connectors, digest, goals, jobs, learning, llm, misc, net, plugins, search, skills, stream, tools, verify] as const;
+const AREAS = [access, api, channels, chat, connectors, digest, goals, jobs, learning, llm, misc, net, plugins, rules, search, skills, stream, tools, verify] as const;
 
 export const ZH = {
   ...access.zh,
@@ -38,6 +39,7 @@ export const ZH = {
   ...misc.zh,
   ...net.zh,
   ...plugins.zh,
+  ...rules.zh,
   ...search.zh,
   ...skills.zh,
   ...stream.zh,
@@ -59,6 +61,7 @@ export const EN: Record<Key, string> = {
   ...misc.en,
   ...net.en,
   ...plugins.en,
+  ...rules.en,
   ...search.en,
   ...skills.en,
   ...stream.en,

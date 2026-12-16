@@ -18,6 +18,7 @@
   import { capHint, capLabel, roleLabel, sortCapabilities } from "../labels";
   import ModLimitsDrawer from "./ModLimitsDrawer.svelte";
   import GroupSelfService from "./GroupSelfService.svelte";
+  import GroupRules from "./GroupRules.svelte";
   import GroupAccess from "./GroupAccess.svelte";
   import VerifyPoolCard from "./VerifyPoolCard.svelte";
   import { chatName } from "./scopes";
@@ -40,7 +41,10 @@
   let catalog = $state<Record<string, string[]>>({});
   let limitable = $state<string[]>([]);
   let editing = $state<Row | null>(null);
-  let locked = $state(false);
+  /** A group form with unsaved changes (self-service or the group rules) holds the scope picker. */
+  let selfLocked = $state(false);
+  let rulesLocked = $state(false);
+  const locked = $derived(selfLocked || rulesLocked);
   let loaded = $state(false);
   let scopeKey = $state("global");
   let error = $state("");
@@ -240,7 +244,7 @@
         <GroupAccess {scopeKey} access={groupAccess} name={scopeName} onsaved={() => void load().then(() => matrixVersion++)} />
       </Setting>
     </div>
-    {#key scopeKey}<GroupSelfService {scopeKey} bind:locked />{/key}
+    {#key scopeKey}<GroupSelfService {scopeKey} bind:locked={selfLocked} /><GroupRules {scopeKey} bind:locked={rulesLocked} />{/key}
   {/if}
   <div class="card">
     <details class="card-body">

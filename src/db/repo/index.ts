@@ -14,6 +14,7 @@ import { LessonsRepo } from "./lessons";
 import { McpServersRepo } from "./mcp-servers";
 import { MemoriesRepo } from "./memories";
 import { MessagesRepo } from "./messages";
+import { ModerationRepo } from "./moderation";
 import { OutcomesRepo } from "./outcomes";
 import { KbSourcesRepo } from "./kb-sources";
 import { PluginKvRepo } from "./plugin-kv";
@@ -91,6 +92,8 @@ export interface Repos {
   durableTasks: DurableTasksRepo;
   /** `sandbox_runs`: one bounded, redacted record per sandbox command, job and file sent (SB-8). */
   sandboxRuns: SandboxRunsRepo;
+  /** `chat_configs.rules_json`, `moderation_actions` and `scheduled_deletions`: a group's rules and what they did (DU-92). */
+  moderation: ModerationRepo;
 }
 
 export function createRepos(db: Db): Repos {
@@ -133,5 +136,6 @@ export function createRepos(db: Db): Repos {
     reminders: new RemindersRepo(db),
     durableTasks: new DurableTasksRepo(db),
     sandboxRuns: new SandboxRunsRepo(db),
+    moderation: new ModerationRepo(db),
   };
 }

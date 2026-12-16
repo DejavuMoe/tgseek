@@ -38,6 +38,8 @@ export interface RunnerDeps {
   learning?: { nightly(now?: number): void };
   /** Removes the logs of sandbox jobs whose record is gone. */
   sandboxJobs?: { pruneLogs(now?: number): number };
+  /** Removes the bot's welcomes and notices whose time came (group rules, DU-92). */
+  groupRules?: { sweepDeletions(): Promise<number> };
 }
 
 /**
@@ -75,6 +77,11 @@ export class Runner {
       if (n > 0) this.deps.log.info("expired verifications", { count: n });
     } catch (err) {
       this.deps.log.error("verification sweep failed", { err });
+    }
+    try {
+      await this.deps.groupRules?.sweepDeletions();
+    } catch (err) {
+      this.deps.log.error("message removal sweep failed", { err });
     } finally {
       this.sweeping = false;
     }
@@ -104,6 +111,8 @@ export class Runner {
       // D14: sandbox records are kept 30 days; finished background tasks and jobs as long (DT-1).
       const purgedSandboxRuns = repos.sandboxRuns.pruneOlderThan(now - SANDBOX_RUN_RETENTION_MS);
       const purgedTasks = repos.durableTasks.pruneOlderThan(now - DURABLE_TASK_RETENTION_MS);
+      // DU-92: moderation records are kept 30 days; a removal more than a day overdue is given up.
+      const purgedModeration = repos.moderation.prune(now);
       let purgedJobLogs = 0;
       try {
         purgedJobLogs = this.deps.sandboxJobs?.pruneLogs(now) ?? 0;
@@ -124,6 +133,7 @@ export class Runner {
         purgedTraces,
         purgedSandboxRuns,
         purgedTasks,
+        purgedModeration,
         purgedJobLogs,
       });
       this.deps.compaction?.startNightly(now);
