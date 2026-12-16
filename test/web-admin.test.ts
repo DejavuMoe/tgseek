@@ -910,6 +910,17 @@ describe("web admin management API", () => {
     });
   });
 
+  test("the console's host list is checked against the Host header the browser sent (DU-86)", async () => {
+    const { deps, repos } = fixture();
+    const runtime = deps.runtimeSettings = new RuntimeSettings(repos.settings);
+    runtime.update({ adminHosts: ["console.example.com"] });
+    const { base } = serve(deps);
+    const withHost = (host: string) => fetch(base + "/api/auth/me", { headers: { host } });
+    expect((await withHost("rebound.example:8787")).status).toBe(421);
+    expect((await withHost("console.example.com")).status).not.toBe(421);
+    expect((await fetch(base + "/api/auth/me")).status).not.toBe(421);
+  });
+
   test("runtime settings replace the old environment variables and never return the proxy password", async () => {
     const { deps, repos } = fixture();
     const runtimeSettings = deps.runtimeSettings = new RuntimeSettings(repos.settings);
@@ -918,7 +929,7 @@ describe("web admin management API", () => {
     await browser.login();
     expect(await (await browser.call("settings")).json()).toEqual({ settings: {
       logLevel: "info", rateLimitChatPerMin: 20, rateLimitUserPerMin: 8, webProxy: null, webDirectAccess: "owner",
-      sensitiveValues: [], detectPublicIp: true, allowDangerousPlugins: false, ttsVoice: "",
+      sensitiveValues: [], adminHosts: [], detectPublicIp: true, allowDangerousPlugins: false, ttsVoice: "",
       proxyRouting: { webAndPlugins: "inherit", llm: "direct", channelsDefault: "inherit", sandbox: "inherit", providers: {} },
       sandboxEnabled: false, sandboxTimeoutSec: 120, sandboxMaxOutputBytes: 65536,
       sandboxMode: "off", sandboxMountEnabled: false, sandboxCodeTimeoutSec: 20,
@@ -1741,6 +1752,8 @@ test("manual and nightly consolidation share one run, retain protected rows, and
   const save = (scopeKey: string, fact: string, pinned = false, expiresAt: number | null = null) =>
     repos.memories.save({ scopeKey, targetUserId: null, createdBy: OWNER_ID, fact, pinned, expiresAt });
   for (let i = 0; i < 15; i++) save(key, "memory " + i);
+  // A rule is never reviewed by the nightly pass, so it is not counted as waiting for one (DU-86).
+  repos.memories.save({ scopeKey: key, targetUserId: null, createdBy: OWNER_ID, fact: "group rule", category: "rule" });
   save(key, "expired", false, 1);
   const pin = save(key, "pinned", true, 1);
   const global = save("global", "owner rule", false, 1);
@@ -1751,7 +1764,7 @@ test("manual and nightly consolidation share one run, retain protected rows, and
     .scopes.map((scope) => [scope.scopeKey, scope]));
   const stats = await byKey();
   expect(stats.get(key)).toMatchObject({
-    active: 15, expired: 2, pinned: 1, unreviewed: 15, nightlyEligible: true,
+    active: 16, expired: 2, pinned: 1, unreviewed: 15, nightlyEligible: true,
     summaryThreads: [{ threadId: "42", msgCount: 1, updatedAt: expect.any(Number) }],
   });
   expect(stats.get("global")).toMatchObject({ expired: 1, nightlyEligible: false, summaryThreads: [] });

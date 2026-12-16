@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { APP_VERSION, type AdminWebConfig } from "../config";
 import { t, td } from "../i18n";
 import { KB_MAX_FILE_BYTES, KB_MAX_PATH } from "../memory/kb";
@@ -12,6 +13,17 @@ import type { ChannelSocket, ChannelSocketHandlers } from "../sdk/types";
 import { ADMIN_SETUP_REQUIRED, AdminAuth, requestLocale, SETUP_ALLOWED_PATHS, type AdminAuthDeps } from "./auth";
 import { handleAdminApi, type WebAdminDeps } from "./routes";
 import { ADMIN_ASSETS, FAVICON_FALLBACK } from "./ui";
+
+/**
+ * Whether the console answers to `hostname` (the request's Host, as `URL.hostname` gives it): a listed name, an IP
+ * address or `localhost`. An address cannot be the target of DNS rebinding, and keeping it lets the operator in
+ * through an SSH tunnel or the container's own address after listing a wrong name.
+ */
+export function consoleHostAllowed(hostname: string, hosts: readonly string[]): boolean {
+  const name = hostname.toLowerCase().replace(/\.$/, "");
+  const bare = name.startsWith("[") && name.endsWith("]") ? name.slice(1, -1) : name;
+  return isIP(bare) !== 0 || name === "localhost" || hosts.includes(name);
+}
 
 const SECURITY_HEADERS = {
   "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'",
@@ -253,6 +265,10 @@ export class WebAdminServer {
     if (pluginHook) return this.pluginWebhook(req, pluginHook[1] ?? "");
     // A socket path without an upgrade is not a webhook.
     if (SOCKET_PATH.test(pathname)) return error(404, t(locale, "api.server.notFound"));
+    // The console answers only to the host names the operator listed, when there are any (DU-86). The liveness
+    // check stays open to any name: a reverse proxy may probe it with its own upstream name.
+    const hosts = this.deps.runtimeSettings?.values.adminHosts ?? [];
+    if (hosts.length && pathname !== "/api/healthz" && !consoleHostAllowed(url.hostname, hosts)) return error(421, t(locale, "api.server.hostRefused"), "HOST_NOT_ALLOWED");
     if (!pathname.startsWith("/api/")) {
       const asset = ADMIN_ASSETS.get(pathname);
       if (!asset && pathname === FAVICON_FALLBACK && (method === "GET" || method === "HEAD")) {

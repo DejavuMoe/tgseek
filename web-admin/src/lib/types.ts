@@ -315,6 +315,8 @@ export interface RuntimeSettingsValues {
   search: SearchSettings;
   /** Plugin development mode (v0.6.4): another build of an installed plugin may be uploaded with the development token. */
   pluginDevMode: boolean;
+  /** Host names the console answers to; empty answers to any (an IP address and localhost always pass). */
+  adminHosts?: string[];
 }
 /** A language the bot writes its own notices in. */
 export type Locale = "zh-CN" | "en";

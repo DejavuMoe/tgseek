@@ -51,11 +51,12 @@ function firstBoot(keys = TEST_KEYS) {
 }
 
 /** A cookie jar bound to one server: the browser of one operator. */
-function browser(server: WebAdminServer, ip = IP) {
-  let cookie = "";
+function browser(server: WebAdminServer, ip = IP, host = "admin.test") {
+  const jar = new Map<string, string>();
   let csrf = "";
   async function call(path: string, method = "GET", body?: unknown, headers: Record<string, string> = {}) {
-    const url = new URL("http://admin.test/api/" + path);
+    const url = new URL(`http://${host}/api/` + path);
+    const cookie = [...jar].map(([name, value]) => `${name}=${value}`).join("; ");
     const request = new Request(url.href, {
       method,
       headers: {
@@ -67,9 +68,13 @@ function browser(server: WebAdminServer, ip = IP) {
       ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
     });
     const response = await server.respond(request, url, ip);
-    const setCookie = response.headers.get("set-cookie");
-    if (response.ok && setCookie) {
-      cookie = setCookie.split(";")[0]!;
+    const setCookies = response.headers.getSetCookie();
+    if (response.ok && setCookies.length) {
+      for (const line of setCookies) {
+        const [pair = ""] = line.split(";");
+        const at = pair.indexOf("=");
+        jar.set(pair.slice(0, at), pair.slice(at + 1));
+      }
       const data = await response.clone().json() as { csrfToken?: string };
       if (data.csrfToken) csrf = data.csrfToken;
     }
@@ -79,7 +84,7 @@ function browser(server: WebAdminServer, ip = IP) {
     const response = await call(path, method, body);
     return { status: response.status, body: await response.json() as Record<string, any> };
   };
-  return { call, json, login: (credentials: Record<string, string>) => json("auth/login", "POST", credentials) };
+  return { call, json, jar, login: (credentials: Record<string, string>) => json("auth/login", "POST", credentials) };
 }
 
 describe("TOTP (RFC 6238) without dependencies", () => {
@@ -526,6 +531,192 @@ describe("account changes after setup", () => {
     expect(Number(locked.headers.get("retry-after"))).toBeGreaterThan(890);
     // Another address is unaffected.
     expect(await browser(server, "198.51.100.2").login({ token })).toMatchObject({ status: 200 });
+  });
+});
+
+describe("sign-in lockout per browser (DU-86)", () => {
+  /** A console set up as `ops` with `PASSWORD`, every browser behind one proxy address unless told otherwise. */
+  async function setUp() {
+    const boot = firstBoot();
+    const b = browser(boot.server);
+    await b.login({ token: boot.token });
+    expect(await b.json("auth/complete-setup", "POST", { username: "ops", password: PASSWORD })).toMatchObject({ status: 200 });
+    return boot;
+  }
+  const PROXY = "10.0.0.2";
+  const lockAddress = async (server: WebAdminServer, ip = PROXY) => {
+    const attacker = browser(server, ip);
+    for (let n = 0; n < 5; n++) await attacker.login({ username: "ops", password: "guess " + n });
+    expect((await attacker.login({ username: "ops", password: PASSWORD })).status).toBe(429);
+  };
+
+  test("a browser that signed in before is not locked out by a stranger's failures on the same address", async () => {
+    const { server } = await setUp();
+    const operator = browser(server, PROXY);
+    const first = await operator.call("auth/login", "POST", { username: "ops", password: PASSWORD });
+    expect(first.status).toBe(200);
+    const device = first.headers.getSetCookie().find((line) => line.startsWith("tgseek_device="))!;
+    expect(device).toContain("HttpOnly; SameSite=Strict; Path=/api/auth/login; Max-Age=2592000");
+    await operator.json("auth/logout", "POST", {});
+
+    await lockAddress(server);
+    expect(await operator.login({ username: "ops", password: PASSWORD })).toMatchObject({ status: 200, body: { scope: "admin" } });
+    // A browser without the cookie on that address still waits, and so does one with a forged cookie.
+    expect((await browser(server, PROXY).login({ username: "ops", password: PASSWORD })).status).toBe(429);
+    const forged = browser(server, PROXY);
+    forged.jar.set("tgseek_device", "A".repeat(43) + "." + "B".repeat(43));
+    expect((await forged.login({ username: "ops", password: PASSWORD })).status).toBe(429);
+  });
+
+  test("a known browser's own failures lock only that browser", async () => {
+    const { server } = await setUp();
+    const operator = browser(server, PROXY);
+    await operator.login({ username: "ops", password: PASSWORD });
+    for (let n = 0; n < 5; n++) await operator.login({ username: "ops", password: "typo " + n });
+    expect((await operator.login({ username: "ops", password: PASSWORD })).status).toBe(429);
+    expect(await browser(server, PROXY).login({ username: "ops", password: PASSWORD })).toMatchObject({ status: 200 });
+  });
+
+  test("many addresses guessing together pause every unknown browser, not a known one", async () => {
+    const { server } = await setUp();
+    const operator = browser(server, "192.0.2.1");
+    await operator.login({ username: "ops", password: PASSWORD });
+    for (let n = 0; n < 20; n++) expect((await browser(server, `198.51.100.${n + 10}`).login({ username: "ops", password: "guess" })).status).toBe(n < 19 ? 401 : 429);
+    const stranger = await browser(server, "203.0.113.99").call("auth/login", "POST", { username: "ops", password: PASSWORD });
+    expect(stranger.status).toBe(429);
+    expect(Number(stranger.headers.get("retry-after"))).toBeGreaterThan(890);
+    expect(await operator.login({ username: "ops", password: PASSWORD })).toMatchObject({ status: 200 });
+    // The pause ends with its window.
+    setSystemTime(new Date(Date.now() + 15 * 60_000 + 1000));
+    expect(await browser(server, "203.0.113.99").login({ username: "ops", password: PASSWORD })).toMatchObject({ status: 200 });
+  });
+
+  test("a password change ends the old device cookies and gives the browser a new one", async () => {
+    const { server } = await setUp();
+    const operator = browser(server, PROXY);
+    await operator.login({ username: "ops", password: PASSWORD });
+    const old = operator.jar.get("tgseek_device")!;
+    await lockAddress(server);
+    // Signed-in account changes count per session, so the locked address does not block them.
+    expect(await operator.json("auth/password", "POST", { currentPassword: PASSWORD, newPassword: "a long second password" }))
+      .toMatchObject({ status: 200 });
+    expect(operator.jar.get("tgseek_device")).not.toBe(old);
+    const stale = browser(server, PROXY);
+    stale.jar.set("tgseek_device", old);
+    expect((await stale.login({ username: "ops", password: "a long second password" })).status).toBe(429);
+    await operator.json("auth/logout", "POST", {});
+    expect(await operator.login({ username: "ops", password: "a long second password" })).toMatchObject({ status: 200 });
+  });
+
+  test("guesses sent together from many addresses still stop at the overall budget", async () => {
+    const { server } = await setUp();
+    // Every body waits on one gate, so all 30 guesses are past the lock check before any password is compared.
+    const gate = Promise.withResolvers<void>();
+    const guess = (n: number) => {
+      const url = new URL("http://admin.test/api/auth/login");
+      const body = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          await gate.promise;
+          controller.enqueue(new TextEncoder().encode(JSON.stringify({ username: "ops", password: "guess" })));
+          controller.close();
+        },
+      });
+      return server.respond(new Request(url.href, { method: "POST", body, headers: { "content-type": "application/json" } }), url, `198.51.100.${n + 10}`);
+    };
+    // Count the passwords actually compared: that is what the budget bounds.
+    const verify = Bun.password.verify;
+    let compared = 0;
+    Bun.password.verify = ((...args: Parameters<typeof verify>) => { compared += 1; return verify(...args); }) as typeof verify;
+    disposers.push(() => { Bun.password.verify = verify; });
+    const pending = Array.from({ length: 30 }, (_, n) => guess(n));
+    await Bun.sleep(20);
+    gate.resolve();
+    const statuses = (await Promise.all(pending)).map((response) => response.status);
+    expect(compared).toBe(20);
+    // The twentieth failure starts the pause and is answered with it.
+    expect(statuses.filter((status) => status === 401)).toHaveLength(19);
+    expect(statuses.filter((status) => status === 429)).toHaveLength(11);
+    expect((await browser(server, "203.0.113.99").login({ username: "ops", password: PASSWORD })).status).toBe(429);
+  });
+
+  test("a known browser's failures do not count towards the overall pause", async () => {
+    const { server } = await setUp();
+    const operator = browser(server, "192.0.2.1");
+    await operator.login({ username: "ops", password: PASSWORD });
+    for (let n = 0; n < 4; n++) expect((await operator.login({ username: "ops", password: "typo" })).status).toBe(401);
+    for (let n = 0; n < 16; n++) await browser(server, `198.51.100.${n + 10}`).login({ username: "ops", password: "guess" });
+    expect(await browser(server, "203.0.113.99").login({ username: "ops", password: PASSWORD })).toMatchObject({ status: 200 });
+  });
+
+  test("the setup token is never held by the overall pause, so --reset-admin always lets the operator back in", async () => {
+    const { server, token } = firstBoot();
+    for (let n = 0; n < 25; n++) expect((await browser(server, `198.51.100.${n + 10}`).login({ token: "guess-" + n })).status).toBe(401);
+    expect(await browser(server, "203.0.113.99").login({ token })).toMatchObject({ status: 200, body: { scope: "setup_only" } });
+  });
+
+  test("finishing the setup makes the browser known; the cookie stops counting after 30 days", async () => {
+    const { server, token } = firstBoot();
+    const operator = browser(server, PROXY);
+    await operator.login({ token });
+    expect(operator.jar.has("tgseek_device")).toBe(false);
+    expect(await operator.json("auth/complete-setup", "POST", { username: "ops", password: PASSWORD })).toMatchObject({ status: 200 });
+    expect(operator.jar.get("tgseek_device")).toMatch(/^[A-Za-z0-9_-]{43}\.\d+\.[A-Za-z0-9_-]{43}$/);
+    await operator.json("auth/logout", "POST", {});
+    await lockAddress(server);
+    expect(await operator.login({ username: "ops", password: PASSWORD })).toMatchObject({ status: 200 });
+    await operator.json("auth/logout", "POST", {});
+
+    // A cookie copied and kept past its 30 days is an unknown browser again, whatever its Max-Age said.
+    const kept = operator.jar.get("tgseek_device")!;
+    setSystemTime(new Date(Date.now() + 31 * 86_400_000));
+    await lockAddress(server);
+    const copy = browser(server, PROXY);
+    copy.jar.set("tgseek_device", kept);
+    expect((await copy.login({ username: "ops", password: PASSWORD })).status).toBe(429);
+  });
+
+  test("a setup-token sign-in sets no device cookie", async () => {
+    const { server, token } = firstBoot();
+    const response = await browser(server).call("auth/login", "POST", { token });
+    expect(response.status).toBe(200);
+    expect(response.headers.getSetCookie().some((line) => line.startsWith("tgseek_device="))).toBe(false);
+  });
+});
+
+describe("console host names (DU-86)", () => {
+  test("only listed names, addresses and localhost reach the console; webhooks are not affected", async () => {
+    const { repos, token } = firstBoot();
+    const runtime = new RuntimeSettings(repos.settings);
+    const server = new WebAdminServer({ bind: "127.0.0.1", port: 0, trustProxyBind: false }, { ...depsFor(repos), runtimeSettings: runtime }, {
+      adminAuth: repos.adminAuth, adminSessions: repos.adminSessions, settings: repos.settings, keys: TEST_KEYS,
+    });
+    // Nothing listed: any name.
+    expect((await browser(server, IP, "rebound.example").json("auth/me")).status).not.toBe(421);
+
+    runtime.update({ adminHosts: ["console.example.com"] });
+    const refused = await browser(server, IP, "rebound.example").json("auth/me");
+    expect(refused).toMatchObject({ status: 421, body: { code: "HOST_NOT_ALLOWED" } });
+    // The liveness check answers any name, so a proxy probing with its upstream name keeps the console up.
+    expect((await browser(server, IP, "tgseek:8787").json("healthz")).status).toBe(200);
+    expect((await server.respond(new Request("http://rebound.example/"), new URL("http://rebound.example/"), IP)).status).toBe(421);
+    for (const host of ["console.example.com", "CONSOLE.example.com.", "localhost", "127.0.0.1", "192.0.2.4:8787", "[::1]:8787"]) {
+      expect((await browser(server, IP, host).json("auth/me")).status).not.toBe(421);
+    }
+    expect(await browser(server, IP, "console.example.com").login({ token })).toMatchObject({ status: 200 });
+    // A channel webhook keeps its own route: it reaches the driver lookup (no such instance here), not the host check.
+    const hook = await server.respond(new Request("http://rebound.example/webhooks/channel/nope", { method: "POST", body: "{}", headers: { "content-type": "application/json" } }),
+      new URL("http://rebound.example/webhooks/channel/nope"), IP);
+    expect(hook.status).not.toBe(421);
+  });
+
+  test("the setting accepts plain host names only", () => {
+    const repos = freshRepos({ owner: false });
+    disposers.push(() => repos.db.close());
+    const runtime = new RuntimeSettings(repos.settings);
+    expect(runtime.update({ adminHosts: [" Console.Example.com "] }).adminHosts).toEqual(["console.example.com"]);
+    for (const bad of ["console.example.com:8787", "https://console.example.com", "a..b", ".example", "example.", "a b"]) {
+      expect(() => runtime.update({ adminHosts: [bad] })).toThrow();
+    }
   });
 });
 

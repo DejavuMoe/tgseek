@@ -12,6 +12,7 @@ Everything the operator changes in the Web Admin Console after the service is up
 | `webProxy` | string (at most 2048 characters) \| null | `null` | Proxy for the bot's own web requests (`socks5://`, `socks5h://`, `http://`); null fetches directly. Channel and LLM traffic never uses it. |
 | `webDirectAccess` | `"owner"` \| `"all"` \| `"none"` | `"owner"` | Without a proxy: who may make the bot fetch pages directly. |
 | `sensitiveValues` | list of string (at most 253 characters) (at most 200) | `[]` | Extra values (IPs, domains, host names) never shown outside an owner's direct chat. |
+| `adminHosts` | list of string (at most 253 characters) (at most 20) | `[]` | Host names the console answers to; empty answers to any. A name not listed is refused, so a web page whose name was pointed at this server (DNS rebinding) cannot use the console. An IP address and `localhost` are always accepted, so a mistake here never locks the operator out. Channel webhooks are not affected. |
 | `detectPublicIp` | boolean | `true` | Ask Cloudflare for the server's public addresses so they can be hidden. |
 | `allowDangerousPlugins` | boolean | `false` | Allows plugins and MCP tools flagged as dangerous. |
 | `proxyRouting` | group | | Per-domain proxy policy. |

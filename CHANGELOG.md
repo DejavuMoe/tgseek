@@ -54,6 +54,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- **A stranger can no longer lock you out of the console.** Wrong sign-ins used to lock the address they came from, so behind a reverse proxy anyone could lock the operator out. A browser you signed in with before is now counted on its own; other browsers are counted by address and, when many addresses guess together, paused together, but never a browser you signed in with. Wrong passwords while changing the password or turning off the second factor count against that session only. **System & Security → Account → Console address** can list the domain names the console answers to; any other name is refused, which stops a hostile page from reaching the console through DNS rebinding. An IP address and `localhost` always work. The memory page no longer counts rules as waiting for the nightly review.
 - **Session replay was empty.** The replay showed blank lines instead of the recorded turns.
 - **Speech output through an Edge-compatible service failed** (wrong address after pasting the endpoint, a fixed `alloy` voice and Opus format the service does not know).
 
