@@ -370,11 +370,15 @@ export class LessonStore {
     return null;
   }
 
-  /** The sentences a lesson must not contradict: the owner's pinned global rules and the global persona. */
+  /**
+   * The sentences a learned lesson must not contradict: the owner's pinned global rules, the global persona and the
+   * operator's own global lessons (a correction of one is added beside it, never over it).
+   */
   private standing(): string[] {
     const rules = this.deps.repos.memories?.listPinned(GLOBAL_SCOPE_KEY, 20).map((m) => m.fact) ?? [];
     const persona = loadPersona(this.deps.repos.settings);
-    return [...rules, ...PERSONA_LAYERS.map((layer) => persona[layer])].flatMap(sentences);
+    const operator = this.deps.repos.lessons.live({ kind: "global", scopeKey: GLOBAL_SCOPE_KEY }).filter(operatorWrote).map((l) => l.text);
+    return [...rules, ...PERSONA_LAYERS.map((layer) => persona[layer]), ...operator].flatMap(sentences);
   }
 
   /**

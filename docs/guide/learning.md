@@ -52,7 +52,7 @@ You rarely need to tidy lessons by hand. Each night the bot puts away the lesson
 - it contradicts a pinned global rule or the persona, or tells the bot to read its own source code (lessons learned before these checks existed),
 - there are more than 60 general lessons: the least used go first, but never one in its first 30 days.
 
-A new lesson that says nearly the same as one in use strengthens that one; one that says it differently, or says the opposite, rewrites it. The bot compares by meaning when an embedding model is set up, and by words otherwise. A lesson is not kept at all when it contradicts a pinned global rule or the persona, or when it tells the bot to read its own source code to answer questions about itself: what the bot runs, has and allows is in its prompt and its tools.
+A new lesson that says nearly the same as one in use strengthens that one; one that says it differently, or says the opposite, rewrites it. The bot compares by meaning when an embedding model is set up, and by words otherwise. A lesson is not kept at all when it contradicts a pinned global rule, the persona or a general lesson you wrote, or when it tells the bot to read its own source code to answer questions about itself: what the bot runs, has and allows is in its prompt and its tools.
 
 Everything put away is a line in the **Learning log** (source "Nightly care") with **Undo**, and is counted in the weekly summary; no message is sent for it on its own. A lesson you restore starts afresh and is not put away again the next night (a tool lesson whose tool is still gone is put away again after two more checks).
 

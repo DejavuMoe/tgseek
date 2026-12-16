@@ -58,13 +58,14 @@ const READ_SOURCE = /\b(?:read|reads|reading|check|inspect|grep|search|open|cat|
 const ITSELF = /\b(?:your\s+own|yourself|itself|its\s+own|the\s+(?:bot|service|assistant)'?s?|this\s+(?:bot|service|assistant)|tgseek'?s?)\b/i;
 /** A question about what is switched on, installed or running, which the prompt and the tools answer. */
 const ABOUT_STATE = /\b(?:enabled|disabled|installed|running|switched\s+on|turned\s+on|configured|available)\b/i;
-/** Someone else's code: a coding task, which may read source. */
-const OTHERS_CODE = /\b(?:user'?s?|their|the\s+project|the\s+repo(?:sitory)?|a\s+repo(?:sitory)?|someone'?s?)\b/i;
+/** Someone else's code, named as theirs: a coding task, which may read source. A mere "user" in the sentence is not it. */
+const OTHERS_CODE =
+  /\b(?:users?'s?|users'|their|someone'?s|others'?)\s+(?:own\s+)?(?:code|codebase|source(?:\s+code)?|project|repo(?:sitory)?|files?|app|script|program|package)\b/i;
 // i18n-exempt-begin: the same in Chinese
 const READ_SOURCE_ZH = /(?:读|阅读|查看|查|翻|看|搜索|检索)[^。；\n]{0,12}(?:源码|源代码|代码仓库|项目代码)/u;
 const ITSELF_ZH = /自己|自身|机器人的|本服务|这个服务/u;
 const ABOUT_STATE_ZH = /启用|开启|安装|运行状态|是否可用/u;
-const OTHERS_CODE_ZH = /用户|对方|他们|项目/u;
+const OTHERS_CODE_ZH = /(?:用户|对方|他们|他人|别人)的(?:项目|代码|仓库|程序|脚本|源码)/u;
 // i18n-exempt-end
 
 /**

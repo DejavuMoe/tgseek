@@ -111,7 +111,7 @@ export function sentences(text: string): string[] {
 
 // Chinese by word, not by character: 非常, 别人, 无论, 不同 and the like say no "no".
 const NEGATION =
-  /\b(?:not|no|never|don't|doesn't|won't|cannot|can't|without|avoid|nor)\b|不(?![仅断同少过错久止但论管然如免禁])|别(?![人的处名致样])|勿|没有|没(?=[用说写给加做])|无需|无须|禁止|切莫/giu;
+  /\b(?:not|no|never|don't|doesn't|won't|cannot|can't|without|avoid|nor)\b|(?<![差对了])不(?![仅断同少过错久止但论管然如免禁多起])|(?<![特识区分级类告差派辨鉴性组])别(?![人的处名致样])|勿|(?<!有)没有|(?<!有)没(?=[用说写给加做])|无需|无须|禁止|切莫/giu;
 // i18n-exempt-end
 
 /** How many times a text says "no": two texts alike in words that differ in it say different things. */

@@ -408,7 +408,7 @@ export class ToolExecutor {
 const SCHEMA_PROSE = new Set(["description", "title", "examples", "$comment"]);
 
 /** Keywords whose value maps names (an argument called `title`, say) to schemas. */
-const SCHEMA_MAPS = new Set(["properties", "patternProperties", "$defs", "definitions", "dependentSchemas"]);
+const SCHEMA_MAPS = new Set(["properties", "patternProperties", "$defs", "definitions", "dependentSchemas", "dependencies"]);
 
 /** A schema without its prose, keys in order: what a tool's fingerprint is taken over. */
 function schemaShape(value: unknown, names = false): unknown {

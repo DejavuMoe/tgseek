@@ -175,6 +175,9 @@ describe("nightly care: what stopped helping is retired", () => {
     const result = w.lessons.propose(cand("Answer in the language the user writes in, also in groups", { replaces: admin.id }), ctx());
     expect(result.status).toBe("added");
     expect(w.repos.lessons.get(admin.id)!.text).toBe("Answer in the language of the question");
+    // A learned lesson saying the opposite of the operator's is not stored beside it.
+    w.add("global", "global", "Use tables for comparisons", { source: "admin" });
+    expect(w.lessons.propose(cand("Do not use tables for comparisons"), ctx())).toEqual({ status: "refused", reason: "contradicts" });
   });
 
   test("nightly runs care; the weekly summary counts what it put away on its own line, not as something learned", async () => {
@@ -317,6 +320,11 @@ describe("the text checks", () => {
       "Look at the bot's source code to see its version",
       "Read your own source files before saying what you can do",
       "回答自己的配置时先查看源码确认",
+      // A user named in the question does not make it someone else's code.
+      "When a user asks which plugins are enabled, read the source code under src/plugins.",
+      "If users ask what tools are available, check the source code first.",
+      "To tell a user whether web search is configured, grep the codebase.",
+      "用户问启用了哪些插件时，先查看源码确认",
     ]) expect(teachesSourceReading(text)).toBe(true);
   });
 
@@ -324,6 +332,8 @@ describe("the text checks", () => {
     expect(negations("回答时要非常简洁")).toBe(0);
     expect(negations("回答别人的问题时要简洁")).toBe(0);
     expect(negations("无论是谁都用同样的格式，不同的群也一样")).toBe(0);
+    for (const text of ["要特别简洁", "先识别语言", "分别回答", "说明区别", "差不多就行", "问有没有结果", "对不起，稍等"]) expect(negations(text)).toBe(0);
+    expect(contradicted("回答技术问题时要特别简洁并先给结论", ["回答技术问题时要简洁并先给结论"])).toBeNull();
     expect(negations("不要用表格")).toBe(1);
     expect(negations("禁止发送链接")).toBe(1);
     const persona = ["回答时要简洁并先给结论。"];
