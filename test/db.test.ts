@@ -20,8 +20,8 @@ const TABLES = [
   "acl_rules", "action_tokens", "admin_auth", "admin_sessions", "agent_traces", "channel_instances", "chat_configs", "chat_summaries",
   "consolidation_runs", "durable_tasks", "episode_cursors", "episode_embeddings", "episodes", "goal_runs", "goals", "installed_plugins", "kb_bindings", "kb_chunks", "kb_documents", "kb_embeddings",
   "kb_source_docs", "kb_sources",
-  "known_users", "kv_settings", "learning_events", "lesson_embeddings", "lessons", "mcp_servers", "memories", "memory_embeddings", "messages", "model_slots",
-  "owner_identities", "pairing_codes", "pending_verifications", "plugin_kv", "plugin_scopes", "provider_models", "providers", "reminders", "sandbox_runs", "scheduled_jobs",
+  "known_users", "kv_settings", "learning_events", "lesson_embeddings", "lessons", "mcp_servers", "memories", "memory_embeddings", "messages", "model_slots", "moderation_actions",
+  "owner_identities", "pairing_codes", "pending_verifications", "plugin_kv", "plugin_scopes", "provider_models", "providers", "reminders", "sandbox_runs", "scheduled_deletions", "scheduled_jobs",
   "secrets", "session_events", "skill_drafts", "skill_revisions", "skills", "task_runs", "task_states", "turn_outcomes", "turn_replies", "usage_events",
 ];
 /** The trigram indexes (FTS5 virtual tables; their shadow tables are left out of `TABLES`). */
@@ -403,7 +403,11 @@ describe("schema v13", () => {
     db.run("INSERT INTO lessons (kind, scope_key, subject, text, origin, source, created_at, updated_at) VALUES ('tool', 'global', 'web_fetch', 'Pass the full URL', 'owner', 'turn', 1, 1)");
     db.run("INSERT INTO providers (id, protocol, base_url, api_key, updated_at) VALUES ('p', 'openai', 'https://x.example/v1', '', 1)");
     db.run("INSERT INTO provider_models (provider_id, model_id, updated_at) VALUES ('p', 'tts-1', 1)");
+    db.run("INSERT INTO chat_configs (scope_key, channel_instance_id, platform, chat_id, chat_type, session_uuid, updated_at) VALUES ('tg:chat:-1', 'tg', 'telegram', '-1', 'group', 'u', 1)");
     expect(migrate(db)).toEqual({ from: 12, to: 13 });
+    // DU-92: a group that had no rules has none switched on, and nothing was recorded or scheduled yet.
+    expect(db.query<{ rules_json: string }, []>("SELECT rules_json FROM chat_configs").get()).toEqual({ rules_json: "{}" });
+    expect(db.query<{ n: number }, []>("SELECT (SELECT COUNT(*) FROM moderation_actions) + (SELECT COUNT(*) FROM scheduled_deletions) AS n").get()?.n).toBe(0);
     // DU-98 / DU-91: a saved model has no stated kind (its name decides) and no price per character.
     expect(db.query<{ kind: string | null; price_per_mchars: number | null }, []>("SELECT kind, price_per_mchars FROM provider_models").get())
       .toEqual({ kind: null, price_per_mchars: null });

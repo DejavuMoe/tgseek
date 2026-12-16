@@ -2381,6 +2381,33 @@ describe("v0.6.0 context and session APIs", () => {
     expect((await browser.call(route, "DELETE")).status).toBe(404);
   });
 
+  test("a group's rules are set in the console only; their records are read back (DU-92)", async () => {
+    const { deps, repos } = fixture();
+    const chat = repos.settings.ensureChat(chatOf("-10", "Ops"));
+    const direct = repos.settings.ensureChat(chatOf("42", "Alice", "private"));
+    const browser = client(serve(deps).base);
+    await browser.login();
+    const route = `chats/${encodeURIComponent(chat.scopeKey)}/rules`;
+    const initial = await (await browser.call(route)).json() as { rules: Record<string, any>; channel: unknown };
+    expect(initial.rules).toMatchObject({ flood: { enabled: false, messages: 6 }, locks: { links: false }, senderChats: "off", serviceMessages: [] });
+    // The whole object, strictly: an unknown field, a value out of range or a service kind nobody reports is refused.
+    expect((await browser.call(route, "PUT", { ...initial.rules, extra: true })).status).toBe(400);
+    expect((await browser.call(route, "PUT", { ...initial.rules, flood: { ...initial.rules.flood, messages: 1 } })).status).toBe(400);
+    expect((await browser.call(route, "PUT", { ...initial.rules, serviceMessages: ["boost"] })).status).toBe(400);
+    const saved = await browser.call(route, "PUT", { ...initial.rules, locks: { ...initial.rules.locks, links: true }, blocklist: { enabled: true, words: [" spam ", "spam", "广告"], warn: true } });
+    expect(saved.status).toBe(200);
+    expect((await saved.json() as { rules: Record<string, any> }).rules).toMatchObject({ locks: { links: true }, blocklist: { words: ["spam", "广告"] } });
+    expect(JSON.parse(repos.moderation.rulesJson(chat.scopeKey)!)).toMatchObject({ locks: { links: true } });
+    // A direct chat has no group rules; an unknown conversation is not found.
+    expect((await browser.call(`chats/${encodeURIComponent(direct.scopeKey)}/rules`)).status).toBe(400);
+    expect((await browser.call(`chats/${encodeURIComponent("tg:chat:-999")}/rules`)).status).toBe(404);
+
+    repos.moderation.record({ scopeKey: chat.scopeKey, rule: "lock", action: "delete", targetId: "7", targetName: "Alice", messageId: "5", detail: "links" });
+    repos.moderation.record({ scopeKey: direct.scopeKey, rule: "lock", action: "delete", detail: "elsewhere" });
+    const records = await (await browser.call(`chats/${encodeURIComponent(chat.scopeKey)}/moderation`)).json() as { items: Array<Record<string, unknown>> };
+    expect(records.items).toMatchObject([{ rule: "lock", action: "delete", targetName: "Alice", detail: "links", outcome: "done" }]);
+  });
+
   test("a conversation's context budget can be set and cleared; models carry their window", async () => {
     const { deps, repos } = fixture();
     deps.runtimeSettings = new RuntimeSettings(repos.settings);

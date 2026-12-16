@@ -141,6 +141,10 @@ Run this checklist on a VPS after deploying `v0.6.x`. Quoted phrases (*"…"*) a
 | 8.2 ⚠️ | Owner replies to a group admin or to the bot: *"Ban him"* | Refused. |
 | 8.3 | **Agent & RBAC → RBAC & verification**: enable join verification for the group (timeout 120 s). Newcomer joins | Newcomer is restricted and gets a question with buttons (numbered options on QQ). A right answer lifts the restriction. |
 | 8.4 | Newcomer rejoins and answers wrong twice (or waits for the timeout) | Removed or declined. |
+| 8.5 | **RBAC & verification → Group rules** for the group: flood control (6 messages in 10 s, mute 10 min), lock links with **Say in the group why it was deleted**, blocked word `casino`. Save. Alt sends 7 quick messages, then `see example.com`, then `casino night` | Alt is muted after the burst; the link and the blocked word are removed with a short notice; the bot answers none of them. **Rule log** lists each action. An owner and a group admin doing the same are not touched. |
+| 8.6 | Welcome on with `Hi {name}`, removed after 1 min; notices removed after 30 s. Newcomer joins (and passes verification if it is on) | One greeting naming the newcomer, removed a minute later; the notices of 8.5 disappear after 30 s. |
+| 8.7 | Moderator asks the bot: *"what did the rules do today?"*; then asks it to switch the link lock off | It lists the records of this group only (`mod_rule_log`); it says the rules are changed in the console and changes nothing. |
+| 8.8 | Telegram (`channel-telegram` `2.7.0`): remove service messages of kind joined and pinned; messages sent as a channel: delete; unpin channel posts. A member joins; a message is pinned; Alt posts as a channel of their own; the linked channel posts | The join and pin notices are removed; Alt's channel message is removed; the linked channel's post stays in the group but is unpinned. |
 
 ---
 

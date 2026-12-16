@@ -596,6 +596,29 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await page.getByRole("option", { name: new RegExp(GROUP_TITLE) }).click();
   await main.getByRole("switch", { name: zh["conv.selfKick"] }).waitFor();
   await check("Group self-service next to the access matrix", 2);
+  // DU-92: the group's rules and their log sit under the self-service settings.
+  const rulesCard = main.locator(".card").filter({ hasText: zh["rules.desc"] });
+  await rulesCard.getByRole("switch", { name: zh["rules.flood"], exact: true }).scrollIntoViewIfNeeded();
+  await check("Group rules");
+  if (width === 1440) {
+    // One service serves every width: the rules are changed once.
+    await rulesCard.getByRole("switch", { name: zh["rules.flood"], exact: true }).click();
+    await rulesCard.getByRole("checkbox", { name: zh["rules.lock.links"], exact: true }).click();
+    await rulesCard.getByRole("switch", { name: zh["rules.blocklist"], exact: true }).click();
+    await rulesCard.getByRole("textbox", { name: zh["rules.blocklist.words"] }).fill("casino\n代开发票");
+    const [savedRules] = await Promise.all([
+      page.waitForResponse((r) => new URL(r.url()).pathname.endsWith("/rules") && r.request().method() === "PUT"),
+      rulesCard.getByRole("button", { name: zh["common.save"], exact: true }).click(),
+    ]);
+    assert.equal(savedRules.status(), 200);
+    const saved = (await savedRules.json()).rules;
+    assert.deepEqual([saved.flood.enabled, saved.locks.links, saved.blocklist.words], [true, true, ["casino", "代开发票"]]);
+    await closeToasts();
+  }
+  await rulesCard.getByRole("textbox", { name: zh["rules.blocklist.words"] }).scrollIntoViewIfNeeded();
+  await check("Group rules switched on");
+  await main.locator(".card").filter({ hasText: zh["rules.logDesc"] }).scrollIntoViewIfNeeded();
+  await check("Group rule log");
   const everyone = main.locator(".matrix tbody tr").nth(1).getByRole("checkbox").nth(1);
   await everyone.click();
   await modDrawer.getByRole("button", { name: zh["common.save"], exact: true }).click();

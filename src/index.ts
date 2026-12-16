@@ -17,6 +17,7 @@ import { APP_REVISION, APP_VERSION, ConfigError, loadConfig } from "./config";
 import { ReadOnlyHttpClient } from "./connectors";
 import { closeDatabase } from "./db/client";
 import { DigestService } from "./features/digest";
+import { GroupRuleEngine } from "./features/group-rules";
 import { ProfileInspector, slotSupportsVision } from "./features/profile-inspect";
 import { ReminderService } from "./features/reminders";
 import { VerificationService } from "./features/verify";
@@ -453,7 +454,9 @@ async function main(): Promise<void> {
   const ruleProposals: RuleProposalDeps = { repos, actions, port, log: log.child({ mod: "memory" }) };
   registerRuleProposalActions(ruleProposals);
   // A group that is not open to its members: one notice there, and the owners are asked who may talk.
-  const accessGuide = new AccessGuide({ repos, actions, port, ownerDms: (instanceId) => owners.dmScopes(instanceId), log: log.child({ mod: "access" }) });
+  const accessGuide = new AccessGuide({ repos, actions, port, ownerDms: (instanceId) => owners.dmScopes(instanceId), log: log.child({ mod: "access" }),
+    // The engine is made further down; a notice is only ever sent once the service runs.
+    removeNoticeLater: (scopeKey, ids) => groupRules.removeNoticeLater(scopeKey, ids) });
   accessGuide.register();
   // Self-learning (v0.6.2): the ledger, lessons, the fact write path, the skill lifecycle, the post-turn pipeline and
   // the reflection. "Available" means a request can be served, by the slot's own model or by its stand-in (`SLOT_FALLBACKS`).
@@ -623,6 +626,7 @@ async function main(): Promise<void> {
     freshContext: (scope, callerId, threadId) => startFreshContext(repos, scope, callerId, threadId),
     skills,
   });
+  const groupRules = new GroupRuleEngine({ repos, port, admins, isOwner: (instanceId, userId) => auth.isOwner(instanceId, userId), log: log.child({ mod: "rules" }) });
   const inbound = new InboundPipeline({
     timeZone: config.timeZone,
     repos,
@@ -630,6 +634,7 @@ async function main(): Promise<void> {
     commands,
     hooks: pluginHooks,
     accessGuide,
+    rules: groupRules,
     budget: budgetGuard,
     llm,
     auth,
@@ -666,7 +671,7 @@ async function main(): Promise<void> {
     chatTurnTimeoutSec: () => settings.values.chatTurnTimeoutSec,
   });
   verification.onMemberPassed = (scopeKey, userId) => inbound.memberVerified(scopeKey, userId);
-  const runner = new Runner({ repos, verification, pool, timeZone: config.timeZone, log: log.child({ mod: "runner" }), memoryLlm: llm, consolidation, reflection: learning.reflection, learning, compaction: nightlyCompaction, sandboxJobs });
+  const runner = new Runner({ repos, verification, pool, timeZone: config.timeZone, log: log.child({ mod: "runner" }), memoryLlm: llm, consolidation, reflection: learning.reflection, learning, compaction: nightlyCompaction, sandboxJobs, groupRules });
   settings.onChange((next, previous) => {
     setLogLevel(next.logLevel);
     setDefaultLocale(next.defaultLocale);

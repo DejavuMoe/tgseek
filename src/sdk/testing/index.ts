@@ -905,7 +905,7 @@ export async function createTestHost(plugin: AnyPlugin, options: TestHostOptions
       const statuses: Array<Record<string, unknown>> = [];
       let running = false;
       const accept = (event: InboundEvent) => {
-        const from = event.type === "message" ? event.message.instanceId : event.type === "member" ? event.event.instanceId : event.type === "action" ? event.action.instanceId : event.reaction.instanceId;
+        const from = event.type === "message" ? event.message.instanceId : event.type === "member" ? event.event.instanceId : event.type === "action" ? event.action.instanceId : event.type === "reaction" ? event.reaction.instanceId : event.service.instanceId;
         // The real host refuses an event that names another instance.
         if (from !== instanceId) throw new Error(`createTestHost: the driver delivered an event of instance ${from} from instance ${instanceId}`);
         events.push(event);

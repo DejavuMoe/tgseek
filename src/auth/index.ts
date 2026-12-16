@@ -62,6 +62,8 @@ interface AdminEntry {
   ids: Set<string>;
   creatorId: string | null;
   fetchedAt: number;
+  /** The platform listed the administrators; false when it cannot or the listing failed with nothing cached. */
+  listed: boolean;
 }
 
 /**
@@ -98,6 +100,16 @@ export class AdminCache {
     return (await this.get(chat)).ids.has(userId);
   }
 
+  /**
+   * Whether the user administers the chat as far as a listing says: null when no listing could be had (the channel
+   * cannot list administrators, or the listing failed with nothing cached). Automatic rules act only on `false`.
+   */
+  async knownAdmin(chat: ChatRef, userId: string): Promise<boolean | null> {
+    const entry = await this.get(chat);
+    if (entry.ids.has(userId)) return true;
+    return entry.listed ? false : null;
+  }
+
   invalidate(chat: ChatRef): void {
     this.cache.delete(this.key(chat));
   }
@@ -106,18 +118,20 @@ export class AdminCache {
     try {
       const directory = this.channels.findPort(chat.instanceId)?.directory;
       // A channel that cannot list administrators has none as far as RBAC is concerned.
-      const admins = directory?.listAdministrators ? await directory.listAdministrators(chat.chatId) : [];
+      const listed = typeof directory?.listAdministrators === "function";
+      const admins = listed ? await directory!.listAdministrators!(chat.chatId) : [];
       const entry: AdminEntry = {
         ids: new Set(admins.map((a) => a.id)),
         creatorId: admins.find((a) => a.status === "owner")?.id ?? null,
         fetchedAt: Date.now(),
+        listed,
       };
       this.cache.set(key, entry);
       return entry;
     } catch (err) {
       this.log.warn("listing chat administrators failed", { ...chat, err });
       // Serve stale data on failure; fail closed (no admins) when there is none.
-      return stale ?? { ids: new Set(), creatorId: null, fetchedAt: 0 };
+      return stale ?? { ids: new Set(), creatorId: null, fetchedAt: 0, listed: false };
     }
   }
 }

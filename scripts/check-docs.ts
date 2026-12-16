@@ -57,6 +57,7 @@ export const NAME_ALLOW: readonly { token: string; reason: string }[] = [
   { token: "web_push", reason: "scheduled job kind, not a tool" },
   { token: "active_chat", reason: "scheduled job kind, not a tool" },
   { token: "chat_configs", reason: "database table" },
+  { token: "chat_changed", reason: "service message kind (SERVICE_MESSAGE_KINDS), not a tool" },
   { token: "chat_history", reason: "tool family name used in prose" },
   { token: "memory_embeddings", reason: "database table" },
   { token: "memory_extract", reason: "pipeline step name, not a tool" },
