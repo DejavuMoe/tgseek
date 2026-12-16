@@ -2,6 +2,7 @@ import { z } from "zod";
 import { withPromiseNote } from "./promise-note";
 import { MEMORY_CATEGORIES, type Memory, type MemoryCategory } from "../db/repo/memories";
 import { isOwnDirectChat, PROFILE_MAX_ENTRIES, ProfileStore } from "../memory/profile";
+import { GLOBAL_RULE_CAP, type RuleWrite } from "../memory/rule-merge";
 import { recallMemories } from "../memory/search";
 import { formatLocal } from "../util/time";
 import { GLOBAL_SCOPE_KEY } from "../scope";
@@ -12,7 +13,7 @@ export const MAX_MEMORIES_PER_SCOPE = 2000;
 /** Pinned memories are injected into every prompt of the scope, so they are capped. */
 export const MAX_PINNED_PER_SCOPE = 5;
 /** Global (owner-wide) pinned memories are injected into every chat, so they get their own cap. */
-export const MAX_GLOBAL_PINNED = 10;
+export const MAX_GLOBAL_PINNED = GLOBAL_RULE_CAP;
 export const GLOBAL_MEMORY_SCOPE = GLOBAL_SCOPE_KEY;
 const DAY_MS = 86_400_000;
 /** An `event` memory always expires; this is the default when no date is given. */
@@ -70,7 +71,7 @@ function assertPinRoom(ctx: ToolContext, scopeKey: string, excludeId?: number): 
   let n = memories.countPinned(scopeKey);
   if (excludeId !== undefined && memories.get(scopeKey, excludeId)?.pinned) n -= 1;
   if (scopeKey === GLOBAL_MEMORY_SCOPE) {
-    if (n >= MAX_GLOBAL_PINNED) throw new ToolError(`Global memory holds at most ${MAX_GLOBAL_PINNED} entries. Delete or merge one first.`);
+    if (n >= MAX_GLOBAL_PINNED) throw new ToolError(RULES_FULL);
     return;
   }
   if (n >= MAX_PINNED_PER_SCOPE) {
@@ -116,6 +117,43 @@ function makeRoom(ctx: ToolContext, scopeKey: string): void {
   }
 }
 
+const RULES_FULL = `Global memory holds at most ${MAX_GLOBAL_PINNED} entries. Delete or merge one first.`;
+
+/** What the model is told about an owner's global rule (DU-96). */
+function ruleResult(ctx: ToolContext, written: RuleWrite) {
+  const replaced = (list: Memory[]) => list.map((m) => ({ id: m.id, fact: m.fact }));
+  switch (written.status) {
+    case "persona":
+      return {
+        ok: true,
+        saved: false,
+        alreadyInPersona: written.layer,
+        note: "The persona already says this, so nothing was stored twice. Tell the owner it is already part of how you work.",
+      };
+    case "full":
+      throw new ToolError(RULES_FULL);
+    case "saved": {
+      const result = { ok: true, global: true, memory: view(ctx, written.memory) };
+      return written.memory.category === "rule" ? withPromiseNote(ctx, result, written.memory.fact, [GLOBAL_MEMORY_SCOPE]) : result;
+    }
+    case "merged": {
+      const result = {
+        ok: true, global: true, merged: true, memory: view(ctx, written.memory), replaced: replaced(written.replaced),
+        note: `Global rules were full (${MAX_GLOBAL_PINNED}), so this rule was merged into the closest existing one. Tell the owner the merged text; they can undo it under Learning.`,
+      };
+      return written.memory.category === "rule" ? withPromiseNote(ctx, result, written.memory.fact, [GLOBAL_MEMORY_SCOPE]) : result;
+    }
+    case "made-room": {
+      const result = {
+        ok: true, global: true, memory: view(ctx, written.memory),
+        madeRoom: { merged: view(ctx, written.merged), replaced: replaced(written.replaced) },
+        note: `Global rules were full (${MAX_GLOBAL_PINNED}), so the two closest existing rules were merged into one to make room. Tell the owner the merged text; they can undo it under Learning.`,
+      };
+      return written.memory.category === "rule" ? withPromiseNote(ctx, result, written.memory.fact, [GLOBAL_MEMORY_SCOPE]) : result;
+    }
+  }
+}
+
 export const memorySave = defineTool({
   name: "memory_save",
   activity: "memory",
@@ -123,7 +161,7 @@ export const memorySave = defineTool({
     "Remember a long-term fact that will help later conversations: group in-jokes, shared agreements, or how a member wants to be called / their preferences (pass aboutUserId). Save only benign information, never private or sensitive data, and do not write the bot's own changing runtime state (version number, whether some tool/plugin exists, whether the sandbox has network access, turn limits, etc.) into long-term memory. " +
     "category defaults to fact; use rule only for a rule the group explicitly set, or when someone explicitly asks to \"save it as a group rule\"; do not record speaking styles from casual chat or your own impressions as group rules on your own. " +
     "For a temporary plan or event, set expiresInDays so it expires automatically; a pinned memory is included in every conversation (in a group only admins can pin; at most 5 per conversation). " +
-"When the owner asks for a rule, red line or preference that applies across groups, such as \"save this to global memory\", \"remember globally that…\" or \"from now on in every group…\", you must pass scope: \"global\" (owner only, pinned by default, at most 10; pass category: \"rule\" for rules). " +
+"When the owner asks for a rule, red line or preference that applies across groups, such as \"save this to global memory\", \"remember globally that…\" or \"from now on in every group…\", you must pass scope: \"global\" (owner only, pinned by default, at most 10; when they are full the save merges rules by itself, so do not delete or juggle rules to make room; pass category: \"rule\" for rules). " +
     "When the speaker says something lasting about themselves (\"call me …\", \"answer me in English\", \"I am a nurse\"), pass scope: \"me\": it is kept in their own profile and is used only when they are the one speaking. Set interaction: true only for how they want to be addressed or answered (name, language, tone, format); those follow them into groups, everything else is shown in their direct chat only. Never use scope: \"me\" for what someone else said about a person.",
   schema: z.object({
     fact: z.string().trim().min(2).max(300).describe("The fact to remember, in one sentence with a clear subject"),
@@ -160,10 +198,22 @@ export const memorySave = defineTool({
     if (pinned) assertCanPin(ctx, scopeKey);
     const existing = repos.memories.findDuplicate(scopeKey, args.fact);
     if (existing) return { ok: true, deduplicated: true, memory: view(ctx, existing) };
-    if (pinned) assertPinRoom(ctx, scopeKey);
-    makeRoom(ctx, scopeKey);
     const category = args.category ?? "fact";
     const days = args.expiresInDays ?? (category === "event" ? EVENT_DEFAULT_DAYS : null);
+    // An owner's own rule in a live turn: when the rules are full the write merges instead of refusing (DU-96).
+    // No goal, job or background run merges a pinned rule.
+    if (pinned && scopeKey === GLOBAL_MEMORY_SCOPE && ctx.services.ruleWriter && ctx.turn && !ctx.job && !ctx.goalId && !ctx.backgroundTaskId) {
+      const written = await ctx.services.ruleWriter.save({
+        fact: args.fact,
+        category,
+        createdBy: ctx.caller.id ?? ANONYMOUS_ADMIN_ACTOR,
+        targetUserId: args.aboutUserId ?? null,
+        expiresAt: days ? Date.now() + days * DAY_MS : null,
+      }, { ...toolBudget(ctx), signal: ctx.limits?.signal });
+      return ruleResult(ctx, written);
+    }
+    if (pinned) assertPinRoom(ctx, scopeKey);
+    makeRoom(ctx, scopeKey);
     const saved = repos.memories.save({
       scopeKey,
       targetUserId: args.aboutUserId ?? null,

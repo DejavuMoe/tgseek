@@ -35,6 +35,8 @@ import type { PluginWebhookRegistry } from "../plugins/webhooks";
 import { MAX_MANUAL_FALLBACKS, type FallbackManager } from "../llm/fallback";
 import { modelSupportsVision, OPENCODE_GO_BASE_URLS, PROVIDER_PRESETS } from "../llm/presets";
 import { LLM_CONSOLIDATION_MIN } from "../memory/consolidator";
+import { personaRepeat } from "../memory/rule-merge";
+import { loadPersona } from "../llm/persona";
 import type { LlmRegistry } from "../llm/registry";
 import { LlmError } from "../llm/types";
 import { mediaKindOf, type MultimodalClient } from "../llm/multimodal";
@@ -726,7 +728,11 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       case "memories": {
         const category = validate(z.enum(MEMORY_CATEGORIES).optional(), query.get("category") ?? undefined);
         const offset = validate(z.coerce.number().int().nonnegative(), query.get("offset") ?? 0);
-        return json({ memories: repos.memories.listFiltered(scope(), { category, limit: limit(), offset, includeExpired: true }) });
+        const list = repos.memories.listFiltered(scope(), { category, limit: limit(), offset, includeExpired: true });
+        if (scope() !== GLOBAL_SCOPE_KEY) return json({ memories: list });
+        // A global rule the persona already says is pointed out, so the operator can drop one of them (DU-96).
+        const persona = loadPersona(repos.settings);
+        return json({ memories: list.map((m) => ({ ...m, repeatsPersona: personaRepeat(persona, m.fact) })) });
       }
       case "summaries": {
         const summaries = repos.summaries;

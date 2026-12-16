@@ -553,6 +553,11 @@ describe("web admin management API", () => {
     expect(createdBy).toBe(ADMIN_ACTOR);
     expect((await browser.call("memories?scope=" + chat, "POST", { fact: "群组偏好" })).status).toBe(201);
     expect(await (await browser.call("memories?scope=" + chat)).json()).toMatchObject({ memories: [{ fact: "群组偏好" }] });
+    // DU-96: a global rule the persona already says is pointed out.
+    const repeat = await (await browser.call("memories", "POST", { scopeKey: "global", fact: "Never invent facts, links or numbers.", category: "rule", pinned: true })).json() as { id: number };
+    const globalList = await (await browser.call("memories?scope=global")).json() as { memories: Array<{ fact: string; repeatsPersona: string | null }> };
+    expect(globalList.memories.map((m) => [m.fact, m.repeatsPersona]).sort()).toEqual([["Never invent facts, links or numbers.", "rules"], ["全局规则", null]]);
+    expect((await browser.call("memories/" + repeat.id + "?scope=global", "DELETE")).status).toBe(200);
     // A v0.3.x scope key (`chat:-10`) no longer names anything.
     expect((await browser.call("memories?scope=chat:-10")).status).toBe(400);
     expect((await browser.call("memories/" + id + "?scope=" + chat, "DELETE")).status).toBe(404);

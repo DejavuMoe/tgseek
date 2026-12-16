@@ -52,6 +52,8 @@ Under **Agent & RBAC → Memory & chats**, open a conversation (or a person unde
 
 Every night the bot tidies each conversation's memory: exact duplicates and near duplicates are merged, expired entries are removed. Pinned memories and the owner's global rules are left alone, apart from removing exact unpinned duplicates. A conversation's rules are never reworded or merged by the model either; only rules with the same text are joined.
 
+**When the global rules are full.** There are at most 10, because every conversation carries them. When you ask for an eleventh, the bot does not refuse: it merges the new rule into the rule most like it, or, if it is like none of them, merges the two most alike rules into one and keeps the new one beside it. It tells you the merged text, and **Agent & RBAC → Learning** lists the merge with **Undo**, which puts the original rules back. A rule the persona already says is not stored twice; in **Memory & chats**, a global rule that repeats the persona is marked **Also in persona**, so you can drop one of them.
+
 ## Recall: when memories are used
 
 Before answering, the bot looks for memories about the message. It matches words and, when an [embedding model](#models-and-cost) is assigned, meaning. A memory is added to the prompt only when the match passes a floor, so a question about something else gets no memories at all. Pinned memories and rules are always included.

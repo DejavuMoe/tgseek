@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { chromium, type Page } from "playwright";
 import { EN as en, ZH as zh } from "../web-admin/src/lib/i18n";
 import {
-  CHANNEL_NAMES, ENDED_GOAL_TITLE, ENDED_JOB_TITLE, EPISODE_TITLE, GOAL_TITLE, GROUP_TITLE, JOB_TITLE, KB_PATHS, KB_SOURCE_GROUP, KB_SOURCE_NAME, LEARNING_FACT, LEARNING_PENDING, LESSON_TEXT, LONG_MODEL, MEMBER_ID,
+  CHANNEL_NAMES, PERSONA_REPEAT_RULE, ENDED_GOAL_TITLE, ENDED_JOB_TITLE, EPISODE_TITLE, GOAL_TITLE, GROUP_TITLE, JOB_TITLE, KB_PATHS, KB_SOURCE_GROUP, KB_SOURCE_NAME, LEARNING_FACT, LEARNING_PENDING, LESSON_TEXT, LONG_MODEL, MEMBER_ID,
   MEMBER_LESSON, MEMORY_FACT, MODEL_IDS, OWNER_NAMES, PASSWORD, PERSON_NAME, PRIVATE_FACT, PROFILE_FACT, PURPOSES, RETIRED_FACT, RETIRED_LESSON,
   RETIRED_PLUGIN_ID, RETIRED_SKILL_NAME, SECRET_NAME, SKILL_NAME,
   TASK_SUMMARY, TASK_TITLE, TRANSCRIPT_REPLY, UNBROKEN_MODEL, UNBROKEN_TITLE, URL_FACT, USERNAME,
@@ -297,6 +297,7 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await visibleText(MEMORY_FACT).waitFor();
   await visibleText(URL_FACT).waitFor();
   await main.locator(".rail-list").getByRole("button", { name: new RegExp(UNBROKEN_TITLE) }).waitFor();
+  await main.locator(".list-item").filter({ hasText: PERSONA_REPEAT_RULE }).getByText(zh["mem.repeatsPersona"], { exact: true }).waitFor();
   await check("Agent / Global memory");
   await checkSwitcher("Memory view switcher (zh-CN)", ".rail-switch .segmented");
   await setLanguage("en");

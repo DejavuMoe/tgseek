@@ -451,6 +451,8 @@ export interface Memory {
   supersededAt?: number | null;
   supersededBy?: number | null;
   supersededReason?: RetireReason | null;
+  /** Global rules only: the persona layer that already says it (DU-96). */
+  repeatsPersona?: "identity" | "rules" | "ownerPrefs" | null;
 }
 /** Someone the bot keeps a profile of (`<instanceId>:user:<userId>`). */
 export interface PersonProfile {

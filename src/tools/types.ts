@@ -1,3 +1,4 @@
+import type { GlobalRuleWriter } from "../memory/rule-merge";
 import { z } from "zod";
 import { callerKeyOf } from "../llm/budget";
 import { LocalizedError } from "../i18n";
@@ -84,6 +85,8 @@ export interface ToolServices {
   semanticRecall?: Pick<SemanticRecall, "episodes">;
   /** Self-stated user profiles (`memory_save` with `scope: "me"`, `memory_profile`). */
   profileStore?: ProfileStore;
+  /** An owner's global rules, merged when full (DU-96); absent: a full set of rules refuses the save. */
+  ruleWriter?: Pick<GlobalRuleWriter, "save">;
   background?: BackgroundTaskManager;
   /** Persistent goals and follow-ups (`goal_manage`, `schedule_followup`); absent disables both tools. */
   goals?: GoalEngine;
