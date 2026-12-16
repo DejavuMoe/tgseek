@@ -424,6 +424,8 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await replied.waitFor();
   const turnCard = main.locator("article.card", { hasText: TRANSCRIPT_REPLY });
   assert.ok(((await turnCard.boundingBox())?.height ?? 0) > 120, "a transcript turn shows its events");
+  // How long the turn took is in its header.
+  await turnCard.getByText(zh["sess.took"].replace("{time}", "12s"), { exact: true }).waitFor();
   await check("Agent / Transcript replay");
   await tab(zh["sess.tabs"], zh["sess.tab.episodes"]);
   await visibleText(EPISODE_TITLE).waitFor();
@@ -719,6 +721,15 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await main.getByRole("combobox", { name: zh["learn.fact"], exact: true }).waitFor();
   await main.getByRole("switch", { name: zh["learn.weekly"], exact: true }).waitFor();
   await check("System / General");
+  // A tab row wider than the screen fades on the side that has more tabs, and only there.
+  if (width < 500) {
+    const fade = await main.locator(".tabs").first().evaluate((row) => {
+      const style = getComputedStyle(row);
+      return { scrolls: row.scrollWidth > row.clientWidth, start: style.getPropertyValue("--tabs-fade-start").trim(), end: style.getPropertyValue("--tabs-fade-end").trim() };
+    });
+    assert.ok(fade.scrolls, "the tab row of System scrolls on a phone");
+    assert.deepEqual([fade.start, fade.end], ["0px", "32px"], "the tab row fades towards the tabs that are out of view");
+  }
   await tab(zh["sys.tabs"], zh["sys.tab.account"]);
   await heading(zh["acct.title"]).waitFor();
   await visibleText(USERNAME).waitFor();

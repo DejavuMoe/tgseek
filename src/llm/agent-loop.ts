@@ -74,7 +74,10 @@ export interface AgentLoopOptions {
    */
   additions?: () => string[];
   /** Observes every tool call with its outcome, in execution order (session transcript). Must not throw. */
-  onToolRun?: (call: LlmToolCall, outcome: ToolRunOutcome) => void;
+  /** `ms`: how long the tool ran; absent for a call that was answered without running. */
+  onToolRun?: (call: LlmToolCall, outcome: ToolRunOutcome, ms?: number) => void;
+  /** One model call ended: how long it took and whether it answered (false: failed, stopped or out of time). */
+  onModelCall?: (ms: number, ok: boolean) => void;
   /** Watches the answer while it is generated; with it the model calls are streamed. */
   stream?: AgentLoopStream;
   log?: Logger;
@@ -213,15 +216,26 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
       ...(opts.reasoningEffort ? { reasoningEffort: opts.reasoningEffort } : {}),
       ...(onDelta ? { onDelta } : {}),
     };
+    const timed = async () => {
+      const started = performance.now();
+      let ok = false;
+      try {
+        const response = await llm.generate(params);
+        ok = true;
+        return response;
+      } finally {
+        opts.onModelCall?.(Math.round(performance.now() - started), ok);
+      }
+    };
     try {
-      return await llm.generate(params);
+      return await timed();
     } catch (err) {
       if (shrunk || !isContextOverflowError(err) || !shrinkToolResults(messages)) throw err;
       shrunk = true;
       opts.log?.warn("model refused the request as too large; retrying with shorter tool results", { slot: opts.slot });
       // Whatever the refused attempt wrote is not part of the answer.
       stream?.reset();
-      return await llm.generate(params);
+      return await timed();
     }
   };
 
@@ -315,11 +329,11 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
     const calls = response.toolCalls;
     // Every call is recorded as soon as its batch is done, so a turn that is stopped half way
     // through a round still leaves what it really ran in the transcript.
-    const record = (call: LlmToolCall, outcome: ToolRunOutcome) => {
+    const record = (call: LlmToolCall, outcome: ToolRunOutcome, ms?: number) => {
       result.toolRuns.push({ name: call.name, isError: outcome.isError });
       // A runner that does not say which tools only read is taken at its word that any of them may act.
       if (!outcome.isError && call.name !== "access_report" && !runner.readOnly?.(call.name)) acted = true;
-      opts.onToolRun?.(call, outcome);
+      opts.onToolRun?.(call, outcome, ms);
       if (outcome.images) {
         const accepted = outcome.images.slice(0, Math.max(0, remainingImages));
         remainingImages -= accepted.length;
@@ -356,8 +370,12 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
       }
       const limits = { remainingImages: Math.max(0, remainingImages), signal: opts.signal };
       stream?.activity(calls.slice(i, end).map((call) => call.name));
-      const batch = await Promise.all(calls.slice(i, end).map((call) => runner.run(call, limits)));
-      for (const [k, outcome] of batch.entries()) record(calls[i + k]!, outcome);
+      const batch = await Promise.all(calls.slice(i, end).map(async (call) => {
+        const started = performance.now();
+        const outcome = await runner.run(call, limits);
+        return { outcome, ms: Math.round(performance.now() - started) };
+      }));
+      for (const [k, ran] of batch.entries()) record(calls[i + k]!, ran.outcome, ran.ms);
       i = end;
     }
     // A tool round may have attached a group of tools (`tool_load`): the next request offers them.

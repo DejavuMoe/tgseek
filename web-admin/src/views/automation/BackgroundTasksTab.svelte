@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "../../components/Icon.svelte";
   import Badge from "../../components/Badge.svelte";
   import IdText from "../../components/IdText.svelte";
   import BackgroundTaskDrawer from "./BackgroundTaskDrawer.svelte";
@@ -90,7 +91,7 @@
   <div class="tab-toolbar">
     <span class="fg-3">{t("bg.hint")}</span>
     {#if liveCount}<Badge tone="accent" dot>{t("bg.live", { n: liveCount })}</Badge>{/if}
-    <button class="btn ghost sm" type="button" onclick={() => void load()}>{t("common.refresh")}</button>
+    <button class="btn sm" type="button" onclick={() => void load()}><Icon name="refresh" size={14} />{t("common.refresh")}</button>
   </div>
   {#if !loaded}
     <div class="card card-body"><div class="skeleton"><span></span><span></span><span></span></div></div>

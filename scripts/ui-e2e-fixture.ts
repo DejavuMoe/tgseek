@@ -196,15 +196,15 @@ export async function seedStorage(dataDir: string, baseUrl: string): Promise<voi
     // The transcript: two turns of the owner's lane in the group, one with a tool call, its result and a long reply.
     for (const [index, turnId] of ["turn-fixture-1", "turn-fixture-2"].entries()) {
       const at = now - (index + 1) * 1_800_000;
-      const event = (seq: number, kind: "user" | "assistant" | "tool_call" | "tool_result", content: string, toolName?: string) => repos.sessionEvents.append({
-        scopeKey: group.scopeKey, laneKey: group.scopeKey + ":" + OWNER_ID, turnId, callerId: OWNER_ID, seq, kind, content, toolName, tokensEst: Math.ceil(content.length / 3), createdAt: at + seq * 1_000,
+      const event = (seq: number, kind: "user" | "assistant" | "tool_call" | "tool_result", content: string, toolName?: string, meta?: Record<string, unknown>) => repos.sessionEvents.append({
+        scopeKey: group.scopeKey, laneKey: group.scopeKey + ":" + OWNER_ID, turnId, callerId: OWNER_ID, seq, kind, content, toolName, tokensEst: Math.ceil(content.length / 3), createdAt: at + seq * 1_000, ...(meta ? { meta } : {}),
       });
       event(0, "user", index === 0 ? "看一下两个渠道本周的巡检结果。" : "把上周的结论再发一遍。" + UNBROKEN_URL);
       if (index === 0) {
         event(1, "tool_call", JSON.stringify({ query: "渠道 巡检 本周", limit: 5 }), "kb_search");
-        event(2, "tool_result", JSON.stringify({ results: [{ path: "guides/automation/巡检.md", text: "巡检每天 9 点运行。".repeat(20) }] }, null, 2), "kb_search");
+        event(2, "tool_result", JSON.stringify({ results: [{ path: "guides/automation/巡检.md", text: "巡检每天 9 点运行。".repeat(20) }] }, null, 2), "kb_search", { ms: 1_840 });
       }
-      event(3, "assistant", index === 0 ? TRANSCRIPT_REPLY : "上周的结论如下。\n" + "渠道 A 正常，渠道 B 有两次超时。".repeat(12));
+      event(3, "assistant", index === 0 ? TRANSCRIPT_REPLY : "上周的结论如下。\n" + "渠道 A 正常，渠道 B 有两次超时。".repeat(12), undefined, { ms: 12_300 + index * 40_000 });
     }
 
     // Learning: eight weeks of turns in the group, some corrected, asked again, failed or with tool errors.

@@ -4,7 +4,7 @@
   import Icon from "../../components/Icon.svelte";
   import Notice from "../../components/Notice.svelte";
   import { api, enc, errorText } from "../../lib/api";
-  import { count, datetime, datetimeFull } from "../../lib/format";
+  import { count, datetime, datetimeFull, ms } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import type { SessionEvent, SessionTurn } from "../../lib/types";
 
@@ -61,7 +61,7 @@
         <summary>
           <span class="mono break-anywhere">{e.toolName ?? "?"}</span>
           {#if e.isError}<Badge tone="danger">{t("sess.failed")}</Badge>{/if}
-          {#if e.kind === "tool_result"}<span class="fg-3 tnum sess-tokens">{t("sess.tokens", { n: count(e.tokensEst) })}</span>{/if}
+          {#if e.kind === "tool_result"}<span class="fg-3 tnum sess-tokens">{#if e.ms !== undefined}{ms(e.ms)} · {/if}{t("sess.tokens", { n: count(e.tokensEst) })}</span>{/if}
         </summary>
         <pre class="pre sess-pre">{e.content}</pre>
       </details>
@@ -85,6 +85,7 @@
 
   {#each turns as turn (turn.turnId)}
     {@const lane = laneLabel(turn.laneKey)}
+    {@const reply = turn.events.findLast((e) => e.kind === "assistant")}
     <article class="card">
       <header class="card-band">
         <span class="row wrap">
@@ -92,6 +93,8 @@
           {#if lane}<Badge tone="accent">{lane}</Badge>{/if}
           <span class="fg-3 mono break-anywhere" title={turn.laneKey}>{turn.callerId || turn.laneKey}</span>
         </span>
+        {#if reply?.ms !== undefined}<span class="fg-3 tnum sess-took" title={t("sess.tookTip")}>{t("sess.took", { time: ms(reply.ms) })}</span>
+        {:else if !reply}<span class="fg-3 sess-took">{t("sess.noReply")}</span>{/if}
       </header>
       <div class="card-body sess-events">
         {#each turn.events as e (e.id)}{@render eventView(e)}{/each}
@@ -120,6 +123,7 @@
   .sess-ev.mine .sess-text { color: var(--fg); }
   .sess-tool { min-width: 0; }
   .sess-tokens { margin-left: auto; font-size: 12.5px; }
+  .sess-took { font-size: 12.5px; white-space: nowrap; }
   .sess-pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 360px; overflow: auto; }
   .more { display: flex; justify-content: center; }
   @media (max-width: 860px) {
