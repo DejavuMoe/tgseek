@@ -102,3 +102,15 @@ test("a slot set up before kinds existed keeps its model when the owner asks aga
   expect(repos.providers.getSlot("tts")?.timeoutMs).toBe(45_000);
   await expect(sysSlotAssign.execute({ slot: "tts", providerId: "gateway", modelId: "claude-opus-4-6", skipProbe: true }, ctx)).rejects.toThrow("a chat model; the tts slot takes a text-to-speech model");
 });
+
+test("a model already in the fallback chain is not judged again when the chain is saved", async () => {
+  const { ctx } = setup();
+  ctx.services.fallback = {
+    status: () => ({ mode: "manual", backups: [{ providerId: "gateway", modelId: "flux-chat-free" }] }),
+    setChain: async () => { throw new Error("chain reached the manager"); },
+  };
+  await expect(sysFallbackManage.execute({ action: "set", models: [{ providerId: "gateway", modelId: "flux-chat-free" }], skipProbe: true } as any, ctx))
+    .rejects.toThrow("chain reached the manager");
+  await expect(sysFallbackManage.execute({ action: "set", models: [{ providerId: "gateway", modelId: "flux-chat-free" }, { providerId: "gateway", modelId: "tts-1" }], skipProbe: true } as any, ctx))
+    .rejects.toThrow("text-to-speech model");
+});

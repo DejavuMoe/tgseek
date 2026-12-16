@@ -239,10 +239,12 @@ export const sysFallbackManage = defineTool({
         return fallbackView(ctx);
       }
       case "set": {
-        // The fallback models stand in for chat: only chat models (DU-98); an unknown provider is left to the manager's own error.
+        // The fallback models stand in for chat: only chat models (DU-98), and one already in the chain is not judged
+        // again; an unknown provider is left to the manager's own error.
+        const inChain = new Set((fallback.status?.().backups ?? []).map((backup) => backup.providerId + "/" + backup.modelId));
         for (const ref of args.models ?? (args.providerId && args.modelId ? [{ providerId: args.providerId, modelId: args.modelId }] : [])) {
           const provider = ctx.services.repos.providers.get(ref.providerId);
-          if (provider) assertModelKind(ctx.services.repos, provider, ref.modelId, "chat", "the fallback chain");
+          if (provider && !inChain.has(ref.providerId + "/" + ref.modelId)) assertModelKind(ctx.services.repos, provider, ref.modelId, "chat", "the fallback chain");
         }
         if (args.models) {
           let result: Awaited<ReturnType<typeof fallback.setChain>>;

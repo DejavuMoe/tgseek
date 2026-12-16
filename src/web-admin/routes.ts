@@ -1398,11 +1398,12 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         if (new Set(input.chain.map((target) => target.providerId + "/" + target.modelId)).size !== input.chain.length) {
           throw new ApiError(400, msg("api.fallback.duplicate"), "INVALID_INPUT", "chain");
         }
+        // The chain stands in for chat: only chat models; one already in the chain is not judged again (DU-98).
+        const inChain = new Set(manager.status().backups.map((backup) => backup.providerId + "/" + backup.modelId));
         for (const target of input.chain) {
           const provider = found(repos.providers.get(target.providerId), msg("api.fallback.providerNotFound", { provider: target.providerId }));
           if (!provider.enabled) throw new ApiError(400, msg("api.fallback.providerOff", { provider: target.providerId }));
-          // The chain stands in for chat: only chat models.
-          assertKind(target, "chat", "chain");
+          if (!inChain.has(target.providerId + "/" + target.modelId)) assertKind(target, "chat", "chain");
         }
         const { failed } = await manager.setChain(input.chain);
         if (failed) {
