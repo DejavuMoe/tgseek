@@ -588,6 +588,8 @@ export interface KbDocumentsResponse {
 export interface KbOverview {
   scopes: Array<{ scopeKey: string; documents: number } & KbCoverage>;
   chunks: number; maxChunks: number | null; embeddingModel: string | null; indexing: boolean;
+  /** What one conversation's knowledge base may hold; the global one is bounded by `maxChunks` alone. */
+  conversationMaxChunks?: number | null;
 }
 export interface KbChunk { id: number; seq: number; headingPath: string; text: string; tokensEst: number }
 export interface KbSearchHit {

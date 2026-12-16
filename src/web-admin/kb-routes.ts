@@ -14,7 +14,7 @@ import { KB_GLOBAL_SCOPE, type KbDocument } from "../db/repo/kb";
 import { KB_ANSWER_MODES } from "../db/repo/settings";
 import { KB_IMPORT_MAX_BYTES } from "../kb/convert";
 import { KbImportError, type KbImporter } from "../kb/import";
-import { isReservedNote, KbIndexError, type KbIndex } from "../kb/index";
+import { isReservedNote, kbConversationShare, KbIndexError, type KbIndex } from "../kb/index";
 import { redact } from "../logger";
 import { KB_MAX_FILE_BYTES, KB_MAX_PATH, KnowledgeBaseError, type KnowledgeBase } from "../memory/kb";
 import { GLOBAL_SCOPE_KEY, isValidScopeKey } from "../scope";
@@ -144,10 +144,13 @@ async function dispatch(req: Request, url: URL, rest: string[], deps: KbApiDeps)
         documents: repos.kb.countDocuments(scopeKey),
         ...repos.kb.coverage(scopeKey, embeddingModel),
       }));
+      const maxChunks = deps.maxChunks?.() ?? null;
       return json({
         scopes,
         chunks: repos.kb.countChunks(),
-        maxChunks: deps.maxChunks?.() ?? null,
+        maxChunks,
+        // What one conversation's knowledge base may hold (DU-83); `global` is bounded by `maxChunks` alone.
+        conversationMaxChunks: maxChunks === null ? null : kbConversationShare(maxChunks),
         embeddingModel,
         indexing: deps.index !== undefined,
       });
