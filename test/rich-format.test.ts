@@ -77,6 +77,42 @@ describe("Markdown compiler", () => {
     expect(supplied.suggestedMarkdownAttachment).toEndWith("| Total | 0 |");
   });
 
+  test("a wide table of three or more columns puts each value on its own line under its column's name", () => {
+    const long = "one two three four five six seven eight nine ten eleven twelve";
+    const source = ["| Kind | Count | Items |", "| --- | --- | --- |", `| Duplicates | 7 | ${long} |`, "| Expired | 9 | |"].join("\n");
+    expect(compileMarkdown(source).html).toBe([
+      "• <b>Duplicates</b>", "Count: 7", `Items: ${long}`, "",
+      "• <b>Expired</b>", "Count: 9",
+    ].join("\n"));
+    // A label in a wide script takes the fullwidth colon; formatting inside a cell is kept.
+    const cjk = ["| 类别 | 条数 | 条目 |", "| --- | --- | --- |", `| 重复 | **7** | ${"视频文案、".repeat(12)} |`].join("\n");
+    expect(compileMarkdown(cjk).html).toBe(["• <b>重复</b>", "条数：<b>7</b>", `条目：${"视频文案、".repeat(12)}`].join("\n"));
+    // Short cells stay one line per row, and a narrow table stays a grid.
+    const short = ["| Name | A | B |", "| --- | --- | --- |", `| ${"x".repeat(50)} | 1 | 2 |`].join("\n");
+    expect(compileMarkdown(short).html).toBe(`<b>Name | A | B</b>\n• <b>${"x".repeat(50)}</b>  1 | 2`);
+  });
+
+  test("a table written without its delimiter row is still a table", () => {
+    const long = "one two three four five six seven eight nine ten eleven twelve";
+    const loose = ["Intro.", "", "Kind | Count | Items", `Duplicates | 7 | ${long}`, "Expired | 9 | old", "", "After a | b."].join("\n");
+    expect(compileMarkdown(loose).html).toBe([
+      "Intro.", "",
+      "• <b>Duplicates</b>", "Count: 7", `Items: ${long}`, "",
+      "• <b>Expired</b>", "Count: 9", "Items: old", "",
+      "After a | b.",
+    ].join("\n"));
+    expect(compileMarkdown("| k | v |\n| 1 | 2 |\n| 3 | 4 |").html).toBe("<pre>k | v\n--+--\n1 | 2\n3 | 4</pre>");
+    // Not tables: one row only, two bare cells, uneven rows, an empty header cell, a list, code.
+    for (const prose of [
+      "a | b | c\nx | y | z",
+      "a | b\nc | d\ne | f",
+      "a | b | c\nx | y\nq | r | s",
+      "a |  | c\nx | y | z\nq | r | s",
+      "- a | b | c\n- x | y | z\n- q | r | s",
+    ]) expect(compileMarkdown(prose).html).not.toContain("<b>");
+    expect(compileMarkdown("```\na | b | c\nx | y | z\nq | r | s\n```").html).toBe("<pre><code>a | b | c\nx | y | z\nq | r | s</code></pre>");
+  });
+
   test("validates time and emoji entity attributes and keeps valid entities atomic across chunks", () => {
     const time = '<tg-time unix="1234567890" format="r">today</tg-time>';
     const emoji = '<tg-emoji emoji-id="5368324170671202286">👍</tg-emoji>';

@@ -38,11 +38,23 @@ export function renderTable(table: TableNode, renderCell: (cell: string) => stri
   );
   const summary = options.summaryRow ?? (summaryInBody ? rows.at(-1) : undefined);
   const details = summaryInBody ? rows.slice(0, -1) : rows;
+  // Three or more columns with long cells do not read as one line: each value goes on its own line under its column's name.
+  const labelled = header.length >= 3 && rows.some((row) => row.slice(1).reduce((sum, cell) => sum + displayWidth(cell), 0) + (row.length - 2) * 3 > 40);
+  const labels = header.map((cell) => {
+    const label = renderCell(cell).trim();
+    // i18n-exempt: the colon follows the script of the label
+    return label ? label + (WIDE.test(htmlToPlain(label).at(-1) ?? "") ? "：" : ": ") : "";
+  });
   const card = (row: readonly string[]) => {
     const [name, ...values] = row.map(renderCell);
+    if (labelled) {
+      const lines = values.map((value, i) => (value.trim() ? (labels[i + 1] ?? "") + value : "")).filter(Boolean);
+      return ["• <b>" + (name ?? "") + "</b>", ...lines].join("\n");
+    }
     return "• <b>" + (name ?? "") + "</b>" + (values.length ? "  " + values.join(" | ") : "");
   };
   const headers = "<b>" + header.map(renderCell).join(" | ") + "</b>";
+  const stack = (cards: string[]) => (labelled ? cards.join("\n\n") : [headers, ...cards].join("\n"));
   const allRows = options.summaryRow ? [...rows, options.summaryRow] : rows;
   if (rows.length > (options.collapseAfterRows ?? 20)) {
     const visible = summary ? card(summary) + "\n" : "";
@@ -50,7 +62,7 @@ export function renderTable(table: TableNode, renderCell: (cell: string) => stri
       ? source + "\n| " + options.summaryRow.map((cell) => cell.replace(/(?<!\\)\|/g, "\\|").replace(/\r?\n/g, " ")).join(" | ") + " |"
       : source;
     return {
-      html: visible + "<blockquote expandable>" + [headers, ...details.map(card)].join("\n") + "</blockquote>",
+      html: visible + "<blockquote expandable>" + stack(details.map(card)) + "</blockquote>",
       suggestedMarkdownAttachment: attachment,
     };
   }
@@ -70,5 +82,5 @@ export function renderTable(table: TableNode, renderCell: (cell: string) => stri
     lines.splice(1, 0, widths.map((width) => "-".repeat(width)).join("-+-"));
     return { html: "<pre>" + escapeHtml(lines.join("\n")) + "</pre>" };
   }
-  return { html: [headers, ...allRows.map(card)].join("\n") };
+  return { html: stack(allRows.map(card)) };
 }
