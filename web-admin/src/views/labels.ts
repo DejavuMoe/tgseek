@@ -1,11 +1,21 @@
 /** Shared labels and tones for states that several screens show. */
-import { t } from "../lib/i18n.svelte";
+import { i18n, t, type Lang } from "../lib/i18n.svelte";
 import type {
   ChannelState, Deprecation, GoalRunStatus, GoalRunTrigger, GoalStatus, JobStatus, LearningStatus, MultimodalSlotName, Retirement, SlotName,
 } from "../lib/types";
 import type { ChannelInstance, EffectiveCapabilities } from "../lib/types";
 
 export type DotTone = "ok" | "warn" | "danger" | "off";
+
+/** A plugin's name in the console's language when its manifest has one, else the English one (DU-103). */
+export function pluginName(item: { name: string; names?: Partial<Record<Lang, string>> }): string {
+  return item.names?.[i18n.lang] || item.name;
+}
+
+/** A plugin's (or its channel driver's) description in the console's language when there is one, else the English one. */
+export function pluginDesc(item: { description?: string; descriptions?: Partial<Record<Lang, string>> }): string {
+  return item.descriptions?.[i18n.lang] || item.description || "";
+}
 
 export const CHANNEL_TONE: Record<ChannelState, DotTone> = {
   running: "ok", starting: "warn", registered: "warn", stopped: "off", disabled: "off", unavailable: "warn", error: "danger", awaiting_qr: "warn",

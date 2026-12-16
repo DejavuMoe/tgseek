@@ -12,6 +12,7 @@
 - **回复的时间花在哪。** 逐轮回放（**记忆与会话 → 会话记录**）显示每一轮的用时和每个工具的用时。超时的回复会写一条日志（`chat turn ran out of time`），列出时限、每次模型调用的用时（没有等到回答的那次会标出）和每个工具的用时。
 
 - **机器人可以看 Telegram 贴纸包了**（`channel-telegram` `2.5.0`）：`tg_sticker` 新增 `view` 动作，把贴纸包里的图片分批交给模型看；动态贴纸显示为静态图。需要能看图的对话模型。
+- **插件名称和描述使用后台的语言**（`@tgseek/sdk` `2.3.0`）：`definePlugin` 和清单可以在英文名称和描述之外按语言各带一份（`names`、`descriptions`）；**扩展**、插件市场、安装抽屉和**通道**显示后台当前语言的那一份。声明了这两个字段的插件需要 tgseek `0.6.9` 或更新版本（构建时会写入 `minCoreVersion`）；退回更早的核心后，这样的插件会显示为损坏，直到换装不带这两个字段的版本。官方插件的中文文本会在之后的插件版本里补上。
 - **插件工具可以给模型看图片**（`@tgseek/sdk` `2.3.0`）：在工具结果之外用 `ctx.images.attach(bytes)` 附上图片。每次调用最多 4 张，每张最大 4 MiB，按内容只接受 JPEG、PNG、WebP 和 GIF；不保存。
 
 - **OpenAI 兼容供应商的模型自带搜索。** 通过 Chat Completions 接入的模型现在也能用自己的搜索：DeepSeek（`deepseek_web_search`）、OpenAI 的搜索模型（`web_search_options`）、OpenRouter（web 插件）、智谱 GLM（它的 `web_search` 工具），以及总是自己搜索的模型（Perplexity Sonar 等）。**系统与安全 → 联网搜索 → 检测** 会依次用这些写法各做一次真实搜索，并记住能返回来源的那一种。通义千问的兼容模式不在其中：它不返回来源。

@@ -323,7 +323,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 
 ### 9.1 插件包
 
-已安装插件是 `<DATA_DIR>/plugins/<id>/<sha256>.mjs` 处的一个 ES 模块，旁边是它的 `manifest.json`（文件权限 `0600`，原子写入；包不超过 8 MiB，清单不超过 256 KiB）。文件名就是字节的 SHA-256，因此每个版本都有独立的模块身份。`esm-loader.ts` 用 `import(pathToFileURL(file).href)` 导入它——这是进程中唯一的运行时代码加载点。每次启动都会重新计算已存包的哈希；不符的标记为损坏，绝不导入。
+已安装插件是 `<DATA_DIR>/plugins/<id>/<sha256>.mjs` 处的一个 ES 模块，旁边是它的 `manifest.json`（文件权限 `0600`，原子写入；包不超过 8 MiB，清单不超过 256 KiB）。文件名就是字节的 SHA-256，因此每个版本都有独立的模块身份。`esm-loader.ts` 用 `import(pathToFileURL(file).href)` 导入它——这是进程中唯一的运行时代码加载点。每次启动都会重新计算已存包的哈希；不符的标记为损坏，绝不导入。清单可以带 `names` 和 `descriptions`（`zh-CN`、`en`；DU-103）：插件视图、市场条目和通道驱动列表会传递它们，控制台显示当前语言的那一条；索引里格式不对的会被丢掉，但不会隐藏该条目。
 
 ### 9.2 宿主模块
 

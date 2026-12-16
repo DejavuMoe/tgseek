@@ -2,7 +2,7 @@
 
 [English](../plugin-sdk.md) | 简体中文
 
-> **状态**：SDK `2.2`（npm 上的 `@tgseek/sdk`，API v2），插件清单 `schemaVersion: 2`，数据库 schema `v13`（插件相关的表 `installed_plugins`、`channel_instances`、`plugin_kv` 自 `v1` 起就有；`plugin_scopes` 和 `kb_sources` 自 `v9` 起）。用 SDK `2.2` 构建的插件需要 tgseek `0.6.4` 或更新版本。
+> **状态**：SDK `2.3`（npm 上的 `@tgseek/sdk`，API v2），插件清单 `schemaVersion: 2`，数据库 schema `v13`（插件相关的表 `installed_plugins`、`channel_instances`、`plugin_kv` 自 `v1` 起就有；`plugin_scopes` 和 `kb_sources` 自 `v9` 起）。用 SDK `2.3` 构建的插件需要 tgseek `0.6.4` 或更新版本；声明了 `names` 或 `descriptions` 的插件需要 `0.6.9`。
 > **范围**：功能插件和通道驱动插件，以 ES 模块的形式在运行时安装。基于 MCP 的远程插件在[路线图](roadmap.md)上，尚未实现。
 > **参考**：[权限条目、上限和错误码](../reference/plugin-permissions.md)以及 [SDK 的全部声明](../reference/plugin-api.md)由代码生成。本页讲各部分如何配合。
 
@@ -113,7 +113,7 @@ export default definePlugin({
 
 选项：`--entry <file>`（默认 `src/index.ts`，或 `package.json` 里的 `tgseek.entry`）、`--outdir <dir>`（默认 `dist`）、`--author <name>`（默认 `package.json` 里的 `author`）、`--min-core <version>`，`dev` 另有 `--token-file <file>` 和 `--once`。
 
-不需要手动维护清单文件：构建时读取 `definePlugin`，据此写出清单。它会加上 `kind: "plugin"`、`author`、`entry`、`minCoreVersion`（能运行这个 SDK 的最低 tgseek 版本），插件有 `configSchema` 时，还会把同一个 schema 以 JSON Schema 的形式写入，供控制台的表单使用。代码里省略的域写成 `[]`。
+不需要手动维护清单文件：构建时读取 `definePlugin`，据此写出清单。它会加上 `kind: "plugin"`、`author`、`entry`、`minCoreVersion`（能运行这个 SDK 的最低 tgseek 版本），插件有 `configSchema` 时，还会把同一个 schema 以 JSON Schema 的形式写入，供控制台的表单使用。插件给出的 `names` 和 `descriptions` 原样写入，同时把 `minCoreVersion` 抬到 `0.6.9`（更早的核心会拒绝这样的清单；如果抬高的是你用 `--min-core` 指定的版本，构建会给出警告）。代码里省略的域写成 `[]`。
 
 ```json
 {
@@ -254,6 +254,7 @@ export default definePlugin({
 | `schemaVersion` | `2?` | 代码里可省略，固定为 `2`。 |
 | `id` | `string` | `^[a-z][a-z0-9-]{1,31}$`，不能是保留 id。同时是存储命名空间和保险箱使用方 `plugin:<id>`。 |
 | `name` / `description` | `string` | 显示在控制台里。 |
+| `names` / `descriptions` | `{ "zh-CN"?: string; en?: string }?` | 控制台其他语言下的名称和描述；控制台显示它当前语言的那一条，没有就用英文字段。会写入清单。早于 `0.6.9` 的核心会拒绝带有这两个字段的清单，所以构建会把 `minCoreVersion` 抬到 `0.6.9`。只支持一个平台的通道插件，**通道**页会在它的驱动旁显示这段描述。 |
 | `version` | `string` | `MAJOR.MINOR.PATCH`。 |
 | `risk` | `"safe" \| "standard" \| "elevated"?` | 默认 `safe`。 |
 | `category` | `"channel" \| "security" \| "monitoring" \| "productivity" \| "utility" \| "general"?` | 默认 `general`。 |

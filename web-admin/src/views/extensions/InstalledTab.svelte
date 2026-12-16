@@ -13,7 +13,7 @@
   import type { Job, MarketplaceItem, MarketplaceResponse, PluginState, PluginView } from "../../lib/types";
   import { confirmAction, navigate, toast } from "../../lib/ui.svelte";
   import InstallConfirmDrawer from "./InstallConfirmDrawer.svelte";
-  import { deprecationText, retirementText } from "../labels";
+  import { deprecationText, pluginDesc, pluginName, retirementText } from "../labels";
   import DevModePanel from "./DevModePanel.svelte";
   import { isPluginState, PERMISSION_DOMAINS, permissionMeta, riskMeta, sourceMeta, stateMeta } from "./meta";
   import PluginConfigDrawer from "./PluginConfigDrawer.svelte";
@@ -124,12 +124,12 @@
     if (!enabled) {
       const affected = jobsUsing(templatesOf(p)).filter((j) => j.enabled);
       const body = affected.length ? t("inst.disableBlocked", { n: affected.length }) : t("inst.disableBody");
-      if (!(await confirmAction({ title: t("inst.disableTitle", { name: p.name }), body, confirmLabel: t("common.disable") }))) return;
+      if (!(await confirmAction({ title: t("inst.disableTitle", { name: pluginName(p) }), body, confirmLabel: t("common.disable") }))) return;
     }
     pending[p.id] = true;
     try {
       replacePlugin((await api<{ plugin: PluginView }>("plugins/" + enc(p.id) + (enabled ? "/enable" : "/disable"), "POST")).plugin);
-      toast(t(enabled ? "inst.enabledToast" : "inst.disabledToast", { name: p.name }));
+      toast(t(enabled ? "inst.enabledToast" : "inst.disabledToast", { name: pluginName(p) }));
     } catch (err) {
       toast(errorText(err), "danger");
     } finally {
@@ -143,9 +143,9 @@
     try {
       const next = (await api<{ plugin: PluginView }>("plugins/" + enc(p.id) + "/reload", "POST")).plugin;
       replacePlugin(next);
-      toast(next.generation ? t("inst.reloadedToast", { name: p.name, n: next.generation }) : t("inst.reloadedPlain", { name: p.name }));
+      toast(next.generation ? t("inst.reloadedToast", { name: pluginName(p), n: next.generation }) : t("inst.reloadedPlain", { name: pluginName(p) }));
     } catch (err) {
-      toast(err instanceof ApiError && err.data.code === "PLUGIN_DISABLED" ? t("inst.reloadNeedsEnable", { name: p.name }) : errorText(err), "danger");
+      toast(err instanceof ApiError && err.data.code === "PLUGIN_DISABLED" ? t("inst.reloadNeedsEnable", { name: pluginName(p) }) : errorText(err), "danger");
     } finally {
       reloading[p.id] = false;
     }
@@ -201,9 +201,9 @@
   {@const upgrade = p.removable ? upgrades[p.id] : undefined}
   {@const configurable = Boolean(p.configSchema) || Object.keys(p.config ?? {}).length > 0}
   {@const unusable = state === "error" && !p.enabled && p.lastError?.code === "bundle_unusable"}
-  <Setting title={p.name} description={p.description ?? ""}>
+  <Setting title={pluginName(p)} description={pluginDesc(p)}>
     {#snippet heading()}
-      <span class="dot {st.dot}" class:live={state === "active"}></span><span class="break-anywhere">{p.name}</span><Badge mono>{p.id}</Badge>
+      <span class="dot {st.dot}" class:live={state === "active"}></span><span class="break-anywhere">{pluginName(p)}</span><Badge mono>{p.id}</Badge>
       {#if p.version}<Badge mono outline>v{p.version}</Badge>{/if}
       {#if src}<Badge tone={src.tone} title={src.title}>{src.label}</Badge>{/if}
       {#if risk}<Badge tone={risk.tone} title={risk.title}><Icon name="shield" size={12} />{risk.label}</Badge>{/if}
@@ -283,12 +283,12 @@
       <button class="btn sm" type="button" onclick={() => (configuring = p)} title={p.enabled ? t("inst.configTipOn") : t("inst.configTipOff")}>{t("inst.config")}</button>
     {/if}
     {#if p.removable}
-      <button class="btn sm danger-fg" type="button" disabled={pending[p.id]} onclick={() => (removing = { id: p.id, name: p.name, jobs: jobsUsing(templatesOf(p)).length })} title={t("inst.uninstallTip")}>
+      <button class="btn sm danger-fg" type="button" disabled={pending[p.id]} onclick={() => (removing = { id: p.id, name: pluginName(p), jobs: jobsUsing(templatesOf(p)).length })} title={t("inst.uninstallTip")}>
         <Icon name="trash" size={14} />{t("inst.uninstall")}
       </button>
     {/if}
     <span class="inline-switch" title={unusable ? t("inst.unusableTip") : undefined}>
-      <Switch checked={p.enabled} disabled={pending[p.id] || reloading[p.id] || unusable} label={t("inst.enableLabel", { name: p.name })} onchange={(v) => toggle(p, v)} />
+      <Switch checked={p.enabled} disabled={pending[p.id] || reloading[p.id] || unusable} label={t("inst.enableLabel", { name: pluginName(p) })} onchange={(v) => toggle(p, v)} />
     </span>
   </Setting>
 {/snippet}

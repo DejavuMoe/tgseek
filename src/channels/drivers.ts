@@ -71,6 +71,8 @@ export interface DriverRegistration {
   hosts: readonly string[];
   /** Vault secret kinds the plugin may read (`permissions.secrets`); shown so the UI can create a matching secret. */
   secretKinds?: readonly string[];
+  /** The plugin's description in other languages (its manifest's `descriptions`), shown beside the driver. */
+  descriptions?: Partial<Record<"zh-CN" | "en", string>>;
   /** Tool names the plugin may register (`permissions.tools`); a channel tool outside it is refused. */
   toolPermissions?: readonly string[];
   /** Builds the context of one instance; `base` carries what the registry itself provides. */
@@ -116,6 +118,8 @@ export interface DriverInfo {
   configSchema: Record<string, unknown> | null;
   /** Vault secret kinds this driver's plugin is permitted to read. */
   secretKinds: string[];
+  /** The plugin's description in other languages, when its manifest has them (DU-103). */
+  descriptions?: Partial<Record<"zh-CN" | "en", string>>;
 }
 
 export class ChannelDriverError extends Error {
@@ -271,12 +275,12 @@ export class ChannelDriverRegistry {
   }
 
   list(): DriverInfo[] {
-    return [...this.drivers.values()].map(({ pluginId, driver, secretKinds }) => {
+    return [...this.drivers.values()].map(({ pluginId, driver, secretKinds, descriptions }) => {
       let configSchema: Record<string, unknown> | null = null;
       try {
         configSchema = z.toJSONSchema(driver.instanceConfigSchema) as Record<string, unknown>;
       } catch { /* A schema with transforms or custom checks has no JSON Schema form. */ }
-      return { platform: driver.platform, pluginId, name: driver.name, description: driver.description, capabilities: driver.capabilities, configSchema, secretKinds: [...(secretKinds ?? [])] };
+      return { platform: driver.platform, pluginId, name: driver.name, description: driver.description, capabilities: driver.capabilities, configSchema, secretKinds: [...(secretKinds ?? [])], ...(descriptions ? { descriptions } : {}) };
     });
   }
 

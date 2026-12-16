@@ -8,6 +8,7 @@
   import { t } from "../lib/i18n.svelte";
   import type { PluginView, SkillView } from "../lib/types";
   import { navigate, route } from "../lib/ui.svelte";
+  import { pluginName } from "./labels";
   import InstalledTab from "./extensions/InstalledTab.svelte";
   import InstallPackageDrawer from "./extensions/InstallPackageDrawer.svelte";
   import MarketTab from "./extensions/MarketTab.svelte";
@@ -29,7 +30,7 @@
       api<{ plugins: PluginView[] }>("plugins").then((data) => data.plugins).catch(() => [] as PluginView[]),
       api<{ skills: SkillView[] }>("skills").then((data) => data.skills).catch(() => [] as SkillView[]),
     ]);
-    retired = { plugins: plugins.filter((p) => p.retired).map((p) => p.name), skills: skills.filter((s) => s.retired).map((s) => s.name) };
+    retired = { plugins: plugins.filter((p) => p.retired).map((p) => pluginName(p)), skills: skills.filter((s) => s.retired).map((s) => s.name) };
   }
   $effect(() => { void installedKey; void loadRetired(); });
   const retiredCount = $derived(retired.plugins.length + retired.skills.length);

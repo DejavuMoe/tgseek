@@ -3,7 +3,7 @@
  * with `import()`, sharing the host's `@tgseek/sdk`, `cordis` and `zod`.
  */
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -19,6 +19,7 @@ import { PlaybookRegistry } from "../src/playbooks";
 import { createPluginManager, MarketplaceService, OFFICIAL_SOURCE, PluginApprovalError, PluginEngine, PluginOperationError } from "../src/plugins";
 import { HOST_MODULES, inspectBundle, registerHostVirtualModules } from "../src/plugins/esm-loader";
 import { parseMarketplaceIndex } from "../src/plugins/marketplace";
+import { LOCALIZED_TEXT_MIN_CORE_VERSION, SDK_MIN_CORE_VERSION } from "../src/sdk/contract/manifest";
 import {
   assertApproved,
   diffPermissions,
@@ -276,6 +277,78 @@ describe("dynamic ESM bundles and host singletons", () => {
     expect(w.tools.has("notes_add")).toBe(true);
     // The manifest's JSON Schema is what the console renders as the settings form.
     expect(w.engine.get("chat-notes")?.configSchema).toEqual(manifest.configSchema as Record<string, unknown>);
+  });
+});
+
+describe("names and descriptions in other languages (DU-103)", () => {
+  const LOCALIZED = { names: { "zh-CN": "回声通道" }, descriptions: { "zh-CN": "用于测试的回环通道。" } };
+
+  test("a manifest may carry them for the console's languages only", () => {
+    expect(pluginManifestSchema.parse(manifestOf({ manifestExtra: LOCALIZED }))).toMatchObject(LOCALIZED);
+    for (const bad of [{ names: { fr: "Écho" } }, { descriptions: { "zh-CN": "" } }, { names: { "zh-CN": "x".repeat(81) } }, { names: "回声" }]) {
+      expect(pluginManifestSchema.safeParse(manifestOf({ manifestExtra: bad })).success).toBe(false);
+    }
+  });
+
+  test("the plugin view and its channel driver carry them", async () => {
+    const w = world();
+    const pkg = pluginPackage({ ...CHANNEL_PLUGIN, manifestExtra: LOCALIZED });
+    expect(await w.engine.install(pkg, approve(pkg))).toMatchObject({ name: "Plugin demo", ...LOCALIZED });
+    await w.channels.startAll(() => undefined);
+    await w.engine.enable("demo");
+    expect(w.engine.list().find((plugin) => plugin.id === "demo")).toMatchObject(LOCALIZED);
+    expect(w.channelDrivers.list()).toMatchObject([{ platform: "echo", name: "Echo", description: "Loopback channel.", descriptions: LOCALIZED.descriptions }]);
+  });
+
+  test("a plugin of several platforms keeps its description off its drivers", async () => {
+    const w = world();
+    const pkg = pluginPackage({ ...CHANNEL_PLUGIN, permissions: { ...CHANNEL_PLUGIN.permissions, channel: ["echo", "echo-two"] }, manifestExtra: LOCALIZED });
+    await w.engine.install(pkg, approve(pkg));
+    await w.channels.startAll(() => undefined);
+    await w.engine.enable("demo");
+    const [driver] = w.channelDrivers.list();
+    expect(driver).toMatchObject({ platform: "echo", description: "Loopback channel." });
+    expect(driver?.descriptions).toBeUndefined();
+  });
+
+  test("the build tool writes them from definePlugin and refuses a language the console does not speak", async () => {
+    const { buildPlugin, PluginBuildError } = await import("../packages/sdk/src/build-plugin");
+    const project = (spec: string) => {
+      const dir = mkdtempSync(join(tmpdir(), "tgseek-locales-"));
+      disposers.push(() => rmSync(dir, { recursive: true, force: true }));
+      mkdirSync(join(dir, "src"));
+      writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "loc-demo", author: "tests" }));
+      writeFileSync(join(dir, "src", "index.ts"), `import { definePlugin } from "@tgseek/sdk";\nexport default definePlugin({ id: "loc-demo", name: "Demo", description: "Demo plugin.", version: "1.0.0", ${spec} setup() {} });\n`);
+      return dir;
+    };
+    const built = await buildPlugin({ cwd: project(`names: { "zh-CN": "演示" }, descriptions: { "zh-CN": "演示插件。" },`) });
+    expect(built.manifest).toMatchObject({ name: "Demo", names: { "zh-CN": "演示" }, descriptions: { "zh-CN": "演示插件。" } });
+    // An older core would refuse the manifest, so the build says which core it needs.
+    expect(built.manifest.minCoreVersion).toBe(LOCALIZED_TEXT_MIN_CORE_VERSION);
+    expect(built.warnings).toEqual([]);
+    const pinned = await buildPlugin({ cwd: project(`descriptions: { en: "Demo plugin." },`), minCoreVersion: "0.6.5" });
+    expect(pinned.manifest.minCoreVersion).toBe(LOCALIZED_TEXT_MIN_CORE_VERSION);
+    expect(pinned.warnings.join(" ")).toContain("raised");
+    const plain = await buildPlugin({ cwd: project("") });
+    expect(plain.manifest.minCoreVersion).toBe(SDK_MIN_CORE_VERSION);
+    expect(plain.manifest.names).toBeUndefined();
+    expect(await buildPlugin({ cwd: project(`names: { fr: "Démo" },`) }).catch((err: unknown) => err)).toBeInstanceOf(PluginBuildError);
+  });
+
+  test("a marketplace entry keeps them; a malformed one is dropped without hiding the item", () => {
+    const pkg = pluginPackage({ id: "demo" });
+    const base = "https://plugins.example.com/";
+    const entry = (extra: Record<string, unknown>) => {
+      const { entry: _entry, ...fields } = pkg.manifest;
+      return { ...fields, manifestUrl: `${base}demo/plugin.json`, sha256: sha256Of(JSON.stringify(pkg.manifest)), bundleUrl: `${base}demo/${pkg.sha256}.mjs`, bundleSha256: pkg.sha256, ...extra };
+    };
+    const good = parseMarketplaceIndex({ schemaVersion: 2, id: "s", name: "S", items: [entry(LOCALIZED)] });
+    expect(good.items).toHaveLength(1);
+    expect(good.items[0]).toMatchObject(LOCALIZED);
+    const bad = parseMarketplaceIndex({ schemaVersion: 2, id: "s", name: "S", items: [entry({ names: { fr: "Démo" }, descriptions: 3 })] });
+    expect(bad.items).toHaveLength(1);
+    expect(bad.items[0]!.names).toBeUndefined();
+    expect(bad.items[0]!.descriptions).toBeUndefined();
   });
 });
 

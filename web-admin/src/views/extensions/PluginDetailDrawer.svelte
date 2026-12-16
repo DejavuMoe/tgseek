@@ -12,7 +12,7 @@
   import { i18n, t } from "../../lib/i18n.svelte";
   import type { Chat, PluginCommandView, PluginRuntimeView, PluginScopeOverride, PluginView } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
-  import { capLabel, pluginEventLabel, sortCapabilities } from "../labels";
+  import { capLabel, pluginEventLabel, pluginName, sortCapabilities } from "../labels";
   import { chatName } from "../agent/scopes";
 
   /**
@@ -132,7 +132,7 @@
   }
 </script>
 
-<Drawer title={t("prt.title", { name: plugin.name })} subtitle={runtime ? (runtime.running ? t("prt.subRunning") : t("prt.subStopped")) : ""} wide {onclose}>
+<Drawer title={t("prt.title", { name: pluginName(plugin) })} subtitle={runtime ? (runtime.running ? t("prt.subRunning") : t("prt.subStopped")) : ""} wide {onclose}>
   <div class="form prt">
     {#if loadError}
       <Notice tone="danger">
