@@ -681,6 +681,7 @@ export interface ConversationTurnInput {
   additions?: () => string[];
   /** Observes every tool call with its outcome (session transcript). */
   onToolRun?: AgentLoopOptions["onToolRun"];
+  onModelCall?: AgentLoopOptions["onModelCall"];
   /** Receives the answer while it is written (`ReplyStream.sink`); without it the model is asked for the whole answer at once. */
   stream?: AgentLoopOptions["stream"];
   /**
@@ -743,6 +744,7 @@ export async function runConversationTurn(deps: ConversationTurnDeps, input: Con
     signal: input.signal ? AbortSignal.any([input.signal, timeout]) : timeout,
     maxIterations: input.maxIterations,
     onToolRun: input.onToolRun,
+    onModelCall: input.onModelCall,
     additions: input.additions,
     noMemberActions: input.noMemberActions,
     stream: input.stream,

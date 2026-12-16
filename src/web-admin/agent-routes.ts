@@ -351,6 +351,7 @@ function sessions(url: URL, repo: SessionEventsRepo, settings: Pick<Repos["setti
         toolName: e.toolName,
         content: redact(e.content),
         isError: e.meta.isError === true,
+        ...(typeof e.meta.ms === "number" ? { ms: e.meta.ms } : {}),
         tokensEst: e.tokensEst,
         createdAt: e.createdAt,
       })),
