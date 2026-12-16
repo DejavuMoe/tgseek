@@ -385,6 +385,15 @@ test("the authenticated Web Admin API assigns, probes and clears all four option
     expect(refused.status).toBe(400);
     expect(await refused.json()).toMatchObject({ code: "MODEL_KIND", field: "providerId" });
   }
+  // The error names the kinds in words, not as their ids.
+  const worded = await (await fetch(base + "llm/slots/tts", {
+    method: "PUT", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ providerId: "gateway", modelId: "whisper-1" }),
+  })).json() as { error: string };
+  expect(worded.error).toContain("gateway/whisper-1 是语音转文字模型，这里只接受文字转语音模型");
+  // A slot set up before kinds existed keeps its model when its other settings change; only a new model is judged.
+  repos.providers.assignSlot({ slot: "tts", providerId: "gateway", modelId: "claude-sonnet-4-6", ...SLOT_DEFAULTS.tts });
+  expect((await put("tts", { providerId: "gateway", modelId: "claude-sonnet-4-6", timeoutMs: 45_000 })).status).toBe(200);
+  expect((await put("tts", { providerId: "gateway", modelId: "claude-sonnet-4-6", fallbacks: [{ providerId: "gateway", modelId: "whisper-1" }] })).status).toBe(400);
   expect((await put("chat", { providerId: "gateway", modelId: "claude-sonnet-4-6", fallbacks: [{ providerId: "gateway", modelId: "tts-1" }] })).status).toBe(400);
   expect((await put("chat", { providerId: "gateway", modelId: "dall-e-3" })).status).toBe(400);
   expect((await put("tts", { providerId: "gateway", modelId: "house-model" })).status).toBe(200);
@@ -394,10 +403,20 @@ test("the authenticated Web Admin API assigns, probes and clears all four option
   });
   expect(stated.status).toBe(200);
   expect(repos.providers.getModel("gateway", "house-model")).toMatchObject({ kind: "embedding", pricePerMChars: 12.5 });
+  // The tts slot holds house-model now: once it moves to another model, house-model (stated: embedding) cannot come back.
+  expect((await put("tts", { providerId: "gateway", modelId: "tts" })).status).toBe(200);
   expect((await put("tts", { providerId: "gateway", modelId: "house-model" })).status).toBe(400);
   expect((await put("embedding", { providerId: "gateway", modelId: "house-model" })).status).toBe(200);
   expect((await put("embedding", { providerId: "gateway", modelId: "embedding" })).status).toBe(200);
-  expect((await put("tts", { providerId: "gateway", modelId: "tts" })).status).toBe(200);
+  // A conversation answers with a chat model.
+  const group = repos.settings.ensureChat({ instanceId: "main", platform: "fake", chatId: "-100777", chatType: "group", title: "Kinds" });
+  const conversation = (modelId: string) => fetch(base + "chats/" + encodeURIComponent(group.scopeKey) + "/conversation", {
+    method: "PUT", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ modelOverride: { providerId: "gateway", modelId } }),
+  });
+  const wrongOverride = await conversation("tts-1");
+  expect(wrongOverride.status).toBe(400);
+  expect(await wrongOverride.json()).toMatchObject({ code: "MODEL_KIND", field: "modelOverride" });
+  expect((await conversation("claude-sonnet-4-6")).status).toBe(200);
   const badKind = await fetch(base + "providers/gateway/models", {
     method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ modelId: "house-model", kind: "video" }),
   });

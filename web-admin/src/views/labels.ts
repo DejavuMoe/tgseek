@@ -70,9 +70,13 @@ export function modelKindLabel(kind: string): string {
 export function slotModelKind(slot: string): (typeof MODEL_KINDS)[number] {
   return slot === "stt" || slot === "tts" || slot === "image" || slot === "embedding" ? slot : "chat";
 }
-/** Whether a model may go on a slot: its kind is the slot's, or nobody knows its kind (the service lets such a model through). */
-export function fitsSlot(model: { effective: Pick<EffectiveCapabilities, "kind" | "kindKnown"> }, slot: string): boolean {
-  return !model.effective.kindKnown || model.effective.kind === slotModelKind(slot);
+/**
+ * Whether a model may go on a slot (the service's `kindServes`): its kind is the slot's, nobody knows its kind, or it is
+ * a chat model on the speech-to-text slot of the Gemini protocol, which transcribes with chat models.
+ */
+export function fitsSlot(model: { effective: Pick<EffectiveCapabilities, "kind" | "kindKnown">; effectiveProtocol?: string }, slot: string): boolean {
+  const { kind, kindKnown } = model.effective;
+  return !kindKnown || kind === slotModelKind(slot) || (slot === "stt" && model.effectiveProtocol === "gemini" && kind === "chat");
 }
 /** Readable name of a model API protocol; an unknown id shows as it is. */
 export function protocolLabel(protocol: string): string {

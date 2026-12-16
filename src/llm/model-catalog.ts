@@ -51,8 +51,9 @@ export interface ModelCapabilities {
  */
 export function mediaKindOf(modelId: string): Exclude<ModelKind, "chat"> | null {
   const id = modelId.toLowerCase();
+  // Speech recognition first: a recognition model's name may say "speech" too (TeleSpeechASR, granite-speech).
+  if (/whisper|transcri|speech-?to-?text|granite-speech|(?:^|[^a-z])stt(?:[^a-z]|$)|asr(?:[^a-z]|$)/.test(id)) return "stt";
   if (/(?:^|[^a-z])tts(?:[^a-z]|$)|speech|(?:^|[^a-z])voice(?:[^a-z]|$)/.test(id)) return "tts";
-  if (/whisper|transcri|(?:^|[^a-z])(?:stt|asr)(?:[^a-z]|$)/.test(id)) return "stt";
   if (/embed|(?:^|[^a-z])(?:bge|e5|gte)(?:[^a-z]|$)/.test(id)) return "embedding";
   if (/dall-e|gpt-image|chatgpt-image|imagen|stable-diffusion|sdxl|seedream|cogview|kolors|wanx|(?:^|[^a-z])(?:flux|image)(?:[^a-z]|$)/.test(id)) return "image";
   return null;
@@ -61,6 +62,28 @@ export function mediaKindOf(modelId: string): Exclude<ModelKind, "chat"> | null 
 /** The kind of model a slot takes: the text slots take chat models, each optional slot its own kind. */
 export function slotKind(slot: ModelSlotName): ModelKind {
   return slot === "stt" || slot === "tts" || slot === "image" || slot === "embedding" ? slot : "chat";
+}
+
+/**
+ * Whether a model of `kind` may serve `slot`: a model of the slot's own kind, or a chat model on the `stt` slot of
+ * the Gemini protocol, which transcribes through `generateContent` with a chat model (it has no speech models).
+ */
+export function kindServes(kind: ModelKind, slot: ModelSlotName, protocol: Protocol | string): boolean {
+  return kind === slotKind(slot) || (slot === "stt" && protocol === "gemini" && kind === "chat");
+}
+
+/**
+ * The kind of a model that may not serve `slot`, or null when it may: one whose kind nobody knows (an unlisted name
+ * that says nothing) is let through, since the operator can state it (DU-98).
+ */
+export function kindMismatch(
+  provider: { id: string; protocol: Protocol | string },
+  modelId: string,
+  row: ProviderModel | null | undefined,
+  slot: ModelSlotName,
+): ModelKind | null {
+  const { kind, kindKnown } = modelCapabilities(provider, modelId, row);
+  return !kindKnown || kindServes(kind, slot, row?.protocol ?? provider.protocol) ? null : kind;
 }
 
 /** Providers whose models read images unless their name says otherwise. */

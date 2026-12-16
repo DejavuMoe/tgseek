@@ -1073,6 +1073,12 @@ function applyV12(db: Db): void {
  * - `usage_events` gains `job_id`: the scheduled job a model call was made for
  *   (DU-94), so a run's and a job's tokens and cost can be read; null for every
  *   earlier row and for calls outside a job run.
+ * - `lessons` gains `subject_version` (DU-97): the tool schema a tool lesson was
+ *   learned against; empty until the first nightly care stamps it.
+ * - `usage_events` gains `error_class` (DU-99): why a failed call failed; empty
+ *   for calls that worked and for earlier rows.
+ * - `provider_models` gains `kind` (DU-98: what the model is for; null reads its
+ *   name) and `price_per_mchars` (DU-91: a speech price per million characters).
  */
 function applyV13(db: Db): void {
   addColumn(db, "usage_events", "job_id", "TEXT");

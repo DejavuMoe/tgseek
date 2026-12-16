@@ -15,11 +15,11 @@ import type { VerifyPool } from "../features/verify-pool";
 import { purgeDepartedChat } from "../db/repo/chat-purge";
 import { ENDED_ARCHIVE_MS, jobEndedAt, type ScheduledJob } from "../db/repo/jobs";
 import { MEMORY_CATEGORIES } from "../db/repo/memories";
-import { maskedModel, maskedUrl, ProviderUrlKeyError, MAX_EXTRA_API_KEYS, MAX_SLOT_FALLBACKS, MODEL_SLOTS, MULTIMODAL_SLOTS, PROTOCOLS, REASONING_EFFORTS, TEXT_MODEL_SLOTS, MODEL_KINDS, type ModelKind, type ModelMeta, type Provider } from "../db/repo/providers";
+import { maskedModel, maskedUrl, ProviderUrlKeyError, MAX_EXTRA_API_KEYS, MAX_SLOT_FALLBACKS, MODEL_SLOTS, MULTIMODAL_SLOTS, PROTOCOLS, REASONING_EFFORTS, TEXT_MODEL_SLOTS, MODEL_KINDS, type ModelKind, type ModelMeta, type ModelSlotName, type Provider } from "../db/repo/providers";
 import { chatBudget, CONTEXT_BUDGET_PRESETS, DEFAULT_CONTEXT_BUDGET } from "../agent/context";
 import { ENGAGEMENT_MODES, FOLLOWUP_WINDOW_MAX_SEC, FOLLOWUP_WINDOW_MIN_SEC, SELF_DELETE_LIMIT_MIN, BUSY_MODES, SELF_MUTE_LIMIT_SEC, STREAMING_MODES, VOICE_REPLY_MODES, type ChatConfig } from "../db/repo/settings";
 import type { BudgetService } from "../llm/budget";
-import { mediaKindOf, modelCapabilities, slotKind } from "../llm/model-catalog";
+import { kindMismatch, mediaKindOf, modelCapabilities, slotKind } from "../llm/model-catalog";
 import type { ActionTokenStore } from "../format/action-tokens";
 import { ChannelDriverError, type ChannelDriverRegistry } from "../channels/drivers";
 import type { ChannelManager } from "../channels/manager";
@@ -703,16 +703,24 @@ export async function handleAdminApi(req: Request, url: URL, deps: WebAdminDeps)
   }
 }
 
+/** The name of each model kind in an API error (DU-98). */
+const KIND_NAMES = {
+  chat: "api.kind.chat", embedding: "api.kind.embedding", stt: "api.kind.stt", tts: "api.kind.tts", image: "api.kind.image",
+} as const satisfies Record<ModelKind, string>;
+
 async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Response> {
   const { repos, llm, jobs, secrets, pluginEngine, marketplace } = deps;
   const locale = requestLocale(req);
-  /** Refuses a model whose kind (stated, else read from its name) is not the one wanted (DU-98). */
-  const assertKind = (ref: { providerId: string; modelId: string }, wanted: ModelKind, field: string) => {
+  /** Refuses a model whose kind (stated, else read from its name) may not serve `slot` (DU-98). */
+  const assertKind = (ref: { providerId: string; modelId: string }, slot: ModelSlotName, field: string) => {
     const provider = repos.providers.get(ref.providerId);
     if (!provider) return;
-    const { kind, kindKnown } = modelCapabilities(provider, ref.modelId, repos.providers.getModel(provider.id, ref.modelId));
-    // A model whose kind nobody knows (an unlisted name that says nothing) is let through: the operator can state it.
-    if (kindKnown && kind !== wanted) throw new ApiError(400, msg("api.slots.wrongKind", { model: ref.providerId + "/" + ref.modelId, kind, wanted }), "MODEL_KIND", field);
+    const kind = kindMismatch(provider, ref.modelId, repos.providers.getModel(provider.id, ref.modelId), slot);
+    if (kind) {
+      throw new ApiError(400, msg("api.slots.wrongKind", {
+        model: ref.providerId + "/" + ref.modelId, kind: msg(KIND_NAMES[kind]), wanted: msg(KIND_NAMES[slotKind(slot)]),
+      }), "MODEL_KIND", field);
+    }
   };
   const agent = await handleAgentApi(req, url, { ...deps, retiredSkill: (skill) => marketplace?.retirements.forSkill(skill) ?? null });
   if (agent) return agent;
@@ -1052,7 +1060,12 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         /** The model this conversation answers with; null goes back to the chat slot's. */
         modelOverride: modelRefInput.nullable().optional(),
       }));
-      if (input.modelOverride) found(repos.providers.get(input.modelOverride.providerId));
+      if (input.modelOverride) {
+        found(repos.providers.get(input.modelOverride.providerId));
+        // A conversation answers with a chat model (DU-98); the model it already uses is not judged again.
+        const held = chat.modelOverride;
+        if (held?.providerId !== input.modelOverride.providerId || held?.modelId !== input.modelOverride.modelId) assertKind(input.modelOverride, "chat", "modelOverride");
+      }
       chat = found(repos.settings.updateChatConfig(chatKey, input));
     }
     return json({
@@ -1342,8 +1355,11 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       const input = await read(req, multimodalSlot.safeParse(slot).success ? optionalSlotInput : slotInput);
       found(repos.providers.get(input.providerId));
       for (const backup of input.fallbacks ?? []) found(repos.providers.get(backup.providerId));
-      // DU-98: a slot takes only models of its kind (the model's stated kind, else its name).
-      for (const ref of [input, ...(input.fallbacks ?? [])]) assertKind(ref, slotKind(slot), "providerId");
+      // DU-98: a slot takes only models of its kind (the model's stated kind, else its name). What the slot already
+      // holds is not judged again, so a slot set up before kinds existed can still have its other settings changed.
+      const current = repos.providers.getSlot(slot);
+      const held = new Set(current ? [current, ...current.fallbacks].map((ref) => ref.providerId + "/" + ref.modelId) : []);
+      for (const ref of [input, ...(input.fallbacks ?? [])]) if (!held.has(ref.providerId + "/" + ref.modelId)) assertKind(ref, slot, "providerId");
       const saved = repos.providers.assignSlot({ slot, ...SLOT_DEFAULTS[slot], ...input });
       llm.clearCooldown(input.providerId);
       return json(saved);
@@ -1400,6 +1416,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         if (!input.providerId || !input.modelId) throw new ApiError(400, msg("api.common.invalidInput"), "INVALID_INPUT", "modelId");
         const provider = found(repos.providers.get(input.providerId), msg("api.fallback.providerMissing"));
         if (!provider.enabled) throw new ApiError(400, msg("api.fallback.providerDisabled"));
+        assertKind({ providerId: input.providerId, modelId: input.modelId }, "chat", "modelId");
         const { probe } = await manager.pin(input.providerId, input.modelId);
         if (probe && !probe.ok) {
           const failed = probe.steps.find((step) => !step.ok);

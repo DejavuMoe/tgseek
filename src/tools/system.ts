@@ -5,7 +5,21 @@ import { APP_REVISION, APP_VERSION, SLOT_DEFAULTS } from "../config";
 import { maskedModel, maskedUrl, ProviderUrlKeyError, MAX_EXTRA_API_KEYS, MODEL_SLOTS, PROTOCOLS, REASONING_EFFORTS, type Provider } from "../db/repo/providers";
 import { describeHint, healthHints } from "../features/health";
 import { MAX_MANUAL_FALLBACKS } from "../llm/fallback";
-import { slotKind } from "../llm/model-catalog";
+import { kindMismatch, slotKind } from "../llm/model-catalog";
+import type { ModelKind, ModelSlotName, ProviderModel } from "../db/repo/providers";
+
+const KIND_WORDS: Record<ModelKind, string> = {
+  chat: "a chat model", embedding: "an embedding model", stt: "a speech-to-text model", tts: "a text-to-speech model", image: "an image model",
+};
+
+/** DU-98: refuses a model whose known kind may not serve `slot` (a model whose kind nobody knows is let through). */
+function assertModelKind(repos: { providers: { getModel(providerId: string, modelId: string): ProviderModel | null } },
+  provider: Provider, modelId: string, slot: ModelSlotName, where: string): void {
+  const kind = kindMismatch(provider, modelId, repos.providers.getModel(provider.id, modelId), slot);
+  if (kind) {
+    throw new ToolError(`${provider.id}/${modelId} is ${KIND_WORDS[kind]}; ${where} takes ${KIND_WORDS[slotKind(slot)]}. If its kind is wrong, the owner can change it in the console's model catalog.`);
+  }
+}
 import { OPENCODE_GO_BASE_URLS, PROVIDER_PRESETS, type ProviderPresetId } from "../llm/presets";
 import { loadPersona, MAX_PERSONA_LAYER_CHARS, PERSONA_LAYERS, resetPersona, savePersona } from "../llm/persona";
 import { registerSecret } from "../logger";
@@ -225,6 +239,11 @@ export const sysFallbackManage = defineTool({
         return fallbackView(ctx);
       }
       case "set": {
+        // The fallback models stand in for chat: only chat models (DU-98); an unknown provider is left to the manager's own error.
+        for (const ref of args.models ?? (args.providerId && args.modelId ? [{ providerId: args.providerId, modelId: args.modelId }] : [])) {
+          const provider = ctx.services.repos.providers.get(ref.providerId);
+          if (provider) assertModelKind(ctx.services.repos, provider, ref.modelId, "chat", "the fallback chain");
+        }
         if (args.models) {
           let result: Awaited<ReturnType<typeof fallback.setChain>>;
           try {
@@ -359,10 +378,8 @@ export const sysSlotAssign = defineTool({
     const provider = repos.providers.get(args.providerId);
     if (!provider) throw new ToolError(`Provider ${args.providerId} does not exist.`);
     if (!provider.enabled) throw new ToolError(`Provider ${args.providerId} is disabled.`);
-    const { kind, kindKnown } = llm.capabilities(provider, args.modelId);
-    if (kindKnown && kind !== slotKind(args.slot)) {
-      throw new ToolError(`${args.providerId}/${args.modelId} is a ${kind} model; the ${args.slot} slot takes ${slotKind(args.slot)} models. If its kind is wrong, the owner can change it in the console's model catalog.`);
-    }
+    const held = repos.providers.getSlot(args.slot);
+    if (held?.providerId !== args.providerId || held?.modelId !== args.modelId) assertModelKind(repos, provider, args.modelId, args.slot, `the ${args.slot} slot`);
     let probe: Awaited<ReturnType<typeof llm.probe>> | undefined;
     if (!args.skipProbe) {
       probe = await llm.probe(args.providerId, args.modelId);
@@ -422,8 +439,7 @@ export const sysChatModel = defineTool({
     const provider = repos.providers.get(args.providerId);
     if (!provider) throw new ToolError(`Provider ${args.providerId} does not exist.`);
     if (!provider.enabled) throw new ToolError(`Provider ${args.providerId} is disabled.`);
-    const { kind, kindKnown } = ctx.services.llm.capabilities(provider, args.modelId);
-    if (kindKnown && kind !== "chat") throw new ToolError(`${args.providerId}/${args.modelId} is a ${kind} model; a conversation answers with chat models only.`);
+    assertModelKind(repos, provider, args.modelId, "chat", "a conversation");
     const probe = await llm.probe(args.providerId, args.modelId);
     if (!(probe.steps[0]?.ok ?? false) || !(probe.steps[1]?.ok ?? false)) {
       return { ok: false, switched: false, reason: "The connectivity probe failed; the conversation's model is unchanged", probe };

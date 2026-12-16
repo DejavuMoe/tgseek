@@ -43,8 +43,9 @@ export function withoutTail(value: string): string {
  */
 export function kindFromName(modelId: string): "chat" | "embedding" | "stt" | "tts" | "image" {
   const id = modelId.toLowerCase();
+  // Speech recognition first: a recognition model's name may say "speech" too (TeleSpeechASR, granite-speech).
+  if (/whisper|transcri|speech-?to-?text|granite-speech|(?:^|[^a-z])stt(?:[^a-z]|$)|asr(?:[^a-z]|$)/.test(id)) return "stt";
   if (/(?:^|[^a-z])tts(?:[^a-z]|$)|speech|(?:^|[^a-z])voice(?:[^a-z]|$)/.test(id)) return "tts";
-  if (/whisper|transcri|(?:^|[^a-z])(?:stt|asr)(?:[^a-z]|$)/.test(id)) return "stt";
   if (/embed|(?:^|[^a-z])(?:bge|e5|gte)(?:[^a-z]|$)/.test(id)) return "embedding";
   if (/dall-e|gpt-image|chatgpt-image|imagen|stable-diffusion|sdxl|seedream|cogview|kolors|wanx|(?:^|[^a-z])(?:flux|image)(?:[^a-z]|$)/.test(id)) return "image";
   return "chat";
