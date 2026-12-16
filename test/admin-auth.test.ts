@@ -691,14 +691,16 @@ describe("console host names (DU-86)", () => {
       adminAuth: repos.adminAuth, adminSessions: repos.adminSessions, settings: repos.settings, keys: TEST_KEYS,
     });
     // Nothing listed: any name.
-    expect((await browser(server, IP, "rebound.example").json("healthz")).status).toBe(200);
+    expect((await browser(server, IP, "rebound.example").json("auth/me")).status).not.toBe(421);
 
     runtime.update({ adminHosts: ["console.example.com"] });
-    const refused = await browser(server, IP, "rebound.example").json("healthz");
+    const refused = await browser(server, IP, "rebound.example").json("auth/me");
     expect(refused).toMatchObject({ status: 421, body: { code: "HOST_NOT_ALLOWED" } });
+    // The liveness check answers any name, so a proxy probing with its upstream name keeps the console up.
+    expect((await browser(server, IP, "tgseek:8787").json("healthz")).status).toBe(200);
     expect((await server.respond(new Request("http://rebound.example/"), new URL("http://rebound.example/"), IP)).status).toBe(421);
     for (const host of ["console.example.com", "CONSOLE.example.com.", "localhost", "127.0.0.1", "192.0.2.4:8787", "[::1]:8787"]) {
-      expect((await browser(server, IP, host).json("healthz")).status).toBe(200);
+      expect((await browser(server, IP, host).json("auth/me")).status).not.toBe(421);
     }
     expect(await browser(server, IP, "console.example.com").login({ token })).toMatchObject({ status: 200 });
     // A channel webhook keeps its own route: it reaches the driver lookup (no such instance here), not the host check.

@@ -267,12 +267,14 @@ export class AdminAuth {
         response = throttled(retry);
         return;
       }
+      // The body is read before a place is taken: a slow body never holds one.
+      const body = await readJson(req);
       if (pooled && !this.attempts.reserve(Date.now())) {
         response = throttled(this.attempts.retryAfter(key, Date.now(), pooled) || 1);
         return;
       }
       try {
-        const result = await this.authenticate(await readJson(req), locale);
+        const result = await this.authenticate(body, locale);
         if ("scope" in result) {
           this.attempts.clear(key);
           response = this.startSession(req, result.scope);

@@ -265,9 +265,10 @@ export class WebAdminServer {
     if (pluginHook) return this.pluginWebhook(req, pluginHook[1] ?? "");
     // A socket path without an upgrade is not a webhook.
     if (SOCKET_PATH.test(pathname)) return error(404, t(locale, "api.server.notFound"));
-    // The console answers only to the host names the operator listed, when there are any (DU-86).
+    // The console answers only to the host names the operator listed, when there are any (DU-86). The liveness
+    // check stays open to any name: a reverse proxy may probe it with its own upstream name.
     const hosts = this.deps.runtimeSettings?.values.adminHosts ?? [];
-    if (hosts.length && !consoleHostAllowed(url.hostname, hosts)) return error(421, t(locale, "api.server.hostRefused"), "HOST_NOT_ALLOWED");
+    if (hosts.length && pathname !== "/api/healthz" && !consoleHostAllowed(url.hostname, hosts)) return error(421, t(locale, "api.server.hostRefused"), "HOST_NOT_ALLOWED");
     if (!pathname.startsWith("/api/")) {
       const asset = ADMIN_ASSETS.get(pathname);
       if (!asset && pathname === FAVICON_FALLBACK && (method === "GET" || method === "HEAD")) {

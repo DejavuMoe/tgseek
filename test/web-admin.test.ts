@@ -915,10 +915,10 @@ describe("web admin management API", () => {
     const runtime = deps.runtimeSettings = new RuntimeSettings(repos.settings);
     runtime.update({ adminHosts: ["console.example.com"] });
     const { base } = serve(deps);
-    const withHost = (host: string) => fetch(base + "/api/healthz", { headers: { host } });
+    const withHost = (host: string) => fetch(base + "/api/auth/me", { headers: { host } });
     expect((await withHost("rebound.example:8787")).status).toBe(421);
-    expect((await withHost("console.example.com")).status).toBe(200);
-    expect((await fetch(base + "/api/healthz")).status).toBe(200);
+    expect((await withHost("console.example.com")).status).not.toBe(421);
+    expect((await fetch(base + "/api/auth/me")).status).not.toBe(421);
   });
 
   test("runtime settings replace the old environment variables and never return the proxy password", async () => {
