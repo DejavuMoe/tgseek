@@ -611,7 +611,7 @@ export interface Summary {
   scopeKey: string; threadId: string; summary: string; lastMsgId: string; msgCount: number; updatedAt: number;
 }
 
-export type JobStatus = "scheduled" | "disabled" | "blocked";
+export type JobStatus = "scheduled" | "disabled" | "blocked" | "ended";
 export interface Job {
   id: string; title: string; scopeKey: string; jobKind: string; playbookId: string | null;
   cronExpr: string | null; runAt: number | null; enabled: boolean; channelInstanceId: string;
@@ -621,6 +621,10 @@ export interface Job {
   params?: Record<string, unknown>;
   /** `blocked`: still enabled, but the plugin providing its template is off. */
   effectiveStatus: JobStatus;
+  /** When a one-time job ended (it ran, was missed or was closed); null while it may still run. */
+  endedAt: number | null;
+  /** Ended more than a week ago: shown only under Archived. */
+  archived: boolean;
   blockedReason: null | "template_unavailable";
 }
 export interface TaskRun {
@@ -980,6 +984,10 @@ export interface Goal {
   status: GoalStatus; stateMd: string;
   nextWakeAt: number | null; lastRunAt: number | null; createdAt: number; updatedAt: number;
   running: boolean; latestRun: GoalRun | null;
+  /** When a completed or cancelled goal ended; null otherwise. */
+  endedAt: number | null;
+  /** Ended more than a week ago: shown only under Archived. */
+  archived: boolean;
 }
 
 export type BackgroundTaskStatus = "queued" | "running" | "done" | "failed" | "cancelled" | "interrupted";

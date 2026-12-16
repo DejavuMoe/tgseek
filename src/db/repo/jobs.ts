@@ -9,6 +9,23 @@ import type { Db } from "../client";
 export const JOB_KINDS = ["digest", "web_push", "mod_curfew", "active_chat", "agent", "playbook"] as const;
 export type JobKind = (typeof JOB_KINDS)[number];
 
+/** An ended one-time job or goal leaves the default lists at once and is archived this long after it ended (DU-95). */
+export const ENDED_ARCHIVE_MS = 7 * 86_400_000;
+
+/**
+ * When a one-time job ended: it is switched off and its time has passed (it ran, was missed, or was closed after a
+ * restart). Null for a job that may still run: a recurring job, a curfew, or a one-time job still waiting for its time.
+ * Nothing is run again because of this; the record stays for the interrupted-task rule.
+ */
+export function jobEndedAt(
+  job: Pick<ScheduledJob, "jobKind" | "cronExpr" | "runAt" | "enabled" | "lastRunAt">,
+  now: number,
+): number | null {
+  if (job.enabled || job.cronExpr || job.runAt === null || job.jobKind === "mod_curfew" || job.jobKind === "active_chat") return null;
+  if (job.runAt > now) return null;
+  return Math.max(job.runAt, job.lastRunAt ?? 0);
+}
+
 export type JobParams = Record<string, unknown>;
 export type JobState = Record<string, unknown>;
 

@@ -502,6 +502,21 @@ describe("active hours (DU-21)", () => {
     await waitFor(() => f.repos.goals.runs(goal.id).length === 1);
   });
 
+  test("goal_manage leaves out goals that ended more than a week ago (DU-95)", async () => {
+    const f = fixture();
+    const owner = toolCtx(f.services);
+    const base = { scopeKey: GROUP_SCOPE, ownerId: OWNER_ID, byOwner: true, objective: "o", cadenceMin: 0, nextWakeAt: null };
+    const live = f.repos.goals.create({ ...base, title: "live", status: "active" });
+    const recent = f.repos.goals.create({ ...base, title: "recent", status: "completed" });
+    const old = f.repos.goals.create({ ...base, title: "old", status: "cancelled" });
+    f.repos.db.run("UPDATE goals SET updated_at = ? WHERE id = ?", [Date.now() - 8 * 86_400_000, old.id]);
+    const listed = (await f.run(owner, "goal_manage", { action: "list" })).data;
+    expect(listed.goals.map((g: { id: string }) => g.id).sort()).toEqual([live.id, recent.id].sort());
+    expect(listed.archived).toBe(1);
+    // Still found by id.
+    expect((await f.run(owner, "goal_manage", { action: "get", goal_id: old.id })).data.title).toBe("old");
+  });
+
   test("goal_manage sets, shows and removes the window; malformed hours are refused or dropped", async () => {
     const f = fixture();
     const owner = toolCtx(f.services);
