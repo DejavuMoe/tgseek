@@ -148,9 +148,25 @@ export function parseMarkdown(source: string): MarkdownDocument {
       return header.length > 0 && cells.length === header.length && cells.every((cell) => /^:?-{3,}:?$/.test(cell))
         ? header : undefined;
     };
-    const startsBlock = (line: string, i: number) =>
-      FENCE.test(line) || HEADING.test(line) || DETAILS.test(line) || QUOTE.test(line) ||
-      LIST.test(line) || RULE.test(line) || tableHeader(i);
+    /**
+     * A table written without its delimiter row, as models often do: a header and at least two rows, each of the
+     * same three or more cells (two when every line is wrapped in pipes). Returns the header, or nothing.
+     */
+    const looseTableHeader = (i: number) => {
+      const line = lines[i] ?? "";
+      if (!line.includes("|") || startsOther(line)) return undefined;
+      const header = tableCells(line);
+      const wrapped = (text: string) => /^\s*\|.*\|\s*$/.test(text);
+      if (header.length < (wrapped(line) ? 2 : 3) || header.some((cell) => !cell)) return undefined;
+      for (let row = 1; row <= 2; row++) {
+        const next = lines[i + row] ?? "";
+        if (!next.includes("|") || startsOther(next) || tableCells(next).length !== header.length || wrapped(next) !== wrapped(line)) return undefined;
+      }
+      return header;
+    };
+    const startsOther = (line: string) =>
+      FENCE.test(line) || HEADING.test(line) || DETAILS.test(line) || QUOTE.test(line) || LIST.test(line) || RULE.test(line);
+    const startsBlock = (line: string, i: number) => startsOther(line) || tableHeader(i) || looseTableHeader(i);
 
     let i = 0;
     while (i < lines.length) {
@@ -160,7 +176,8 @@ export function parseMarkdown(source: string): MarkdownDocument {
       const details = depth < 8 ? DETAILS.exec(line) : null;
       const quote = depth < 8 ? QUOTE.exec(line) : null;
       const list = LIST.exec(line);
-      const header = tableHeader(i - 1);
+      const strict = tableHeader(i - 1);
+      const header = strict ?? (fence || heading || details || quote || list ? undefined : looseTableHeader(i - 1));
       if (fence) {
         const marker = fence[1]!;
         const close = new RegExp("^ {0,3}" + marker[0] + "{" + marker.length + ",}[ \\t]*$");
@@ -203,7 +220,7 @@ export function parseMarkdown(source: string): MarkdownDocument {
         blocks.push({ kind: "list", items });
       } else if (header) {
         const start = i - 1;
-        i++; // delimiter row
+        if (strict) i++; // delimiter row
         const rows: string[][] = [];
         while (i < lines.length && lines[i]!.includes("|") && lines[i]!.trim()) {
           const row = tableCells(lines[i++]!);
