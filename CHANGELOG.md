@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.6.9] - 2026-12-16
+
 ### Added
 
 - **Group rules that need no model** (**Agent & RBAC → RBAC & verification**, per group, all off by default): flood control (too many messages in a few seconds mutes the member for a while, optionally removing the flood), locks for members who are not admins (links, forwards, stickers, media, commands for other bots), a blocklist of words, a welcome message that can remove itself, the bot's own notices removed after a while, `@admin` to call the admins, and a raid switch that mutes everyone who joins during a burst of joins. On Telegram (`channel-telegram` `2.7.0`) also: service messages removed, a message sent as a channel other than the group's linked channel removed (or that channel banned), and the linked channel's posts unpinned in this group. Code decides every rule from the message: no model reads a message for a rule and none can change one, only the console does. Owners, admins, anonymous admins and bots are never acted on, and when the bot cannot tell whether someone is an admin it does nothing. Everything a rule did is listed below the rules as the **Rule log** (kept 30 days), and a moderator can ask the bot about it (`mod_rule_log`).
@@ -34,11 +36,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Tables read better in a chat.** A table too wide for a grid, with three or more columns and long cells, now shows each row as a card with every value on its own line under its column's name, instead of one long line of values separated by bars. A table the model wrote without its delimiter row (`| --- | --- |`) is recognised as a table instead of being sent as lines of text with bars.
 - **Speech and knowledge-base work count against the daily budgets.** Speech output adds the text it read (as estimated tokens) to the budgets of the conversation and the person it was for; before, it was checked against them but added nothing. A PDF a member imports with `kb_import`, and the indexing of what a member has just written or imported, count against that member as well as the conversation. A conversation whose budget is used up no longer holds up the indexing of other conversations' documents.
 - **A tab row wider than a phone's screen** fades on the side that has more tabs and keeps the selected tab in view.
+- **Storage upgrades to schema `v13`** (additive, on first start): columns for the scheduled job a model call ran for, why a call failed, a model's kind and speech price, the tool a lesson was learned against and a group's rules, and two tables for the rules' records and the bot's messages to remove later. Back up the data directory before upgrading, as always.
+
+### Fixed
+
+- **One conversation can no longer fill the knowledge base for everyone.** A conversation's knowledge base may hold at most a fifth of the passage limit (10 000 by default); the global one counts against the limit alone, and **Memory & chats → Knowledge** shows a conversation's own use of its share. A new version of a document that does not fit no longer empties the old one: the indexed version stays searchable and the document says why the new one was not indexed. The global knowledge base's vectors are now held in memory once, instead of once for every conversation that searches them.
+- **A stranger can no longer lock you out of the console.** Wrong sign-ins used to lock the address they came from, so behind a reverse proxy anyone could lock the operator out. A browser you signed in with before is now counted on its own; other browsers are counted by address and, when many addresses guess together, paused together, but never a browser you signed in with. Wrong passwords while changing the password or turning off the second factor count against that session only. **System & Security → Account → Console address** can list the domain names the console answers to; any other name is refused, which stops a hostile page from reaching the console through DNS rebinding. An IP address and `localhost` always work. The memory page no longer counts rules as waiting for the nightly review.
 
 ### Configuration Changes
 
 - `compose.yaml`: No changes.
-- `.env.example`: No changes.
+- `.env.example` pins the new image. If your deployment pins a tag, update `TGSEEK_VERSION` in `.env` before pulling and recreating the container.
+
+```diff
+-TGSEEK_VERSION=v0.6.8
++TGSEEK_VERSION=v0.6.9
+```
 
 ## [v0.6.8] - 2026-12-16
 
@@ -57,8 +70,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
-- **One conversation can no longer fill the knowledge base for everyone.** A conversation's knowledge base may hold at most a fifth of the passage limit (10 000 by default); the global one counts against the limit alone, and **Memory & chats → Knowledge** shows a conversation's own use of its share. A new version of a document that does not fit no longer empties the old one: the indexed version stays searchable and the document says why the new one was not indexed. The global knowledge base's vectors are now held in memory once, instead of once for every conversation that searches them.
-- **A stranger can no longer lock you out of the console.** Wrong sign-ins used to lock the address they came from, so behind a reverse proxy anyone could lock the operator out. A browser you signed in with before is now counted on its own; other browsers are counted by address and, when many addresses guess together, paused together, but never a browser you signed in with. Wrong passwords while changing the password or turning off the second factor count against that session only. **System & Security → Account → Console address** can list the domain names the console answers to; any other name is refused, which stops a hostile page from reaching the console through DNS rebinding. An IP address and `localhost` always work. The memory page no longer counts rules as waiting for the nightly review.
 - **Session replay was empty.** The replay showed blank lines instead of the recorded turns.
 - **Speech output through an Edge-compatible service failed** (wrong address after pasting the endpoint, a fixed `alloy` voice and Opus format the service does not know).
 
