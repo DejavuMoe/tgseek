@@ -198,6 +198,25 @@ describe("job_manage", () => {
     expect(tools.some((t) => t.startsWith("acl_") || t.startsWith("sys_") || t === "job_manage")).toBe(false);
   });
 
+  test("list marks an ended one-time job and leaves out the archived ones (DU-95)", async () => {
+    const w = world();
+    const owner = w.ctxFor(OWNER_ID, CAPABILITIES);
+    const now = Date.now();
+    const once = (title: string, runAt: number) => {
+      const job = w.repos.jobs.create({ title, scopeKey: GROUP_SCOPE, jobKind: "agent", cronExpr: null, runAt, instructionPrompt: "x", allowedTools: [], params: {}, createdBy: OWNER_ID });
+      w.repos.jobs.recordRun(job.id, runAt, null);
+      w.repos.jobs.setEnabled(job.id, false);
+      return job;
+    };
+    const recent = once("recent", now - 3_600_000);
+    const old = once("old", now - 8 * 86_400_000);
+    const listed = (await w.manage(owner, { action: "list" })).data;
+    expect(listed.jobs.map((j: { id: string }) => j.id)).toEqual([recent.id]);
+    expect(listed.jobs[0].ended).toBe(true);
+    expect(listed.archived).toBe(1);
+    expect((await w.manage(owner, { action: "delete", jobId: old.id })).data.ok).toBe(true);
+  });
+
   test("list, pause, resume, run_now and delete respect scope", async () => {
     const w = world();
     const owner = w.ctxFor(OWNER_ID, CAPABILITIES);

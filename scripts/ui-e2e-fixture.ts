@@ -18,6 +18,8 @@ import { pluginPackage } from "../test/plugin-bundles";
 export const USERNAME = "ui-operator";
 export const PASSWORD = "ui-fixture-passphrase-0042";
 export const TASK_TITLE = "后台巡检任务 — Long background research " + "长标题与多行结果".repeat(10);
+export const ENDED_JOB_TITLE = "已结束的一次性提醒";
+export const ENDED_GOAL_TITLE = "已完成的跟进";
 export const JOB_TITLE = "例行检查 — Scheduled review " + "检查文档与运行状态".repeat(12);
 export const GOAL_TITLE = "持续巡检 — Follow release notes " + "确认更新与渠道状态".repeat(12);
 export const CHANNEL_NAMES = ["浏览器验证频道 Alpha", "浏览器验证频道 Beta"] as const;
@@ -127,6 +129,15 @@ export async function seedStorage(dataDir: string, baseUrl: string): Promise<voi
       runAt: null, instructionPrompt: "", allowedTools: [], params: {}, createdBy: OWNER_ID,
     });
     repos.jobs.setEnabled(paused.id, false);
+    // DU-95: a one-time job that ran is ended, not paused; one that ended more than a week ago is archived.
+    for (const [title, ago] of [[ENDED_JOB_TITLE, 3_600_000], ["归档的一次性提醒", 9 * 86_400_000]] as const) {
+      const once = repos.jobs.create({
+        title, scopeKey: group.scopeKey, jobKind: "agent", cronExpr: null,
+        runAt: Date.now() - ago, instructionPrompt: "Say hello once.", allowedTools: [], params: {}, createdBy: OWNER_ID,
+      });
+      repos.jobs.recordRun(once.id, Date.now() - ago, null);
+      repos.jobs.setEnabled(once.id, false);
+    }
     for (const [scopeKey, title] of [[group.scopeKey, GOAL_TITLE], [other.scopeKey, "跟进知识库变更 — Keep nested guides current"]] as const) {
       repos.goals.create({
         scopeKey, ownerId: OWNER_ID, byOwner: true, title, status: "active",
@@ -134,6 +145,10 @@ export async function seedStorage(dataDir: string, baseUrl: string): Promise<voi
         cadenceMin: 60, nextWakeAt: Date.now() + 3_600_000,
       });
     }
+    repos.goals.create({
+      scopeKey: group.scopeKey, ownerId: OWNER_ID, byOwner: true, title: ENDED_GOAL_TITLE, status: "completed",
+      objective: "Follow up once.", cadenceMin: 0, nextWakeAt: null,
+    });
     const vault = new SecretsVault(repos.secrets, { key: keys.vault });
     for (const name of [SECRET_NAME, "browser-fixture-webhook"]) {
       vault.set({

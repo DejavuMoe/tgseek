@@ -13,6 +13,7 @@ import { GOAL_CRITERIA_MAX, GOAL_OBJECTIVE_MAX, GOAL_TITLE_MAX, GoalError, MAX_G
 import { ChannelManagerError, type ChannelManager } from "../channels/manager";
 import { errorText, LocalizedError, msg, t, type Msg } from "../i18n";
 import { PROXY_MODES } from "../db/repo/channels";
+import { ENDED_ARCHIVE_MS } from "../db/repo/jobs";
 import type { Repos } from "../db/repo";
 import { SKILL_DRAFT_STATUSES } from "../db/repo/skill-evolution";
 import { DEFAULT_PERSONA_LAYERS, loadPersona, MAX_PERSONA_LAYER_CHARS, mergePersona, overrideOf, personaOverrideSchema, renderPersona, resetPersona, savePersona } from "../llm/persona";
@@ -240,10 +241,14 @@ function runView(r: GoalRun): GoalRun {
   return { ...r, summary: redact(r.summary) };
 }
 
-function goalView(engine: GoalEngine, g: Goal) {
+function goalView(engine: GoalEngine, g: Goal, now = Date.now()) {
   const latest = engine.store.latestRun(g.id);
+  // A completed or cancelled goal is ended (DU-95): out of the default list, archived a week after it ended.
+  const endedAt = g.status === "completed" || g.status === "cancelled" ? g.updatedAt : null;
   return {
     ...g,
+    endedAt,
+    archived: endedAt !== null && now - endedAt >= ENDED_ARCHIVE_MS,
     title: redact(g.title),
     objective: redact(g.objective),
     successCriteria: redact(g.successCriteria),

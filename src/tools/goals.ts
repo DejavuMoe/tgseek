@@ -8,6 +8,7 @@ import {
   MAX_GOAL_CADENCE_MIN,
   type GoalEngine,
 } from "../goals/engine";
+import { ENDED_ARCHIVE_MS } from "../db/repo/jobs";
 import { td } from "../i18n";
 import { formatLocal, HHMM_RE } from "../util/time";
 import { defineTool, ToolError, type ToolContext } from "./types";
@@ -141,8 +142,13 @@ const goalManage = defineTool({
         return { created: summary(ctx, goal) };
       }
       case "list": {
-        const listed = repos.goals.list({ scopeKey: ctx.caller.isOwner ? undefined : ctx.scope.key, limit: MAX_LISTED });
-        return { goals: listed.map((g) => summary(ctx, g)) };
+        // Goals that ended more than a week ago are archived: left out of the list, still found by id (DU-95).
+        const now = Date.now();
+        const archived = (g: Goal) => (g.status === "completed" || g.status === "cancelled") && now - g.updatedAt >= ENDED_ARCHIVE_MS;
+        const all = repos.goals.list({ scopeKey: ctx.caller.isOwner ? undefined : ctx.scope.key });
+        const listed = all.filter((g) => !archived(g)).slice(0, MAX_LISTED);
+        const left = all.filter(archived).length;
+        return { goals: listed.map((g) => summary(ctx, g)), ...(left ? { archived: left } : {}) };
       }
       case "get":
         return detail(ctx, load(ctx, args.goal_id, false));

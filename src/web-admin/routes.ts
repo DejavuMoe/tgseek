@@ -11,7 +11,7 @@ import { defaultLocale, errorParam, errorText, joinList, LocalizedError, LOCALES
 import type { Learning } from "../learning/wiring";
 import type { VerifyPool } from "../features/verify-pool";
 import { purgeDepartedChat } from "../db/repo/chat-purge";
-import type { ScheduledJob } from "../db/repo/jobs";
+import { ENDED_ARCHIVE_MS, jobEndedAt, type ScheduledJob } from "../db/repo/jobs";
 import { MEMORY_CATEGORIES } from "../db/repo/memories";
 import { maskedModel, maskedUrl, ProviderUrlKeyError, MAX_EXTRA_API_KEYS, MAX_SLOT_FALLBACKS, MODEL_SLOTS, MULTIMODAL_SLOTS, PROTOCOLS, REASONING_EFFORTS, TEXT_MODEL_SLOTS, type ModelMeta, type Provider } from "../db/repo/providers";
 import { chatBudget, CONTEXT_BUDGET_PRESETS, DEFAULT_CONTEXT_BUDGET } from "../agent/context";
@@ -509,10 +509,14 @@ function settingsView(values: RuntimeSettingsValues): RuntimeSettingsValues {
   return { ...values, webProxy: maskProxyPassword(values.webProxy) };
 }
 
-function jobView(deps: WebAdminDeps, job: ScheduledJob) {
+function jobView(deps: WebAdminDeps, job: ScheduledJob, now = Date.now()) {
   const blocked = job.enabled && job.jobKind === "playbook" && !deps.playbooks.get(job.playbookId ?? "");
+  // A one-time job that ran is ended, not paused (DU-95); a week later it is archived.
+  const endedAt = jobEndedAt(job, now);
   return {
-    ...job, effectiveStatus: !job.enabled ? "disabled" : blocked ? "blocked" : "scheduled",
+    ...job, effectiveStatus: endedAt !== null ? "ended" : !job.enabled ? "disabled" : blocked ? "blocked" : "scheduled",
+    endedAt,
+    archived: endedAt !== null && now - endedAt >= ENDED_ARCHIVE_MS,
     blockedReason: blocked ? "template_unavailable" : null,
     nextRunAt: job.enabled && !blocked ? deps.jobs.nextRun(job.id) : null,
   };
