@@ -36,6 +36,9 @@ export const SKILL_NAME = "浏览器验证技能";
 export const MEMORY_FACT = "浏览器验证记忆 — Store operating notes before the next review.";
 export const URL_FACT = "运行手册链接：" + UNBROKEN_URL;
 export const SECRET_NAME = "browser-fixture-api-key";
+/** A secret still granted to a plugin that is not installed (DU-100): the vault marks it and offers a clean-up. */
+export const GONE_SECRET_NAME = "browser-fixture-old-grant";
+export const GONE_PLUGIN_ID = "uninstalled-fixture";
 export const MEMBER_ID = "91008";
 export const KB_PATHS = [
   "guides/channels/" + "long-operating-instructions-".repeat(6) + "alpha.md",
@@ -161,6 +164,7 @@ export async function seedStorage(dataDir: string, baseUrl: string): Promise<voi
         allowedConsumers: ["channel:alpha", "channel:beta"], description: "浏览器验证凭据 — " + "operator instructions ".repeat(20) + UNBROKEN_URL,
       });
     }
+    vault.set({ name: GONE_SECRET_NAME, kind: "api_key", value: "synthetic-old-grant", allowedConsumers: ["channel:alpha", "plugin:" + GONE_PLUGIN_ID] });
     repos.skills.upsert({
       id: "browser-fixture-skill", name: SKILL_NAME, description: "Review the operating notes.", scopes: ["global"],
       contentMd: "---\nname: " + SKILL_NAME + "\ndescription: Review the operating notes.\n---\n\nCheck the notes.",

@@ -8,7 +8,8 @@
   import { api, enc, errorText, loadTemplates } from "../../lib/api";
   import { datetime, datetimeFull, list } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
-  import type { ChannelInstance, McpServerView, Playbook, Secret, SecretConsumer, SecretConsumers } from "../../lib/types";
+  import { kindRefused } from "../../lib/secrets";
+  import type { ChannelInstance, DriverInfo, McpServerView, Playbook, Secret, SecretConsumer, SecretConsumers } from "../../lib/types";
   import { confirmAction, toast } from "../../lib/ui.svelte";
   import { secretKindLabel } from "../labels";
   import SecretDrawer from "./SecretDrawer.svelte";
@@ -35,7 +36,7 @@
         api<{ configured: boolean; secrets: Secret[] }>("secrets"),
         loadTemplates<Playbook>().catch(() => [] as Playbook[]),
         api<SecretConsumers>("secrets/consumers").catch(() => null),
-        api<{ channels: ChannelInstance[] }>("channels").catch(() => ({ channels: [] as ChannelInstance[] })),
+        api<{ channels: ChannelInstance[]; drivers?: DriverInfo[] }>("channels").catch(() => ({ channels: [] as ChannelInstance[], drivers: [] as DriverInfo[] })),
         api<{ servers: McpServerView[] }>("mcp/servers").then((r) => r.servers).catch(() => [] as McpServerView[]),
       ]);
       if (seq !== loadSeq) return;
@@ -45,8 +46,13 @@
       playbooks = p;
       catalog = c;
       const known = new Set((c?.consumers ?? []).map((consumer) => consumer.id));
+      // A channel reads only the kinds its driver's plugin declares; an unknown driver declares nothing we can check.
+      const driverKinds = new Map((ch.drivers ?? []).map((driver) => [driver.pluginId, driver.secretKinds]));
       live = [
-        ...ch.channels.map((channel) => ({ id: "channel:" + channel.id, type: "channel" as const, label: channel.name || channel.id, installed: true })),
+        ...ch.channels.map((channel) => {
+          const kinds = driverKinds.get(channel.pluginId);
+          return { id: "channel:" + channel.id, type: "channel" as const, label: channel.name || channel.id, installed: true, ...(kinds ? { kinds: [...kinds] } : {}) };
+        }),
         ...mcp.map((server) => ({ id: "mcp:" + server.id, type: "mcp" as const, label: server.name, installed: true })).filter((consumer) => !known.has(consumer.id)),
         // The core web search tool reads its API key as `tool:web_search` (System → Web search).
         ...[{ id: "tool:web_search", type: "tool" as const, label: t("srch.consumer"), installed: true }].filter((consumer) => !known.has(consumer.id)),
@@ -63,22 +69,44 @@
   const CONSUMER_ICONS: Record<string, string> = { template: "layers", plugin: "box", tool: "zap", mcp: "plug", channel: "radio" };
   const typeLabel = (type: string) => t(type === "template" ? "vault.type.template" : type === "plugin" ? "vault.type.plugin" : type === "tool" ? "vault.type.tool" : type === "mcp" ? "vault.type.mcp" : "vault.type.channel");
 
-  /** Display data of one saved consumer (`<type>:<id>`, or `*` for every template). */
-  function consumerView(raw: string) {
-    if (raw === "*") return { icon: "layers", label: t("vault.allTemplates"), title: t("vault.allTemplatesTip"), live: true };
+  /**
+   * Display data of one saved consumer (`<type>:<id>`, or `*` for every template) of `secret`. `gone` comes from the
+   * service (the consumer no longer exists); `refused` when the consumer declares secret kinds and this one is not
+   * among them, so the vault would not release it there.
+   */
+  function consumerView(raw: string, secret: Secret) {
+    if (raw === "*") return { icon: "layers", label: t("vault.allTemplates"), title: t("vault.allTemplatesTip"), live: true, gone: false, refused: false };
     const id = /^(?:template|plugin|tool|mcp|channel):/.test(raw) ? raw : "template:" + raw;
     const type = id.slice(0, id.indexOf(":"));
     const found = [...(catalog?.consumers ?? []), ...live].find((consumer) => consumer.id === id);
+    const gone = secret.missingConsumers?.includes(raw) ?? false;
+    const refused = !gone && kindRefused(found, secret.kind);
+    const note = gone ? t("vault.goneTip") : refused ? t("vault.kindRefusedTip", { kinds: list((found?.kinds ?? []).map(secretKindLabel)) || t("vault.kindsNone") })
+      : found || !catalog ? "" : t("vault.notRunningTip");
     return {
       icon: CONSUMER_ICONS[type] ?? "layers", label: found?.label ?? id.slice(type.length + 1),
-      title: typeLabel(type) + " " + id + (found || !catalog ? "" : " · " + t("vault.notRunningTip")),
-      live: Boolean(found) || !catalog,
+      title: typeLabel(type) + " " + id + (note ? " · " + note : ""),
+      live: Boolean(found) || !catalog, gone, refused,
     };
+  }
+
+  /** Removes the consumers the service reports gone; the value and every other consumer stay as they are. */
+  async function prune(secret: Secret) {
+    const names = (secret.missingConsumers ?? []).map((raw) => consumerView(raw, secret).label);
+    if (!names.length) return;
+    if (!(await confirmAction({ title: t("vault.pruneTitle", { name: secret.name }), body: t("vault.pruneBody", { names: list(names) }), confirmLabel: t("vault.pruneConfirm") }))) return;
+    try {
+      const result = await api<{ removed: string[] }>("secrets/" + enc(secret.name) + "/prune", "POST");
+      toast(t("vault.pruned", { name: secret.name, n: result.removed.length }));
+      void load();
+    } catch (err) {
+      toast(errorText(err), "danger");
+    }
   }
 
   async function removeSecret(secret: Secret) {
     // Name who loses access, so the operator sees what the deletion breaks.
-    const users = secret.allowedConsumers.map((raw) => consumerView(raw).label);
+    const users = secret.allowedConsumers.map((raw) => consumerView(raw, secret).label);
     const body = users.length ? t("vault.deleteBodyUsed", { names: list(users) }) : t("vault.deleteBody");
     if (!(await confirmAction({ title: t("vault.deleteTitle", { name: secret.name }), body, confirmLabel: t("vault.deleteConfirm"), danger: true }))) return;
     try {
@@ -138,9 +166,9 @@
               <td>
                 <span class="row wrap">
                   {#each secret.allowedConsumers as raw (raw)}
-                    {@const consumer = consumerView(raw)}
-                    <Badge outline={!consumer.live} title={consumer.title}>
-                      <Icon name={consumer.icon} size={12} />{consumer.label}{#if !consumer.live}<span class="fg-3">{t("vault.notRunning")}</span>{/if}
+                    {@const consumer = consumerView(raw, secret)}
+                    <Badge tone={consumer.gone || consumer.refused ? "warn" : "neutral"} outline={!consumer.live && !consumer.gone} title={consumer.title}>
+                      <Icon name={consumer.icon} size={12} />{consumer.label}{#if consumer.gone}<span>{t("vault.gone")}</span>{:else if consumer.refused}<span>{t("vault.kindRefused")}</span>{:else if !consumer.live}<span class="fg-3">{t("vault.notRunning")}</span>{/if}
                     </Badge>
                   {:else}
                     <Badge tone="warn" title={t("vault.unassignedTip")}>{t("vault.unassigned")}</Badge>
@@ -150,6 +178,9 @@
               <td class="tnum fg-2 cell-nowrap" title={datetimeFull(secret.updatedAt)}>{datetime(secret.updatedAt)}</td>
               <td class="cell-actions">
                 <div class="row-actions">
+                  {#if secret.missingConsumers?.length}
+                    <button class="btn ghost" type="button" disabled={!configured} title={t("vault.pruneTip")} aria-label={t("vault.pruneNamed", { name: secret.name })} onclick={() => prune(secret)}>{t("vault.prune")}</button>
+                  {/if}
                   <button class="btn ghost" type="button" disabled={!configured} aria-label={t("common.editNamed", { name: secret.name })} onclick={() => (editing = { secret })}>{t("common.edit")}</button>
                   <button class="btn ghost danger" type="button" disabled={!configured} aria-label={t("common.deleteNamed", { name: secret.name })} onclick={() => removeSecret(secret)}>{t("common.delete")}</button>
                 </div>
