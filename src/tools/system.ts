@@ -566,24 +566,37 @@ export const sysVerifyQuestions = defineTool({
   description:
     "The library of join-verification questions. Questions written by the guard model are kept and asked again in random order, so a full library costs no tokens; " +
     "each is dropped after 25 uses and replaced. status shows how many each language holds; generate writes `count` more (the library stays that much larger, at most 200 per language); " +
-    "rotate replaces the `count` most used and oldest questions with new ones. New questions are written in the background, a few seconds each.",
+    "rotate replaces the `count` most used and oldest questions with new ones. New questions are written in the background, a few seconds each. " +
+    "Results are counts only, never a question or an answer, so the owner may use it in a group too.",
   schema: z.object({
     action: z.enum(["status", "generate", "rotate"]),
     count: z.number().int().min(1).max(50).optional().describe("generate / rotate: how many questions"),
     language: z.enum(LOCALES).optional().describe("Which language's questions; default: the installation's language"),
   }),
-  ...OWNER_DM,
-  visible: (ctx) => ctx.services.verifyPool !== undefined,
+  // Counts only: an owner may ask in a group as well as in their direct chat (DU-93).
+  anyOf: ["system"],
+  scopes: ["dm", "chat"],
+  phase: 1,
+  visible: (ctx) => ctx.services.verifyPool !== undefined && ctx.caller.isOwner,
   async execute(args, ctx) {
     const pool = ctx.services.verifyPool;
     if (!pool) throw new ToolError("The question library is not available.");
-    if (args.action === "status") return { libraries: pool.status() };
+    const zone = ctx.services.timeZone;
+    if (args.action === "status") {
+      return {
+        libraries: pool.status().map(({ oldestAt, newestAt, ...rest }) => ({
+          ...rest,
+          ...(oldestAt ? { oldestWritten: formatLocal(oldestAt, zone) } : {}),
+          ...(newestAt ? { newestWritten: formatLocal(newestAt, zone) } : {}),
+        })),
+      };
+    }
     if (args.count === undefined) throw new ToolError(`${args.action} requires count.`);
     const locale = args.language ?? defaultLocale();
     if (!pool.status()[0]?.modelReady) throw new ToolError("No model is assigned to the guard slot, so no question can be written. Verification uses the built-in question generators meanwhile.");
     const { scopeKey, callerKey } = toolBudget(ctx);
     const payer = { scopeKey, ...(callerKey ? { callerKey } : {}) };
-    const after = args.action === "generate" ? pool.generate(locale, args.count, payer) : pool.rotate(locale, args.count, payer);
+    const { oldestAt: _oldest, newestAt: _newest, ...after } = args.action === "generate" ? pool.generate(locale, args.count, payer) : pool.rotate(locale, args.count, payer);
     return {
       ok: true,
       ...after,

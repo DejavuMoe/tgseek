@@ -19,6 +19,7 @@
   import ModLimitsDrawer from "./ModLimitsDrawer.svelte";
   import GroupSelfService from "./GroupSelfService.svelte";
   import GroupAccess from "./GroupAccess.svelte";
+  import VerifyPoolCard from "./VerifyPoolCard.svelte";
   import { chatName } from "./scopes";
 
   type Subject = { kind: "role"; role: string } | { kind: "user"; instanceId: string; userId: string };
@@ -356,6 +357,7 @@
       </div>
     {/if}
   </div>
+  <VerifyPoolCard />
 </Section>
 
 <style>

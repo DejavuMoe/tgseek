@@ -198,8 +198,14 @@ describe("verify pool (§7.2)", () => {
   test("the owner can ask for more questions or have the most used replaced", async () => {
     const llm = numbered();
     const pool = new VerifyPool(llm, () => "s", silentLog, 2);
+    expect(pool.status().find((s) => s.locale === "zh-CN")?.oldestAt).toBeUndefined();
+    const before = Date.now();
     pool.refill();
     await filled(pool, 2);
+    // The library says how old it is (DU-93).
+    const shelf = pool.status().find((s) => s.locale === "zh-CN")!;
+    expect(shelf.oldestAt).toBeGreaterThanOrEqual(before);
+    expect(shelf.newestAt).toBeGreaterThanOrEqual(shelf.oldestAt!);
     expect(pool.generate("zh-CN", 2)).toMatchObject({ locale: "zh-CN", size: 2, target: 4 });
     await filled(pool, 4);
     const used = pool.take().question;

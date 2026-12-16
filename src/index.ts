@@ -743,6 +743,7 @@ async function main(): Promise<void> {
   menuInterval.unref?.();
   const webAdminDeps: WebAdminDeps = {
     budget,
+    verifyPool: pool,
     tools: executor,
     pluginEngine,
     pluginWebhooks,

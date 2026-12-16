@@ -262,7 +262,7 @@ function systemWorld(repos: Repos = freshRepos(), over: Parameters<typeof makeSe
 }
 
 describe("sys_verify_questions", () => {
-  test("an owner in their direct chat reads the library, asks for more and rotates; nobody else sees the tool", async () => {
+  test("an owner reads the library, asks for more and rotates, in their direct chat or a group; nobody else sees the tool", async () => {
     const calls: unknown[][] = [];
     const state = { locale: "zh-CN" as const, size: 3, target: 30, modelReady: true, pausedUntil: 0 };
     const verifyPool = {
@@ -287,6 +287,13 @@ describe("sys_verify_questions", () => {
     const inGroup = toolCtx(world.services, { scopeKey: GROUP_SCOPE, callerId: "2000", caps: ["chat", "mod"] });
     expect(world.executor.visibleNames(inGroup)).not.toContain("sys_verify_questions");
     expect((await world.execute("sys_verify_questions", { action: "status" }, inGroup)).isError).toBe(true);
+    // Not even one handed every capability: the tool also asks whether the caller is an owner.
+    const notOwner = toolCtx(world.services, { scopeKey: GROUP_SCOPE, callerId: "2000", caps: ["chat", "mod", "system"], isOwner: false });
+    expect(world.executor.visibleNames(notOwner)).not.toContain("sys_verify_questions");
+    // The owner in a group gets counts, never a question (DU-93).
+    const ownerInGroup = toolCtx(world.services, { scopeKey: GROUP_SCOPE });
+    expect(world.executor.visibleNames(ownerInGroup)).toContain("sys_verify_questions");
+    expect(JSON.parse((await world.execute("sys_verify_questions", { action: "status" }, ownerInGroup)).content)).toEqual({ libraries: [state] });
     expect(world.executor.visibleNames(toolCtx(systemWorld(repos).services))).not.toContain("sys_verify_questions");
   });
 });

@@ -1190,6 +1190,37 @@ describe("join verification API", () => {
   });
 });
 
+describe("question library API (DU-93)", () => {
+  test("shows counts and ages, generates and rotates, and refuses without a guard model", async () => {
+    const { deps } = fixture();
+    const calls: unknown[][] = [];
+    const library = { locale: "zh-CN" as const, size: 3, target: 30, modelReady: true, pausedUntil: 0, oldestAt: 1_000, newestAt: 2_000 };
+    const verifyPool = {
+      status: () => [library],
+      generate: (locale: string, count: number, payer?: unknown) => { calls.push(["generate", locale, count, payer]); return library; },
+      rotate: (locale: string, count: number, payer?: unknown) => { calls.push(["rotate", locale, count, payer]); return { ...library, removed: count }; },
+    };
+    const browser = client(serve({ ...deps, verifyPool }).base);
+    expect((await browser.call("verification/pool")).status).toBe(401);
+    await browser.login();
+    expect(await (await browser.call("verification/pool")).json()).toEqual({ libraries: [library] });
+    expect((await browser.call("verification/pool", "POST", { action: "generate", count: 5 })).status).toBe(200);
+    expect((await browser.call("verification/pool", "POST", { action: "rotate", count: 2, language: "en" })).status).toBe(200);
+    // Written on the installation's account: no conversation or person pays for it.
+    expect(calls).toEqual([["generate", "zh-CN", 5, undefined], ["rotate", "en", 2, undefined]]);
+    expect((await browser.call("verification/pool", "POST", { action: "generate", count: 0 })).status).toBe(400);
+    expect((await browser.call("verification/pool", "POST", { action: "generate", count: 51 })).status).toBe(400);
+    expect((await browser.call("verification/pool", "POST", { action: "status", count: 1 })).status).toBe(400);
+    library.modelReady = false;
+    expect((await browser.call("verification/pool", "POST", { action: "rotate", count: 2 })).status).toBe(409);
+    expect(calls).toHaveLength(2);
+    // An installation without a library says so.
+    const bare = client(serve(deps).base);
+    await bare.login();
+    expect((await bare.call("verification/pool")).status).toBe(404);
+  });
+});
+
 describe("conversation settings and onboarding API (v0.6.3)", () => {
   test("engagement, the language of notices and streaming of one conversation", async () => {
     const { deps, repos } = fixture();
