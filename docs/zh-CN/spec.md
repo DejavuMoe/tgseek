@@ -343,7 +343,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 
 `setup(api)` 只能拿到 `PluginApi`（`id`、`config`、`timeZone`、`log`、`tool`、`command`、`on`、`skill`、`provide`、`playbook`、`channel`、`webhook`、`every`、`onDispose`、`storage`、`http`、`secrets`、`conversations`、`notify`、`llm`、`history`、`memory`、`learning`、`goals`）；永远拿不到 Cordis `Context`、仓库、核心通道适配器或 LLM 注册表。声明在 `src/sdk/contract/`（[reference/plugin-api.md](../reference/plugin-api.md)）；门面向核心请求的一切都经过 `PluginHost` 内核服务（`src/plugins/host.ts`）。每次调用都对照已批准的权限检查（`PluginPermissionError`），每次注册都是 Cordis 副作用，在禁用、重载、升级或停机时撤销。
 
-- **工具**：名称 `^[a-z][a-z0-9_]{2,47}$`，不得以 `sys_` 开头，唯一，需要 `anyOf` 能力，默认作用域 `chat` / `dm`，超时 30 秒（最多 120 秒）；执行器的裁剪、复核、可信上下文和清洗照常生效。
+- **工具**：名称 `^[a-z][a-z0-9_]{2,47}$`，不得以 `sys_` 开头，唯一，需要 `anyOf` 能力，默认作用域 `chat` / `dm`，超时 30 秒（最多 120 秒）；执行器的裁剪、复核、可信上下文和清洗照常生效。工具可以把图片和结果一起交给模型看（`ctx.images`，SDK 2.3.0）：每次调用最多 4 张，受这一轮 8 张的上限约束，每张最大 4 MiB，按内容只接受 JPEG、PNG、WebP 和 GIF；只在对话模型及其备用模型都能看图时提供，定时任务里不提供；只能在调用进行中附加；不保存，并和所有工具图片一样向模型标明是不可信的材料。
 - **Playbook**（`^[a-z][a-z0-9-]{1,63}$`）、**循环**（`api.every()` 至少 60 秒，从不重叠）、**存储**（`plugin_kv`；`api.storage` 插件级，`ctx.storage` 绑定可信作用域；键不超过 200 字符，值不超过 64 KiB，每个插件 5 000 条）、**HTTP**（限于 `network` 主机的 `ReadOnlyHttpClient`；`auth: { secret }` 要求凭据使用方包含 `plugin:<id>` 且类型在 `secrets` 中，并且只把值写进请求头；`getText` 和 `getJson` 返回响应头，用凭据取回的响应体会去掉这个值，超过字节上限的响应抛出 `ConnectorTooLargeError`）。
 
 ### 9.6 插件市场（`marketplace.ts`）

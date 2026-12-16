@@ -314,6 +314,25 @@ export default definePlugin({
 | `signal` | 超时或插件停止时触发。 |
 | `storage` | 同时绑定本插件**和**当前会话作用域的键值存储。 |
 | `http` | 以调用者身份访问的只读 HTTP 客户端。 |
+| `images` | 自 SDK 2.3.0，可选：把图片和结果一起交给模型看。见下。 |
+
+**给模型看的图片**（自 SDK 2.3.0）。工具手里有需要模型看的图片（贴纸、图表、页面预览）时，用 `ctx.images.attach(bytes)` 附上图片的字节。`attach` 返回模型在这张图上看到的编号（按整轮的图片计数，不一定从 1 开始）：在结果里用它指代这张图。对话模型或它的某个备用模型不能看图、这一轮已经放不下更多图片、由定时任务调用、或者核心早于 `0.6.9` 时，`ctx.images` 不存在：下载之前先检查它，没有时只返回文字。
+
+```ts
+async execute({ id }, ctx) {
+  if (!ctx.images) throw new PluginToolError("The pictures cannot be shown here.");
+  const { data } = await ctx.http.getJson<{ png: string }>(`https://charts.example.com/${id}.json`, { signal: ctx.signal });
+  const bytes = Uint8Array.from(atob(data?.png ?? ""), (c) => c.charCodeAt(0));
+  const n = ctx.images.attach(bytes);
+  return n ? { shown: `image ${n} = the chart` } : { shown: "nothing" };
+}
+```
+
+功能插件的 HTTP 客户端只读文本和 JSON，所以它的图片是自己生成或解码出来的；通道驱动的工具通过实例自己的 `fetch` 下载图片。
+
+- 每次调用最多 4 张（`ctx.images.remaining` 是还能附几张；先受这一轮自己的 8 张上限约束），每张最大 4 MiB。
+- 图片按**内容**识别，只接受 JPEG、PNG、WebP 和 GIF；其他内容以及调用结束之后，`attach` 返回 `false`。
+- 图片只在这一轮交给模型，并标明是不可信的材料。它们不会被保存，不会出现在预览里，也不会交还给插件代码。
 
 ### 5.4 存储
 

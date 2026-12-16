@@ -314,6 +314,25 @@ The manifest adds `kind` (`plugin`; the schema also lists `template` and `skill`
 | `signal` | Aborts on timeout or when the plugin stops. |
 | `storage` | Key/value store bound to this plugin **and** this chat scope. |
 | `http` | Read-only HTTP client acting on the caller's behalf. |
+| `images` | Since SDK 2.3.0, optional: shows images to the model beside the result. See below. |
+
+**Images for the model** (since SDK 2.3.0). A tool that has pictures the model should look at (a sticker, a chart, a page preview) attaches their bytes with `ctx.images.attach(bytes)`. `attach` returns the number the model sees on that image (images of the whole turn are counted, so it need not start at 1): name the image by it in the result. `ctx.images` is absent when the chat model or one of its backups cannot see images, the turn has no room for another image, a scheduled job runs the tool, or the core is older than `0.6.9`: check it before downloading anything, and return text only when it is missing.
+
+```ts
+async execute({ id }, ctx) {
+  if (!ctx.images) throw new PluginToolError("The pictures cannot be shown here.");
+  const { data } = await ctx.http.getJson<{ png: string }>(`https://charts.example.com/${id}.json`, { signal: ctx.signal });
+  const bytes = Uint8Array.from(atob(data?.png ?? ""), (c) => c.charCodeAt(0));
+  const n = ctx.images.attach(bytes);
+  return n ? { shown: `image ${n} = the chart` } : { shown: "nothing" };
+}
+```
+
+A feature plugin's HTTP client reads text and JSON, so its pictures are ones it builds or decodes itself; a channel driver's tool downloads them through its instance's own `fetch`.
+
+- At most 4 images per call (`ctx.images.remaining` says how many are left; the turn's own cap of 8 comes first), each at most 4 MiB.
+- An image is JPEG, PNG, WebP or GIF **by its content**; `attach` returns `false` for anything else, and after the call ended.
+- The images reach the model for that turn only, framed as untrusted material. They are never stored, never shown in a preview and never returned to plugin code.
 
 ### 5.4 Storage
 

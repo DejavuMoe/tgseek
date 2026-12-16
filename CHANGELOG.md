@@ -10,6 +10,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - **Where a reply's time went.** Session replay (**Memory & chats → Session records**) shows how long each turn took and how long each tool ran. A reply that runs out of time writes one log line (`chat turn ran out of time`) with the limit, the time of every model call (the one that never answered is marked) and of every tool.
 
+- **The bot can look at a Telegram sticker set** (`channel-telegram` `2.5.0`): `tg_sticker` has a `view` action that shows the model the pictures of a set, a few at a time; an animated sticker is shown as a still. It needs a chat model that sees images.
+- **A plugin tool can show the model images** (`@tgseek/sdk` `2.3.0`): `ctx.images.attach(bytes)` beside the tool's result. At most 4 images per call, each at most 4 MiB, JPEG, PNG, WebP or GIF by content; never stored.
+
 ### Changed
 
 - **A tab row wider than a phone's screen** fades on the side that has more tabs and keeps the selected tab in view.
