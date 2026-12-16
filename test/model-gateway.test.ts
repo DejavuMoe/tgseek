@@ -19,6 +19,7 @@ import { MODEL_CATALOG } from "../src/llm/model-catalog.data";
 import { catalogRow, modelCapabilities, usageCostMicroUsd, visionHint } from "../src/llm/model-catalog";
 import { PROVIDER_PRESETS } from "../src/llm/presets";
 import { LlmRegistry } from "../src/llm/registry";
+import { rememberChatSearchDialect } from "../src/llm/search-dialects";
 import { generateStructured, jsonSchemaOf } from "../src/llm/structured";
 import type { AdapterRequest, LlmMessage, ResolvedTarget } from "../src/llm/types";
 import { runtimeSettingsSchema } from "../src/settings";
@@ -355,6 +356,47 @@ describe("daily budgets (MG-3)", () => {
     await expect(registry.generate({ ...request, requireDocuments: true })).rejects.toThrow("cannot read documents");
     await expect(registry.generate({ ...request, nativeSearch: { maxUses: 2 } })).rejects.toThrow("disabled");
     expect(seen).toHaveLength(1);
+  });
+
+  test("a Chat Completions search is asked in the known way; an unchecked backup is not asked, and a check asks only the model itself", async () => {
+    const { repos } = setup({});
+    using _db = repos.db;
+    repos.providers.upsert(provider("p"));
+    repos.providers.assignSlot({ ...slot("p", "m"), fallbacks: [{ providerId: "p", modelId: "backup" }] });
+    const registry = new LlmRegistry(repos, silentLog);
+    const request = { slot: "chat" as const, sessionKey: "x", purpose: "search" as const, messages: user("Search request: x") };
+
+    // The way a search found for this model is the one sent.
+    rememberChatSearchDialect(repos.settings, "p", "m", "plugin");
+    reset();
+    await registry.generate({ ...request, nativeSearch: { maxUses: 3 } });
+    expect(seen.map((r) => [r.body.model, r.body.plugins])).toEqual([["m", [{ id: "web", max_results: 6 }]]]);
+    // A way named outside a check is not taken from the caller.
+    reset();
+    await registry.generate({ ...request, nativeSearch: { maxUses: 3, dialect: "zhipu" } });
+    expect(seen[0]!.body.plugins).toBeDefined();
+    expect(seen[0]!.body.tools).toBeUndefined();
+
+    // The model is down: a backup nobody checked is not asked to search, it would answer from memory.
+    reset((req) => (req.body.model === "m" ? refuse(503) : undefined));
+    await expect(registry.generate({ ...request, nativeSearch: { maxUses: 3 } })).rejects.toThrow();
+    expect(seen.every((r) => r.body.model === "m")).toBe(true);
+    // Once the backup is marked as searching and its way is known, it takes over, in its own way.
+    registry.clearCooldown();
+    repos.providers.noteNativeSearch("p", "backup", true);
+    rememberChatSearchDialect(repos.settings, "p", "backup", "deepseek");
+    reset((req) => (req.body.model === "m" ? refuse(503) : undefined));
+    await registry.generate({ ...request, nativeSearch: { maxUses: 3 } });
+    expect(seen.at(-1)!.body).toMatchObject({ model: "backup", tools: [{ type: "deepseek_web_search" }] });
+
+    // A check: the way it names is sent, a refusal goes to no backup and rests nothing.
+    registry.clearCooldown();
+    reset((req) => (req.body.model === "m" ? refuse(404) : undefined));
+    await expect(registry.generate({ ...request, nativeSearch: { maxUses: 3, dialect: "zhipu", probe: true } })).rejects.toThrow();
+    expect(seen.map((r) => [r.body.model, r.body.tools])).toEqual([["m", [{ type: "web_search", web_search: { enable: true, search_result: true } }]]]);
+    reset();
+    await registry.generate({ slot: "chat", sessionKey: "x", messages: user("hello") });
+    expect(seen.map((r) => r.body.model)).toEqual(["m"]);
   });
 
   test("the registry asks no model once a budget is used up, and never tries another model for it", async () => {

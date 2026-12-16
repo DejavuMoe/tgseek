@@ -10,6 +10,7 @@ import { anthropicAdapter } from "../src/llm/adapters/anthropic";
 import { geminiAdapter } from "../src/llm/adapters/gemini";
 import { openAiResponsesAdapter } from "../src/llm/adapters/openai-responses";
 import { openAiAdapter } from "../src/llm/adapters/openai";
+import { CHAT_SEARCH_DIALECTS, CHAT_SEARCH_DIALECTS_KEY, guessChatSearchDialects, knownChatSearchDialect, rememberChatSearchDialect } from "../src/llm/search-dialects";
 import { LlmError, type LlmGenerateParams, type LlmGenerateResult, type ProtocolAdapter, type ResolvedTarget } from "../src/llm/types";
 import { SecretsVault } from "../src/secrets/vault";
 import { searchSettingsSchema, type SearchSettings } from "../src/settings";
@@ -324,10 +325,104 @@ describe("native search", () => {
     ]);
   });
 
-  test("Chat Completions has no search of its own and says so before any request", async () => {
-    const failure = await nativeSearch(openAiAdapter, "openai").catch((err: unknown) => err);
-    expect(failure).toBeInstanceOf(LlmError);
-    expect(captured).toEqual([]);
+  test("Chat Completions: each provider's own way of asking, and sources wherever the provider puts them", async () => {
+    const ask = async (dialect: string, answer: Record<string, unknown>, modelId = "m", baseUrl?: string) => {
+      captured.length = 0;
+      handlers.set("/v1/chat/completions", () => Response.json({ usage: { prompt_tokens: 5, completion_tokens: 3 }, ...answer }));
+      const result = await openAiAdapter.generate({
+        target: target("openai", modelId, baseUrl),
+        sessionKey: "search:s",
+        messages: [{ role: "user", content: "Search request: bun 1.4" }],
+        nativeSearch: { maxUses: 3, ...(dialect ? { dialect } : {}) },
+        signal: AbortSignal.timeout(5_000),
+      });
+      return { result, body: captured[0]!.body! };
+    };
+    const message = (extra: Record<string, unknown> = {}) => ({ choices: [{ message: { role: "assistant", content: "Bun 1.4 shipped.", ...extra }, finish_reason: "stop" }] });
+
+    // DeepSeek: a server tool; the cited pages first, then the pages its search found.
+    const deepseek = await ask("deepseek", message({
+      annotations: [
+        { type: "url_citation", url_citation: { url: "https://bun.sh/blog/1.4", title: "Bun 1.4", start_index: 0, end_index: 3 } },
+        { type: "url_citation", url_citation: { url: "javascript:alert(1)", title: "bad" } },
+      ],
+      server_tool_calls: [{ type: "deepseek_web_search", calls: [{ query: "bun 1.4", sources: [
+        { type: "url", url: "https://bun.sh/blog/1.4", title: "Bun 1.4", snippet: "Bun 1.4 is out" },
+        { type: "url", url: "https://example.org/other", title: "Other", snippet: "More" },
+      ] }] }],
+    }));
+    expect(deepseek.body.tools).toEqual([{ type: "deepseek_web_search" }]);
+    expect(deepseek.body.web_search_options).toBeUndefined();
+    expect(deepseek.result.text).toBe("Bun 1.4 shipped.");
+    expect(deepseek.result.toolCalls).toEqual([]);
+    expect(deepseek.result.citations).toEqual([
+      { url: "https://bun.sh/blog/1.4", title: "Bun 1.4", snippet: "Bun 1.4 is out" },
+      { url: "https://example.org/other", title: "Other", snippet: "More" },
+    ]);
+
+    // OpenAI search models: `web_search_options`, flat or nested url_citation annotations.
+    const options = await ask("options", message({ annotations: [{ type: "url_citation", url: "https://bun.sh/a", title: "A" }] }));
+    expect(options.body.web_search_options).toEqual({});
+    expect(options.body.temperature).toBeUndefined();
+    expect(deepseek.body.temperature).toBe(0.5);
+    expect(options.body.tools).toBeUndefined();
+    expect(options.result.citations).toEqual([{ url: "https://bun.sh/a", title: "A" }]);
+
+    // OpenRouter: the web plugin.
+    const plugin = await ask("plugin", message({ annotations: [{ type: "url_citation", url_citation: { url: "https://bun.sh/b", title: "B", content: "text" } }] }));
+    expect(plugin.body.plugins).toEqual([{ id: "web", max_results: 6 }]);
+    expect(plugin.result.citations).toEqual([{ url: "https://bun.sh/b", title: "B", snippet: "text" }]);
+
+    // Zhipu: its own web_search tool, the found pages beside the choices.
+    const zhipu = await ask("zhipu", { ...message(), web_search: [{ link: "https://bun.sh/c", title: "C", content: "found" }, { title: "no address" }] });
+    expect(zhipu.body.tools).toEqual([{ type: "web_search", web_search: { enable: true, search_result: true } }]);
+    expect(zhipu.result.citations).toEqual([{ url: "https://bun.sh/c", title: "C", snippet: "found" }]);
+
+    // A model that searches by itself: nothing is added, plain addresses are sources.
+    const builtin = await ask("builtin", { ...message(), citations: ["https://bun.sh/d", "not an address"], search_results: [{ url: "https://bun.sh/e", title: "E" }] });
+    expect(builtin.body.tools).toBeUndefined();
+    expect(builtin.body.plugins).toBeUndefined();
+    expect(builtin.result.citations).toEqual([{ url: "https://bun.sh/d", title: "" }, { url: "https://bun.sh/e", title: "E" }]);
+
+    // Without a dialect the adapter takes the likeliest for the model's name; an unknown one is not trusted.
+    expect((await ask("", message(), "deepseek-flash")).body.tools).toEqual([{ type: "deepseek_web_search" }]);
+    expect((await ask("no-such-way", message(), "glm-4.6")).body.tools).toEqual([{ type: "web_search", web_search: { enable: true, search_result: true } }]);
+
+    // An answer without sources has none, and an ordinary request never reads them.
+    expect((await ask("deepseek", message())).result.citations).toBeUndefined();
+    handlers.set("/v1/chat/completions", () => Response.json({ ...message(), citations: ["https://bun.sh/d"] }));
+    const plain = await openAiAdapter.generate({ target: target("openai", "m"), sessionKey: "s", messages: [{ role: "user", content: "hi" }], signal: AbortSignal.timeout(5_000) });
+    expect(plain.citations).toBeUndefined();
+  });
+
+  test("Chat Completions: which way of asking is tried first, and the one that worked is remembered", () => {
+    expect(guessChatSearchDialects("https://api.deepseek.com", "deepseek-flash")[0]).toBe("deepseek");
+    expect(guessChatSearchDialects("https://api.openai.com/v1", "gpt-5-search-api")).toEqual(["options", "builtin", "deepseek", "plugin", "zhipu"]);
+    expect(guessChatSearchDialects("https://openrouter.ai/api/v1", "deepseek/deepseek-chat").slice(0, 2)).toEqual(["plugin", "deepseek"]);
+    expect(guessChatSearchDialects("https://open.bigmodel.cn/api/paas/v4", "glm-4.6")[0]).toBe("zhipu");
+    expect(guessChatSearchDialects("https://api.perplexity.ai", "sonar-pro")[0]).toBe("builtin");
+    // A host that only looks like a known one is not that provider.
+    expect(guessChatSearchDialects("https://notdeepseek.com.evil.example", "m")).toEqual([...CHAT_SEARCH_DIALECTS]);
+    expect(guessChatSearchDialects("not a url", "m")).toHaveLength(CHAT_SEARCH_DIALECTS.length);
+
+    const store = new Map<string, string>();
+    const settings = { get: (key: string) => store.get(key) ?? null, set: (key: string, value: string) => void store.set(key, value) };
+    const provider = { id: "relay", baseUrl: "https://relay.example.com/v1" };
+    // A gateway's model has no known way until a search found one: its name is only a guess.
+    expect(knownChatSearchDialect(settings, provider, "deepseek-flash")).toBeUndefined();
+    expect(knownChatSearchDialect(settings, { id: "ds", baseUrl: "https://api.deepseek.com" }, "anything")).toBe("deepseek");
+    rememberChatSearchDialect(settings, "relay", "deepseek-flash", "plugin");
+    expect(knownChatSearchDialect(settings, provider, "deepseek-flash")).toBe("plugin");
+    expect(knownChatSearchDialect(settings, provider, "other")).toBeUndefined();
+    // A damaged or foreign stored value is no knowledge.
+    store.set(CHAT_SEARCH_DIALECTS_KEY, JSON.stringify({ "relay/deepseek-flash": "rm -rf" }));
+    expect(knownChatSearchDialect(settings, provider, "deepseek-flash")).toBeUndefined();
+    store.set(CHAT_SEARCH_DIALECTS_KEY, "{");
+    expect(knownChatSearchDialect(settings, provider, "deepseek-flash")).toBeUndefined();
+    for (let i = 0; i < 230; i++) rememberChatSearchDialect(settings, "relay", `m${i}`, "builtin");
+    const kept = Object.keys(JSON.parse(store.get(CHAT_SEARCH_DIALECTS_KEY)!) as Record<string, string>);
+    expect(kept).toHaveLength(200);
+    expect(kept.at(-1)).toBe("relay/m229");
   });
 
   test("native search in auto mode is offered only on the providers' own hosts", () => {
@@ -465,12 +560,91 @@ describe("search service", () => {
     }
   });
 
+  test("a Chat Completions model is asked in each way until one returns sources, and that way is kept", async () => {
+    const chat = target("openai", "some-model", "https://relay.example.com/v1");
+    const run = async (answer: (dialect: string | undefined, nth: number) => Partial<LlmGenerateResult> | Error) => {
+      const noted: Array<[string, string, boolean]> = [];
+      const dialects: Array<[string, string, string]> = [];
+      const asked: Array<string | undefined> = [];
+      const probes: Array<boolean | undefined> = [];
+      const service = new SearchService({
+        settings: () => searchSettingsSchema.parse({ mode: "auto" }),
+        llm: {
+          resolveForRequest: () => chat,
+          capabilities: () => ({ nativeSearch: null }),
+          generate: async (params) => {
+            asked.push(params.nativeSearch?.dialect);
+            probes.push(params.nativeSearch?.probe);
+            const out = answer(params.nativeSearch?.dialect, asked.length - 1);
+            if (out instanceof Error) throw out;
+            return { text: "", toolCalls: [], finishReason: "stop", ...out } as LlmGenerateResult;
+          },
+        },
+        noteNativeSearch: (providerId, modelId, works) => void noted.push([providerId, modelId, works]),
+        noteSearchDialect: (providerId, modelId, dialect) => void dialects.push([providerId, modelId, dialect]),
+      });
+      return { found: await service.detectNative(), noted, dialects, asked, probes };
+    };
+    const sources = { text: "News.", citations: [{ url: "https://example.org/news", title: "News" }] };
+
+    // Two ways are refused, the third returns sources: it is kept and nothing more is asked.
+    const third = await run((_dialect, nth) => (nth < 2 ? new LlmError("unknown tool type", 400) : sources));
+    expect(third.asked).toEqual(["deepseek", "options", "plugin"]);
+    expect(third.probes).toEqual([true, true, true]);
+    expect(third.found).toEqual({ result: "works", sources: 1, answer: "News.", dialect: "plugin" });
+    expect(third.dialects).toEqual([["mock", "some-model", "plugin"]]);
+    expect(third.noted).toEqual([["mock", "some-model", true]]);
+
+    // Every way refused: unsupported, nothing kept.
+    const none = await run(() => new LlmError("unknown parameter", 400));
+    expect(none.asked).toHaveLength(CHAT_SEARCH_DIALECTS.length);
+    expect(none.found).toEqual({ result: "unsupported", sources: 0, status: 400 });
+    expect(none.dialects).toEqual([]);
+    expect(none.noted).toEqual([]);
+
+    // A way the provider ignored (an answer without sources) leaves it open, whatever the others said.
+    const ignored = await run((dialect) => (dialect === "builtin" ? { text: "It is probably December." } : new LlmError("unknown parameter", 400)));
+    expect(ignored.asked).toHaveLength(CHAT_SEARCH_DIALECTS.length);
+    expect(ignored.found.result).toBe("unclear");
+    expect(ignored.noted).toEqual([]);
+
+    // A key, a limit or an outage is not about the way of asking: one request, nothing kept.
+    for (const failure of [new LlmError("bad key", 401), new LlmError("slow down", 429), new LlmError("down", 503)]) {
+      const stopped = await run(() => failure);
+      expect(stopped.asked).toHaveLength(1);
+      expect(stopped.found.result).toBe("unclear");
+      expect(stopped.dialects).toEqual([]);
+    }
+
+    // Sources from a backup model say nothing about this one, and asking again would only ask the backup again.
+    const backup = await run(() => ({ ...sources, providerTarget: "backup/other" }));
+    expect(backup.asked).toHaveLength(1);
+    expect(backup.found.result).toBe("unclear");
+    expect(backup.dialects).toEqual([]);
+  });
+
   test("native mode trusts the operator on any provider of a protocol that can search", () => {
     expect(harness({ mode: "native" }, { chat: target("anthropic", "claude", "https://relay.example.com") }).service.status().provider).toBe("native");
-    expect(harness({ mode: "native" }, { chat: target("openai", "gpt", "https://api.openai.com/v1") }).service.status()).toEqual({
-      mode: "native",
+    // Chat Completions providers search too, each in its own way.
+    expect(harness({ mode: "native" }, { chat: target("openai", "deepseek-flash", "https://api.deepseek.com") }).service.status()).toEqual({ mode: "native", provider: "native" });
+    // A gateway's model is not used before a check found how it takes the request, whatever the mode or the model's own setting.
+    const unknown = (mode: "native" | "auto", known?: string) => {
+      const h = harness({ mode }, { chat: target("openai", "some-model", "https://relay.example.com/v1") });
+      return new SearchService({
+        settings: () => h.settings,
+        llm: { resolveForRequest: () => target("openai", "some-model", "https://relay.example.com/v1"), capabilities: () => ({ nativeSearch: true }), searchDialect: () => known, generate: async () => { throw new Error("not asked"); } },
+      }).status();
+    };
+    expect(unknown("native")).toEqual({ mode: "native", provider: null, problem: "native_unknown", detectable: true });
+    expect(unknown("auto")).toEqual({ mode: "auto", provider: null, problem: "nothing_available", detectable: true });
+    expect(unknown("native", "plugin")).toEqual({ mode: "native", provider: "native" });
+    expect(unknown("auto", "plugin")).toEqual({ mode: "auto", provider: "native" });
+    // In `auto` mode such a model is used only once a real search has shown that it works.
+    expect(harness({ mode: "auto" }, { chat: target("openai", "deepseek-flash", "https://api.deepseek.com") }).service.status()).toEqual({
+      mode: "auto",
       provider: null,
-      problem: "no_native_search",
+      problem: "nothing_available",
+      detectable: true,
     });
     expect(harness({ mode: "native" }, { chat: null }).service.status().problem).toBe("no_chat_model");
   });

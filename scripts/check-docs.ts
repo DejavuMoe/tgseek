@@ -51,6 +51,8 @@ export const NAME_ALLOW: readonly { token: string; reason: string }[] = [
   { token: "access_closed", reason: "dashboard health code in src/features/health.ts" },
   { token: "access_guide_ignored", reason: "settings key in src/auth/chat-access.ts" },
   { token: "access_token", reason: "OneBot v11 WebSocket query parameter" },
+  { token: "web_search_options", reason: "OpenAI Chat Completions request field" },
+  { token: "deepseek_web_search", reason: "DeepSeek server tool type, not a tool of ours" },
   { token: "mod_curfew", reason: "scheduled job kind, not a tool" },
   { token: "web_push", reason: "scheduled job kind, not a tool" },
   { token: "active_chat", reason: "scheduled job kind, not a tool" },

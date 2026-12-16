@@ -19,7 +19,7 @@ Open **System & Security → Web search**. The card at the top shows what a sear
 | Mode | What the bot does |
 | --- | --- |
 | **Off** (default) | No web search. |
-| **Automatic** | Uses the search service you set up. If there is none, it uses the search of the chat model's provider, but only when the provider is one of the known ones (see below). |
+| **Automatic** | Uses the search service you set up. If there is none, it uses the search of the chat model's provider, once that search is known to work (see below). |
 | **Model's own search** | Always lets the chat model's provider search. The provider bills for it. |
 | **Search service** | Always uses the search service you set up below. |
 
@@ -31,7 +31,9 @@ A **search service** is a service you run or pay for yourself. Three are support
 | **Brave Search** | An API key from Brave Search. |
 | **Tavily** | An API key from Tavily. |
 
-The model's own search works only with these combinations: the Anthropic API of `api.anthropic.com`, the OpenAI Responses API of `api.openai.com` and the Gemini API of `generativelanguage.googleapis.com`. **Automatic** uses it for those hosts, and for a model behind another address once you pressed **Check** under **Current status** and the search returned sources (or once you marked the model as having search of its own under **Models**). **Model's own search** also works with these three protocols when the model sits behind another address, such as a gateway. Other providers have no search of their own.
+The model's own search is run and billed by the model's provider. **Automatic** uses it at once for the Anthropic API of `api.anthropic.com`, the OpenAI Responses API of `api.openai.com` and the Gemini API of `generativelanguage.googleapis.com`. For every other model (one behind a gateway, or one that speaks the OpenAI-compatible Chat Completions API) press **Check** under **Current status** first: it runs a real search, and once sources come back **Automatic** uses that model's own search from then on. Marking the model as having search of its own under **Models** does the same without a check.
+
+Providers of the OpenAI-compatible API each ask for their search in their own way, and **Check** finds which one a model takes by trying them in turn (up to five model calls): DeepSeek's `deepseek_web_search` tool (`deepseek-flash` on `api.deepseek.com`), `web_search_options` (OpenAI's search models and gateways that pass it on), OpenRouter's `web` plugin, Zhipu GLM's `web_search` tool, and models that search by themselves (Perplexity Sonar). The way that worked is remembered for that model. Until then a model behind an OpenAI-compatible gateway is not used for search, in **Automatic** and in **Model's own search** alike, and the status card offers **Check**; on a provider's own address (`api.deepseek.com`, `openrouter.ai`, `open.bigmodel.cn`, `api.perplexity.ai`, `api.openai.com`) the way is known and **Model's own search** works without a check. A provider whose compatible API returns no sources, such as Qwen on DashScope, cannot be used this way: connect a search service instead.
 
 Changes apply as soon as you press **Save**.
 

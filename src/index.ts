@@ -26,6 +26,7 @@ import { createKernel } from "./kernel";
 import { FallbackManager } from "./llm/fallback";
 import { setLlmEgress } from "./llm/adapters/http";
 import { MultimodalClient } from "./llm/multimodal";
+import { rememberChatSearchDialect } from "./llm/search-dialects";
 import { Playground } from "./llm/playground";
 import { LlmRegistry } from "./llm/registry";
 import { createPromiseCheck, SelfServiceGuide } from "./agent/self-service-guide";
@@ -400,6 +401,7 @@ async function main(): Promise<void> {
     vault: secrets,
     llm,
     noteNativeSearch: (providerId, modelId, works) => repos.providers.noteNativeSearch(providerId, modelId, works),
+    noteSearchDialect: (providerId, modelId, dialect) => rememberChatSearchDialect(repos.settings, providerId, modelId, dialect),
     route: () => proxyRouter.route("webAndPlugins"),
     scrub: redactOutbound,
   });

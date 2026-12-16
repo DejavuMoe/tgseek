@@ -79,6 +79,13 @@ export interface NativeSearchRequest {
   maxUses: number;
   /** Restrict the search to this domain. */
   site?: string;
+  /**
+   * Chat Completions only: how this provider is asked to search (`ChatSearchDialect`). The registry fills in the
+   * one found for the model; a caller names one only to try it.
+   */
+  dialect?: string;
+  /** The console's check: only the model itself is asked (no backup), and a refusal does not rest it. */
+  probe?: boolean;
 }
 
 /** A source a provider's own web search gave for an answer. */
@@ -91,9 +98,12 @@ export interface LlmCitation {
   publishedAt?: string;
 }
 
-/** Whether a protocol can run the provider's own web search (Chat Completions has no such tool). */
+/**
+ * Whether a protocol can run the provider's own web search. Chat Completions has no such tool of its own, but
+ * providers that speak it added theirs (`src/llm/search-dialects.ts`); which one a model takes is found by a search.
+ */
 export function protocolHasNativeSearch(protocol: string): boolean {
-  return protocol === "anthropic" || protocol === "openai-responses" || protocol === "gemini";
+  return protocol === "anthropic" || protocol === "openai-responses" || protocol === "gemini" || protocol === "openai";
 }
 
 /**
