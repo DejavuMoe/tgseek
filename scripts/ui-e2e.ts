@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { chromium, type Page } from "playwright";
 import { EN as en, ZH as zh } from "../web-admin/src/lib/i18n";
 import {
-  CHANNEL_NAMES, EPISODE_TITLE, GOAL_TITLE, GROUP_TITLE, JOB_TITLE, KB_PATHS, KB_SOURCE_GROUP, KB_SOURCE_NAME, LEARNING_FACT, LEARNING_PENDING, LESSON_TEXT, LONG_MODEL, MEMBER_ID,
+  CHANNEL_NAMES, ENDED_GOAL_TITLE, ENDED_JOB_TITLE, EPISODE_TITLE, GOAL_TITLE, GROUP_TITLE, JOB_TITLE, KB_PATHS, KB_SOURCE_GROUP, KB_SOURCE_NAME, LEARNING_FACT, LEARNING_PENDING, LESSON_TEXT, LONG_MODEL, MEMBER_ID,
   MEMBER_LESSON, MEMORY_FACT, MODEL_IDS, OWNER_NAMES, PASSWORD, PERSON_NAME, PRIVATE_FACT, PROFILE_FACT, PURPOSES, RETIRED_FACT, RETIRED_LESSON,
   RETIRED_PLUGIN_ID, RETIRED_SKILL_NAME, SECRET_NAME, SKILL_NAME,
   TASK_SUMMARY, TASK_TITLE, TRANSCRIPT_REPLY, UNBROKEN_MODEL, UNBROKEN_TITLE, URL_FACT, USERNAME,
@@ -520,6 +520,11 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await tableRows.getByText("alpha:" + MEMBER_ID, { exact: true }).waitFor();
   await tableRows.getByText(GROUP_TITLE, { exact: true }).waitFor();
   await check("Agent / RBAC and join verification", 2);
+  // DU-93: the question library, counts and times per language, never a question.
+  const library = main.locator(".card").filter({ hasText: zh["vpool.title"] });
+  await library.getByRole("cell", { name: zh["lang.zh"], exact: true }).waitFor();
+  await library.getByRole("button", { name: zh["vpool.rotate"], exact: true }).scrollIntoViewIfNeeded();
+  await check("Agent / Join verification question library", 3);
   await main.locator("summary").filter({ hasText: zh["rbac.includes"] }).click();
   await main.locator("details").getByText(/mod_restrict/).first().waitFor();
   const userRule = main.locator(".matrix tbody tr").filter({ hasText: "alpha:" + MEMBER_ID });
@@ -660,15 +665,25 @@ async function verifyViewport(page: Page, width: number, height: number, browser
     ["auto.filter.disabled", "已暂停的状态报告"],
     ["auto.filter.scheduled", JOB_TITLE],
     ["auto.filter.blocked", zh["auto.emptyFiltered"]],
+    ["auto.filter.ended", ENDED_JOB_TITLE],
+    ["auto.filter.archived", "归档的一次性提醒"],
     ["auto.filter.all", JOB_TITLE],
   ] as const) {
     await tab(zh["auto.filterTabs"], new RegExp("^" + zh[key]));
     await tableRows.getByText(content, { exact: true }).waitFor();
     await check("Automation / Jobs / " + zh[key], 1);
   }
+  // DU-95: ended one-time jobs are out of the default list.
+  assert.equal(await tableRows.getByText(ENDED_JOB_TITLE, { exact: true }).count(), 0, "An ended one-time job is not in the default list");
   await tab(zh["auto.sections"], zh["auto.section.goals"]);
   await tableRows.getByText(GOAL_TITLE, { exact: true }).waitFor();
+  assert.equal(await tableRows.getByText(ENDED_GOAL_TITLE, { exact: true }).count(), 0, "A completed goal is not in the default list");
   await check("Automation / Goals", 1);
+  await tab(zh["goal.filterTabs"], new RegExp("^" + zh["goal.filter.ended"]));
+  await tableRows.getByText(ENDED_GOAL_TITLE, { exact: true }).waitFor();
+  await check("Automation / Goals / ended", 1);
+  await tab(zh["goal.filterTabs"], new RegExp("^" + zh["goal.filter.current"]));
+  await tableRows.getByText(GOAL_TITLE, { exact: true }).waitFor();
   // DU-41: delete acts only when held. A click does nothing and the button says so, with no dialog.
   const goalRow = tableRows.filter({ hasText: GOAL_TITLE });
   const confirmDialog = page.getByRole("alertdialog");

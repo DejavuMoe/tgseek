@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { JOB_KINDS, type JobKind, type JobPatch, type ScheduledJob } from "../db/repo/jobs";
+import { ENDED_ARCHIVE_MS, JOB_KINDS, jobEndedAt, type JobKind, type JobPatch, type ScheduledJob } from "../db/repo/jobs";
 import type { ChatConfig } from "../db/repo/settings";
 import { td, type Key } from "../i18n";
 import { autofillSecrets, DEFAULT_TEMPLATE_CRON, describeTemplate, TemplateError, validateTemplateParams } from "../playbooks/templates";
@@ -85,6 +85,8 @@ function jobView(job: ScheduledJob, ctx: ToolContext) {
       ...(target?.username ? { username: `@${target.username}` } : {}),
     },
     enabled: job.enabled,
+    // A one-time job that ran: nothing more will happen unless it is given a new time (DU-95).
+    ended: jobEndedAt(job, Date.now()) !== null ? true : undefined,
     nextRun: next ? formatLocal(next, timeZone) : null,
     lastRun: job.lastRunAt ? formatLocal(job.lastRunAt, timeZone) : null,
     lastError: job.lastError ?? undefined,
@@ -570,8 +572,12 @@ export const jobManage = defineTool({
           return listTemplates(ctx);
         case "list": {
           const all = ctx.caller.isOwner && (args.all || ctx.isOwnerDm);
-          const list = all ? repos.jobs.list() : repos.jobs.list(ctx.scope.key);
-          return { count: list.length, jobs: list.slice(0, 50).map((j) => jobView(j, ctx)) };
+          const now = Date.now();
+          // One-time jobs that ended more than a week ago are archived: left out of the list, still found by id.
+          const listed = all ? repos.jobs.list() : repos.jobs.list(ctx.scope.key);
+          const archived = (j: ScheduledJob) => { const ended = jobEndedAt(j, now); return ended !== null && now - ended >= ENDED_ARCHIVE_MS; };
+          const list = listed.filter((j) => !archived(j));
+          return { count: list.length, archived: listed.length - list.length || undefined, jobs: list.slice(0, 50).map((j) => jobView(j, ctx)) };
         }
         case "pause":
         case "resume": {

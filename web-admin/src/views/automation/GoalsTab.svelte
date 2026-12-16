@@ -4,6 +4,7 @@
   import Icon from "../../components/Icon.svelte";
   import HoldButton from "../../components/HoldButton.svelte";
   import Notice from "../../components/Notice.svelte";
+  import Tabs from "../../components/Tabs.svelte";
   import { api, enc, errorText } from "../../lib/api";
   import { datetime, minutes, relative } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
@@ -86,7 +87,18 @@
     : act(goal, () => api("goals/" + enc(goal.id), "PATCH", { status: "paused" }), t("goal.paused", { title: goal.title }));
 
 
-  const counts = $derived({ active: goals.filter((g) => g.status === "active").length, total: goals.length });
+  // Completed and cancelled goals stay out of the default list (DU-95): under Ended for a week, then under Archived.
+  type Filter = "current" | "ended" | "archived";
+  let filter = $state<Filter>("current");
+  const groups = $derived({
+    current: goals.filter((g) => !finished(g)),
+    ended: goals.filter((g) => finished(g) && !g.archived),
+    archived: goals.filter((g) => g.archived),
+  });
+  const visible = $derived(groups[filter]);
+  // The last ended goal deleted: back to the current ones, whose tab is then the only one.
+  $effect(() => { if (filter !== "current" && groups[filter].length === 0) filter = "current"; });
+  const counts = $derived({ active: goals.filter((g) => g.status === "active").length, total: groups.current.length });
 </script>
 
 {#if error}
@@ -102,6 +114,13 @@
     {#if loaded}<Badge tone="ok" dot>{t("goal.activeCount", { n: counts.active, total: counts.total })}</Badge>{/if}
     <button class="btn primary sm" type="button" disabled={!chats.length} onclick={() => (creating = true)}><Icon name="plus" size={14} />{t("goal.create")}</button>
   </div>
+  {#if loaded && (groups.ended.length || groups.archived.length)}
+    <div class="tab-subtabs"><Tabs label={t("goal.filterTabs")} value={filter} onchange={(v) => (filter = v)} options={[
+      { value: "current", label: t("goal.filter.current"), count: groups.current.length },
+      { value: "ended", label: t("goal.filter.ended"), count: groups.ended.length },
+      ...(groups.archived.length ? [{ value: "archived" as const, label: t("goal.filter.archived"), count: groups.archived.length }] : []),
+    ]} /></div>
+  {/if}
   {#if !loaded}
     <div class="card card-body"><div class="skeleton"><span></span><span></span><span></span></div></div>
   {:else}
@@ -114,7 +133,7 @@
           </tr>
         </thead>
         <tbody>
-          {#each goals as goal (goal.id)}
+          {#each visible as goal (goal.id)}
             {@const wake = wakeSummary(goal)}
             <tr class:row-muted={goal.status !== "active"}>
               <td class="cell-primary">
@@ -131,7 +150,8 @@
                 {:else}<span class="fg-3">{t("goal.noWake")}</span>{/if}
               </td>
               <td class="cell-nowrap tnum">
-                {#if goal.status === "active" && goal.nextWakeAt}<span title={datetime(goal.nextWakeAt)}>{relative(goal.nextWakeAt, now)}</span>
+                {#if goal.endedAt !== null}<span class="fg-3" title={datetime(goal.endedAt)}>{t("goal.endedAt", { when: relative(goal.endedAt, now) })}</span>
+                {:else if goal.status === "active" && goal.nextWakeAt}<span title={datetime(goal.nextWakeAt)}>{relative(goal.nextWakeAt, now)}</span>
                 {:else}<span class="fg-3">—</span>{/if}
               </td>
               <td>
@@ -156,7 +176,9 @@
             </tr>
           {:else}
             <tr>
-              <td class="empty-cell" colspan="7"><Empty icon="clock" title={t("goal.emptyTitle")} hint={t("goal.emptyHint")} /></td>
+              <td class="empty-cell" colspan="7">
+                {#if filter === "current"}<Empty icon="clock" title={t("goal.emptyTitle")} hint={t("goal.emptyHint")} />{:else}<Empty icon="clock" title={t("goal.emptyFiltered")} />{/if}
+              </td>
             </tr>
           {/each}
         </tbody>

@@ -25,7 +25,7 @@ export function channelStateLabel(state: ChannelState): string {
 }
 
 export function jobStatusLabel(status: JobStatus): string {
-  return t(status === "scheduled" ? "job.status.scheduled" : status === "blocked" ? "job.status.blocked" : "job.status.disabled");
+  return t(status === "scheduled" ? "job.status.scheduled" : status === "blocked" ? "job.status.blocked" : status === "ended" ? "job.status.ended" : "job.status.disabled");
 }
 
 const KIND_KEYS = {

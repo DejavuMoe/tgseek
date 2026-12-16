@@ -20,16 +20,16 @@
   import { whileVisible } from "./automation/poll";
   import PreviewDrawer from "./automation/PreviewDrawer.svelte";
   import TemplateDrawer from "./automation/TemplateDrawer.svelte";
-  import { jobKindLabel } from "./labels";
+  import { jobKindLabel, jobStatusLabel } from "./labels";
 
-  type Filter = "all" | JobStatus;
   type Section = "jobs" | "goals" | "tasks";
   const SECTIONS: Section[] = ["jobs", "goals", "tasks"];
   const section = $derived<Section>((SECTIONS as string[]).includes(route.sub) ? (route.sub as Section) : "jobs");
 
-  const STATUS_TONE: Record<JobStatus, "ok" | "neutral" | "warn"> = { scheduled: "ok", disabled: "neutral", blocked: "warn" };
-  const statusLabel = (s: JobStatus) => t(s === "scheduled" ? "job.status.scheduled" : s === "blocked" ? "job.status.blocked" : "job.status.disabled");
-  const statusTip = (s: JobStatus) => t(s === "scheduled" ? "job.status.scheduled.tip" : s === "blocked" ? "job.status.blocked.tip" : "job.status.disabled.tip");
+  type Filter = "all" | Exclude<JobStatus, "ended"> | "ended" | "archived";
+  const STATUS_TONE: Record<JobStatus, "ok" | "neutral" | "warn"> = { scheduled: "ok", disabled: "neutral", blocked: "warn", ended: "neutral" };
+  const statusLabel = (s: JobStatus) => jobStatusLabel(s);
+  const statusTip = (s: JobStatus) => t(`job.status.${s}.tip` as const);
 
   let jobs = $state<Job[]>([]);
   let chats = $state<Chat[]>([]);
@@ -75,13 +75,21 @@
   const templateOf = (job: Job) => (job.playbookId ? templates.find((tpl) => tpl.id === job.playbookId) : undefined);
   const blocked = (job: Job) => job.effectiveStatus === "blocked";
 
+  // Ended one-time jobs stay out of the default list (DU-95): under Ended for a week, then under Archived.
+  const current = $derived(jobs.filter((j) => j.effectiveStatus !== "ended"));
+  const ended = $derived(jobs.filter((j) => j.effectiveStatus === "ended" && !j.archived));
+  const archived = $derived(jobs.filter((j) => j.archived));
   const counts = $derived({
-    all: jobs.length,
+    all: current.length,
     scheduled: jobs.filter((j) => j.effectiveStatus === "scheduled").length,
     disabled: jobs.filter((j) => j.effectiveStatus === "disabled").length,
     blocked: jobs.filter((j) => j.effectiveStatus === "blocked").length,
+    ended: ended.length,
+    archived: archived.length,
   });
-  const visible = $derived(filter === "all" ? jobs : jobs.filter((j) => j.effectiveStatus === filter));
+  const visible = $derived(
+    filter === "all" ? current : filter === "ended" ? ended : filter === "archived" ? archived : jobs.filter((j) => j.effectiveStatus === filter),
+  );
 
   async function toggleJob(job: Job, enabled: boolean) {
     toggling[job.id] = true;
@@ -160,6 +168,8 @@
   { value: "scheduled", label: t("auto.filter.scheduled"), count: counts.scheduled },
   { value: "disabled", label: t("auto.filter.disabled"), count: counts.disabled },
   { value: "blocked", label: t("auto.filter.blocked"), count: counts.blocked },
+  { value: "ended", label: t("auto.filter.ended"), count: counts.ended },
+  ...(counts.archived ? [{ value: "archived" as const, label: t("auto.filter.archived"), count: counts.archived }] : []),
 ]} /></div>
 
 <div class="tab-panel">
@@ -199,12 +209,13 @@
                 {:else if job.runAt}<span class="tnum">{t("auto.once", { when: datetime(job.runAt) })}</span>{:else}<span class="fg-3">—</span>{/if}
               </td>
               <td class="cell-nowrap tnum">
-                {#if job.effectiveStatus === "blocked"}<span class="warn-fg" title={t("auto.blockedHint")}>{t("auto.resumesOnEnable")}</span>
+                {#if job.endedAt !== null}<span class="fg-3" title={datetime(job.endedAt)}>{t("auto.endedAt", { when: relative(job.endedAt, now) })}</span>
+                {:else if job.effectiveStatus === "blocked"}<span class="warn-fg" title={t("auto.blockedHint")}>{t("auto.resumesOnEnable")}</span>
                 {:else if job.effectiveStatus === "disabled"}<span class="fg-3">{t("auto.pausedShort")}</span>
                 {:else if job.nextRunAt}<span title={datetime(job.nextRunAt)}>{relative(job.nextRunAt, now)}</span>
                 {:else}<span class="fg-3">—</span>{/if}
               </td>
-              <td class="cell-nowrap"><Switch checked={job.enabled} disabled={toggling[job.id]} label={t("auto.enableLabel", { title: job.title })} onchange={(v) => toggleJob(job, v)} /></td>
+              <td class="cell-nowrap">{#if job.endedAt === null}<Switch checked={job.enabled} disabled={toggling[job.id]} label={t("auto.enableLabel", { title: job.title })} onchange={(v) => toggleJob(job, v)} />{/if}</td>
               <td class="cell-actions">
                 <div class="row-actions">
                   <button class="btn ghost" type="button" disabled={!job.enabled || blocked(job) || running[job.id]}

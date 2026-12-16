@@ -1270,6 +1270,8 @@ a.tile:hover { box-shadow: 0 0 0 1px var(--accent-line), var(--shadow-card); }
 .tab-toolbar > .fg-3 { margin-right: auto; }
 .tab-subtabs { margin-top: 16px; }
 .tab-subtabs + .tab-panel { margin-top: 20px; }
+/* Filter pills inside a panel, right above its table. */
+.tab-subtabs + .card { margin-top: 16px; }
 
 /* ---------- Phones (≤ 640px) ---------- */
 @media (max-width: 640px) {

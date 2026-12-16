@@ -598,6 +598,31 @@ describe("web admin management API", () => {
     expect((await browser.call("summaries", "DELETE", { scopeKey, threadId: "3" })).status).toBe(404);
   });
 
+  test("a one-time job that ran is ended, and archived a week later; a waiting one is not (DU-95)", async () => {
+    const { deps, repos } = fixture();
+    const now = Date.now();
+    const make = (title: string, runAt: number, cronExpr: string | null = null) => repos.jobs.create({
+      title, scopeKey: groupScope("-1"), jobKind: "agent", cronExpr, runAt, instructionPrompt: "x", allowedTools: [], params: {}, createdBy: OWNER_ID,
+    });
+    const ran = make("ran", now - 3_600_000);
+    repos.jobs.recordRun(ran.id, now - 3_500_000, null);
+    repos.jobs.setEnabled(ran.id, false);
+    const old = make("old", now - 9 * 86_400_000);
+    repos.jobs.setEnabled(old.id, false);
+    const waiting = make("waiting", now + 3_600_000);
+    repos.jobs.setEnabled(waiting.id, false);
+    const recurring = make("recurring", 0, "0 9 * * *");
+    repos.jobs.setEnabled(recurring.id, false);
+    const browser = client(serve(deps).base);
+    await browser.login();
+    const { jobs } = await (await browser.call("jobs")).json() as { jobs: Array<{ title: string; effectiveStatus: string; endedAt: number | null; archived: boolean }> };
+    const byTitle = Object.fromEntries(jobs.map((j) => [j.title, j]));
+    expect(byTitle.ran).toMatchObject({ effectiveStatus: "ended", endedAt: now - 3_500_000, archived: false });
+    expect(byTitle.old).toMatchObject({ effectiveStatus: "ended", endedAt: now - 9 * 86_400_000, archived: true });
+    expect(byTitle.waiting).toMatchObject({ effectiveStatus: "disabled", endedAt: null, archived: false });
+    expect(byTitle.recurring).toMatchObject({ effectiveStatus: "disabled", endedAt: null, archived: false });
+  });
+
   test("jobs list, run, toggle, and expose history and reset persisted state", async () => {
     const { deps, repos, runs } = fixture();
     const now = Date.now();

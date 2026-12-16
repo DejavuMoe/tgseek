@@ -69,10 +69,12 @@
 
 <div class="card">
   <div class="card-header">
-    <span class="card-title">{t("vpool.title")}</span>
+    <div class="cell grow">
+      <h3>{t("vpool.title")}</h3>
+      <span class="cell-sub">{t("vpool.desc")}</span>
+    </div>
     <button class="btn ghost sm" type="button" disabled={busy} onclick={load}>{t("common.refresh")}</button>
   </div>
-  <p class="card-body fg-3">{t("vpool.desc")}</p>
   {#if error}
     <div class="card-body"><Notice tone="danger">{t("common.loadFailedWith", { error })}</Notice></div>
   {:else if !loaded}
