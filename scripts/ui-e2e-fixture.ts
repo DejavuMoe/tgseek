@@ -32,6 +32,8 @@ export const UNBROKEN_MODEL = "deepseek" + "0123456789abcdef".repeat(7);
 export const UNBROKEN_TITLE = "无空格超长中文群组标题用于验证移动端换行与溢出".repeat(5);
 export const UNBROKEN_URL = "https://example.invalid/" + "reports/" + "a1b2c3d4e5f6a7b8c9d0".repeat(5) + "?token=" + "f".repeat(24);
 export const MODEL_IDS = ["deepseek-v4.1-flash", LONG_MODEL, "whisper-large-v3", "deepseek-v4-pro", "multilingual-embedding-v3", UNBROKEN_MODEL] as const;
+/** DU-91/98: a speech model whose name says nothing, its kind stated, priced per million characters, its address pasted with the endpoint. */
+export const SPEECH_MODEL = "aria-studio-v2";
 export const SKILL_NAME = "浏览器验证技能";
 export const MEMORY_FACT = "浏览器验证记忆 — Store operating notes before the next review.";
 export const URL_FACT = "运行手册链接：" + UNBROKEN_URL;
@@ -94,6 +96,10 @@ export async function seedStorage(dataDir: string, baseUrl: string): Promise<voi
       repos.providers.upsertModel({ providerId, modelId, displayName: "", protocol: null, baseUrl: null, supportsVision: null, enabled: true });
       repos.usage.record({ slot: "chat", providerId, modelId, inputTokens: 120, outputTokens: 55, latencyMs: 410 });
     }
+    repos.providers.upsertModel({
+      providerId: "opencode-go", modelId: SPEECH_MODEL, displayName: "", protocol: null, baseUrl: baseUrl.replace(/\/+$/, "") + "/audio/speech",
+      supportsVision: null, enabled: true, kind: "tts", pricePerMChars: 15,
+    });
     const assignments = {
       chat: MODEL_IDS[0], guard: LONG_MODEL, digest: MODEL_IDS[3], planner: LONG_MODEL,
       stt: MODEL_IDS[2], tts: MODEL_IDS[3], image: UNBROKEN_MODEL, embedding: MODEL_IDS[4],

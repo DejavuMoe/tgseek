@@ -6,8 +6,8 @@
   import { t } from "../../lib/i18n.svelte";
   import type { Protocol, Provider, ProviderModel } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
-  import { PROTOCOL_OPTIONS, protocolLabel } from "../labels";
-  import { endpointProblem } from "./validate";
+  import { MODEL_KINDS, modelKindLabel, PROTOCOL_OPTIONS, protocolLabel } from "../labels";
+  import { endpointProblem, endpointTail, kindFromName, withoutTail } from "./validate";
 
   let { provider, model, goUrls, onclose, onsaved }: {
     provider: Provider; model: ProviderModel | null; goUrls: Record<Protocol, string>; onclose: () => void; onsaved: () => void;
@@ -19,6 +19,8 @@
   let protocol = $state<string>(model?.protocol ?? "");
   let baseUrl = $state(model?.baseUrl ?? "");
   let vision = $state(model?.supportsVision === true ? "yes" : model?.supportsVision === false ? "no" : "auto");
+  /** What the model is for; "auto" leaves it to the name (DU-98). */
+  let kindChoice = $state<string>(model?.kind ?? "auto");
   let windowText = $state(model?.contextWindow != null ? String(model.contextWindow) : "");
   let outputText = $state(model?.maxOutputTokens != null ? String(model.maxOutputTokens) : "");
   /** A capability the operator can state: "auto" leaves it to the built-in catalog and the model's name. */
@@ -47,6 +49,8 @@
   type PriceKey = (typeof PRICES)[number]["key"];
   const textOf = (value: number | null | undefined) => (value != null ? String(value) : "");
   let prices = $state<Record<PriceKey, string>>({ priceIn: textOf(model?.priceIn), priceOut: textOf(model?.priceOut), priceCached: textOf(model?.priceCached) });
+  /** US dollars per million characters, for a speech model (DU-91); empty = not stated. */
+  let charPrice = $state(textOf(model?.pricePerMChars));
   const PRICE_MAX = 100_000;
   const priceError = (key: PriceKey) => {
     const text = prices[key].trim();
@@ -72,7 +76,20 @@
   }
   const hasMeta = $derived(Boolean(model) && (CAPS.some((c) => model![c.key] !== null) || PRICES.some((p) => model![p.key] !== null)));
   const metaSourceLabel = $derived(model ? t(model.metaSource === "provider" ? "mdrawer.meta.provider" : model.metaSource === "preset" ? "mdrawer.meta.preset" : "mdrawer.meta.manual") : "");
-  const priceProblem = $derived(PRICES.some((p) => priceError(p.key)));
+  const charPriceError = $derived.by(() => {
+    const text = charPrice.trim();
+    if (!text) return "";
+    const n = Number(text);
+    return Number.isFinite(n) && n >= 0 && n <= PRICE_MAX ? "" : t("mdrawer.priceInvalid", { max: PRICE_MAX });
+  });
+  const priceProblem = $derived(PRICES.some((p) => priceError(p.key)) || Boolean(charPriceError));
+  /** The kind in effect: the one chosen, else what the name says (the service's rule). */
+  const guessedKind = $derived(model?.defaults.kind ?? kindFromName(modelId.trim()));
+  const kind = $derived(kindChoice === "auto" ? guessedKind : kindChoice);
+  const kindOptions = $derived([
+    { value: "auto", label: t("mdrawer.kindAuto", { kind: modelKindLabel(guessedKind) }) },
+    ...MODEL_KINDS.map((value) => ({ value: value as string, label: modelKindLabel(value) })),
+  ]);
 
   let busy = $state(false);
   let submitted = $state(false);
@@ -87,6 +104,8 @@
     const problem = endpointProblem(baseUrl.trim());
     return problem === "invalid" ? t("pdrawer.baseUrlInvalid") : problem === "parts" ? t("pdrawer.baseUrlParts") : "";
   });
+  /** An endpoint path pasted at the end (`/audio/speech`): the service leaves it out anyway; the form offers to cut it. */
+  const tail = $derived(endpointTail(baseUrl.trim()));
   /** "Auto-detect" names what it detects now; that is only known for a saved model without its own setting. */
   const autoLabel = $derived(model && model.supportsVision === null
     ? t("mdrawer.visionAutoNow", { v: model.effectiveVision ? t("mdrawer.visionYes") : t("mdrawer.visionNo") })
@@ -103,7 +122,7 @@
   const outputError = $derived(limitProblem(outputText, 1));
   const limitOrNull = (raw: string) => (raw.trim() ? Number(raw.trim()) : null);
 
-  const snapshot = () => JSON.stringify([modelId, displayName, protocol, baseUrl, vision, windowText.trim(), outputText.trim(), caps, prices]);
+  const snapshot = () => JSON.stringify([modelId, displayName, protocol, baseUrl, vision, kindChoice, windowText.trim(), outputText.trim(), caps, prices, charPrice.trim()]);
   const baseline = snapshot();
   const dirty = $derived(snapshot() !== baseline);
 
@@ -122,6 +141,8 @@
         supportsTools: fromTri(caps.supportsTools), supportsStreaming: fromTri(caps.supportsStreaming), supportsDocuments: fromTri(caps.supportsDocuments),
         supportsReasoning: fromTri(caps.supportsReasoning), supportsJsonSchema: fromTri(caps.supportsJsonSchema), nativeSearch: fromTri(caps.nativeSearch),
         priceIn: priceOrNull("priceIn"), priceOut: priceOrNull("priceOut"), priceCached: priceOrNull("priceCached"),
+        kind: kindChoice === "auto" ? null : kindChoice,
+        pricePerMChars: charPrice.trim() ? Number(charPrice.trim()) : null,
       });
       toast(t(editing ? "mdrawer.savedToast" : "mdrawer.addedToast", { id: key }));
       onsaved();
@@ -144,6 +165,9 @@
         <Select label={t("mdrawer.protocol")} bind:value={protocol}
           options={[{ value: "", label: t("mdrawer.followProvider", { protocol: protocolLabel(provider.protocol) }) }, ...PROTOCOL_OPTIONS.map((p) => ({ value: p as string, label: protocolLabel(p), hint: p }))]} />
       </Field>
+      <Field label={t("mdrawer.kind")} hint={t("mdrawer.kindHint")}>
+        <Select label={t("mdrawer.kind")} bind:value={kindChoice} options={kindOptions} />
+      </Field>
       <Field label={t("mdrawer.vision")}>
         <Select label={t("mdrawer.vision")} bind:value={vision}
           options={[{ value: "auto", label: autoLabel }, { value: "yes", label: t("mdrawer.visionYes") }, { value: "no", label: t("mdrawer.visionNo") }]} />
@@ -159,6 +183,12 @@
       {/if}
       <Field label={t("mdrawer.baseUrl")} optional span hint={t("mdrawer.baseUrlHint", { url: inherited }) + (goHint ? t("mdrawer.goHint") : "")} error={baseUrlError}>
         <input class="input mono" type="url" bind:value={baseUrl} placeholder={inherited} spellcheck="false" aria-invalid={Boolean(baseUrlError)} />
+        {#if tail}
+          <div class="field-note">
+            <span class="grow">{t("pdrawer.tailFound", { tail })}</span>
+            <button class="btn sm" type="button" onclick={() => (baseUrl = withoutTail(baseUrl.trim()))}>{t("pdrawer.tailCut", { tail })}</button>
+          </div>
+        {/if}
       </Field>
     </div>
     <div class="form-section">
@@ -183,6 +213,13 @@
           </Field>
         {/each}
       </div>
+      {#if kind === "tts"}
+        <div class="form-grid">
+          <Field label={t("mdrawer.price.chars")} optional hint={t("mdrawer.price.charsHint")} error={charPriceError}>
+            <input class="input tnum" type="text" inputmode="decimal" autocomplete="off" bind:value={charPrice} aria-invalid={Boolean(charPriceError)} />
+          </Field>
+        </div>
+      {/if}
       {#if hasMeta}<p class="fg-3">{t("mdrawer.metaSource", { src: metaSourceLabel })}</p>{/if}
     </div>
     {#if error}<p class="form-error" role="alert">{error}</p>{/if}

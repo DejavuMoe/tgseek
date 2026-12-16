@@ -5,6 +5,7 @@ import { APP_REVISION, APP_VERSION, SLOT_DEFAULTS } from "../config";
 import { maskedModel, maskedUrl, ProviderUrlKeyError, MAX_EXTRA_API_KEYS, MODEL_SLOTS, PROTOCOLS, REASONING_EFFORTS, type Provider } from "../db/repo/providers";
 import { describeHint, healthHints } from "../features/health";
 import { MAX_MANUAL_FALLBACKS } from "../llm/fallback";
+import { slotKind } from "../llm/model-catalog";
 import { OPENCODE_GO_BASE_URLS, PROVIDER_PRESETS, type ProviderPresetId } from "../llm/presets";
 import { loadPersona, MAX_PERSONA_LAYER_CHARS, PERSONA_LAYERS, resetPersona, savePersona } from "../llm/persona";
 import { registerSecret } from "../logger";
@@ -358,6 +359,10 @@ export const sysSlotAssign = defineTool({
     const provider = repos.providers.get(args.providerId);
     if (!provider) throw new ToolError(`Provider ${args.providerId} does not exist.`);
     if (!provider.enabled) throw new ToolError(`Provider ${args.providerId} is disabled.`);
+    const { kind, kindKnown } = llm.capabilities(provider, args.modelId);
+    if (kindKnown && kind !== slotKind(args.slot)) {
+      throw new ToolError(`${args.providerId}/${args.modelId} is a ${kind} model; the ${args.slot} slot takes ${slotKind(args.slot)} models. If its kind is wrong, the owner can change it in the console's model catalog.`);
+    }
     let probe: Awaited<ReturnType<typeof llm.probe>> | undefined;
     if (!args.skipProbe) {
       probe = await llm.probe(args.providerId, args.modelId);
@@ -417,6 +422,8 @@ export const sysChatModel = defineTool({
     const provider = repos.providers.get(args.providerId);
     if (!provider) throw new ToolError(`Provider ${args.providerId} does not exist.`);
     if (!provider.enabled) throw new ToolError(`Provider ${args.providerId} is disabled.`);
+    const { kind, kindKnown } = ctx.services.llm.capabilities(provider, args.modelId);
+    if (kindKnown && kind !== "chat") throw new ToolError(`${args.providerId}/${args.modelId} is a ${kind} model; a conversation answers with chat models only.`);
     const probe = await llm.probe(args.providerId, args.modelId);
     if (!(probe.steps[0]?.ok ?? false) || !(probe.steps[1]?.ok ?? false)) {
       return { ok: false, switched: false, reason: "The connectivity probe failed; the conversation's model is unchanged", probe };

@@ -3,7 +3,7 @@ import { t } from "../lib/i18n.svelte";
 import type {
   ChannelState, Deprecation, GoalRunStatus, GoalRunTrigger, GoalStatus, JobStatus, LearningStatus, MultimodalSlotName, Retirement, SlotName,
 } from "../lib/types";
-import type { ChannelInstance } from "../lib/types";
+import type { ChannelInstance, EffectiveCapabilities } from "../lib/types";
 
 export type DotTone = "ok" | "warn" | "danger" | "off";
 
@@ -61,6 +61,19 @@ export function slotHint(slot: SlotName): string {
   return t(`slot.${slot}.hint`);
 }
 export const PROTOCOL_OPTIONS = ["openai", "openai-responses", "anthropic", "gemini"] as const;
+
+export const MODEL_KINDS = ["chat", "embedding", "stt", "tts", "image"] as const;
+export function modelKindLabel(kind: string): string {
+  return t(kind === "embedding" ? "kind.embedding" : kind === "stt" ? "kind.stt" : kind === "tts" ? "kind.tts" : kind === "image" ? "kind.image" : "kind.chat");
+}
+/** The kind of model a slot takes (same rule as `slotKind` in src/llm/model-catalog.ts). */
+export function slotModelKind(slot: string): (typeof MODEL_KINDS)[number] {
+  return slot === "stt" || slot === "tts" || slot === "image" || slot === "embedding" ? slot : "chat";
+}
+/** Whether a model may go on a slot: its kind is the slot's, or nobody knows its kind (the service lets such a model through). */
+export function fitsSlot(model: { effective: Pick<EffectiveCapabilities, "kind" | "kindKnown"> }, slot: string): boolean {
+  return !model.effective.kindKnown || model.effective.kind === slotModelKind(slot);
+}
 /** Readable name of a model API protocol; an unknown id shows as it is. */
 export function protocolLabel(protocol: string): string {
   switch (protocol) {
