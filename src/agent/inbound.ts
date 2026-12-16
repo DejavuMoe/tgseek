@@ -461,7 +461,7 @@ export interface InboundDeps {
   /** Daily model budgets: a turn does not start once one is used up; absent: no budget is kept. */
   budget?: BudgetGate | null;
   /** A group's rules that need no model (DU-92); absent: no group rules. */
-  rules?: Pick<GroupRuleEngine, "rules" | "inspect" | "enforce" | "onService" | "noteJoin" | "raidMute" | "welcome" | "removeNoticeLater"> | null;
+  rules?: Pick<GroupRuleEngine, "rules" | "inspect" | "enforce" | "onService" | "noteJoin" | "raidUntil" | "raidMute" | "welcome" | "removeNoticeLater"> | null;
   /** Owner pairing codes redeemed in a direct message. */
   pairing?: Pick<OwnerPairing, "redeem">;
   /** Version, current chat-slot model and capability flags for the self-description line. */
@@ -2081,7 +2081,8 @@ export class InboundPipeline {
     if (actor && actor.id !== user.id && (auth.isOwner(ev.instanceId, actor.id) || (await admins.isAdmin(ref, actor.id)))) return joined();
     this.rememberUser(ev, user);
     // The raid switch counts the join at once; who it mutes is decided once the quiz had its say: a newcomer the quiz
-    // holds stays held by it (passing lifts both), anyone else is muted until the raid ends.
+    // holds stays held by it (passing lifts both), anyone else is muted until the raid holding then ends (one may
+    // have started while the quiz ran, or ended).
     const rules = this.deps.rules;
     const target = { scopeKey: groupKey, instanceId: ev.instanceId, chatId: ev.chatId };
     let raid: ReturnType<GroupRuleEngine["noteJoin"]> = null;
@@ -2104,7 +2105,8 @@ export class InboundPipeline {
       const state = await verification.startMemberVerification(chat, user);
       if (state === "pending") return;
       this.pendingJoins.delete(pendingKey);
-      if (rules && raid && state !== "blocked") await rules.raidMute(target, user, raid.until);
+      const until = state === "blocked" ? null : (rules?.raidUntil(groupKey) ?? null);
+      if (rules && until !== null) await rules.raidMute(target, user, until);
       if (state !== "blocked") joined();
     }, "member verification");
   }

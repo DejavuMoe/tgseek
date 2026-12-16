@@ -5,7 +5,7 @@
 import { describe, expect, test } from "bun:test";
 import { InboundPipeline } from "../src/agent/inbound";
 import { AdminCache, AuthService, OwnerDirectory } from "../src/auth";
-import type { InboundMemberEvent, InboundMessage, InboundService } from "../src/channels/types";
+import type { InboundMemberEvent, InboundMessage, InboundSender, InboundService } from "../src/channels/types";
 import {
   commandForOtherBot, DEFAULT_GROUP_RULES, GroupRuleEngine, groupRulesSchema, hasLink, readGroupRules, type GroupRulesInput,
 } from "../src/features/group-rules";
@@ -20,7 +20,7 @@ import {
 const ALICE = sender("7", { name: "Alice", username: "alice" });
 const BOB = sender("8", { name: "Bob" });
 
-function harness(rules: GroupRulesInput, opts: { quiz?: (userId: string) => "pending" | "none" } = {}) {
+function harness(rules: GroupRulesInput, opts: { quiz?: (userId: string) => "pending" | "none" | Promise<"pending" | "none"> } = {}) {
   const repos = freshRepos();
   const { port, fake, channels } = makePort(repos);
   const admins = new AdminCache(channels, silentLog);
@@ -56,8 +56,10 @@ function harness(rules: GroupRulesInput, opts: { quiz?: (userId: string) => "pen
     await pipeline.handle({ type: "message", message: m });
     expect(await tasks.idle(5_000)).toBe(true);
   };
+  const joining = (user: InboundSender, over: Partial<InboundMemberEvent> = {}) =>
+    pipeline.handle({ type: "member", event: { instanceId: INSTANCE, platform: PLATFORM, chatId: GROUP_ID, chatType: "group", chatTitle: "Test Group", kind: "joined", user, timestampMs: clock.now, ...over } });
   const join = async (user = ALICE, over: Partial<InboundMemberEvent> = {}) => {
-    await pipeline.handle({ type: "member", event: { instanceId: INSTANCE, platform: PLATFORM, chatId: GROUP_ID, chatType: "group", chatTitle: "Test Group", kind: "joined", user, timestampMs: clock.now, ...over } });
+    await joining(user, over);
     expect(await tasks.idle(5_000)).toBe(true);
   };
   const service = async (over: Partial<InboundService>) => {
@@ -65,7 +67,7 @@ function harness(rules: GroupRulesInput, opts: { quiz?: (userId: string) => "pen
     expect(await tasks.idle(5_000)).toBe(true);
   };
   const records = () => repos.moderation.list(GROUP_SCOPE, 100).reverse();
-  return { repos, fake, channels, llm, engine, clock, send, join, service, records, verified, pipeline, services, tasks };
+  return { repos, fake, channels, llm, engine, clock, send, join, joining, service, records, verified, pipeline, services, tasks };
 }
 
 const groupMsg = (text: string, over: Partial<InboundMessage> = {}) => inbound({ text, chatId: GROUP_ID, sender: ALICE, mentionsSelf: true, ...over });
@@ -284,6 +286,32 @@ describe("joins: the raid switch and the welcome", () => {
     const h = harness({ raid: { enabled: true, joins: 3, seconds: 60, muteMin: 10 } }, { quiz: (id) => (id === "42" || id === "45" ? "pending" : "none") });
     for (const id of ["41", "42", "43", "44", "45"]) await h.join(sender(id));
     expect(h.fake.callsOf("mute").map((c) => c.args[1]).sort()).toEqual(["41", "43", "44"]);
+  });
+
+  test("a newcomer still in the quiz when a raid starts is muted once the quiz lets them in", async () => {
+    let release!: () => void;
+    const h = harness({ raid: { enabled: true, joins: 3, seconds: 60, muteMin: 10 } }, {
+      quiz: (id) => (id === "81" ? new Promise((resolve) => { release = () => resolve("none"); }) : "none"),
+    });
+    await h.joining(sender("81"));
+    await Bun.sleep(20);
+    await h.joining(sender("82"));
+    await Bun.sleep(20);
+    await h.joining(sender("83"));
+    await Bun.sleep(20);
+    release();
+    expect(await h.tasks.idle(5_000)).toBe(true);
+    expect(h.fake.callsOf("mute").map((c) => c.args[1]).sort()).toEqual(["81", "82", "83"]);
+  });
+
+  test("a raid mute that would end within 30 seconds is not sent (Telegram would read it as forever)", async () => {
+    const h = harness({ raid: { enabled: true, joins: 3, seconds: 60, muteMin: 1 } });
+    for (const id of ["91", "92", "93"]) await h.join(sender(id));
+    const muted = h.fake.callsOf("mute").length;
+    h.clock.now += 45_000;
+    await h.join(sender("94"));
+    expect(h.fake.callsOf("mute")).toHaveLength(muted);
+    expect(h.records().at(-1)).toMatchObject({ rule: "raid", targetId: "94", outcome: "skipped" });
   });
 
   test("a name with a replacement pattern stays text, and one who joins again is not greeted again soon", async () => {

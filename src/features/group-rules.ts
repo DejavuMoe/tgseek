@@ -176,6 +176,10 @@ const ROLE_WAIT_MS = 2_000;
 /** One welcome per member and group in this time, however often they join. */
 const WELCOME_REPEAT_MS = 10 * 60_000;
 const COMPILED_KEPT = 200;
+/** How long the platform's answer about a sender's role is reused, so a flood is not asked about message by message. */
+const ROLE_KEPT_MS = 60_000;
+/** A mute ending sooner than this is not sent: Telegram reads an end under 30 s away as "forever". */
+const MIN_MUTE_MS = 30_000;
 
 export interface GroupRuleDeps {
   repos: Pick<Repos, "moderation" | "messages" | "settings">;
@@ -214,6 +218,8 @@ export class GroupRuleEngine {
   private readonly raids = new Map<string, number>();
   private readonly calledAdmins = new Map<string, number>();
   private readonly welcomed = new Map<string, number>();
+  /** Recent answers about who administers a group: `<scopeKey>\n<userId>`. */
+  private readonly roles = new Map<string, { role: "admin" | "member"; at: number }>();
   /** Compiled blocklists by their words, so groups with different lists do not compile each other's again. */
   private readonly compiled = new Map<string, ReturnType<typeof compileBlocklist>>();
 
@@ -341,6 +347,19 @@ export class GroupRuleEngine {
 
   private async askRole(chat: ChatTarget, userId: string): Promise<"admin" | "member" | "unknown"> {
     if (this.deps.isOwner(chat.instanceId, userId)) return "admin";
+    const key = `${chat.scopeKey}\n${userId}`;
+    const kept = this.roles.get(key);
+    if (kept && this.now() - kept.at < ROLE_KEPT_MS) return kept.role;
+    const role = await this.lookupRole(chat, userId);
+    if (role !== "unknown") {
+      this.roles.delete(key);
+      this.roles.set(key, { role, at: this.now() });
+      while (this.roles.size > FLOOD_TRACKED) this.roles.delete(this.roles.keys().next().value!);
+    }
+    return role;
+  }
+
+  private async lookupRole(chat: ChatTarget, userId: string): Promise<"admin" | "member" | "unknown"> {
     let status: string | null = null;
     try {
       status = (await this.deps.port.directory(chat.instanceId)?.getMember?.(chat.chatId, userId))?.status ?? null;
@@ -368,7 +387,7 @@ export class GroupRuleEngine {
 
   private record(action: NewModerationAction): void {
     try {
-      this.deps.repos.moderation.record(action, this.now());
+      this.deps.repos.moderation.record({ ...action, ...(action.targetName ? { targetName: redact(action.targetName) } : {}) }, this.now());
     } catch (err) {
       this.deps.log.warn("moderation record not saved", { scopeKey: action.scopeKey, rule: action.rule, err });
     }
@@ -568,10 +587,20 @@ export class GroupRuleEngine {
     return (this.raids.get(scopeKey) ?? 0) > this.now();
   }
 
+  /** When the raid holding in the group now ends; null when none holds. */
+  raidUntil(scopeKey: string): number | null {
+    const until = this.raids.get(scopeKey) ?? 0;
+    return until > this.now() ? until : null;
+  }
+
   /** Mutes a newcomer until the raid ends (never an administrator). */
   async raidMute(chat: ChatTarget, user: InboundSender, until: number): Promise<void> {
-    const base: NewModerationAction = { scopeKey: chat.scopeKey, rule: "raid", action: "mute", targetId: user.id, targetName: redact(user.name) };
+    const base: NewModerationAction = { scopeKey: chat.scopeKey, rule: "raid", action: "mute", targetId: user.id, targetName: user.name };
     if ((await this.roleOf(chat, user.id)) === "admin") return;
+    if (until - this.now() < MIN_MUTE_MS) {
+      this.record({ ...base, outcome: "skipped", error: "the raid ends in less than 30 seconds" });
+      return;
+    }
     try {
       const { chatId, moderation } = this.deps.port.moderation(chat.scopeKey);
       await moderation.mute(chatId, user.id, until);
