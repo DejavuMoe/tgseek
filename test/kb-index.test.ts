@@ -165,9 +165,10 @@ describe("chunk limit", () => {
   });
 
   test("an edit that does not fit keeps the indexed version searchable; one that fits replaces it (DU-83)", async () => {
-    const f = fixture({ embedder: () => null });
+    const f = fixture();
     f.state.maxChunks = 3;
-    const first = f.index.indexContent(A, "doc.md", "# Doc\n\nThe first version talks about quartz.")!;
+    const first = f.index.indexContent(A, "doc.md", "# Doc\n\nThe first version talks about quartz and a kitten.")!;
+    await f.settle();
     const before = f.repos.kb.chunksOf(first.id).map((chunk) => chunk.id);
     expect(() => f.index.indexContent(A, "doc.md", bigDoc())).toThrow(KbIndexError);
     const row = f.repos.kb.getDocument(A, "doc.md")!;
@@ -177,6 +178,9 @@ describe("chunk limit", () => {
     expect(f.repos.kb.chunksOf(row.id).map((chunk) => chunk.id)).toEqual(before);
     const readable = f.index.readableFor(A, false);
     expect((await f.index.search({ readable, query: "quartz" })).map((hit) => hit.chunk.path)).toEqual(["doc.md"]);
+    // Its vectors stay too: a paraphrase still finds it.
+    const semantic = await f.index.search({ readable, query: "feline" });
+    expect(semantic.map((hit) => [hit.chunk.path, hit.lexical])).toEqual([["doc.md", false]]);
     // A version that fits is indexed as usual and clears the error.
     expect(f.index.indexContent(A, "doc.md", "# Doc\n\nThe second version talks about marble.")!).toMatchObject({ status: "ready", error: "" });
     expect(await f.index.search({ readable, query: "quartz" })).toHaveLength(0);
@@ -196,6 +200,28 @@ describe("chunk limit", () => {
     expect(f.repos.kb.getDocument(A, "two.md")!.error).toContain("share of the chunk limit");
     expect(f.index.indexContent(B, "two.md", two)!.status).toBe("ready");
     expect(f.index.indexContent(KB_GLOBAL_SCOPE, "two.md", two)!.status).toBe("ready");
+  });
+
+  test("a conversation over its share can still shrink a document; the error names the bound that decided (DU-83)", () => {
+    const f = fixture({ embedder: () => null });
+    f.state.maxChunks = 5_000;
+    const filler = f.repos.kb.upsertDocument({ scopeKey: A, path: "filler.md", title: "Filler", sha256: "0".repeat(64), bytes: 1 });
+    f.repos.kb.replaceChunks(filler.id, A, Array.from({ length: 1_500 }, (_, seq) => ({ seq, headingPath: "", text: `old ${seq}`, tokensEst: 2 })));
+    const doc = f.repos.kb.upsertDocument({ scopeKey: A, path: "doc.md", title: "Doc", sha256: "3".repeat(64), bytes: 1 });
+    f.repos.kb.replaceChunks(doc.id, A, Array.from({ length: 3 }, (_, seq) => ({ seq, headingPath: "", text: `doc ${seq}`, tokensEst: 2 })));
+    // The limit was lowered under what the conversation holds: its share is now 1 000.
+    f.state.maxChunks = 2_000;
+    expect(f.index.indexContent(A, "doc.md", "# Doc\n\nNow a short note about quartz.")!).toMatchObject({ status: "ready", chunkCount: 1 });
+    // The installation's limit is the tighter bound here, and the error says so.
+    f.repos.kb.deleteDocument(A, "filler.md");
+    f.state.maxChunks = 1_200;
+    const big = f.repos.kb.upsertDocument({ scopeKey: B, path: "big.md", title: "Big", sha256: "1".repeat(64), bytes: 1 });
+    f.repos.kb.replaceChunks(big.id, B, Array.from({ length: 1_000 }, (_, seq) => ({ seq, headingPath: "", text: `b ${seq}`, tokensEst: 2 })));
+    const two = "# Two\n\n" + "First part about quartz. ".repeat(200) + "\n\n## Second\n\n" + "Second part about marble. ".repeat(200);
+    const fill = f.repos.kb.upsertDocument({ scopeKey: KB_GLOBAL_SCOPE, path: "fill.md", title: "Fill", sha256: "2".repeat(64), bytes: 1 });
+    f.repos.kb.replaceChunks(fill.id, KB_GLOBAL_SCOPE, Array.from({ length: 199 }, (_, seq) => ({ seq, headingPath: "", text: `g ${seq}`, tokensEst: 2 })));
+    expect(() => f.index.indexContent(A, "two.md", two)).toThrow("the limit is 1200");
+    expect(f.repos.kb.getDocument(A, "two.md")!.error).toBe("The knowledge base is at its chunk limit.");
   });
 
   test("writing a too-big file through the hook keeps the file on disk and does not throw", () => {
@@ -424,8 +450,14 @@ describe("search quality", () => {
     // A write in one conversation drops only that conversation's vectors.
     f.index.indexContent(A, "a2.md", "# A2\n\nAnother invoice.");
     expect(f.index.cachedVectorScopes().sort()).toEqual([B, KB_GLOBAL_SCOPE].sort());
-    // A conversation does not see what it may not read in the shared copy.
-    expect(await f.index.search({ readable: f.index.readableFor(B, false), query: "feline" })).toEqual([]);
+    // A conversation bound to another global document searches the shared copy but sees only what it may read.
+    f.index.indexContent(KB_GLOBAL_SCOPE, "other.md", "# Other\n\nThe rocket orbit is high.");
+    await f.settle();
+    f.repos.kb.bind("other.md", B, "test");
+    const bound = await f.index.search({ readable: f.index.readableFor(B, false), query: "feline", threshold: -1, limit: 20 });
+    expect(bound.map((h) => `${h.chunk.scopeKey}|${h.chunk.path}`)).not.toContain(`${KB_GLOBAL_SCOPE}|pets.md`);
+    expect(bound.map((h) => `${h.chunk.scopeKey}|${h.chunk.path}`)).toContain(`${KB_GLOBAL_SCOPE}|other.md`);
+    expect(f.index.cachedVectorScopes().filter((scope) => scope === KB_GLOBAL_SCOPE)).toHaveLength(1);
   });
 
   test("a lexical and semantic match is one hit carrying the similarity", async () => {

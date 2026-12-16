@@ -35,7 +35,11 @@ export function kbConversationShare(limit: number): number {
   return Math.max(Math.floor(limit / 5), Math.min(limit, 1_000));
 }
 const EMBED_BATCH = 16;
-/** Scopes whose vectors stay in memory: each scope is cached once, `global` included, whoever searches it. */
+/**
+ * Scopes whose vectors stay in memory: each scope is cached once, `global` included, whoever searches it. At the
+ * worst, 32 conversations at their full share (10 000 rows of `dim` int8 bytes each by default, about 10 MB at
+ * 1 024 dimensions) plus `global`: a few hundred MB only on an installation that large; the least used go first.
+ */
 const VECTOR_CACHE_ENTRIES = 32;
 const RRF_K = 60;
 const RANK_DEPTH = 40;
@@ -192,20 +196,25 @@ export class KbIndex {
     if (existing && existing.sha256 === sha256 && existing.status === "ready" && !meta.sourceKind && !meta.sourceRef) return existing;
     const parsed = parseDocument(content);
     const chunks = chunkMarkdown(content);
-    const room = this.room(scopeKey, existing?.chunkCount ?? 0);
-    if (chunks.length > room.free) {
-      const where = room.share === null ? "The knowledge base is at its chunk limit." : "This conversation's knowledge base is at its share of the chunk limit.";
+    const own = existing?.chunkCount ?? 0;
+    const room = this.room(scopeKey, own);
+    // A version no larger than the one indexed always fits: a conversation already over its share (an older
+    // installation, a lowered limit) can still edit and shrink what it has.
+    if (chunks.length > room.free && chunks.length > own) {
+      const where = room.bound === "limit" ? "The knowledge base is at its chunk limit." : "This conversation's knowledge base is at its share of the chunk limit.";
       if (existing && existing.chunkCount > 0) {
         // The version indexed before stays as it was: better slightly out of date than not searchable at all.
         this.kb.failDocument(existing.id, `${where} The previous version stays searchable.`, this.now());
       } else {
         const failed = this.kb.upsertDocument({
-          scopeKey, path, title: (parsed.title || titleFromPath(path)).slice(0, 200), sourceKind: meta.sourceKind ?? sourceKindOf(parsed.frontmatter.source_kind), sourceRef: meta.sourceRef,
+          scopeKey, path, title: (parsed.title || titleFromPath(path)).slice(0, 200),
+          sourceKind: meta.sourceKind ?? (existing ? undefined : sourceKindOf(parsed.frontmatter.source_kind)),
+          sourceRef: meta.sourceRef ?? (existing ? undefined : parsed.frontmatter.source?.slice(0, 2_048)),
           sha256, bytes: Buffer.byteLength(content), createdBy: meta.createdBy, now: this.now(),
         });
         this.kb.failDocument(failed.id, where, this.now());
       }
-      const bound = room.share === null ? `the limit is ${room.limit}` : `this conversation may hold ${room.share} of the installation's ${room.limit}`;
+      const bound = room.bound === "limit" ? `the limit is ${room.limit}` : `this conversation may hold ${room.share} of the installation's ${room.limit}`;
       throw new KbIndexError("KB_CHUNK_LIMIT", `This document needs ${chunks.length} chunks and there is room for ${Math.max(0, room.free)}; ${bound}.`);
     }
     const frontmatter = parsed.frontmatter;
@@ -235,12 +244,14 @@ export class KbIndex {
   }
 
   /** How many chunks a document of `scopeKey` that holds `own` now may grow to, and the bounds that decide it. */
-  private room(scopeKey: string, own: number): { free: number; limit: number; share: number | null } {
+  private room(scopeKey: string, own: number): { free: number; limit: number; share: number | null; bound: "limit" | "share" } {
     const limit = this.deps.maxChunks?.() ?? KB_DEFAULT_MAX_CHUNKS;
     const free = limit - (this.kb.countChunks() - own);
-    if (scopeKey === KB_GLOBAL_SCOPE) return { free, limit, share: null };
+    if (scopeKey === KB_GLOBAL_SCOPE) return { free, limit, share: null, bound: "limit" };
     const share = kbConversationShare(limit);
-    return { free: Math.min(free, share - (this.kb.countChunks(scopeKey) - own)), limit, share };
+    const shareFree = share - (this.kb.countChunks(scopeKey) - own);
+    // The tighter of the two decides, and the error names it.
+    return shareFree < free ? { free: shareFree, limit, share, bound: "share" } : { free, limit, share, bound: "limit" };
   }
 
   remove(scopeKey: string, path: string): void {
