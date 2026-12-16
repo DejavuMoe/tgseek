@@ -117,6 +117,8 @@ The official marketplace lists the channel plugins (see the channel pages of thi
 
 **The plugin does not start.** The row under **Installed** shows the reason. The usual ones: a required setting is missing, a secret it needs is not released to it (open the secret in the vault and add the plugin to the consumers allowed to use it), or the plugin needs a newer tgseek.
 
+**The vault marks a consumer "gone" or "wrong kind".** "Gone" means the secret is still granted to something that no longer exists, such as an uninstalled plugin or a deleted channel; **Clean up** in that row removes those grants and leaves the value and every other consumer as they are. Nothing is removed until you ask. "Wrong kind" means the plugin or channel reads only the secret kinds it declares and this secret is another kind, so it will never get it: open the secret and pick one of the kinds the form lists under the consumer.
+
 **An update keeps asking for approval.** The new version asks for a permission the installed one does not have. Read the marked difference in the review, then approve or keep the version you have.
 
 **Its requests fail after you set a proxy.** A plugin's web requests follow your network settings. With a proxy configured they go through it and never fall back to a direct connection; fix the proxy under **System & Security → Network egress**.

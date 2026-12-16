@@ -846,6 +846,8 @@ export interface Secret {
   allowedConsumers: string[];
   updatedAt: number;
   description?: string; headerHint?: string; bindings?: SecretBinding[];
+  /** Saved consumers that no longer exist (a deleted channel, an uninstalled plugin, a removed tool, MCP server or template). */
+  missingConsumers?: string[];
 }
 export type ConsumerType = "template" | "plugin" | "tool" | "mcp" | "channel";
 export interface SecretConsumer {
@@ -854,6 +856,8 @@ export interface SecretConsumer {
   installed?: boolean;
   /** Where the suggestion comes from, e.g. `marketplace`. */
   source?: string;
+  /** Secret kinds a plugin or a channel driver declares (`*` for any); the vault releases no other kind to it. */
+  kinds?: string[];
 }
 export interface GithubPatGuidance {
   fineGrained: {

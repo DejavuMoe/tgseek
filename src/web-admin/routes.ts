@@ -139,7 +139,7 @@ export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "kbIndex" | "kbI
   /** Daily model budgets, for the dashboard; absent: none are kept. */
   budget?: Pick<BudgetService, "limits" | "spent" | "dayStart">;
   /** The tool registry: what each capability includes, and what a limited rule may name. */
-  tools?: { bundle(capability: Capability): string[] };
+  tools?: { bundle(capability: Capability): string[]; has?(name: string): boolean };
   multimodal?: Pick<MultimodalClient, "probe">;
   fallback?: Pick<FallbackManager, "status"> & Partial<Pick<FallbackManager, "pin" | "setChain" | "disable" | "setAuto" | "refresh" | "refreshing">>;
   runtimeInfo?: { startedAt: number; channels?(): RegistryHealth };
@@ -444,6 +444,8 @@ export interface Consumer {
   type: typeof customConsumerTypes[number];
   label: string;
   installed?: boolean;
+  /** Secret kinds a plugin declares in its `secrets` permission (`*` for any); the vault releases no other kind to it. */
+  kinds?: string[];
 }
 
 const githubPatGuidance = {
@@ -469,15 +471,24 @@ const githubPatGuidance = {
 };
 export type GithubPatGuidance = typeof githubPatGuidance;
 
-function secretConsumers({ playbooks, plugins, marketplace, mcp }: WebAdminDeps) {
+/** The `secrets` entries of a permission object, or an empty list. */
+function secretKindsOf(permissions: unknown): string[] {
+  const kinds = (permissions as { secrets?: unknown } | null | undefined)?.secrets;
+  return Array.isArray(kinds) ? kinds.filter((kind): kind is string => typeof kind === "string") : [];
+}
+
+function secretConsumers({ playbooks, plugins, marketplace, mcp, repos }: WebAdminDeps) {
+  const granted = new Map((repos.plugins?.list() ?? []).map((plugin) => [plugin.id, secretKindsOf(plugin.permissions)]));
   const consumers: Consumer[] = playbooks.list()
     .filter((def) => !def.secretConsumer || def.secretConsumer === templateConsumer(def.id))
     .map(({ id, title }) => ({ id: templateConsumer(id), type: "template", label: title }));
   for (const plugin of plugins?.status() ?? []) {
     if (plugin.kind !== "extension") continue;
-    consumers.push({ id: pluginConsumer(plugin.id), type: "plugin", label: plugin.name, installed: true });
+    const kinds = granted.get(plugin.id);
+    consumers.push({ id: pluginConsumer(plugin.id), type: "plugin", label: plugin.name, installed: true, ...(kinds ? { kinds } : {}) });
+    // A plugin's tool reads a secret through the plugin's grant, so the same declared kinds apply to it.
     for (const tool of plugin.contributes.tools) {
-      consumers.push({ id: toolConsumer(tool), type: "tool", label: tool });
+      consumers.push({ id: toolConsumer(tool), type: "tool", label: tool, ...(kinds ? { kinds } : {}) });
     }
   }
   const used = new Set(consumers.map((consumer) => consumer.id));
@@ -485,12 +496,56 @@ function secretConsumers({ playbooks, plugins, marketplace, mcp }: WebAdminDeps)
     const id = pluginConsumer(item.id);
     if (used.has(id)) continue;
     used.add(id);
-    consumers.push({ id, type: "plugin", label: item.name, installed: false });
+    consumers.push({ id, type: "plugin", label: item.name, installed: false, kinds: secretKindsOf(item.permissions) });
   }
   for (const { id, name } of mcp?.list() ?? []) {
     consumers.push({ id: mcpConsumer(id), type: "mcp", label: name, installed: true });
   }
   return { consumers, customConsumerTypes, guidance: { github_pat: githubPatGuidance } };
+}
+
+/**
+ * Whether a vault consumer names something that no longer exists (DU-100): a channel instance, an installed plugin,
+ * a tool of the core or of an installed plugin, an MCP server or a template. A disabled plugin still exists, and so
+ * do its tools and templates. `*` and a kind the console cannot check are never reported gone.
+ */
+export function consumerPresence(deps: Pick<WebAdminDeps, "repos" | "plugins" | "playbooks" | "mcp" | "tools">): (consumer: string) => boolean {
+  const statuses = deps.plugins?.status() ?? [];
+  const installed = new Set([...statuses.map((plugin) => plugin.id), ...(deps.repos.plugins?.list().map((plugin) => plugin.id) ?? [])]);
+  const pluginTools = new Set([
+    ...statuses.flatMap((plugin) => plugin.contributes.tools),
+    ...(deps.repos.plugins?.list().flatMap((plugin) => {
+      const tools = (plugin.permissions as { tools?: unknown }).tools;
+      return Array.isArray(tools) ? tools.filter((tool): tool is string => typeof tool === "string") : [];
+    }) ?? []),
+  ]);
+  // A plugin that failed to load has no live definition; its approved `playbook:` entries still name its templates.
+  const templates = new Set([
+    ...statuses.flatMap((plugin) => plugin.templateIds),
+    ...(deps.repos.plugins?.list().flatMap((plugin) => {
+      const automation = (plugin.permissions as { automation?: unknown }).automation;
+      return Array.isArray(automation)
+        ? automation.filter((entry): entry is string => typeof entry === "string" && entry.startsWith("playbook:")).map((entry) => entry.slice(9))
+        : [];
+    }) ?? []),
+  ]);
+  const servers = deps.mcp ? new Set(deps.mcp.list().map((server) => server.id)) : null;
+  return (consumer) => {
+    if (consumer === "*") return false;
+    const at = consumer.indexOf(":");
+    // An entry without a type (an old bare template id) matches no consumer in the vault: it grants nothing, so it is a dead grant.
+    if (at < 0) return true;
+    const type = consumer.slice(0, at);
+    const name = consumer.slice(at + 1);
+    switch (type) {
+      case "channel": return deps.repos.channels.get(name) === null;
+      case "plugin": return !installed.has(name);
+      case "tool": return deps.tools?.has ? !deps.tools.has(name) && !pluginTools.has(name) : false;
+      case "mcp": return servers ? !servers.has(name) : false;
+      case "template": return !deps.playbooks.get(name) && !templates.has(name);
+      default: return false;
+    }
+  };
 }
 
 function templateViews({ playbooks, secrets, plugins }: WebAdminDeps, locale: Locale) {
@@ -792,7 +847,11 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       }
       case "marketplace": return json(await available(marketplace).fetchCatalog({ force: query.get("refresh") === "1" }));
       case "playbooks": return json({ playbooks: templateViews(deps, locale) });
-      case "secrets": return json({ configured: secrets.configured, secrets: secrets.list() });
+      case "secrets": {
+        // A consumer that no longer exists is marked (DU-100), never removed without the operator.
+        const gone = consumerPresence(deps);
+        return json({ configured: secrets.configured, secrets: secrets.list().map((secret) => ({ ...secret, missingConsumers: secret.allowedConsumers.filter(gone) })) });
+      }
     }
   }
 
@@ -1559,6 +1618,24 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     // Every run with what its model calls used (DU-94); calls are matched by the job's id and the run's time.
     if (action === "runs" && method === "GET") {
       return json({ runs: repos.taskStates.listRuns(id, limit()).map((run) => ({ ...run, spend: repos.usage.jobSpend(id, run.startedAt, run.finishedAt) })) });
+    }
+  }
+
+  if (resource === "secrets" && id && action === "prune" && method === "POST") {
+    // Removes the consumers that no longer exist, decided here and now; nothing else of the secret changes.
+    if (!secrets.configured) throw new ApiError(503, msg("api.secrets.vaultUnavailable"));
+    const secret = found(secrets.list().find((item) => item.name === id), msg("api.secrets.notFound"));
+    const gone = consumerPresence(deps);
+    const removed = secret.allowedConsumers.filter(gone);
+    // Bindings stay as they are: they only narrow where a consumer may send the secret, and dropping the last of them
+    // would lift that restriction from the consumers that remain.
+    if (removed.length === 0) return json({ removed, secret: { ...secret, missingConsumers: [] } });
+    try {
+      const saved = secrets.set({ name: secret.name, allowedConsumers: secret.allowedConsumers.filter((consumer) => !gone(consumer)) });
+      return json({ removed, secret: { ...saved, missingConsumers: [] } });
+    } catch (err) {
+      if (err instanceof SecretVaultError) throw new ApiError(400, passOn(err));
+      throw err;
     }
   }
 

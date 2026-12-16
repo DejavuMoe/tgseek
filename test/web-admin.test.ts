@@ -37,7 +37,7 @@ import { ToolError } from "../src/tools/types";
 import { TaskTracker } from "../src/util/tasks";
 import { AdminConfigError, createPlaybookPreview, isLoopbackBind, WebAdminServer, type WebAdminDeps } from "../src/web-admin";
 import { openLogStreams } from "../src/web-admin/agent-routes";
-import { maskProxyPassword } from "../src/web-admin/routes";
+import { consumerPresence, maskProxyPassword } from "../src/web-admin/routes";
 import { createEgressTester } from "../src/web/proxy-check";
 import { ProxyRouter, type EgressRoute } from "../src/web/proxy-router";
 import { GITHUB_SECURITY_WATCH_ID, githubSecurityWatch } from "./fixtures/plugins/github-watch/template";
@@ -838,7 +838,8 @@ describe("web admin management API", () => {
     const ciphertext = repos.secrets.get(metadata.name)!.ciphertext;
     expect(ciphertext).not.toContain(value);
     const listed = await browser.call("secrets");
-    expect(await listed.json()).toEqual({ configured: true, secrets: [{ ...metadata, updatedAt: expect.any(Number) }] });
+    // No template `sample` is registered here, so the list marks that grant as gone (DU-100).
+    expect(await listed.json()).toEqual({ configured: true, secrets: [{ ...metadata, updatedAt: expect.any(Number), missingConsumers: ["template:sample"] }] });
     const changed = await browser.call("secrets", "POST", {
       name: metadata.name, kind: "header_token", allowedConsumers: ["template:new-watch", "tool:lookup_item"],
       description: "Read-only service key", headerHint: "X-Api-Key",
@@ -871,7 +872,7 @@ describe("web admin management API", () => {
     })).status).toBe(400);
     // Without the master key the vault still lists metadata but refuses writes.
     deps.secrets = new SecretsVault(repos.secrets);
-    expect(await (await browser.call("secrets")).json()).toEqual({ configured: false, secrets: [newMeta] });
+    expect(await (await browser.call("secrets")).json()).toEqual({ configured: false, secrets: [{ ...newMeta, missingConsumers: ["template:new-watch"] }] });
     expect((await browser.call("secrets", "POST", { name: metadata.name, description: "locked" })).status).toBe(503);
     const deleted = await browser.call("secrets/example-key", "DELETE");
     expect(deleted.status).toBe(200);
@@ -1867,7 +1868,8 @@ test("plugin and marketplace REST contract: review, approval, install, hot upgra
   });
   expect(catalog.items.filter((item) => matchesCategory(item, "utility")).map(({ id }) => id)).toEqual(["demo"]);
   expect(catalog.items.filter((item) => matchesCategory(item, "general"))).toEqual([]);
-  expect(await json("secrets/consumers")).toMatchObject({ consumers: [{ id: "plugin:demo", installed: false }] });
+  // A plugin's declared secret kinds come with it (none here), so the console can warn about a kind it will not read.
+  expect(await json("secrets/consumers")).toMatchObject({ consumers: [{ id: "plugin:demo", installed: false, kinds: [] }] });
 
   const { preview } = await json<{ preview: PluginPreview }>("marketplace/preview", "POST", { sourceId: "official", itemId: "demo" });
   expect(preview).toMatchObject({
@@ -1888,10 +1890,13 @@ test("plugin and marketplace REST contract: review, approval, install, hot upgra
     id: "demo", version: "1.0.0", source: "installed", enabled: false, active: false, removable: true,
     installed: { sourceId: "official", sha256: v1.sha256, permissionsHash: preview.permissionsHash },
   });
-  expect(await json("secrets/consumers")).toMatchObject({ consumers: [{ id: "plugin:demo", type: "plugin", installed: true }] });
+  expect(await json("secrets/consumers")).toMatchObject({ consumers: [{ id: "plugin:demo", type: "plugin", installed: true, kinds: [] }] });
 
   // ---- switches and settings ----------------------------------------------------------
   expect((await json<{ plugin: PluginView }>("plugins/demo/enable", "POST")).plugin).toMatchObject({ enabled: true, active: true, contributes: { tools: ["demo_version"] } });
+  // The plugin's tool reads secrets through the plugin's grant: it carries the same declared kinds.
+  expect((await json<{ consumers: Array<{ id: string; kinds?: string[] }> }>("secrets/consumers")).consumers.find((consumer) => consumer.id === "tool:demo_version"))
+    .toMatchObject({ type: "tool", kinds: [] });
   expect((await json<{ plugin: PluginView }>("plugins/demo/config", "PUT", { config: { label: "console" } })).plugin).toMatchObject({ active: true, config: { label: "console" }, generation: 2 });
   expect(await refused("plugins/demo/config", "PUT", { config: { label: 5 } })).toEqual([400, "INVALID_CONFIG"]);
 
@@ -2010,11 +2015,33 @@ test("plugin and marketplace REST contract: review, approval, install, hot upgra
   expect((await api.call("channels/nope", "PATCH", { enabled: true })).status).toBe(404);
 
   // ---- removal ------------------------------------------------------------------------
+  // A secret granted to what is about to be removed, beside consumers that stay (DU-100).
+  const granted = ["channel:echo-a", "plugin:echo-channel", "plugin:from-url", "plugin:demo", "tool:demo_version", "template:missing-template", "*"];
+  await json("secrets", "POST", { name: "shared-key", kind: "api_key", value: "sk-du100-value", allowedConsumers: granted, description: "kept", headerHint: "X-Key" });
+  const missingOf = async () => (await json<{ secrets: Array<{ name: string; missingConsumers: string[] }> }>("secrets")).secrets.find((secret) => secret.name === "shared-key")!.missingConsumers;
+  expect(await missingOf()).toEqual(["template:missing-template"]);
   expect(await refused("plugins/echo-channel", "DELETE")).toEqual([409, "PLUGIN_HAS_CHANNELS"]);
   expect(await json("channels/echo-a", "DELETE")).toEqual({ deleted: true });
   expect(await json("plugins/echo-channel?purgeData=1", "DELETE")).toEqual({ removed: true, purgedData: true });
   expect(existsSync(join(dataDir, "plugins", "echo-channel"))).toBe(false);
   expect(await json("plugins/from-url", "DELETE", { purgeData: false })).toEqual({ removed: true, purgedData: false });
+  // Removing something marks the grant; nothing is removed until the operator asks.
+  expect(await missingOf()).toEqual(["channel:echo-a", "plugin:echo-channel", "plugin:from-url", "template:missing-template"]);
+  expect((deps.secrets as SecretsVault).list().find((secret) => secret.name === "shared-key")!.allowedConsumers).toEqual(granted);
+  const pruned = await api.call("secrets/shared-key/prune", "POST");
+  const prunedText = await pruned.text();
+  expect(pruned.status).toBe(200);
+  expect(prunedText).not.toContain("sk-du100-value");
+  expect(JSON.parse(prunedText)).toMatchObject({
+    removed: ["channel:echo-a", "plugin:echo-channel", "plugin:from-url", "template:missing-template"],
+    secret: { name: "shared-key", kind: "api_key", allowedConsumers: ["plugin:demo", "tool:demo_version", "*"], description: "kept", headerHint: "X-Key", missingConsumers: [] },
+  });
+  // The value is untouched and still released only to the consumers that stay.
+  const vault = deps.secrets as SecretsVault;
+  expect(vault.resolveForPlugin("shared-key", "demo").value).toBe("sk-du100-value");
+  expect(() => vault.resolveForPlugin("shared-key", "from-url")).toThrow();
+  expect(await json("secrets/shared-key/prune", "POST")).toMatchObject({ removed: [] });
+  expect((await refused("secrets/nope/prune", "POST"))[0]).toBe(404);
   expect(await refused("plugins/compiled-test", "DELETE")).toEqual([404, "PLUGIN_NOT_INSTALLED"]);
   expect((await json<{ plugins: PluginView[] }>("plugins")).plugins.map((plugin) => plugin.id)).toEqual(["compiled-test", "demo"]);
   // The removed declarative endpoints stay gone.
@@ -2426,4 +2453,31 @@ describe("errors in the console's language", () => {
     // An unknown language falls back to the installation's default.
     expect(await (await browser.call("overview/a/b/c", "GET", undefined, { "x-tgseek-locale": "fr" })).json()).toEqual({ error: "找不到这个页面。" });
   });
+});
+
+test("a vault consumer is gone only when what it names no longer exists (DU-100)", () => {
+  const gone = consumerPresence({
+    repos: {
+      channels: { get: (id: string) => (id === "tg" ? {} : null) },
+      // An installed plugin that is switched off, or failed to load, is not running, but it, its approved tools and
+      // its templates (its `playbook:` automation entries) still exist.
+      plugins: { list: () => [{ id: "off-plugin", permissions: { tools: ["off_tool"], automation: ["playbook:off-template", "schedule"] } }] },
+    },
+    plugins: { status: () => [{ id: "on-plugin", contributes: { tools: ["on_tool"] }, templateIds: ["plugin-template"] }] },
+    playbooks: { get: (id: string) => (id === "core-template" ? {} : undefined) },
+    mcp: { list: () => [{ id: "files" }] },
+    tools: { bundle: () => [], has: (name: string) => name === "web_search" },
+  } as unknown as Parameters<typeof consumerPresence>[0]);
+  const present = ["channel:tg", "plugin:on-plugin", "plugin:off-plugin", "tool:web_search", "tool:on_tool", "tool:off_tool",
+    "mcp:files", "template:core-template", "template:plugin-template", "template:off-template", "*", "custom-kind:x"];
+  expect(present.filter(gone)).toEqual([]);
+  // An old bare template id matches nothing in the vault, so it is a dead grant too.
+  expect(["channel:old", "plugin:removed", "tool:removed_tool", "mcp:old", "template:old", "template:schedule", "bare-template-id"].filter(gone))
+    .toEqual(["channel:old", "plugin:removed", "tool:removed_tool", "mcp:old", "template:old", "template:schedule", "bare-template-id"]);
+  // Without a way to ask, a tool or an MCP server is never reported gone.
+  const unknown = consumerPresence({
+    repos: { channels: { get: () => null }, plugins: { list: () => [] } }, plugins: { status: () => [] },
+    playbooks: { get: () => undefined }, tools: { bundle: () => [] },
+  } as unknown as Parameters<typeof consumerPresence>[0]);
+  expect(["tool:anything", "mcp:anything"].filter(unknown)).toEqual([]);
 });
