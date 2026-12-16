@@ -180,6 +180,12 @@ export async function seedStorage(dataDir: string, baseUrl: string): Promise<voi
     for (const [index, purpose] of PURPOSES.entries()) {
       repos.usage.record({ slot: "chat", purpose, providerId: "opencode-go", modelId: MODEL_IDS[0], inputTokens: 900 - index * 120, outputTokens: 210, latencyMs: 380 });
     }
+    // Failures with their classes (DU-99), and spending of the global scope and of a profile, which are no conversations.
+    for (const errorClass of ["timeout", "timeout", "rate-limit"]) {
+      repos.usage.record({ slot: "embedding", purpose: "embedding", providerId: "opencode-go", modelId: MODEL_IDS[0], ok: false, errorClass, latencyMs: 9000 });
+    }
+    repos.usage.record({ slot: "fast", purpose: "compaction", providerId: "opencode-go", modelId: MODEL_IDS[0], ok: false, errorClass: "too-long", latencyMs: 1200 });
+    repos.usage.record({ slot: "chat", purpose: "learning", scopeKey: "global", providerId: "opencode-go", modelId: MODEL_IDS[0], inputTokens: 400, outputTokens: 80, latencyMs: 500 });
 
     // A self-stated profile with a shared and a private entry, and one retired entry; a second person without a name.
     repos.acl.upsertUser({ platform: "e2e", userId: PERSON_ID, displayName: PERSON_NAME, isBot: false, lastSeenScope: group.scopeKey });

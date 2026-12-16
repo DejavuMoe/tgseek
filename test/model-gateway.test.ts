@@ -160,14 +160,14 @@ describe("cost (MG-3)", () => {
     const registry = new LlmRegistry(repos, silentLog);
     reset();
     const caller = callerKeyOf(INSTANCE, "42")!;
-    await registry.generate({ slot: "chat", sessionKey: "s", scopeKey: GROUP_SCOPE, callerKey: caller, messages: user("hi") });
+    await registry.generate({ purpose: "chat", slot: "chat", sessionKey: "s", scopeKey: GROUP_SCOPE, callerKey: caller, messages: user("hi") });
     // 1 000 input at $4 and 100 output at $20 per million.
     expect(repos.usage.spend(0, { callerKey: caller })).toEqual({ tokens: 1_100, costMicroUsd: 6_000 });
     expect(repos.usage.spend(0, { scopeKey: GROUP_SCOPE }).costMicroUsd).toBe(6_000);
     expect(repos.usage.summarize(0)).toMatchObject({ costMicroUsd: 6_000, unpricedTokens: 0 });
     // A model without a price counts as tokens only.
     repos.providers.assignSlot(slot("p", "my-own-model"));
-    await registry.generate({ slot: "chat", sessionKey: "s", messages: user("hi") });
+    await registry.generate({ purpose: "chat", slot: "chat", sessionKey: "s", messages: user("hi") });
     expect(repos.usage.summarize(0)).toMatchObject({ costMicroUsd: 6_000, unpricedTokens: 1_100 });
     expect(repos.usage.byScope(0)).toMatchObject([{ scopeKey: GROUP_SCOPE, calls: 1, costMicroUsd: 6_000 }]);
   });
@@ -349,12 +349,12 @@ describe("daily budgets (MG-3)", () => {
     reset(() => Response.json({ choices: [{ message: { content: "", tool_calls: [
       { id: "unexpected", type: "function", function: { name: "example", arguments: "{}" } },
     ] }, finish_reason: "tool_calls" }] }));
-    const response = await registry.generate({ ...request, tools: [{ name: "example", description: "test", parameters: {} }], onDelta: () => {} });
+    const response = await registry.generate({ purpose: "chat", ...request, tools: [{ name: "example", description: "test", parameters: {} }], onDelta: () => {} });
     expect(response.toolCalls).toEqual([]);
     expect(seen[0]!.body.tools).toBeUndefined();
     expect(seen[0]!.body.stream).not.toBe(true);
-    await expect(registry.generate({ ...request, requireDocuments: true })).rejects.toThrow("cannot read documents");
-    await expect(registry.generate({ ...request, nativeSearch: { maxUses: 2 } })).rejects.toThrow("disabled");
+    await expect(registry.generate({ purpose: "chat", ...request, requireDocuments: true })).rejects.toThrow("cannot read documents");
+    await expect(registry.generate({ purpose: "chat", ...request, nativeSearch: { maxUses: 2 } })).rejects.toThrow("disabled");
     expect(seen).toHaveLength(1);
   });
 
@@ -395,7 +395,7 @@ describe("daily budgets (MG-3)", () => {
     await expect(registry.generate({ ...request, nativeSearch: { maxUses: 3, dialect: "zhipu", probe: true } })).rejects.toThrow();
     expect(seen.map((r) => [r.body.model, r.body.tools])).toEqual([["m", [{ type: "web_search", web_search: { enable: true, search_result: true } }]]]);
     reset();
-    await registry.generate({ slot: "chat", sessionKey: "x", messages: user("hello") });
+    await registry.generate({ purpose: "chat", slot: "chat", sessionKey: "x", messages: user("hello") });
     expect(seen.map((r) => r.body.model)).toEqual(["m"]);
   });
 
@@ -408,11 +408,11 @@ describe("daily budgets (MG-3)", () => {
     registry.budget = budget;
     reset();
     spend(GROUP_SCOPE, undefined, 100, null);
-    await expect(registry.generate({ slot: "chat", sessionKey: "s", scopeKey: GROUP_SCOPE, messages: user("hi") })).rejects.toThrow(BudgetExhaustedError);
+    await expect(registry.generate({ purpose: "chat", slot: "chat", sessionKey: "s", scopeKey: GROUP_SCOPE, messages: user("hi") })).rejects.toThrow(BudgetExhaustedError);
     expect(seen).toEqual([]);
     // Another conversation is not held back, and neither is an exempt request.
-    expect((await registry.generate({ slot: "chat", sessionKey: "s", scopeKey: OWNER_DM, messages: user("hi") })).text).toBe("ok");
-    expect((await registry.generate({ slot: "chat", sessionKey: "s", scopeKey: GROUP_SCOPE, budgetExempt: true, messages: user("hi") })).text).toBe("ok");
+    expect((await registry.generate({ purpose: "chat", slot: "chat", sessionKey: "s", scopeKey: OWNER_DM, messages: user("hi") })).text).toBe("ok");
+    expect((await registry.generate({ purpose: "chat", slot: "chat", sessionKey: "s", scopeKey: GROUP_SCOPE, budgetExempt: true, messages: user("hi") })).text).toBe("ok");
   });
 
   test("the member is told once a day in the conversation, the owners once per budget, and nothing of what was written is passed on", async () => {
@@ -454,10 +454,10 @@ describe("routing (MG-2, MG-6)", () => {
     repos.providers.assignSlot(slot("p", "slot-model"));
     const registry = new LlmRegistry(repos, silentLog);
     reset();
-    await registry.generate({ slot: "chat", sessionKey: "s", messages: user("hi"), model: { providerId: "q", modelId: "own-model" } });
+    await registry.generate({ purpose: "chat", slot: "chat", sessionKey: "s", messages: user("hi"), model: { providerId: "q", modelId: "own-model" } });
     expect(seen[0]).toMatchObject({ path: "/q/v1/chat/completions", body: { model: "own-model", max_tokens: 500, temperature: 0.5 } });
     repos.providers.upsert({ ...provider("q"), enabled: false });
-    await registry.generate({ slot: "chat", sessionKey: "s", messages: user("hi"), model: { providerId: "q", modelId: "own-model" } });
+    await registry.generate({ purpose: "chat", slot: "chat", sessionKey: "s", messages: user("hi"), model: { providerId: "q", modelId: "own-model" } });
     expect(seen[1]).toMatchObject({ path: "/p/v1/chat/completions", body: { model: "slot-model" } });
   });
 
@@ -468,12 +468,12 @@ describe("routing (MG-2, MG-6)", () => {
     repos.providers.assignSlot({ ...slot("p", "slot-model"), fallbacks: [{ providerId: "p", modelId: "backup-1" }, { providerId: "p", modelId: "backup-2" }] });
     const registry = new LlmRegistry(repos, silentLog);
     reset((req) => (req.body.model === "own-model" || req.body.model === "backup-1" ? refuse(500) : undefined));
-    const own = await registry.generate({ slot: "chat", sessionKey: "s", messages: user("hi"), model: { providerId: "p", modelId: "own-model" } });
+    const own = await registry.generate({ purpose: "chat", slot: "chat", sessionKey: "s", messages: user("hi"), model: { providerId: "p", modelId: "own-model" } });
     expect(own.text).toBe("ok");
     expect(seen.map((r) => r.body.model)).toEqual(["own-model", "slot-model"]);
     reset((req) => (req.body.model === "slot-model" || req.body.model === "backup-1" ? refuse(500) : undefined));
     registry.clearCooldown();
-    await registry.generate({ slot: "chat", sessionKey: "s", messages: user("hi") });
+    await registry.generate({ purpose: "chat", slot: "chat", sessionKey: "s", messages: user("hi") });
     expect(seen.map((r) => r.body.model)).toEqual(["slot-model", "backup-1", "backup-2"]);
   });
 
@@ -504,7 +504,7 @@ describe("routing (MG-2, MG-6)", () => {
       });
       if (seen.length === 2) return refuse(429);
     });
-    const result = await registry.generate({ slot: "chat", sessionKey: "s", messages: user("hi"), nativeSearch: { maxUses: 2 } });
+    const result = await registry.generate({ purpose: "chat", slot: "chat", sessionKey: "s", messages: user("hi"), nativeSearch: { maxUses: 2 } });
     expect(result.text).toBe("ok");
     expect(seen).toHaveLength(3);
     expect(repos.db.query("SELECT input_tokens, output_tokens, ok FROM usage_events ORDER BY rowid").all()).toEqual([
@@ -519,7 +519,7 @@ describe("routing (MG-2, MG-6)", () => {
     repos.providers.assignSlot(slot("p", "m"));
     const registry = new LlmRegistry(repos, silentLog);
     reset((req) => (req.key === "sk-p-primary-key" ? refuse(429, "slow down") : undefined));
-    expect((await registry.generate({ slot: "chat", sessionKey: "s", messages: user("hi") })).text).toBe("ok");
+    expect((await registry.generate({ purpose: "chat", slot: "chat", sessionKey: "s", messages: user("hi") })).text).toBe("ok");
     expect(seen.map((r) => r.key)).toEqual(["sk-p-primary-key", "sk-p-second-key"]);
     expect(registry.keyCooldowns()).toMatchObject([{ providerId: "p", resting: 1, keys: 3 }]);
     // The model itself is not cooling: only one of its keys is.
@@ -527,7 +527,7 @@ describe("routing (MG-2, MG-6)", () => {
     // The resting key is tried last from now on, also by a new process.
     const restarted = new LlmRegistry(repos, silentLog);
     reset();
-    await restarted.generate({ slot: "chat", sessionKey: "s", messages: user("hi") });
+    await restarted.generate({ purpose: "chat", slot: "chat", sessionKey: "s", messages: user("hi") });
     expect(seen.map((r) => r.key)).toEqual(["sk-p-second-key"]);
     expect(restarted.keyCooldowns()).toMatchObject([{ providerId: "p", resting: 1 }]);
     // No key is ever written into the record of what rests.
@@ -543,7 +543,7 @@ describe("routing (MG-2, MG-6)", () => {
     repos.providers.assignSlot({ ...slot("p", "m"), fallbacks: [{ providerId: "p", modelId: "backup" }] });
     const registry = new LlmRegistry(repos, silentLog);
     reset((req) => (req.body.model === "m" ? refuse(401, "bad key") : undefined));
-    await registry.generate({ slot: "chat", sessionKey: "s", messages: user("hi") });
+    await registry.generate({ purpose: "chat", slot: "chat", sessionKey: "s", messages: user("hi") });
     expect(seen.map((r) => [r.key, r.body.model])).toEqual([["sk-p-primary-key", "m"], ["sk-p-second-key", "m"], ["sk-p-primary-key", "backup"]]);
     const restarted = new LlmRegistry(repos, silentLog);
     expect(restarted.cooldowns().map((c) => c.target)).toEqual(["p/m"]);
@@ -577,7 +577,7 @@ describe("structured output (MG-7)", () => {
     const registry = new LlmRegistry(repos, silentLog);
     expect(registry.capabilities(provider("p"), "gpt-6-sol").jsonSchema).toBe(true);
     reset(() => ok('{"verdict":"yes","reason":null,"tags":null}'));
-    const outcome = await generateStructured(registry, { slot: "chat", sessionKey: "s", messages: user("judge") }, shape);
+    const outcome = await generateStructured(registry, { purpose: "chat", slot: "chat", sessionKey: "s", messages: user("judge") }, shape);
     expect(outcome).toMatchObject({ ok: true, value: { verdict: "yes", tags: [] }, repaired: false });
     const format = seen[0]!.body.response_format as { type: string; json_schema: { strict: boolean; schema: { required: string[] } } };
     expect(format.type).toBe("json_schema");
@@ -592,18 +592,18 @@ describe("structured output (MG-7)", () => {
     repos.providers.assignSlot(slot("p", "gpt-6-sol"));
     const registry = new LlmRegistry(repos, silentLog);
     reset((req) => ((req.body.response_format as { type?: string } | undefined)?.type === "json_schema" ? refuse(400, "response_format json_schema is not supported") : ok('{"verdict":"no"}')));
-    const first = await generateStructured(registry, { slot: "chat", sessionKey: "s", messages: user("judge") }, shape);
+    const first = await generateStructured(registry, { purpose: "chat", slot: "chat", sessionKey: "s", messages: user("judge") }, shape);
     expect(first).toMatchObject({ ok: true, value: { verdict: "no" } });
     expect(seen.map((r) => (r.body.response_format as { type: string }).type)).toEqual(["json_schema", "json_object"]);
     // Remembered, by this process and by the next one. The model is not cooled for it.
-    await generateStructured(new LlmRegistry(repos, silentLog), { slot: "chat", sessionKey: "s", messages: user("judge") }, shape);
+    await generateStructured(new LlmRegistry(repos, silentLog), { purpose: "chat", slot: "chat", sessionKey: "s", messages: user("judge") }, shape);
     expect((seen[2]!.body.response_format as { type: string }).type).toBe("json_object");
     expect(registry.cooldowns()).toEqual([]);
   });
 
   test("a model that enforces nothing is asked for plain JSON and validated here, with the one repair", async () => {
     const llm = new FakeLlm((_p, i) => ({ text: i === 0 ? '{"verdict":"maybe"}' : 'Here you go: {"verdict":"yes"}' }));
-    const outcome = await generateStructured(llm, { slot: "chat", sessionKey: "s", messages: user("judge") }, shape);
+    const outcome = await generateStructured(llm, { purpose: "chat", slot: "chat", sessionKey: "s", messages: user("judge") }, shape);
     expect(outcome).toMatchObject({ ok: true, repaired: true, value: { verdict: "yes" } });
     expect(llm.calls.map((c) => [c.jsonMode, c.jsonSchema?.name])).toEqual([[true, "answer"], [true, "answer"]]);
   });
@@ -639,7 +639,7 @@ describe("prompt cache (MG-4)", () => {
     repos.providers.assignSlot(slot("p", "gpt-6-sol"));
     const registry = new LlmRegistry(repos, silentLog);
     reset();
-    await registry.generate({ slot: "chat", sessionKey: "secret-session", messages: user("hi") });
+    await registry.generate({ purpose: "chat", slot: "chat", sessionKey: "secret-session", messages: user("hi") });
     expect(seen[0]!.body.prompt_cache_key).toBeUndefined();
     const target: ResolvedTarget = { provider: { ...provider("p"), baseUrl: "https://api.openai.com/v1" }, modelId: "gpt-6", temperature: 0.5, maxTokens: 10, timeoutMs: 1_000 };
     const request: AdapterRequest = { target, sessionKey: "s", messages: user("hi"), cacheKey: "k-123", signal: AbortSignal.timeout(5_000) };
@@ -707,10 +707,10 @@ describe("reasoning effort and sampling (MG-2)", () => {
     repos.providers.assignSlot({ ...slot("p", "gpt-6-sol"), reasoningEffort: "high" });
     const registry = new LlmRegistry(repos, silentLog);
     reset();
-    await registry.generate({ slot: "chat", sessionKey: "s", messages: user("hi") });
-    await registry.generate({ slot: "chat", sessionKey: "s", messages: user("hi"), model: { providerId: "p", modelId: "gpt-6-luna" } });
+    await registry.generate({ purpose: "chat", slot: "chat", sessionKey: "s", messages: user("hi") });
+    await registry.generate({ purpose: "chat", slot: "chat", sessionKey: "s", messages: user("hi"), model: { providerId: "p", modelId: "gpt-6-luna" } });
     // A model without the setting is sent none, whatever the slot says.
-    await registry.generate({ slot: "chat", sessionKey: "s", messages: user("hi"), model: { providerId: "p", modelId: "my-own-model" } });
+    await registry.generate({ purpose: "chat", slot: "chat", sessionKey: "s", messages: user("hi"), model: { providerId: "p", modelId: "my-own-model" } });
     expect(seen.map((r) => r.body.reasoning_effort)).toEqual(["high", "high", undefined]);
     // Saving the slot again without naming the effort keeps it; null clears it.
     repos.providers.assignSlot(slot("p", "gpt-6-sol"));
@@ -726,13 +726,13 @@ describe("reasoning effort and sampling (MG-2)", () => {
     repos.providers.assignSlot({ ...slot("p", "gpt-6-sol"), reasoningEffort: "high" });
     const registry = new LlmRegistry(repos, silentLog);
     reset();
-    await registry.generate({ slot: "chat", sessionKey: "s", messages: user("hi"), reasoningEffort: "low" });
-    await registry.generate({ slot: "chat", sessionKey: "s", messages: user("hi"), reasoningEffort: "medium", model: { providerId: "p", modelId: "gpt-6-luna" } });
-    await registry.generate({ slot: "chat", sessionKey: "s", messages: user("hi"), reasoningEffort: "low", model: { providerId: "p", modelId: "my-own-model" } });
+    await registry.generate({ purpose: "chat", slot: "chat", sessionKey: "s", messages: user("hi"), reasoningEffort: "low" });
+    await registry.generate({ purpose: "chat", slot: "chat", sessionKey: "s", messages: user("hi"), reasoningEffort: "medium", model: { providerId: "p", modelId: "gpt-6-luna" } });
+    await registry.generate({ purpose: "chat", slot: "chat", sessionKey: "s", messages: user("hi"), reasoningEffort: "low", model: { providerId: "p", modelId: "my-own-model" } });
     // A slot without an effort still takes the request's.
     repos.providers.assignSlot({ ...slot("p", "gpt-6-sol"), reasoningEffort: null });
-    await registry.generate({ slot: "chat", sessionKey: "s", messages: user("hi"), reasoningEffort: "medium" });
-    await registry.generate({ slot: "chat", sessionKey: "s", messages: user("hi") });
+    await registry.generate({ purpose: "chat", slot: "chat", sessionKey: "s", messages: user("hi"), reasoningEffort: "medium" });
+    await registry.generate({ purpose: "chat", slot: "chat", sessionKey: "s", messages: user("hi") });
     expect(seen.map((r) => r.body.reasoning_effort)).toEqual(["low", "medium", undefined, "medium", undefined]);
   });
 });

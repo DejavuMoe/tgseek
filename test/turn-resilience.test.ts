@@ -102,6 +102,7 @@ describe("soft deadline of the agent loop", () => {
     const soft = new AbortController();
     const llm = new FakeLlm((_p, call) => (call === 0 ? slowCall : { text: "Half done: the lookup ran, the report is still open." }));
     const result = await runAgentLoop(llm, {
+      purpose: "chat",
       slot: "chat", sessionKey: "s", messages: [{ role: "user", content: "go" }],
       softDeadline: { signal: soft.signal },
       tools: {
@@ -120,10 +121,11 @@ describe("soft deadline of the agent loop", () => {
   test("a turn that has not used tools is left alone, and the handover notice replaces the default", async () => {
     const fired = AbortSignal.abort();
     const plain = new FakeLlm(() => ({ text: "hi" }));
-    expect(await runAgentLoop(plain, { slot: "chat", sessionKey: "s", messages: [{ role: "user", content: "hi" }], softDeadline: { signal: fired } }))
+    expect(await runAgentLoop(plain, { purpose: "chat", slot: "chat", sessionKey: "s", messages: [{ role: "user", content: "hi" }], softDeadline: { signal: fired } }))
       .toMatchObject({ text: "hi", llmCalls: 1 });
     const llm = new FakeLlm((_p, call) => (call === 0 ? slowCall : { text: "handed over" }));
     await runAgentLoop(llm, {
+      purpose: "chat",
       slot: "chat", sessionKey: "s", messages: [{ role: "user", content: "go" }],
       softDeadline: { signal: fired, onReached: () => "[system notice] continues as bg_12345678" },
       tools: { definitions: () => [{ name: "test_slow_lookup", description: "", parameters: { type: "object" } }], run: async () => ({ content: "{}", isError: false }) },
@@ -267,6 +269,7 @@ describe("read-only tools in one round", () => {
       i === 0 ? { toolCalls: [call("1", "read_a"), call("2", "read_b"), call("3", "write_c"), call("4", "read_a")] } : { text: "done" },
     );
     await runAgentLoop(llm, {
+      purpose: "chat",
       slot: "chat", sessionKey: "s", messages: [{ role: "user", content: "go" }],
       onToolRun: (c) => seen.push(c.id),
       tools: { definitions, run: (c) => t.run(`${c.name}#${c.id}`), readOnly: (name) => name.startsWith("read_") },
@@ -289,6 +292,7 @@ describe("read-only tools in one round", () => {
       throw new Error("provider down");
     });
     await expect(runAgentLoop(llm, {
+      purpose: "chat",
       slot: "chat", sessionKey: "s", messages: [{ role: "user", content: "go" }],
       onToolRun: (c, _o, ms) => tools.push([c.id, ms]),
       onModelCall: (ms, ok) => models.push([ms, ok]),
@@ -306,6 +310,7 @@ describe("read-only tools in one round", () => {
     const stop = new AbortController();
     const llm = new FakeLlm(() => ({ toolCalls: [call("1", "read_a"), call("2", "write_c")] }));
     const run = runAgentLoop(llm, {
+      purpose: "chat",
       slot: "chat", sessionKey: "s", messages: [{ role: "user", content: "go" }], signal: stop.signal,
       onToolRun: (c) => seen.push(c.id),
       tools: { definitions, run: (c) => t.run(`${c.name}#${c.id}`), readOnly: (name) => name.startsWith("read_") },
@@ -323,6 +328,7 @@ describe("read-only tools in one round", () => {
     const llm = new FakeLlm((_p, i) => (i === 0 ? { toolCalls: [call("1", "read_a"), call("2", "write_c"), call("3", "read_b")] } : { text: "wrapped up" }));
     setTimeout(() => soft.abort(), 10);
     const result = await runAgentLoop(llm, {
+      purpose: "chat",
       slot: "chat", sessionKey: "s", messages: [{ role: "user", content: "go" }],
       softDeadline: { signal: soft.signal },
       tools: { definitions, run: (c) => t.run(`${c.name}#${c.id}`), readOnly: (name) => name.startsWith("read_") },
@@ -343,6 +349,7 @@ describe("read-only tools in one round", () => {
       i === 0 ? { toolCalls: Array.from({ length: 6 }, (_, n) => call(String(n), "read_a")) } : { text: "done" },
     );
     await runAgentLoop(llm, {
+      purpose: "chat",
       slot: "chat", sessionKey: "s", messages: [{ role: "user", content: "go" }],
       tools: {
         definitions,
@@ -358,6 +365,7 @@ describe("read-only tools in one round", () => {
     expect(peak).toBe(4);
     const plain = new FakeLlm((_p, i) => (i === 0 ? { toolCalls: [call("1", "read_a"), call("2", "read_b")] } : { text: "done" }));
     await runAgentLoop(plain, {
+      purpose: "chat",
       slot: "chat", sessionKey: "s", messages: [{ role: "user", content: "go" }],
       tools: { definitions, run: (c) => t.run(c.name) },
     });

@@ -601,6 +601,7 @@ describe("agent loop overflow", () => {
       return { text: "done" };
     });
     const result = await runAgentLoop(llm, {
+      purpose: "chat",
       slot: "chat", sessionKey: "s", messages: [{ role: "user", content: "go" }],
       tools: { definitions: () => [{ name: "big_tool", description: "", parameters: { type: "object" } }], run: async () => ({ content: big, isError: false }) },
     });
@@ -618,7 +619,7 @@ describe("agent loop overflow", () => {
     const first = new FakeLlm(() => {
       throw overflow();
     });
-    await expect(runAgentLoop(first, { slot: "chat", sessionKey: "s", messages: [{ role: "user", content: "go" }] })).rejects.toThrow("bad request");
+    await expect(runAgentLoop(first, { purpose: "chat", slot: "chat", sessionKey: "s", messages: [{ role: "user", content: "go" }] })).rejects.toThrow("bad request");
     expect(first.calls).toHaveLength(1);
     let n = 0;
     const twice = new FakeLlm(() => {
@@ -627,6 +628,7 @@ describe("agent loop overflow", () => {
     });
     await expect(
       runAgentLoop(twice, {
+        purpose: "chat",
         slot: "chat", sessionKey: "s", messages: [{ role: "user", content: "go" }],
         tools: { definitions: () => [{ name: "big_tool", description: "", parameters: { type: "object" } }], run: async () => ({ content: "z".repeat(9_000), isError: false }) },
       }),

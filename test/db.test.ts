@@ -390,7 +390,7 @@ describe("schema v13", () => {
     expect(db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM goals").get()?.n).toBe(1);
   });
 
-  test("v12 upgrades to v13 on a populated database: usage kept with no job, lessons with no tool version, the index made, the step can run again", () => {
+  test("v12 upgrades to v13 on a populated database: usage kept with no job, lessons with no tool version, failures with no class, the index made, the step can run again", () => {
     using db = openDatabase(":memory:");
     for (const migration of MIGRATIONS.slice(0, 12)) {
       db.transaction(() => {
@@ -406,6 +406,8 @@ describe("schema v13", () => {
     expect(db.query<{ subject_version: string }, []>("SELECT subject_version FROM lessons").get()).toEqual({ subject_version: "" });
     expect(columnsOf(db, "usage_events")).toContain("job_id");
     expect(db.query<{ job_id: string | null }, []>("SELECT job_id FROM usage_events").get()).toEqual({ job_id: null });
+    // DU-99: a failure written before classes were kept has none (the console reads it as "other").
+    expect(db.query<{ error_class: string }, []>("SELECT error_class FROM usage_events").get()).toEqual({ error_class: "" });
     expect(db.query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_usage_events_job'").get()?.name)
       .toBe("idx_usage_events_job");
     const v13 = MIGRATIONS[12]!;

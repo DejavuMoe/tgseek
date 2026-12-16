@@ -631,7 +631,7 @@ async function registrySetup() {
   });
   await manager.pin("free", "freebie", { skipProbe: true });
   const ask = (signal?: AbortSignal) =>
-    registry.generate({ slot: "chat", sessionKey: "s", messages: [{ role: "user", content: "hi" }], abortSignal: signal });
+    registry.generate({ purpose: "chat", slot: "chat", sessionKey: "s", messages: [{ role: "user", content: "hi" }], abortSignal: signal });
   return { repos, registry, manager, events, clock, ask };
 }
 
@@ -907,7 +907,7 @@ describe("registry failover (§5.5)", () => {
 describe("slot fallbacks", () => {
   test("digest and planner use the chat model while unset; other slots still fail and availability stays strict", async () => {
     const { repos, registry } = await registrySetup();
-    const ask = (slot: ModelSlotName) => registry.generate({ slot, sessionKey: "s", messages: [{ role: "user", content: "hi" }] });
+    const ask = (slot: ModelSlotName) => registry.generate({ purpose: "chat", slot, sessionKey: "s", messages: [{ role: "user", content: "hi" }] });
     expect((await ask("digest")).text).toBe("reply from primary");
     expect((await ask("planner")).text).toBe("reply from primary");
     await expect(ask("guard")).rejects.toThrow('model slot "guard" is not configured');

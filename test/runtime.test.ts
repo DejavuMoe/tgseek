@@ -237,7 +237,7 @@ describe("usage accounting", () => {
       const provider = repos.providers.upsert({ id: "mock", protocol: "openai", baseUrl: server.url.href, enabled: true, apiKey: "mock-secret", extraHeaders: {} });
       const registry = new LlmRegistry(repos, silentLog);
       const target = { provider, modelId: "m", temperature: 0, maxTokens: 100, timeoutMs: 5000 };
-      const generate = () => registry.generateWith(target, { sessionKey: "test", messages: [{ role: "user", content: "hi" }] });
+      const generate = () => registry.generateWith(target, { purpose: "chat", sessionKey: "test", messages: [{ role: "user", content: "hi" }] });
       expect((await generate()).text).toBe("ok");
       expect(repos.usage.summarize(0)).toMatchObject({ calls: 1, failures: 0 });
       repos.db.run("DROP TABLE usage_events");

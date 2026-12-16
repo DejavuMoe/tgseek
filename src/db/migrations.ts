@@ -1079,6 +1079,8 @@ function applyV13(db: Db): void {
   db.run("CREATE INDEX IF NOT EXISTS idx_usage_events_job ON usage_events(job_id, created_at) WHERE job_id IS NOT NULL");
   // DU-97: the version of the tool a tool lesson was learned against; a lesson outlives no change of it.
   addColumn(db, "lessons", "subject_version", "TEXT NOT NULL DEFAULT ''");
+  // DU-99: why a failed model call failed (a class, never the provider's text); empty for calls that worked.
+  addColumn(db, "usage_events", "error_class", "TEXT NOT NULL DEFAULT ''");
 }
 
 export const MIGRATIONS: readonly Migration[] = [

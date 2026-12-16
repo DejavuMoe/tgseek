@@ -138,6 +138,25 @@ export function retireReasonHint(reason: string | null | undefined): string {
 }
 
 /** What a model call was for (usage by purpose); `plugin:<id>` names the plugin, an unknown purpose shows as it is. */
+/** The kind of a failed model call (`usage_events.error_class`). */
+export function usageErrorClassLabel(errorClass: string): string {
+  switch (errorClass) {
+    case "timeout": return t("err.class.timeout");
+    case "rate-limit": return t("err.class.rate-limit");
+    case "refusal": return t("err.class.refusal");
+    case "too-long": return t("err.class.too-long");
+    case "bad-request": return t("err.class.bad-request");
+    case "auth": return t("err.class.auth");
+    case "not-found": return t("err.class.not-found");
+    case "server": return t("err.class.server");
+    case "network": return t("err.class.network");
+    case "unsuitable": return t("err.class.unsuitable");
+    case "budget": return t("err.class.budget");
+    case "cancelled": return t("err.class.cancelled");
+    default: return t("err.class.other");
+  }
+}
+
 export function usagePurposeLabel(purpose: string): string {
   switch (purpose) {
     case "chat": return t("purpose.chat");

@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { MODEL_SLOTS, type ModelSlotName, TEXT_MODEL_SLOTS } from "../src/db/repo/providers";
 import { LlmRegistry, SLOT_FALLBACKS } from "../src/llm/registry";
+import type { LlmGenerateParams } from "../src/llm/types";
 import { freshRepos, silentLog } from "./helpers";
 
 let server: ReturnType<typeof Bun.serve>;
@@ -129,7 +130,7 @@ describe("model slot fallbacks", () => {
       // Once the slot has a model of its own, that model answers.
       assign("fast", 0.5, 111, 5_000);
       bodies.length = 0;
-      await registry.generate({ slot: "fast", sessionKey: "s", messages: [{ role: "user", content: "hi" }] });
+      await registry.generate({ purpose: "chat", slot: "fast", sessionKey: "s", messages: [{ role: "user", content: "hi" }] });
       expect(bodies[0]).toMatchObject({ model: "fast-model", temperature: 0.5, max_tokens: 111 });
     } finally {
       repos.db.close();
@@ -138,13 +139,14 @@ describe("model slot fallbacks", () => {
 });
 
 describe("usage purposes", () => {
-  test("every call records its purpose and conversation; a call without a purpose is `other`, a probe is `probe`", async () => {
+  test("every call records its purpose and conversation; a probe is `probe`; an untyped caller without one is `other`", async () => {
     const { repos, registry, assign } = setup();
     try {
       assign("chat");
       await registry.generate({ slot: "chat", purpose: "chat", scopeKey: "main:dm:7", sessionKey: "s", messages: [{ role: "user", content: "a" }] });
-      await registry.generate({ slot: "chat", sessionKey: "s", messages: [{ role: "user", content: "b" }] });
-      await registry.generateWith(registry.resolve("chat"), { sessionKey: "probe", messages: [{ role: "user", content: "c" }] });
+      // Only code outside the type checker (a plugin bundle's own object) can leave the purpose out.
+      await registry.generate({ slot: "chat", sessionKey: "s", messages: [{ role: "user", content: "b" }] } as unknown as LlmGenerateParams);
+      await registry.generateWith(registry.resolve("chat"), { purpose: "probe", sessionKey: "probe", messages: [{ role: "user", content: "c" }] });
       const rows = repos.db
         .query<{ slot: string; purpose: string; scope_key: string | null; input_tokens: number }, []>(
           "SELECT slot, purpose, scope_key, input_tokens FROM usage_events ORDER BY id",

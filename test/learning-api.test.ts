@@ -137,10 +137,12 @@ describe("learning API: overview", () => {
     expect((await read(await api.call("learning/overview"))).modes).toMatchObject({ autonomousLearningEnabled: false, lessonLearningMode: "confirm" });
     expect(body.budget).toMatchObject({ used: 400, exhausted: false });
     expect(body.pending).toBe(1);
-    expect(body.lessons).toEqual({ added: 1, retired: 0, live: 1 });
+    expect(body.lessons).toEqual({ added: 1, retired: 1, live: 1 });
     expect(body.weeks).toHaveLength(8);
     const [thisWeek, lastWeek] = [body.weeks[7], body.weeks[6]];
     expect(thisWeek.until - thisWeek.since).toBe(7 * DAY);
+    // The page's weekly lesson figures are this week's of the chart (DU-99): one source, the ledger.
+    expect({ added: thisWeek.lessonsAdded, retired: thisWeek.lessonsRetired }).toEqual({ added: body.lessons.added, retired: body.lessons.retired });
     expect(thisWeek).toMatchObject({
       turns: 2, corrected: 1, toolErrorTurns: 1, lessonsAdded: 1, lessonsRetired: 1, facts: 1, skillsCreated: 1, skillsRetired: 1,
       preferences: 0, undone: 1, rejected: 1, tokens: 400,

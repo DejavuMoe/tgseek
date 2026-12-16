@@ -16,9 +16,19 @@ export interface ModelUsage extends UsageTotals { providerId: string; modelId: s
 /** `purpose`: what the calls were for (`chat`, `extract`, `goal`, `plugin:<id>`, …; `other` when unknown). */
 export interface PurposeUsage extends UsageTotals { purpose: string }
 export interface UsageSummary extends UsageTotals { byModel: ModelUsage[]; byPurpose?: PurposeUsage[] }
+/** `usageTrend`: one point per local day of the service (`timeZone`), the same days the budget counts; `usageTrendHourly`: UTC hours. */
 export interface TrendPoint { date: string; calls: number; tokens: number; latencyMs: number; costMicroUsd?: number }
 /** What the model gateway spent in one conversation (`usageByChat`: the last 7 days, most expensive first). */
-export interface ChatSpend { scopeKey: string; title: string; calls: number; tokens: number; costMicroUsd: number }
+export interface ChatSpend {
+  scopeKey: string; title: string; calls: number; tokens: number; costMicroUsd: number;
+  /** `global` and a person's profile are not conversations: the console names them for what they are. */
+  scopeKind?: "chat" | "global" | "profile";
+}
+/** Failed model calls of one model for one purpose: only the class of each failure is kept, never a provider's text. */
+export interface UsageFailure {
+  providerId: string; modelId: string; purpose: string;
+  calls: number; failures: number; lastAt: number; lastClass: string; byClass: Record<string, number>;
+}
 export interface BudgetLimit { usd: number; tokens: number }
 /** `limits` and `spent` are for the local day that began at `dayStart`; a limit of 0 means none. */
 export interface BudgetView {
@@ -47,6 +57,10 @@ export interface Overview {
   };
   cooldowns: Array<{ target: string; until: number }>;
   usageByChat?: ChatSpend[];
+  usageFailures24h?: UsageFailure[];
+  usageFailures7d?: UsageFailure[];
+  /** The service's time zone: the days of `usageTrend` and of the budget. */
+  timeZone?: string;
   /** Null when the service keeps no budget. */
   budget?: BudgetView | null;
   keyCooldowns?: KeyCooldown[];

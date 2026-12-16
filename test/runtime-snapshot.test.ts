@@ -193,6 +193,7 @@ describe("v0.5.4 runtime self-awareness, memory hygiene & configurable budgets",
     };
 
     const res = await runAgentLoop(llm, {
+      purpose: "chat",
       slot: "chat",
       sessionKey: "s1",
       maxIterations: 3,

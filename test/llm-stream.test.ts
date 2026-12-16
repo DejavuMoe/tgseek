@@ -366,6 +366,7 @@ function setup(modelId: string, timeoutMs = 5_000) {
     const deltas: LlmDelta[] = [];
     captured.length = 0;
     const result = await registry.generate({
+      purpose: "chat",
       slot: "chat",
       sessionKey: "s",
       messages: [{ role: "user", content: "hi" }],
@@ -475,6 +476,7 @@ describe("registry streaming", () => {
     handlers.set("plain2", () => textStream(["a", "b"]));
     const { registry } = setup("plain2");
     const result = await registry.generate({
+      purpose: "chat",
       slot: "chat",
       sessionKey: "s",
       messages: [{ role: "user", content: "hi" }],
@@ -553,6 +555,7 @@ describe("agent loop stream", () => {
       },
     };
     const result = await runAgentLoop(llm, {
+      purpose: "chat",
       slot: "chat",
       sessionKey: "s",
       messages: [{ role: "user", content: "find and delete it" }],
@@ -590,7 +593,7 @@ describe("agent loop stream", () => {
         return { text: "ok", toolCalls: [], latencyMs: 1 };
       },
     };
-    await runAgentLoop(llm, { slot: "chat", sessionKey: "s", messages: [{ role: "user", content: "hi" }] });
+    await runAgentLoop(llm, { purpose: "chat", slot: "chat", sessionKey: "s", messages: [{ role: "user", content: "hi" }] });
     expect(asked).toEqual([false]);
   });
 });

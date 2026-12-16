@@ -134,7 +134,7 @@ describe("the agent loop in a turn without such a tool", () => {
       const llm = new FakeLlm((_p, i) => wrap && !i
         ? { toolCalls: [{ id: "one", name: "memory_save", argumentsJson: "{}" }] }
         : { text: "You are now muted." });
-      const result = await runAgentLoop(llm, { slot: "chat", sessionKey: "s", messages, tools: runner([]), noMemberActions: true, maxIterations: 1 });
+      const result = await runAgentLoop(llm, { purpose: "chat", slot: "chat", sessionKey: "s", messages, tools: runner([]), noMemberActions: true, maxIterations: 1 });
       expect(result.memberActionRefused).toBe(true);
       expect(result.text).toBe("");
     }
@@ -147,7 +147,7 @@ describe("the agent loop in a turn without such a tool", () => {
       if (i === 1) return { text: "Done, I've muted you for ten minutes." };
       return { text: "That is not something you may have me do here." };
     });
-    const result = await runAgentLoop(llm, { slot: "chat", sessionKey: "s", messages, tools: runner(ran), noMemberActions: true });
+    const result = await runAgentLoop(llm, { purpose: "chat", slot: "chat", sessionKey: "s", messages, tools: runner(ran), noMemberActions: true });
     expect(result.guardFired).toBe(true);
     expect(result.llmCalls).toBe(3);
     expect(result.text).toBe("That is not something you may have me do here.");
@@ -156,18 +156,18 @@ describe("the agent loop in a turn without such a tool", () => {
     expect(String(check.content)).toContain("none of it happened");
     // Without the flag the same turn passes: a tool acted, and the general guard trusts that.
     const plain = new FakeLlm((_p, i) => (i === 0 ? { toolCalls: [{ id: "c1", name: "memory_save", argumentsJson: "{}" }] } : { text: "Done, I've muted you for ten minutes." }));
-    const unchecked = await runAgentLoop(plain, { slot: "chat", sessionKey: "s", messages, tools: runner([]) });
+    const unchecked = await runAgentLoop(plain, { purpose: "chat", slot: "chat", sessionKey: "s", messages, tools: runner([]) });
     expect(unchecked.guardFired).toBe(false);
   });
 
   test("it also covers a turn that has no tools at all, and never loops", async () => {
     const llm = new FakeLlm(() => ({ text: "He has been banned." }));
-    const result = await runAgentLoop(llm, { slot: "chat", sessionKey: "s", messages, noMemberActions: true });
+    const result = await runAgentLoop(llm, { purpose: "chat", slot: "chat", sessionKey: "s", messages, noMemberActions: true });
     expect(result.guardFired).toBe(true);
     expect(result.llmCalls).toBe(2);
     // A truthful refusal is left alone.
     const honest = new FakeLlm(() => ({ text: "I can't mute you here." }));
-    const kept = await runAgentLoop(honest, { slot: "chat", sessionKey: "s", messages, noMemberActions: true });
+    const kept = await runAgentLoop(honest, { purpose: "chat", slot: "chat", sessionKey: "s", messages, noMemberActions: true });
     expect(kept.guardFired).toBe(false);
     expect(kept.llmCalls).toBe(1);
   });

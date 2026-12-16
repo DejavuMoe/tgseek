@@ -38,7 +38,7 @@ export interface ToolRunner {
 export interface AgentLoopOptions {
   slot: ModelSlotName;
   /** Recorded with the usage of every call of the loop. */
-  purpose?: UsagePurpose;
+  purpose: UsagePurpose;
   /** Conversation the loop works in, recorded with its usage. */
   scopeKey?: string;
   /** Whom the work is for (`callerKeyOf`), recorded with its usage and counted against that person's budget. */
@@ -206,10 +206,11 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
         else if (delta.type === "reset") stream.reset();
       }
     : undefined;
-  const generate = async (request: Parameters<LlmClient["generate"]>[0]) => {
+  const generate = async (request: Omit<Parameters<LlmClient["generate"]>[0], "purpose">) => {
     const params = {
       ...request,
-      ...(opts.purpose || opts.scopeKey ? { purpose: opts.purpose, scopeKey: opts.scopeKey } : {}),
+      purpose: opts.purpose,
+      ...(opts.scopeKey ? { scopeKey: opts.scopeKey } : {}),
       ...(opts.callerKey ? { callerKey: opts.callerKey } : {}),
       ...(opts.budgetExempt ? { budgetExempt: true } : {}),
       ...(opts.model ? { model: opts.model } : {}),

@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { localDate } from "../src/util/time";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
@@ -329,8 +330,37 @@ describe("web admin management API", () => {
       uptimeSec: expect.any(Number), counts: { memories: 0, channels: 0, owners: 1 },
       channels: { ok: true, running: 1, total: 1, channels: [{ instanceId: INSTANCE, running: true }] },
       usage24h: { calls: 1, inputTokens: 45 }, usage7d: { byModel: [{ providerId: "gateway", modelId: "model" }] },
-      usageTrend: [{ tokens: 47, latencyMs: 310 }],
     });
+    // One point for each of the last 30 local days, today last (DU-99).
+    expect(data.usageTrend).toHaveLength(30);
+    expect(data.usageTrend.at(-1)).toMatchObject({ date: localDate(Date.now(), deps.timeZone ?? "UTC"), calls: 1, tokens: 47, latencyMs: 310 });
+    expect(data.usageTrend.slice(0, -1).every((p: { calls: number }) => p.calls === 0)).toBe(true);
+  });
+
+  test("overview: days in the service's zone, failures by model and purpose with classes, profiles and global named (DU-99)", async () => {
+    const { deps, repos } = fixture();
+    const zone = "Asia/Kolkata";
+    deps.timeZone = zone;
+    const now = Date.now();
+    const base = { slot: "chat", providerId: "gateway", modelId: "model", purpose: "compaction", createdAt: now - 60_000 };
+    repos.usage.record({ ...base, ok: false, errorClass: "timeout" });
+    repos.usage.record({ ...base, ok: false, errorClass: "timeout", createdAt: now - 30_000 });
+    repos.usage.record({ ...base, ok: false, errorClass: "rate-limit", createdAt: now - 20_000 });
+    repos.usage.record({ ...base, inputTokens: 5 });
+    repos.usage.record({ ...base, purpose: "chat", scopeKey: "global", inputTokens: 3 });
+    repos.usage.record({ ...base, purpose: "chat", scopeKey: `${INSTANCE}:user:42`, inputTokens: 3 });
+    const browser = client(serve(deps).base);
+    await browser.login();
+    const data = await (await browser.call("overview")).json();
+    expect(data.timeZone).toBe(zone);
+    expect(data.usageTrend.at(-1).date).toBe(localDate(now, zone));
+    expect(data.usageFailures24h).toEqual([{
+      providerId: "gateway", modelId: "model", purpose: "compaction", calls: 4, failures: 3,
+      lastAt: now - 20_000, lastClass: "rate-limit", byClass: { timeout: 2, "rate-limit": 1 },
+    }]);
+    const kinds = Object.fromEntries(data.usageByChat.map((row: { scopeKey: string; scopeKind: string; title: string }) => [row.scopeKey, [row.scopeKind, row.title]]));
+    expect(kinds.global).toEqual(["global", ""]);
+    expect(kinds[`${INSTANCE}:user:42`]).toEqual(["profile", "42"]);
   });
 
   test("the fallback model can be configured, pinned, disabled and refreshed from the console", async () => {
