@@ -626,10 +626,17 @@ export interface Job {
   /** Ended more than a week ago: shown only under Archived. */
   archived: boolean;
   blockedReason: null | "template_unavailable";
+  /** What an agent job runs each time (other kinds: extra wishes, or empty). */
+  instructionPrompt: string;
+  /** What the job's model calls used in the last seven days. */
+  spend7d: JobSpend;
 }
+export interface JobSpend { calls: number; tokens: number; costMicroUsd: number; unpricedTokens: number }
 export interface TaskRun {
   id: string; startedAt: number; finishedAt: number; status: "success" | "failed" | "skipped";
   summary: string; coverageGaps: Array<{ area?: string; reason?: string }>; error: string | null;
+  /** What the run's model calls used. */
+  spend?: JobSpend;
 }
 export interface TemplateField {
   key: string; label: string; type: "text" | "url" | "list" | "number" | "boolean" | "secret"; required: boolean;

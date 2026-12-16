@@ -7,8 +7,9 @@ import { PlaybookRegistry, TemplateUnavailableError } from "../playbooks/types";
 import { paramText } from "../playbooks/util";
 import type { Repos } from "../db/repo";
 import type { JobPatch, NewJob, ScheduledJob } from "../db/repo/jobs";
-import type { Logger } from "../logger";
+import { redact, type Logger } from "../logger";
 import { ADMIN_ACTOR, scopeFromKey } from "../scope";
+import { withJobAttribution } from "../util/attribution";
 import type { TaskTracker } from "../util/tasks";
 import { type CurfewAction, type JobOutcome, JobPermanentError, type JobRunner } from "./job-runner";
 import { ACTIVE_CHAT_CHECK_CRON, CRON_OPTIONS, CurfewLockedError, dailyCron, inDailyWindow } from "./schedule";
@@ -153,6 +154,9 @@ export class JobScheduler implements JobControl {
     if (job.jobKind === "mod_curfew") {
       await this.releaseIdle(id);
       this.refuseWhileLocked(id);
+    } else {
+      // A run in progress stops with its job: nothing is posted for a job that no longer exists.
+      this.running.get(id)?.abort();
     }
     this.unlockRetries.delete(id);
     return this.deps.repos.jobs.delete(id);
@@ -254,6 +258,27 @@ export class JobScheduler implements JobControl {
     this.crons.delete(id);
   }
 
+  /**
+   * One line of the run history for a job that keeps no state of its own (a playbook writes its own runs). A check that
+   * found nothing to do (a curfew settling, an idle-chat check) is not a run worth a line.
+   */
+  private recordHistory(job: ScheduledJob, started: number, outcome: JobOutcome | null, failure: unknown): void {
+    if (job.jobKind === "playbook") return;
+    if (outcome?.status === "skipped" && (job.jobKind === "mod_curfew" || job.jobKind === "active_chat")) return;
+    try {
+      const reason: Param | null = outcome ? null : (failure as { description?: string } | null)?.description ?? errorParam(failure);
+      this.deps.repos.taskStates.recordOutcome({
+        jobId: job.id, startedAt: started, finishedAt: this.now(),
+        status: !outcome ? "failed" : outcome.status === "done" ? "success" : "skipped",
+        summary: "",
+        // Kept for weeks and shown in the console: masked like a log line.
+        error: reason === null ? null : redact(paramText(defaultLocale(), reason)),
+      });
+    } catch (err) {
+      this.deps.log.warn("job run history could not be written", { jobId: job.id, err });
+    }
+  }
+
   private fire(id: string, action?: CurfewAction): void {
     const accepted = this.deps.tasks.spawn(
       () => this.execute(id, action),
@@ -288,7 +313,8 @@ export class JobScheduler implements JobControl {
         repos.jobs.saveState(id, job.state);
       }
       try {
-        outcome = await this.deps.runner.run(job, { signal, action });
+        // Every model call of the run is recorded with the job's id, for its run history and its cost (DU-94).
+        outcome = await withJobAttribution(id, () => this.deps.runner.run(job, { signal, action }));
       } catch (err) {
         if (err instanceof TemplateUnavailableError) {
           this.closeRun(id, record, "cancelled");
@@ -308,6 +334,7 @@ export class JobScheduler implements JobControl {
       if (stopping && !once) return;
       // Cut short by the stop: its run record stays open, for the notice after the restart (the job is closed below).
       if (!stopping) this.closeRun(id, record, outcome ? "done" : "failed", failure);
+      if (!stopping) this.recordHistory(job, started, outcome, failure);
       if (outcome) {
         repos.jobs.recordRun(id, started, null);
         log.info("job run finished", { jobId: id, kind: job.jobKind, action, status: outcome.status, detail: outcome.detail });

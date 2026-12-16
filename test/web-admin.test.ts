@@ -598,6 +598,45 @@ describe("web admin management API", () => {
     expect((await browser.call("summaries", "DELETE", { scopeKey, threadId: "3" })).status).toBe(404);
   });
 
+  test("jobs show their cost, runs their own, and an agent job's instruction can be edited and a job deleted (DU-94)", async () => {
+    const { deps, repos } = fixture();
+    const now = Date.now();
+    const agent = repos.jobs.create({
+      title: "早报", scopeKey: groupScope("-1"), jobKind: "agent", cronExpr: "0 9 * * *", runAt: null, instructionPrompt: "Summarize the news.", allowedTools: [], params: {}, createdBy: OWNER_ID,
+    });
+    const digest = repos.jobs.create({
+      title: "日报", scopeKey: groupScope("-1"), jobKind: "digest", cronExpr: "0 22 * * *", runAt: null, instructionPrompt: "", allowedTools: [], params: {}, createdBy: OWNER_ID,
+    });
+    const call = (createdAt: number, jobId: string | null, tokens: number) =>
+      repos.usage.record({ createdAt, slot: "agent", providerId: "p", modelId: "m", inputTokens: tokens, costMicroUsd: tokens, jobId });
+    repos.taskStates.recordOutcome({ jobId: agent.id, startedAt: now - 2_000, finishedAt: now - 1_000, status: "success", summary: "" });
+    call(now - 1_500, agent.id, 100);
+    call(now - 1_200, agent.id, 50);
+    call(now - 1_500, null, 999);
+    call(now - 8 * 86_400_000, agent.id, 7);
+    const removed: string[] = [];
+    const browser = client(serve({ ...deps, jobs: { ...deps.jobs, remove: async (id) => (removed.push(id), repos.jobs.delete(id)) } }).base);
+    await browser.login();
+    const { jobs } = await (await browser.call("jobs")).json() as { jobs: Array<{ id: string; spend7d: { calls: number; tokens: number; costMicroUsd: number } }> };
+    expect(jobs.find((j) => j.id === agent.id)?.spend7d).toMatchObject({ calls: 2, tokens: 150, costMicroUsd: 150 });
+    expect(jobs.find((j) => j.id === digest.id)?.spend7d).toMatchObject({ calls: 0, tokens: 0 });
+    const { runs } = await (await browser.call(`jobs/${agent.id}/runs`)).json() as { runs: Array<{ status: string; spend: { calls: number; tokens: number } }> };
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatchObject({ status: "success", spend: { calls: 2, tokens: 150 } });
+    // The instruction of an agent job, and the title of any job.
+    const edited = await browser.call(`jobs/${agent.id}`, "PATCH", { title: "晨报", instruction: "Summarize the morning news." });
+    expect(edited.status).toBe(200);
+    expect(repos.jobs.get(agent.id)).toMatchObject({ title: "晨报", instructionPrompt: "Summarize the morning news.", createdBy: OWNER_ID });
+    expect((await browser.call(`jobs/${digest.id}`, "PATCH", { instruction: "x" })).status).toBe(400);
+    expect((await browser.call(`jobs/${agent.id}`, "PATCH", {})).status).toBe(400);
+    expect((await browser.call(`jobs/${agent.id}`, "PATCH", { instruction: "x".repeat(2001) })).status).toBe(400);
+    expect((await browser.call(`jobs/${agent.id}`, "PATCH", { instruction: "x", allowedTools: ["sys_status"] })).status).toBe(400);
+    // Deleting goes through the scheduler.
+    expect(await (await browser.call(`jobs/${digest.id}`, "DELETE")).json()).toEqual({ deleted: true });
+    expect(removed).toEqual([digest.id]);
+    expect((await browser.call(`jobs/${digest.id}`, "DELETE")).status).toBe(404);
+  });
+
   test("a one-time job that ran is ended, and archived a week later; a waiting one is not (DU-95)", async () => {
     const { deps, repos } = fixture();
     const now = Date.now();

@@ -41,6 +41,7 @@ import { mediaKindOf, type MultimodalClient } from "../llm/multimodal";
 import { log, redact, registerSecret } from "../logger";
 import { describeTemplate, PlaybookRunner, type PlaybookRunnerDeps, type PlaybookRegistry, TemplateError, validateTemplateParams } from "../playbooks";
 import type { JobControl } from "../scheduler/jobs";
+import { CurfewLockedError } from "../scheduler/schedule";
 import { inspectCron, MIN_CRON_GAP_MS, ScheduleError } from "../scheduler/schedule";
 import {
   ADMIN_ACTOR,
@@ -142,7 +143,7 @@ export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "kbIndex" | "kbI
   verifyPool?: Pick<VerifyPool, "status" | "generate" | "rotate">;
   /** Live plugin status, for views that only name plugins (vault consumers, templates). */
   plugins?: Pick<PluginManager, "status">;
-  jobs: Pick<JobControl, "runNow" | "setEnabled" | "nextRun"> & Partial<Pick<JobControl, "create" | "update">> & {
+  jobs: Pick<JobControl, "runNow" | "setEnabled" | "nextRun"> & Partial<Pick<JobControl, "create" | "update" | "remove">> & {
     detachPurgedJob?(id: string): void;
   };
   /** Live lookups on connected channels (bot membership, chat administrators). */
@@ -738,7 +739,13 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         });
       }
       // `timeZone`: the zone cron expressions run in, so the console can say "09:00 Asia/Shanghai".
-      case "jobs": return json({ jobs: repos.jobs.list().map((job) => jobView(deps, job)), timeZone: deps.timeZone ?? "UTC" });
+      case "jobs": {
+        // What each job's model calls used in the last seven days (DU-94).
+        const now = Date.now();
+        const spend = repos.usage.spendByJob(now - 7 * DAY);
+        const none = { calls: 0, tokens: 0, costMicroUsd: 0, unpricedTokens: 0 };
+        return json({ jobs: repos.jobs.list().map((job) => ({ ...jobView(deps, job, now), spend7d: spend.get(job.id) ?? none })), timeZone: deps.timeZone ?? "UTC" });
+      }
       case "marketplace": return json(await available(marketplace).fetchCatalog({ force: query.get("refresh") === "1" }));
       case "playbooks": return json({ playbooks: templateViews(deps, locale) });
       case "secrets": return json({ configured: secrets.configured, secrets: secrets.list() });
@@ -1444,9 +1451,34 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     return json(jobView(deps, job), { status: 201 });
   }
 
+  if (resource === "jobs" && id && !action && method === "DELETE") {
+    found(repos.jobs.get(id));
+    const remove = available(jobs.remove?.bind(jobs));
+    try {
+      return json({ deleted: await remove(id) });
+    } catch (err) {
+      if (err instanceof CurfewLockedError) throw new ApiError(409, msg("api.jobs.curfewLocked"));
+      throw err;
+    }
+  }
+
   if (resource === "jobs" && id && !action && method === "PATCH") {
-    const { params } = await read(req, z.strictObject({ params: jsonObject }));
+    const input = await read(req, z.union([
+      z.strictObject({ params: jsonObject }),
+      // An agent job's name and instruction (DU-94); the job still runs under its creator's permissions.
+      z.strictObject({ title: z.string().trim().min(1).max(40).optional(), instruction: z.string().trim().min(1).max(2000).optional() })
+        .refine((v) => v.title !== undefined || v.instruction !== undefined),
+    ]));
     const job = found(repos.jobs.get(id));
+    if (!("params" in input)) {
+      if (input.instruction !== undefined && job.jobKind !== "agent") throw new ApiError(400, msg("api.jobs.instructionAgentOnly"));
+      const update = available(jobs.update?.bind(jobs));
+      return json(jobView(deps, found(await update(id, {
+        ...(input.title === undefined ? {} : { title: input.title }),
+        ...(input.instruction === undefined ? {} : { instructionPrompt: input.instruction }),
+      }))));
+    }
+    const { params } = input;
     if (job.jobKind !== "playbook") throw new ApiError(400, msg("api.jobs.paramsTemplateOnly"));
     const def = deps.playbooks.get(job.playbookId ?? "");
     if (!def) throw new ApiError(409, msg("api.jobs.templateOff"), "TEMPLATE_UNAVAILABLE");
@@ -1480,7 +1512,10 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     }
     if (action === "state" && method === "GET") return json({ state: repos.taskStates.getState(id) });
     if (action === "state" && method === "DELETE") return json({ deleted: repos.taskStates.resetState(id) });
-    if (action === "runs" && method === "GET") return json({ runs: repos.taskStates.listRuns(id, limit()) });
+    // Every run with what its model calls used (DU-94); calls are matched by the job's id and the run's time.
+    if (action === "runs" && method === "GET") {
+      return json({ runs: repos.taskStates.listRuns(id, limit()).map((run) => ({ ...run, spend: repos.usage.jobSpend(id, run.startedAt, run.finishedAt) })) });
+    }
   }
 
   if (resource === "secrets" && !action) {
