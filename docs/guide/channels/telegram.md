@@ -28,6 +28,7 @@ In **Channels → New instance**, choose the platform **Telegram**. The form lab
 | `streaming` | On by default. Streams the answer as it is written, where Telegram allows it (private chats). |
 | `draftStopButton` | Off by default. Shows a stop button under a streamed answer. Pressing it ends generation and keeps what was written as the reply from `channel-telegram` `2.2.0` on. |
 | `draftKeepOnStop` | On by default. Keeps the partial answer visible for a moment after the stop button is pressed. |
+| `unpinChannelPosts` | Off by default. From `channel-telegram` `2.6.0`: when a linked channel's post is forwarded into its discussion group, Telegram pins it there; with this on the bot unpins it at once. It uses no model and no scheduled job, and applies to every discussion group this bot is in. The bot must be an administrator there with the right to pin messages. |
 | `dropPendingUpdates` | Off by default. When on, messages that arrived while the bot was offline are skipped at start. |
 | `pollTimeoutSec` | 1 to 50, default 30. How long one polling request waits. |
 

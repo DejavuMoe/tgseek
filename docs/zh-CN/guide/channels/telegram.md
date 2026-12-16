@@ -28,6 +28,7 @@
 | `streaming` | 默认开启。在 Telegram 允许的地方（私聊）边写边显示回答。 |
 | `draftStopButton` | 默认关闭。在流式回答下方显示停止按钮。从 `channel-telegram` `2.2.0` 起，按下它会结束生成，并把已写出的部分保留为回复。 |
 | `draftKeepOnStop` | 默认开启。按下停止按钮后，已生成的部分会多保留一会儿。 |
+| `unpinChannelPosts` | 默认关闭。`channel-telegram` `2.6.0` 起：关联频道的帖子同步到讨论群时，Telegram 会自动把它置顶；开启后机器人会立刻取消置顶。不调用模型，也不需要定时任务，对这个机器人所在的所有讨论群生效。机器人需要是群管理员并有置顶消息的权限。 |
 | `dropPendingUpdates` | 默认关闭。开启后，启动时会跳过机器人离线期间积压的消息。 |
 | `pollTimeoutSec` | 1 到 50，默认 30。一次轮询请求最多等待多久。 |
 
