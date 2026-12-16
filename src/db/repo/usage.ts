@@ -1,3 +1,4 @@
+import { attributedJobId } from "../../util/attribution";
 import type { Db } from "../client";
 
 interface UsageEvent {
@@ -19,6 +20,17 @@ interface UsageEvent {
   callerKey?: string | null;
   /** What the call cost in millionths of a US dollar; null when the model has no known price. */
   costMicroUsd?: number | null;
+  /** The scheduled job the call was made for; read from the running job when absent (`withJobAttribution`). */
+  jobId?: string | null;
+}
+
+/** What a job's model calls used: in one run, or over a period. */
+export interface JobSpend {
+  calls: number;
+  tokens: number;
+  costMicroUsd: number;
+  /** Tokens of calls whose model had no price, so the cost above leaves them out. */
+  unpricedTokens: number;
 }
 
 interface UsageTotals {
@@ -93,8 +105,8 @@ export class UsageRepo {
     this.db.query(`
       INSERT INTO usage_events (
         created_at, slot, purpose, scope_key, provider_id, model_id,
-        input_tokens, output_tokens, cached_tokens, latency_ms, ok, is_fallback, caller_key, cost_micro_usd
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        input_tokens, output_tokens, cached_tokens, latency_ms, ok, is_fallback, caller_key, cost_micro_usd, job_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       event.createdAt ?? Date.now(), event.slot, event.purpose ?? "other", event.scopeKey ?? null,
       event.providerId, event.modelId,
@@ -102,8 +114,29 @@ export class UsageRepo {
       event.ok === false ? 0 : 1, event.isFallback ? 1 : 0,
       event.callerKey ?? null,
       typeof event.costMicroUsd === "number" && Number.isFinite(event.costMicroUsd) ? Math.max(0, Math.round(event.costMicroUsd)) : null,
+      event.jobId === undefined ? attributedJobId() ?? null : event.jobId,
     );
     this.revision++;
+  }
+
+  /** What one job's model calls used between two times (one run), or since a time when `untilMs` is absent. */
+  jobSpend(jobId: string, sinceMs: number, untilMs?: number): JobSpend {
+    const row = this.db.query<JobSpend, [string, number, number]>(`
+      SELECT COUNT(*) AS calls, COALESCE(SUM(${TOKENS}), 0) AS tokens, COALESCE(SUM(cost_micro_usd), 0) AS costMicroUsd,
+        COALESCE(SUM(CASE WHEN cost_micro_usd IS NULL AND ok = 1 THEN ${TOKENS} ELSE 0 END), 0) AS unpricedTokens
+      FROM usage_events WHERE job_id = ? AND created_at >= ? AND created_at <= ?
+    `).get(jobId, sinceMs, untilMs ?? Number.MAX_SAFE_INTEGER);
+    return row ?? { calls: 0, tokens: 0, costMicroUsd: 0, unpricedTokens: 0 };
+  }
+
+  /** What every job's model calls used since a time, keyed by job id (jobs without calls are absent). */
+  spendByJob(sinceMs: number): Map<string, JobSpend> {
+    const rows = this.db.query<JobSpend & { jobId: string }, [number]>(`
+      SELECT job_id AS jobId, COUNT(*) AS calls, COALESCE(SUM(${TOKENS}), 0) AS tokens, COALESCE(SUM(cost_micro_usd), 0) AS costMicroUsd,
+        COALESCE(SUM(CASE WHEN cost_micro_usd IS NULL AND ok = 1 THEN ${TOKENS} ELSE 0 END), 0) AS unpricedTokens
+      FROM usage_events WHERE job_id IS NOT NULL AND created_at >= ? GROUP BY job_id
+    `).all(sinceMs);
+    return new Map(rows.map(({ jobId, ...spend }) => [jobId, spend]));
   }
 
   /** Tokens and cost since `sinceMs`: of everything, of one conversation, or of one person. */

@@ -1067,6 +1067,18 @@ function applyV12(db: Db): void {
   addColumn(db, "goals", "settings_json", "TEXT NOT NULL DEFAULT '{}'");
 }
 
+/**
+ * v13 (next release): accounting the operator can act on.
+ *
+ * - `usage_events` gains `job_id`: the scheduled job a model call was made for
+ *   (DU-94), so a run's and a job's tokens and cost can be read; null for every
+ *   earlier row and for calls outside a job run.
+ */
+function applyV13(db: Db): void {
+  addColumn(db, "usage_events", "job_id", "TEXT");
+  db.run("CREATE INDEX IF NOT EXISTS idx_usage_events_job ON usage_events(job_id, created_at) WHERE job_id IS NOT NULL");
+}
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: V1_INIT },
   { version: 2, name: "memory-v4", sql: V2_MEMORY },
@@ -1080,6 +1092,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 10, name: "model-gateway", sql: V10_MODEL_GATEWAY, apply: applyV10 },
   { version: 11, name: "working-computer", sql: V11_WORKING_COMPUTER, apply: applyV11 },
   { version: 12, name: "daily-use", sql: "SELECT 1;", apply: applyV12 },
+  { version: 13, name: "accounting", sql: "SELECT 1;", apply: applyV13 },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

@@ -1,3 +1,5 @@
+import { detachedFromJob } from "./attribution";
+
 /**
  * Background work bookkeeping. A channel adapter delivers events one at a
  * time, so slow work (LLM turns, verification calls) is spawned here instead
@@ -19,13 +21,14 @@ export class TaskTracker {
   /** Starts `fn` in the background. Returns false once shutdown has begun. */
   spawn(fn: () => Promise<unknown>, onError?: (err: unknown) => void): boolean {
     if (this.closed) return false;
-    const p: Promise<void> = (async () => {
+    // Spawned work outlives the call that started it: it is never part of a scheduled job's run.
+    const p: Promise<void> = detachedFromJob(async () => {
       try {
         await fn();
       } catch (err) {
         onError?.(err);
       }
-    })().finally(() => this.running.delete(p));
+    }).finally(() => this.running.delete(p));
     this.running.add(p);
     return true;
   }

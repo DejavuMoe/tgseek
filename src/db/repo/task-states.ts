@@ -93,6 +93,11 @@ export class TaskStatesRepo {
     this.insertRun(input, "skipped");
   }
 
+  /** A run of a job without a stored state (a digest, an agent job, …): its outcome only, for the run history (DU-94). */
+  recordOutcome(input: RunInput & { status: TaskRunStatus; error?: string | null }): void {
+    this.insertRun(input, input.status, null, input.error ?? null);
+  }
+
   private insertRun(
     { id = Bun.randomUUIDv7(), jobId, startedAt, finishedAt, summary = "", coverageGaps = [] }: RunInput,
     status: TaskRunStatus,

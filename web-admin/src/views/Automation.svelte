@@ -2,6 +2,7 @@
   import Badge from "../components/Badge.svelte";
   import Drawer from "../components/Drawer.svelte";
   import Empty from "../components/Empty.svelte";
+  import HoldButton from "../components/HoldButton.svelte";
   import Icon from "../components/Icon.svelte";
   import IdText from "../components/IdText.svelte";
   import Notice from "../components/Notice.svelte";
@@ -10,13 +11,15 @@
   import Switch from "../components/Switch.svelte";
   import Tabs from "../components/Tabs.svelte";
   import { api, loadTemplates, ApiError, enc, errorText } from "../lib/api";
-  import { cronText, datetime, relative } from "../lib/format";
+  import { cronText, datetime, relative, tokensShort } from "../lib/format";
   import { t } from "../lib/i18n.svelte";
   import type { Chat, Job, JobStatus, Playbook } from "../lib/types";
   import { navigate, route, toast } from "../lib/ui.svelte";
   import BackgroundTasksTab from "./automation/BackgroundTasksTab.svelte";
   import GoalsTab from "./automation/GoalsTab.svelte";
   import HistoryDrawer from "./automation/HistoryDrawer.svelte";
+  import JobEditDrawer from "./automation/JobEditDrawer.svelte";
+  import { spendCost } from "./automation/spend";
   import { whileVisible } from "./automation/poll";
   import PreviewDrawer from "./automation/PreviewDrawer.svelte";
   import TemplateDrawer from "./automation/TemplateDrawer.svelte";
@@ -41,6 +44,7 @@
   let toggling = $state<Record<string, boolean>>({});
   let preview = $state<Job | null>(null);
   let historyJob = $state<Job | null>(null);
+  let editingJob = $state<Job | null>(null);
   let editing = $state<{ job: Job; template: Playbook } | null>(null);
   let creating = $state<Playbook | null>(null);
   let picking = $state(false);
@@ -181,7 +185,7 @@
         <thead>
           <tr>
             <th>{t("auto.col.task")}</th><th class="cell-nowrap">{t("auto.col.status")}</th><th>{t("auto.col.target")}</th><th class="cell-nowrap" title={timeZone ? t("auto.zoneTip", { zone: timeZone }) : undefined}>{timeZone ? t("auto.col.timeZone", { zone: timeZone }) : t("auto.col.time")}</th>
-            <th class="cell-nowrap">{t("auto.col.next")}</th><th class="cell-nowrap">{t("auto.col.enabled")}</th><th class="cell-actions">{t("auto.col.actions")}</th>
+            <th class="cell-nowrap">{t("auto.col.next")}</th><th class="cell-nowrap num" title={t("auto.col.spendTip")}>{t("auto.col.spend")}</th><th class="cell-nowrap">{t("auto.col.enabled")}</th><th class="cell-actions">{t("auto.col.actions")}</th>
           </tr>
         </thead>
         <tbody>
@@ -215,6 +219,9 @@
                 {:else if job.nextRunAt}<span title={datetime(job.nextRunAt)}>{relative(job.nextRunAt, now)}</span>
                 {:else}<span class="fg-3">—</span>{/if}
               </td>
+              <td class="cell-nowrap num tnum">
+                {#if job.spend7d.calls}<span class="cell"><span>{tokensShort(job.spend7d.tokens)}</span><span class="fg-3">{spendCost(job.spend7d)}</span></span>{:else}<span class="fg-3">—</span>{/if}
+              </td>
               <td class="cell-nowrap">{#if job.endedAt === null}<Switch checked={job.enabled} disabled={toggling[job.id]} label={t("auto.enableLabel", { title: job.title })} onchange={(v) => toggleJob(job, v)} />{/if}</td>
               <td class="cell-actions">
                 <div class="row-actions">
@@ -224,13 +231,18 @@
                     <button class="btn ghost" type="button" disabled={blocked(job)} title={blocked(job) ? t("auto.blockedHint") : t("auto.dryRunTip")} onclick={() => (preview = job)}>{t("auto.dryRun")}</button>
                     <button class="btn ghost" type="button" disabled={!template} title={template ? t("auto.editParamsTip") : t("auto.blockedHint")} onclick={() => editParams(job)}>{t("auto.editParams")}</button>
                   {/if}
+                  {#if !job.playbookId && job.jobKind !== "mod_curfew"}
+                    <button class="btn ghost" type="button" onclick={() => (editingJob = job)}>{t("auto.edit")}</button>
+                  {/if}
                   <button class="btn ghost" type="button" onclick={() => (historyJob = job)}>{t("auto.history")}</button>
+                  <HoldButton label={t("common.delete")} name={t("common.deleteNamed", { name: job.title })} hint={t("auto.deleteHint")}
+                    action={() => api("jobs/" + enc(job.id), "DELETE")} ondone={load} />
                 </div>
               </td>
             </tr>
           {:else}
             <tr>
-              <td class="empty-cell" colspan="7">
+              <td class="empty-cell" colspan="8">
                 {#if filter === "all"}
                   <Empty icon="clock" title={t("auto.emptyTitle")} hint={t("auto.emptyHint")} />
                 {:else}
@@ -297,3 +309,4 @@
   <TemplateDrawer template={editing.template} job={editing.job} {chats} {timeZone} onclose={() => (editing = null)} onsaved={() => { editing = null; load(); }} />
 {/if}
 {#if historyJob}<HistoryDrawer job={historyJob} onclose={() => (historyJob = null)} />{/if}
+{#if editingJob}<JobEditDrawer job={editingJob} onclose={() => (editingJob = null)} onsaved={() => { editingJob = null; load(); }} />{/if}

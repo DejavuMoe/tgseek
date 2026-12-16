@@ -362,6 +362,40 @@ describe("episodes: the writer", () => {
     expect(second).toMatchObject({ title: "One more question", turnCount: 1 });
   });
 
+  test("a scheduled job keeps a record only of a run that failed or said something new, never summarized (DU-94)", async () => {
+    const repos = freshRepos();
+    const job: Lane = { scopeKey: GROUP_SCOPE, callerId: OWNER_ID, laneKey: "job:j1" };
+    // Hourly runs: the same news twice, nothing to say, a failure, then something new.
+    const runs: TurnSpec[] = [
+      { ask: "Check the release page", reply: "v1.2 is out." },
+      { ask: "Check the release page", reply: "v1.2  is out." },
+      { ask: "Check the release page", reply: "[SKIP]" },
+      { ask: "Check the release page", reply: null },
+      { ask: "Check the release page", reply: "v1.3 is out." },
+    ];
+    writeTurns(repos, job, T0 - 10 * HOUR, HOUR, runs);
+    const llm = summaryModel();
+    const { writer } = writerFor(repos, { now: () => T0, llm });
+    await writer.sweep();
+    expect(oldestFirst(repos).map((e) => [e.result, e.outcome])).toEqual([["v1.2 is out.", "done"], ["", "failed"], ["v1.3 is out.", "done"]]);
+    expect(llm.calls).toHaveLength(0);
+    // Nothing is picked again.
+    expect(await writer.sweep()).toEqual({ lanes: 0, written: 0, summarized: 0 });
+  });
+
+  test("a job that runs every 15 minutes is read run by run: a new result before skips is kept (DU-94)", async () => {
+    const repos = freshRepos();
+    const job: Lane = { scopeKey: GROUP_SCOPE, callerId: OWNER_ID, laneKey: "job:j2" };
+    writeTurns(repos, job, T0 - 3 * HOUR, 15 * MIN, [
+      { ask: "Check the feed", reply: "A new post: release notes." },
+      { ask: "Check the feed", reply: "[SKIP]" },
+      { ask: "Check the feed", reply: "[SKIP]" },
+    ]);
+    const { writer } = writerFor(repos, { now: () => T0, llm: summaryModel() });
+    await writer.sweep();
+    expect(oldestFirst(repos).map((e) => [e.result, e.turnCount])).toEqual([["A new post: release notes.", 1]]);
+  });
+
   test("a lane that is still talking stays open until it goes quiet", async () => {
     const repos = freshRepos();
     const lane = laneOf(ALICE);
