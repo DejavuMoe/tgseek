@@ -95,7 +95,7 @@ export interface AutonomousLearningDeps {
   repos: Pick<Repos, "outcomes" | "skills" | "sessionEvents" | "lessons" | "learningEvents">;
   llm: LlmClient;
   slotAvailable: (slot: ModelSlotName) => boolean;
-  lessons: Pick<LessonStore, "propose">;
+  lessons: Pick<LessonStore, "propose" | "nearOf">;
   skills?: Pick<SkillLifecycle, "proposeRevision"> | null;
   budget: Pick<LearningBudget, "allow">;
   settings: () => { autonomousLearningEnabled: boolean; lessonLearningMode: LearnMode };
@@ -296,6 +296,10 @@ export class AutonomousLearning {
     if (!verified) return skip("no-author");
     const confirm = verified.origin === "owner" ? "owner-chat" as const : "console" as const;
     report.confirmedBy = confirm;
+    // The lessons close by meaning are looked up first: nothing may wait between the count below and the proposals.
+    const near = await Promise.all(plan.lessons.map((item) =>
+      this.deps.lessons.nearOf({ ...item, replaces: item.replaces && known.some((lesson) => lesson.id === item.replaces) ? item.replaces : null }, verified),
+    ));
 
     // Counted again, with nothing between here and the last proposal that could wait: runs may overlap while a model works,
     // and every proposal below takes one of the places left, so the cap holds however many proposals a pass makes.
@@ -308,7 +312,7 @@ export class AutonomousLearning {
     const evidence = { turnId: run.turnId, turns: [run.turnId], reason: clip(`${run.runKind} run "${this.scrub(run.title)}"`, 200) };
     const shownIds = new Set(known.map((lesson) => lesson.id));
     let stored = 0;
-    for (const item of plan.lessons) {
+    for (const [index, item] of plan.lessons.entries()) {
       if (stored >= MAX_LESSONS_PER_PASS || room <= 0) break;
       if (item.fromToolOutput === true) {
         report.lessons.push({ status: "refused", reason: "copied" });
@@ -319,7 +323,7 @@ export class AutonomousLearning {
         replaces: item.replaces && shownIds.has(item.replaces) ? item.replaces : null,
       };
       const result = this.deps.lessons.propose(candidate, {
-        author: verified, source: "turn", eventSource: "autonomous", evidence, untrusted, trusted, confirm, now: this.now(),
+        author: verified, source: "turn", eventSource: "autonomous", evidence, untrusted, trusted, confirm, now: this.now(), nearId: near[index],
       });
       report.lessons.push(result);
       if (result.status === "pending" && !result.folded) {

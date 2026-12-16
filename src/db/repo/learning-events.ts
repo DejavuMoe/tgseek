@@ -17,7 +17,7 @@ export const LEARNING_STATUSES = ["pending", "applied", "rejected", "undone"] as
 export type LearningStatus = (typeof LEARNING_STATUSES)[number];
 
 /** `autonomous`: learned from the record of a goal run, a scheduled agent job or a background task (always confirmed). */
-export const LEARNING_EVENT_SOURCES = ["turn", "reflection", "skill-lifecycle", "tool", "admin", "plugin", "autonomous"] as const;
+export const LEARNING_EVENT_SOURCES = ["turn", "reflection", "skill-lifecycle", "tool", "admin", "plugin", "autonomous", "housekeeping"] as const;
 export type LearningEventSource = (typeof LEARNING_EVENT_SOURCES)[number];
 
 /** Resolved entries are kept this long; pending ones this long before they lapse. */
@@ -130,6 +130,9 @@ function stateJson(value: Record<string, unknown> | null | undefined): string | 
 
 export interface LearningEventQuery {
   status?: LearningStatus;
+  /** Only entries of this source, or (`notSource`) of every other. */
+  source?: LearningEventSource;
+  notSource?: LearningEventSource;
   kind?: LearningKind;
   scopeKey?: string;
   since?: number;
@@ -213,6 +216,8 @@ export class LearningEventsRepo {
     };
     add("status = $status", "status", q.status);
     add("kind = $kind", "kind", q.kind);
+    add("source = $source", "source", q.source);
+    add("source <> $notSource", "notSource", q.notSource);
     add("scope_key = $scope", "scope", q.scopeKey);
     add("created_at >= $since", "since", q.since);
     add("created_at < $until", "until", q.until);

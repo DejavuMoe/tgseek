@@ -345,6 +345,8 @@ export function learningSourceLabel(source: string): string {
     case "tool": return t("lrn.source.tool");
     case "admin": return t("lrn.source.admin");
     case "autonomous": return t("lrn.source.autonomous");
+    case "plugin": return t("lrn.source.plugin");
+    case "housekeeping": return t("lrn.source.housekeeping");
     default: return source;
   }
 }
@@ -396,6 +398,11 @@ export function lessonRetireLabel(reason: string | null | undefined): string {
     case "removed": return t("lsn.reason.removed");
     case "undone": return t("lsn.reason.undone");
     case "forgotten": return t("lsn.reason.forgotten");
+    case "unused": return t("lsn.reason.unused");
+    case "corrected": return t("lsn.reason.corrected");
+    case "tool-changed": return t("lsn.reason.tool-changed");
+    case "contradicts": return t("lsn.reason.contradicts");
+    case "source-reading": return t("lsn.reason.source-reading");
     default: return reason ?? "";
   }
 }

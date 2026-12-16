@@ -122,7 +122,7 @@ test("v0.6.5 to today: real boot upgrades schema 10 to the latest without losing
   const old = openDatabase(path);
   const fixtures = [
     ["skills", "id = 'sort-report'", { files_json: "{}" }],
-    ["lessons", "id = 31", { corrected_count: 0, praised_count: 0 }],
+    ["lessons", "id = 31", { corrected_count: 0, praised_count: 0, subject_version: "" }],
     ["turn_outcomes", "turn_id = 'report'", { run_kind: "live", creator_user_id: null, creator_origin: "", feedback_counted: 0 }],
     ["episodes", "id = 42", {}],
     ["kv_settings", "key = 'defaultLocale'", {}],

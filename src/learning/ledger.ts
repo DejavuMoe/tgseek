@@ -280,10 +280,12 @@ export class LearningLedger {
     }
     if (now - last < WEEK_MS) return false;
     settings.set(WEEKLY_SUMMARY_KEY, String(now));
-    const applied = learningEvents.list({ status: "applied", since: last, until: now, limit: 500 });
+    // What nightly care put away is counted on its own line, never listed or counted as something learned (DU-97 f).
+    const applied = learningEvents.list({ status: "applied", notSource: "housekeeping", since: last, until: now, limit: 500 });
+    const tidied = learningEvents.list({ status: "applied", source: "housekeeping", since: last, until: now, limit: 500 }).length;
     const pending = learningEvents.countPending();
-    const undone = learningEvents.list({ status: "undone", since: last, until: now, limit: 500 }).length;
-    if (applied.length === 0 && pending === 0) return false;
+    const undone = learningEvents.list({ status: "undone", notSource: "housekeeping", since: last, until: now, limit: 500 }).length;
+    if (applied.length === 0 && pending === 0 && tidied === 0) return false;
     const counts = new Map<LearningKind, number>();
     for (const event of applied) counts.set(event.kind, (counts.get(event.kind) ?? 0) + 1);
     // What changes how the agent works comes first; a member's own items are counted, not shown.
@@ -303,6 +305,7 @@ export class LearningLedger {
           + (undone ? t(locale, "learning.weekly.undone", { n: undone }) : "")
           + (pending ? t(locale, "learning.weekly.pending", { n: pending }) : ""),
         ...lines,
+        tidied ? t(locale, "learning.weekly.tidied", { n: tidied }) : null,
         elsewhere,
         listed.length ? t(locale, "learning.weekly.undoHint") : null,
       ].filter(Boolean).join("\n");

@@ -12,7 +12,7 @@ import type { SessionEvent, SessionTurn } from "../src/db/repo/session-events";
 import { ActionTokenStore } from "../src/format/action-tokens";
 import { LearningLedger } from "../src/learning/ledger";
 import type { SkillLifecycleDeps } from "../src/learning/skills";
-import { createLearning, type Learning } from "../src/learning/wiring";
+import { createLearning, type Learning, type LearningWiringDeps } from "../src/learning/wiring";
 import type { LlmGenerateParams } from "../src/llm/types";
 import type { KnowledgeBase } from "../src/memory/kb";
 import { scopeFromKey, type Capability } from "../src/scope";
@@ -141,6 +141,8 @@ export interface WorldOptions {
   respond?: Responder;
   /** The owner's sandbox workspace a skill draft reads scripts from (SK-3). */
   scripts?: SkillLifecycleDeps["scripts"];
+  /** Similarity by meaning of live lessons to a text, standing for the embedding index (DU-97). */
+  similarities?: LearningWiringDeps["lessonSimilarities"];
 }
 
 /** The whole learning wiring over an in-memory database and fakes, as `src/index.ts` builds it. */
@@ -151,6 +153,8 @@ export function learningWorld(opts: WorldOptions = {}) {
   const actions = new ActionTokenStore({ repo: repos.actionTokens });
   const settings: { values: RuntimeSettingsValues } = { values: { ...DEFAULT_RUNTIME_SETTINGS, ...opts.settings } };
   const tools = new Set(opts.tools ?? ["web_fetch", "kb_write", "github_search"]);
+  /** A tool's schema fingerprint as the executor would give it; tests change it to stand for a new schema. */
+  const toolVersions = new Map<string, string>();
   const skills = new SkillManager({ repo: repos.skills, revisions: repos.skillRevisions, drafts: repos.skillDrafts, log: silentLog });
   const tasks = new TaskTracker();
   const state = { respond: opts.respond ?? ((): unknown => new Error("no model answer scripted")) };
@@ -169,14 +173,15 @@ export function learningWorld(opts: WorldOptions = {}) {
     ...(opts.kb ? { kb: opts.kb } : {}),
     skills,
     ...(opts.scripts ? { scripts: opts.scripts } : {}),
-    executor: { has: (name) => tools.has(name), visibleNames: () => [...tools], onFailure: () => {} },
+    ...(opts.similarities ? { lessonSimilarities: opts.similarities } : {}),
+    executor: { has: (name) => tools.has(name), visibleNames: () => [...tools], onFailure: () => {}, schemaVersion: (name) => (tools.has(name) ? (toolVersions.get(name) ?? "v1") : null) },
     tasks,
     timeZone: "Asia/Shanghai",
     scrub: (text) => text,
     log: silentLog,
     now: clock.now,
   });
-  return { repos, clock, sent, port, actions, settings, tools, skills, tasks, llm, learning, state, grants };
+  return { repos, clock, sent, port, actions, settings, tools, toolVersions, skills, tasks, llm, learning, state, grants };
 }
 
 let eventSeq = 1;

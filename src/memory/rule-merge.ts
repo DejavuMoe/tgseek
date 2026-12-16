@@ -16,7 +16,7 @@ import type { Repos } from "../db/repo";
 import type { LearningEvent } from "../db/repo/learning-events";
 import type { Memory, MemoryCategory } from "../db/repo/memories";
 import { LedgerError, type LearningLedger } from "../learning/ledger";
-import { jaccard, termsOf } from "../learning/text";
+import { jaccard, negations, sentences, termsOf } from "../learning/text";
 import type { LlmClient } from "../llm/types";
 import { loadPersona, PERSONA_LAYERS, type PersonaLayer } from "../llm/persona";
 import { generateStructured } from "../llm/structured";
@@ -77,21 +77,6 @@ export type RuleWrite =
   | { status: "full" };
 
 // i18n-exempt-begin: CJK punctuation and negation characters, matched against stored rules and the persona
-/** The pieces of a persona layer: its lines and sentences. */
-function sentences(text: string): string[] {
-  return text
-    .split(/\n+|(?<=[.!?。！？；;])\s*/u)
-    .map((piece) => piece.replace(/^[\s\-*•\d.)]+/u, "").trim())
-    .filter(Boolean);
-}
-
-const NEGATION = /\b(?:not|no|never|don't|doesn't|won't|cannot|can't|without|avoid|nor)\b|[不别勿没无非禁]/giu;
-
-/** How many times a text says "no": a rule and a persona sentence that differ in it say different things. */
-function negations(text: string): number {
-  return text.normalize("NFKC").toLowerCase().match(NEGATION)?.length ?? 0;
-}
-
 /**
  * The persona layer that already says a rule, or null. Only a nearly identical sentence counts, and only when both
  * say "no" alike: "mention tool names" does not repeat "do not mention tool names". Lexical only: no model, no index.
