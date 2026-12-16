@@ -118,7 +118,9 @@ export const kbList = defineTool({
             source: doc && doc.sourceKind !== "note" ? doc.sourceRef || doc.sourceKind : undefined,
             bytes: file.bytes,
             updated: formatLocal(file.updatedAt, timeZone),
-            searchable: doc ? doc.status === "ready" && doc.chunkCount > 0 : undefined,
+            searchable: doc ? doc.chunkCount > 0 : undefined,
+            // A newer version that did not fit: the passages found are those of the version indexed before.
+            outdated: doc && doc.status === "failed" && doc.chunkCount > 0 ? true : undefined,
           };
         }),
       });

@@ -25,8 +25,22 @@ import { chunkMarkdown, HEADING_SEPARATOR, parseDocument } from "./chunk";
 
 /** Chunks an installation may hold (the `kbMaxChunks` setting overrides it). */
 export const KB_DEFAULT_MAX_CHUNKS = 50_000;
+
+/**
+ * Chunks one conversation's knowledge base may hold (DU-83): a fifth of the installation's limit, so one
+ * conversation cannot fill it for everyone, but never less than the whole of a small limit (up to 1 000).
+ * The `global` knowledge base, which only owners write, is bounded by the installation's limit alone.
+ */
+export function kbConversationShare(limit: number): number {
+  return Math.max(Math.floor(limit / 5), Math.min(limit, 1_000));
+}
 const EMBED_BATCH = 16;
-const VECTOR_CACHE_ENTRIES = 16;
+/**
+ * Scopes whose vectors stay in memory: each scope is cached once, `global` included, whoever searches it. At the
+ * worst, 32 conversations at their full share (10 000 rows of `dim` int8 bytes each by default, about 10 MB at
+ * 1 024 dimensions) plus `global`: a few hundred MB only on an installation that large; the least used go first.
+ */
+const VECTOR_CACHE_ENTRIES = 32;
 const RRF_K = 60;
 const RANK_DEPTH = 40;
 /** Text sent to the embedding model for one chunk. */
@@ -99,11 +113,11 @@ export interface KbIndexDeps {
   now?: () => number;
 }
 
+/** The vectors of one scope for one model (DU-84: a scope's vectors are held once, never per reader). */
 interface CachedVectors {
   stamp: string;
   dim: number;
   ids: number[];
-  scopes: string[];
   paths: string[];
   matrix: Int8Array;
 }
@@ -170,8 +184,10 @@ export class KbIndex {
 
   /**
    * Indexes one file from its content. Unchanged content (same SHA-256 and an
-   * existing index) is left alone. Throws `KbIndexError` when the installation
-   * is at its chunk limit; the file itself is not affected.
+   * existing index) is left alone. Throws `KbIndexError` when the installation,
+   * or the conversation's share of it, has no room for the new chunks; the file
+   * itself is not affected, and the passages of a version that was indexed
+   * before stay searchable (the row records why the new one is not).
    */
   indexContent(scopeKey: string, path: string, content: string, meta: KbDocumentMeta = {}): KbDocument | null {
     if (isReservedNote(path)) return null;
@@ -179,6 +195,28 @@ export class KbIndex {
     const existing = this.kb.getDocument(scopeKey, path);
     if (existing && existing.sha256 === sha256 && existing.status === "ready" && !meta.sourceKind && !meta.sourceRef) return existing;
     const parsed = parseDocument(content);
+    const chunks = chunkMarkdown(content);
+    const own = existing?.chunkCount ?? 0;
+    const room = this.room(scopeKey, own);
+    // A version no larger than the one indexed always fits: a conversation already over its share (an older
+    // installation, a lowered limit) can still edit and shrink what it has.
+    if (chunks.length > room.free && chunks.length > own) {
+      const where = room.bound === "limit" ? "The knowledge base is at its chunk limit." : "This conversation's knowledge base is at its share of the chunk limit.";
+      if (existing && existing.chunkCount > 0) {
+        // The version indexed before stays as it was: better slightly out of date than not searchable at all.
+        this.kb.failDocument(existing.id, `${where} The previous version stays searchable.`, this.now());
+      } else {
+        const failed = this.kb.upsertDocument({
+          scopeKey, path, title: (parsed.title || titleFromPath(path)).slice(0, 200),
+          sourceKind: meta.sourceKind ?? (existing ? undefined : sourceKindOf(parsed.frontmatter.source_kind)),
+          sourceRef: meta.sourceRef ?? (existing ? undefined : parsed.frontmatter.source?.slice(0, 2_048)),
+          sha256, bytes: Buffer.byteLength(content), createdBy: meta.createdBy, now: this.now(),
+        });
+        this.kb.failDocument(failed.id, where, this.now());
+      }
+      const bound = room.bound === "limit" ? `the limit is ${room.limit}` : `this conversation may hold ${room.share} of the installation's ${room.limit}`;
+      throw new KbIndexError("KB_CHUNK_LIMIT", `This document needs ${chunks.length} chunks and there is room for ${Math.max(0, room.free)}; ${bound}.`);
+    }
     const frontmatter = parsed.frontmatter;
     const kind = meta.sourceKind ?? (existing ? undefined : sourceKindOf(frontmatter.source_kind));
     const document = this.kb.upsertDocument({
@@ -192,20 +230,8 @@ export class KbIndex {
       createdBy: meta.createdBy,
       now: this.now(),
     });
-    const chunks = chunkMarkdown(content);
-    const limit = this.deps.maxChunks?.() ?? KB_DEFAULT_MAX_CHUNKS;
-    const others = this.kb.countChunks() - (existing?.chunkCount ?? 0);
-    if (others + chunks.length > limit) {
-      // The passages of the previous version no longer match the file: better not searchable than stale.
-      if (existing && existing.chunkCount > 0) {
-        this.kb.replaceChunks(document.id, scopeKey, [], this.now());
-        this.vectors.clear();
-      }
-      this.kb.failDocument(document.id, "The knowledge base is at its chunk limit.", this.now());
-      throw new KbIndexError("KB_CHUNK_LIMIT", `The knowledge base holds ${others} chunks and this document adds ${chunks.length}; the limit is ${limit}.`);
-    }
     this.kb.replaceChunks(document.id, scopeKey, chunks, this.now());
-    this.vectors.clear();
+    this.forgetVectors(scopeKey);
     // The new text belongs to whoever wrote it now; an earlier writer is no longer charged for this document.
     this.charged.delete(document.id);
     const callerKey = meta.charge?.exempt && this.deps.ownersExempt?.() ? undefined : meta.charge?.callerKey;
@@ -217,8 +243,19 @@ export class KbIndex {
     return this.kb.getDocument(scopeKey, path);
   }
 
+  /** How many chunks a document of `scopeKey` that holds `own` now may grow to, and the bounds that decide it. */
+  private room(scopeKey: string, own: number): { free: number; limit: number; share: number | null; bound: "limit" | "share" } {
+    const limit = this.deps.maxChunks?.() ?? KB_DEFAULT_MAX_CHUNKS;
+    const free = limit - (this.kb.countChunks() - own);
+    if (scopeKey === KB_GLOBAL_SCOPE) return { free, limit, share: null, bound: "limit" };
+    const share = kbConversationShare(limit);
+    const shareFree = share - (this.kb.countChunks(scopeKey) - own);
+    // The tighter of the two decides, and the error names it.
+    return shareFree < free ? { free: shareFree, limit, share, bound: "share" } : { free, limit, share, bound: "limit" };
+  }
+
   remove(scopeKey: string, path: string): void {
-    if (this.kb.deleteDocument(scopeKey, path)) this.vectors.clear();
+    if (this.kb.deleteDocument(scopeKey, path)) this.forgetVectors(scopeKey);
   }
 
   /**
@@ -314,7 +351,7 @@ export class KbIndex {
               return;
             }
           }
-          this.vectors.clear();
+          // New vectors change the stamp of their scope; the next search of that scope reloads it.
         }
       } finally {
         this.embedding = false;
@@ -325,19 +362,35 @@ export class KbIndex {
     if (!started) this.embedding = false;
   }
 
-  private loadVectors(scopeKeys: string[], model: string, dim: number): CachedVectors {
-    const key = `${scopeKeys.join("\n")}\n${model}`;
-    const stamp = this.kb.embeddingStamp(scopeKeys, model);
+  /** The vectors of one scope, cached per scope and model, so `global` is held once for every reader. */
+  private loadVectors(scopeKey: string, model: string, dim: number): CachedVectors {
+    const key = `${scopeKey}\n${model}`;
+    const stamp = this.kb.embeddingStamp([scopeKey], model);
     const cached = this.vectors.get(key);
-    if (cached && cached.stamp === stamp && cached.dim === dim) return cached;
-    const rows = this.kb.embeddingVectors(scopeKeys, model).filter((row) => row.dim === dim && row.vector.byteLength === dim);
+    if (cached && cached.stamp === stamp && cached.dim === dim) {
+      // Most recently used last: the oldest entry is the one dropped.
+      this.vectors.delete(key);
+      this.vectors.set(key, cached);
+      return cached;
+    }
+    const rows = this.kb.embeddingVectors([scopeKey], model).filter((row) => row.dim === dim && row.vector.byteLength === dim);
     const matrix = new Int8Array(rows.length * dim);
     rows.forEach((row, index) => matrix.set(new Int8Array(row.vector.buffer, row.vector.byteOffset, dim), index * dim));
-    const entry: CachedVectors = { stamp, dim, ids: rows.map((r) => r.id), scopes: rows.map((r) => r.scopeKey), paths: rows.map((r) => r.path), matrix };
+    const entry: CachedVectors = { stamp, dim, ids: rows.map((r) => r.id), paths: rows.map((r) => r.path), matrix };
     this.vectors.delete(key);
     this.vectors.set(key, entry);
     if (this.vectors.size > VECTOR_CACHE_ENTRIES) this.vectors.delete(this.vectors.keys().next().value as string);
     return entry;
+  }
+
+  /** Drops the cached vectors of one scope (its chunks changed); other scopes, `global` included, stay. */
+  private forgetVectors(scopeKey: string): void {
+    for (const key of [...this.vectors.keys()]) if (key.startsWith(scopeKey + "\n")) this.vectors.delete(key);
+  }
+
+  /** Scopes whose vectors are in memory (tests: `global` is cached once however many conversations search it). */
+  cachedVectorScopes(): string[] {
+    return [...this.vectors.keys()].map((key) => key.split("\n")[0]!);
   }
 
   // ---------------------------------------------------------------- search
@@ -362,16 +415,18 @@ export class KbIndex {
     if (embedder && this.kb.embeddingModels(scopeKeys).includes(embedder.model)) {
       const queryVector = unit((await this.embedQuery(embedder, query, opts.embedBudgetMs, opts.subject)) ?? new Float32Array(0));
       if (queryVector) {
-        const vectors = this.loadVectors(scopeKeys, embedder.model, queryVector.length);
         const threshold = opts.threshold ?? this.deps.calibrator?.thresholdFor(embedder.model) ?? defaultThresholdFor(embedder.model);
-        const { dim, matrix } = vectors;
-        for (let row = 0; row < vectors.ids.length; row++) {
-          if (!KbRepo.covers(readable, vectors.scopes[row]!, vectors.paths[row]!)) continue;
-          let sum = 0;
-          const offset = row * dim;
-          for (let i = 0; i < dim; i++) sum += queryVector[i]! * matrix[offset + i]!;
-          const similarity = sum / 127;
-          if (Number.isFinite(similarity) && similarity >= threshold) semantic.push({ id: vectors.ids[row]!, similarity });
+        for (const scopeKey of scopeKeys) {
+          const vectors = this.loadVectors(scopeKey, embedder.model, queryVector.length);
+          const { dim, matrix } = vectors;
+          for (let row = 0; row < vectors.ids.length; row++) {
+            if (!KbRepo.covers(readable, scopeKey, vectors.paths[row]!)) continue;
+            let sum = 0;
+            const offset = row * dim;
+            for (let i = 0; i < dim; i++) sum += queryVector[i]! * matrix[offset + i]!;
+            const similarity = sum / 127;
+            if (Number.isFinite(similarity) && similarity >= threshold) semantic.push({ id: vectors.ids[row]!, similarity });
+          }
         }
         semantic.sort((a, b) => b.similarity - a.similarity || a.id - b.id);
         semantic.length = Math.min(semantic.length, depth);

@@ -135,23 +135,36 @@
     const used = overview?.maxChunks ? overview.chunks / overview.maxChunks : 0;
     const chunks = coverage?.chunks ?? scopeRow?.chunks ?? 0;
     const embedded = coverage?.embedded ?? scopeRow?.embedded ?? 0;
+    // A conversation's knowledge base has its own share of the limit (DU-83); the global one counts against the whole.
+    const share = !isGlobal && overview?.conversationMaxChunks ? overview.conversationMaxChunks : 0;
     return [
       {
         label: t("kbo.documents"), value: compact(documents.length || scopeRow?.documents || 0),
         sub: isGlobal ? t("kbo.documentsAll", { n: count(allDocs) }) : t("kbo.documentsOwn"),
       },
-      {
-        label: t("kbo.passages"), value: compact(overview?.chunks ?? chunks),
-        unit: overview?.maxChunks ? "/ " + compact(overview.maxChunks) : undefined,
-        dot: used >= 0.9 ? "warn" : undefined,
-        sub: overview?.maxChunks ? t("kbo.passagesUsed", { p: percent(overview.chunks, overview.maxChunks) }) : t("kbo.passagesAll"),
-      },
+      share
+        ? {
+          label: t("kbo.passages"), value: compact(chunks), unit: "/ " + compact(share),
+          dot: chunks >= share * 0.9 || used >= 0.9 ? "warn" : undefined,
+          sub: t("kbo.passagesShare", { p: percent(chunks, share), all: overview?.maxChunks ? percent(overview.chunks, overview.maxChunks) : "—" }),
+        }
+        : {
+          label: t("kbo.passages"), value: compact(overview?.chunks ?? chunks),
+          unit: overview?.maxChunks ? "/ " + compact(overview.maxChunks) : undefined,
+          dot: used >= 0.9 ? "warn" : undefined,
+          sub: overview?.maxChunks ? t("kbo.passagesUsed", { p: percent(overview.chunks, overview.maxChunks) }) : t("kbo.passagesAll"),
+        },
       embeddingModel
         ? { label: t("kbo.semantic"), value: chunks ? percent(embedded, chunks) : "—", sub: t("kbo.semanticSub", { embedded: count(embedded), chunks: count(chunks) }), title: embeddingModel }
         : { label: t("kbo.semantic"), value: "—", sub: t("kbo.noEmbedding") },
     ];
   });
-  const nearLimit = $derived(Boolean(overview?.maxChunks && overview.chunks >= overview.maxChunks * 0.9));
+  const nearLimit = $derived.by(() => {
+    if (overview?.maxChunks && overview.chunks >= overview.maxChunks * 0.9) return true;
+    const share = scope !== "global" ? overview?.conversationMaxChunks ?? 0 : 0;
+    const own = coverage?.chunks ?? overview?.scopes.find((row) => row.scopeKey === scope)?.chunks ?? 0;
+    return share > 0 && own >= share * 0.9;
+  });
 
   async function reindex() {
     if (reindexing) return;
