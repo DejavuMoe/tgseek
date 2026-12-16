@@ -8,7 +8,8 @@
   import Select from "../../components/Select.svelte";
   import { api, errorText } from "../../lib/api";
   import { t } from "../../lib/i18n.svelte";
-  import { SECRET_KIND_IDS, SECRET_NAME_RE } from "../../lib/secrets";
+  import { list } from "../../lib/format";
+  import { kindRefused, SECRET_KIND_IDS, SECRET_NAME_RE } from "../../lib/secrets";
   import type { ConsumerType, Playbook, Secret, SecretConsumer, SecretConsumers } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
   import { secretKindLabel } from "../labels";
@@ -66,15 +67,25 @@
   let busy = $state(false);
   let error = $state("");
 
+  /** Saved consumers the service reports gone (normalized like `allowed`). */
+  const goneIds = new Set((secret?.missingConsumers ?? []).map(normalize));
   const shownExtras = $derived(extras.filter((id) => !knownIds.has(id)));
   const kind = $derived(kindChoice === "custom" ? customKind.trim() || "custom" : kindChoice);
   const need = $derived(allowed.map((id) => needs.get(id)).find(Boolean));
+  /** Chosen consumers that declare their secret kinds without this one: the vault will not release the secret to them. */
+  const refusing = $derived(known.filter((consumer) => allowed.includes(consumer.id) && kindRefused(consumer, kind)));
   const kindOptions = $derived(SECRET_KIND_IDS.map((id) => ({ value: id as string, label: secretKindLabel(id) })));
 
   /** The form as one comparable value; the drawer asks before closing when it differs from the opening state. */
   const formState = () => JSON.stringify({ name, kindChoice, customKind, value, description, headerHint, allowed: [...allowed].sort() });
   const opened = formState();
   const dirty = $derived(formState() !== opened);
+
+  /** "Reads: API key, Bearer token", or that it reads none. */
+  function kindsText(kinds: string[]) {
+    if (kinds.includes("*")) return t("vd.readsAny");
+    return kinds.length ? t("vd.readsKinds", { kinds: list(kinds.map(secretKindLabel)) }) : t("vd.readsNone");
+  }
 
   function setKind(next: string) {
     if (isListedKind(next)) { kindChoice = next; return; }
@@ -187,7 +198,8 @@
               {@const suggested = consumer.installed === false}
               <Checkbox checked={allowed.includes(consumer.id)} onchange={(on) => toggle(consumer.id, on)} label={consumer.label}
                 title={suggested ? t("vd.notInstalledTip") : undefined}
-                description={needs.has(consumer.id) ? t("vd.needsKind", { kind: secretKindLabel(needs.get(consumer.id)?.kind ?? "") }) : suggested ? t("vd.notInstalled") : ""} meta={consumer.id} metaMono>
+                description={needs.has(consumer.id) ? t("vd.needsKind", { kind: secretKindLabel(needs.get(consumer.id)?.kind ?? "") })
+                  : consumer.kinds ? kindsText(consumer.kinds) : suggested ? t("vd.notInstalled") : ""} meta={consumer.id} metaMono>
                 {consumer.label}{#if suggested}<span class="consumer-tag"><Badge outline>{t("vd.market")}</Badge></span>{/if}
               </Checkbox>
             {/each}
@@ -199,7 +211,8 @@
           <div class="check-list">
             {#each shownExtras as id (id)}
               <Checkbox checked={allowed.includes(id)} onchange={(on) => toggle(id, on)}
-                label={id === "*" ? t("vault.allTemplates") : id.slice(id.indexOf(":") + 1)} meta={id} metaMono />
+                label={id === "*" ? t("vault.allTemplates") : id.slice(id.indexOf(":") + 1)}
+                description={goneIds.has(id) ? t("vault.goneTip") : ""} meta={id} metaMono />
             {/each}
           </div>
         </Field>
@@ -213,6 +226,12 @@
           <button class="btn" type="button" onclick={addCustom}>{t("vd.customAdd")}</button>
         </div>
       </Field>
+      {#if refusing.length}
+        <Notice tone="warn">
+          <span><strong>{t("vd.kindRefusedTitle", { kind: secretKindLabel(kind) })}</strong>
+            {t("vd.kindRefusedBody", { names: list(refusing.map((consumer) => consumer.label + " (" + kindsText(consumer.kinds ?? []) + ")")) })}</span>
+        </Notice>
+      {/if}
       {#if !allowed.length}<Notice><span><strong>{t("vd.unassignedTitle")}</strong> {t("vd.unassignedBody")}</span></Notice>{/if}
     </div>
 
