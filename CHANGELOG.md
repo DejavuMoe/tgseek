@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Where a reply's time went.** Session replay (**Memory & chats → Session records**) shows how long each turn took and how long each tool ran. A reply that runs out of time writes one log line (`chat turn ran out of time`) with the limit, the time of every model call (the one that never answered is marked) and of every tool.
+
+### Changed
+
+- **A tab row wider than a phone's screen** fades on the side that has more tabs and keeps the selected tab in view.
+
+### Configuration Changes
+
+- `compose.yaml`: No changes.
+- `.env.example`: No changes.
+
 ## [v0.6.8] - 2026-12-16
 
 ### Added

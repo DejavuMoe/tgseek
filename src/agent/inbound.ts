@@ -1332,6 +1332,13 @@ export class InboundPipeline {
     // What this turn's tools did, for the memory write path (context only; facts come from the user's message).
     const toolNotes: string[] = [];
     const ranTools: Array<{ name: string; isError: boolean }> = [];
+    // Where the turn's time went: every model call and every tool run, in the order they ended.
+    const steps: Array<{ kind: "model" | "tool"; name?: string; ms: number; ok: boolean }> = [];
+    const timeSpent = () => ({
+      elapsedMs: this.now() - turnStartedAt,
+      modelMs: steps.filter((s) => s.kind === "model").map((s) => (s.ok ? s.ms : `${s.ms} (no answer)`)),
+      toolMs: steps.filter((s) => s.kind === "tool").map((s) => `${s.name} ${s.ms}`),
+    });
     const skillsRead = new Set<string>();
     // What the learning pipeline is told when the turn ends, however it ends.
     const finished = (status: TurnStatus, more: { reply?: string; replyMessageIds?: readonly string[]; hitLimit?: boolean; guardFired?: boolean } = {}) =>
@@ -1373,8 +1380,10 @@ export class InboundPipeline {
           maxIterations: deps.chatMaxIterations?.(),
           noMemberActions,
           ...(steer ? { additions: () => steer.take() } : {}),
-          onToolRun: (call, outcome) => {
+          onModelCall: (ms, ok) => { steps.push({ kind: "model", ms, ok }); },
+          onToolRun: (call, outcome, ms) => {
             toolCalls++;
+            if (ms !== undefined) steps.push({ kind: "tool", name: call.name, ms, ok: !outcome.isError });
             // Attaching a group of tools is not work of the turn: it is not counted, recorded or learned from.
             if (call.name === TOOL_LOAD || call.name === "access_report") return;
             toolsRan++;
@@ -1384,7 +1393,7 @@ export class InboundPipeline {
               const id = skillIdOf(call.argumentsJson);
               if (id) skillsRead.add(id);
             }
-            transcript.tool(call, outcome);
+            transcript.tool(call, outcome, ms);
             toolNotes.push(`- ${call.name}(${clipText(call.argumentsJson, 120)}) → ${outcome.isError ? "error: " : ""}${clipText(outcome.content, 160)}`);
           },
           onSoftDeadline: () => {
@@ -1426,7 +1435,7 @@ export class InboundPipeline {
       const sources = outcome.reply ? citations.footer(outcome.reply) : null;
       const reply = sources ? `${outcome.reply}\n\n${sources}` : outcome.reply;
       if (images.length === 0 && pdfParts.length === 0) this.calibrate(result.firstCall, outcome.promptEstimate);
-      transcript.assistant(reply);
+      transcript.assistant(reply, undefined, this.now() - turnStartedAt);
       // The answer is written: there is nothing left for `/stop` to end, and nothing more is added to it.
       this.live.delete(lane);
       endSteer();
@@ -1455,6 +1464,7 @@ export class InboundPipeline {
         tools: result.toolRuns.map((r) => `${r.name}${r.isError ? "!" : ""}`),
         images: images.length || undefined,
         usage: result.usage,
+        ...timeSpent(),
         hitLimit: result.hitIterationLimit,
       });
       return { ...ended, ok: true, guardFired: result.guardFired, memberActionRefused: result.memberActionRefused };
@@ -1483,7 +1493,8 @@ export class InboundPipeline {
       }
       stream.abort();
       if (stream.stopped) turnLog.info("chat turn stopped by the reader before an answer", { wake: t.wake });
-      else turnLog.error("chat turn failed", { wake: t.wake, err });
+      else if (err instanceof TurnTimeoutError) turnLog.warn("chat turn ran out of time", { wake: t.wake, limitMs: turnTimeoutMs, ...timeSpent() });
+      else turnLog.error("chat turn failed", { wake: t.wake, err, ...timeSpent() });
       finished(err instanceof TurnTimeoutError ? "timeout" : cancelled || deps.shutdown.aborted ? "stopped" : "failed");
       if (err instanceof BudgetExhaustedError) {
         // The budget ran out while the turn was working: the same notices as for a turn that never started.

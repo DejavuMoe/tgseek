@@ -178,7 +178,7 @@ export class TurnTranscript {
   }
 
   /** One executed tool call with its outcome. Images a tool returned are never stored. */
-  tool(call: LlmToolCall, outcome: ToolRunOutcome): void {
+  tool(call: LlmToolCall, outcome: ToolRunOutcome, ms?: number): void {
     // Attaching a group of tools says nothing a later turn can use: the lane's groups are kept by the executor.
     if (call.name === TOOL_LOAD || call.name === "access_report") return;
     this.write(
@@ -190,7 +190,7 @@ export class TurnTranscript {
     this.write(
       "tool_result",
       outcome.content,
-      { toolName: call.name, meta: { callId: call.id, isError: outcome.isError, chars: outcome.content.length } },
+      { toolName: call.name, meta: { callId: call.id, isError: outcome.isError, chars: outcome.content.length, ...(ms === undefined ? {} : { ms }) } },
       (text) => headTail(text, MAX_STORED_RESULT_BYTES),
     );
   }
@@ -206,9 +206,9 @@ export class TurnTranscript {
   }
 
   /** The reply of the turn; `messageId` is the sent message when the platform returned one. */
-  assistant(content: string, messageId?: string | null): void {
+  assistant(content: string, messageId?: string | null, ms?: number): void {
     if (!content.trim()) return;
-    this.write("assistant", content, { messageId: messageId ?? null }, (text) => clipChars(text, MAX_STORED_TEXT_CHARS));
+    this.write("assistant", content, { messageId: messageId ?? null, ...(ms === undefined ? {} : { meta: { ms } }) }, (text) => clipChars(text, MAX_STORED_TEXT_CHARS));
   }
 }
 

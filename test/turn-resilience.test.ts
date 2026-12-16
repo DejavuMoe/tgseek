@@ -280,6 +280,26 @@ describe("read-only tools in one round", () => {
     expect(llm.calls[1]!.messages.filter((m) => m.role === "tool").map((m) => (m as { toolCallId: string }).toolCallId)).toEqual(["1", "2", "3", "4"]);
   });
 
+  test("every model call and every tool run reports how long it took", async () => {
+    const t = timeline();
+    const tools: Array<[string, number | undefined]> = [];
+    const models: Array<[number, boolean]> = [];
+    const llm = new FakeLlm((_p, i) => {
+      if (i === 0) return { toolCalls: [call("1", "read_a"), call("2", "write_c")] };
+      throw new Error("provider down");
+    });
+    await expect(runAgentLoop(llm, {
+      slot: "chat", sessionKey: "s", messages: [{ role: "user", content: "go" }],
+      onToolRun: (c, _o, ms) => tools.push([c.id, ms]),
+      onModelCall: (ms, ok) => models.push([ms, ok]),
+      tools: { definitions, run: (c) => t.run(`${c.name}#${c.id}`), readOnly: (name) => name.startsWith("read_") },
+    })).rejects.toThrow("provider down");
+    expect(tools.map(([id]) => id)).toEqual(["1", "2"]);
+    for (const [, ms] of tools) expect(ms).toBeGreaterThanOrEqual(0);
+    // The call that failed is reported too: that is where a turn that ran out of time spent it.
+    expect(models.map(([, ok]) => ok)).toEqual([true, false]);
+  });
+
   test("nothing further starts once the turn was stopped while a batch was running", async () => {
     const t = timeline();
     const seen: string[] = [];

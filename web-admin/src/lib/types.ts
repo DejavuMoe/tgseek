@@ -392,6 +392,8 @@ export type SessionEventKind = "user" | "assistant" | "tool_call" | "tool_result
 export interface SessionEvent {
   id: number; seq: number; kind: SessionEventKind; messageId: string | null; toolName: string | null;
   content: string; isError: boolean; tokensEst: number; createdAt: number;
+  /** A tool result: how long the tool ran. A reply: how long the whole turn took. */
+  ms?: number;
 }
 export interface SessionTurn { turnId: string; laneKey: string; callerId: string; startedAt: number; events: SessionEvent[] }
 export type SandboxMode = "off" | "owner_dm" | "owner_anywhere";

@@ -9,6 +9,17 @@
 
   let list = $state<HTMLElement>();
 
+  // On a narrow screen the row scrolls: the selected tab is always in view.
+  $effect(() => {
+    const index = options.findIndex((option) => option.value === value);
+    const tab = list?.querySelectorAll<HTMLElement>("[role='tab']")[index];
+    if (!list || !tab) return;
+    // Only the row moves, never the page.
+    const edge = 32;
+    if (tab.offsetLeft - edge < list.scrollLeft) list.scrollLeft = Math.max(0, tab.offsetLeft - edge);
+    else if (tab.offsetLeft + tab.offsetWidth + edge > list.scrollLeft + list.clientWidth) list.scrollLeft = tab.offsetLeft + tab.offsetWidth + edge - list.clientWidth;
+  });
+
   function onkeydown(event: KeyboardEvent) {
     const index = options.findIndex((option) => option.value === value);
     const last = options.length - 1;
