@@ -401,7 +401,12 @@ describe("schema v13", () => {
     db.run("PRAGMA user_version = 12");
     db.run("INSERT INTO usage_events (created_at, slot, provider_id, model_id, input_tokens, output_tokens) VALUES (1, 'chat', 'p', 'm', 5, 2)");
     db.run("INSERT INTO lessons (kind, scope_key, subject, text, origin, source, created_at, updated_at) VALUES ('tool', 'global', 'web_fetch', 'Pass the full URL', 'owner', 'turn', 1, 1)");
+    db.run("INSERT INTO providers (id, protocol, base_url, api_key, updated_at) VALUES ('p', 'openai', 'https://x.example/v1', '', 1)");
+    db.run("INSERT INTO provider_models (provider_id, model_id, updated_at) VALUES ('p', 'tts-1', 1)");
     expect(migrate(db)).toEqual({ from: 12, to: 13 });
+    // DU-98 / DU-91: a saved model has no stated kind (its name decides) and no price per character.
+    expect(db.query<{ kind: string | null; price_per_mchars: number | null }, []>("SELECT kind, price_per_mchars FROM provider_models").get())
+      .toEqual({ kind: null, price_per_mchars: null });
     // A tool lesson learned before versions were kept is bound to its tool by the first nightly care.
     expect(db.query<{ subject_version: string }, []>("SELECT subject_version FROM lessons").get()).toEqual({ subject_version: "" });
     expect(columnsOf(db, "usage_events")).toContain("job_id");

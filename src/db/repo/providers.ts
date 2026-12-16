@@ -21,6 +21,11 @@ export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
 
 /** Where a model row's capabilities and prices came from; a later source never overwrites an earlier one in this list. */
 export const META_SOURCES = ["manual", "provider", "preset"] as const;
+/** What a model is for (DU-98): a text model answers chats; the others serve the optional slot of the same name. */
+export const MODEL_KINDS = ["chat", "embedding", "stt", "tts", "image"] as const;
+export type ModelKind = (typeof MODEL_KINDS)[number];
+const modelKind = (value: string | null | undefined): ModelKind | null =>
+  value && (MODEL_KINDS as readonly string[]).includes(value) ? (value as ModelKind) : null;
 export type MetaSource = (typeof META_SOURCES)[number];
 
 /** Further API keys a provider may hold beside its first. */
@@ -100,11 +105,15 @@ export interface ModelMeta {
   priceOut: number | null;
   /** USD per million input tokens read from the prompt cache. */
   priceCached: number | null;
+  /** What the model is for; null: not stated, the catalog and its name answer (schema v13, DU-98). */
+  kind: ModelKind | null;
+  /** USD per million characters of text a speech model reads aloud; used instead of token prices (schema v13, DU-91). */
+  pricePerMChars: number | null;
 }
 
 export const EMPTY_MODEL_META: ModelMeta = {
   supportsTools: null, supportsStreaming: null, supportsDocuments: null, supportsReasoning: null,
-  supportsJsonSchema: null, nativeSearch: null, priceIn: null, priceOut: null, priceCached: null,
+  supportsJsonSchema: null, nativeSearch: null, priceIn: null, priceOut: null, priceCached: null, kind: null, pricePerMChars: null,
 };
 
 /** Optional per-model entry saved under a provider (for multi-model gateways & vision overrides). */
@@ -176,6 +185,8 @@ interface ProviderModelRow {
   price_in: number | null;
   price_out: number | null;
   price_cached: number | null;
+  kind: string | null;
+  price_per_mchars: number | null;
   meta_source: string;
   updated_at: number;
 }
@@ -273,6 +284,8 @@ function toProviderModel(row: ProviderModelRow): ProviderModel {
     priceIn: price(row.price_in),
     priceOut: price(row.price_out),
     priceCached: price(row.price_cached),
+    kind: modelKind(row.kind),
+    pricePerMChars: price(row.price_per_mchars),
     metaSource: (META_SOURCES as readonly string[]).includes(row.meta_source) ? (row.meta_source as MetaSource) : "manual",
     updatedAt: row.updated_at,
   };
@@ -431,10 +444,10 @@ export class ProvidersRepo {
         `INSERT INTO provider_models
            (provider_id, model_id, display_name, protocol, base_url, supports_vision, enabled, context_window, max_output_tokens,
             supports_tools, supports_streaming, supports_documents, supports_reasoning, supports_json_schema, native_search,
-            price_in, price_out, price_cached, meta_source, updated_at)
+            price_in, price_out, price_cached, kind, price_per_mchars, meta_source, updated_at)
          VALUES ($provider_id, $model_id, $display_name, $protocol, $base_url, $supports_vision, $enabled, $context_window, $max_output_tokens,
             $supports_tools, $supports_streaming, $supports_documents, $supports_reasoning, $supports_json_schema, $native_search,
-            $price_in, $price_out, $price_cached, $meta_source, $now)
+            $price_in, $price_out, $price_cached, $kind, $price_per_mchars, $meta_source, $now)
          ON CONFLICT(provider_id, model_id) DO UPDATE SET
            display_name = excluded.display_name,
            protocol = excluded.protocol,
@@ -452,6 +465,8 @@ export class ProvidersRepo {
            price_in = excluded.price_in,
            price_out = excluded.price_out,
            price_cached = excluded.price_cached,
+           kind = excluded.kind,
+           price_per_mchars = excluded.price_per_mchars,
            meta_source = excluded.meta_source,
            updated_at = excluded.updated_at`,
       )
@@ -465,6 +480,8 @@ export class ProvidersRepo {
         price_in: price(kept("priceIn")),
         price_out: price(kept("priceOut")),
         price_cached: price(kept("priceCached")),
+        kind: modelKind(kept("kind")),
+        price_per_mchars: price(kept("pricePerMChars")),
         meta_source: m.metaSource ?? current?.metaSource ?? "manual",
         provider_id: m.providerId,
         model_id: m.modelId,

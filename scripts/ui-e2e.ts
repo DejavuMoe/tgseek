@@ -7,7 +7,7 @@ import { EN as en, ZH as zh } from "../web-admin/src/lib/i18n";
 import {
   CHANNEL_NAMES, PERSONA_REPEAT_RULE, ENDED_GOAL_TITLE, ENDED_JOB_TITLE, EPISODE_TITLE, GOAL_TITLE, GROUP_TITLE, JOB_TITLE, KB_PATHS, KB_SOURCE_GROUP, KB_SOURCE_NAME, LEARNING_FACT, LEARNING_PENDING, LESSON_TEXT, LONG_MODEL, MEMBER_ID,
   MEMBER_LESSON, MEMORY_FACT, MODEL_IDS, OWNER_NAMES, PASSWORD, PERSON_NAME, PRIVATE_FACT, PROFILE_FACT, PURPOSES, RETIRED_FACT, RETIRED_LESSON,
-  GONE_PLUGIN_ID, GONE_SECRET_NAME, RETIRED_PLUGIN_ID, RETIRED_SKILL_NAME, SECRET_NAME, SKILL_NAME,
+  GONE_PLUGIN_ID, GONE_SECRET_NAME, RETIRED_PLUGIN_ID, RETIRED_SKILL_NAME, SECRET_NAME, SKILL_NAME, SPEECH_MODEL,
   TASK_SUMMARY, TASK_TITLE, TRANSCRIPT_REPLY, UNBROKEN_MODEL, UNBROKEN_TITLE, URL_FACT, USERNAME,
   seedBackgroundTask, seedStorage, startModelFixture,
 } from "./ui-e2e-fixture";
@@ -258,7 +258,23 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await usage.getByText(LONG_MODEL, { exact: true }).waitFor();
   await usage.getByText(UNBROKEN_MODEL, { exact: true }).waitFor();
   await slots.getByText(UNBROKEN_MODEL, { exact: true }).waitFor();
+  // DU-98: the speech slot holds a chat model (known by name), so its row says the kind does not fit.
+  await slots.getByRole("row").filter({ hasText: zh["slot.tts"] }).getByText(zh["slots.wrongKind"].replace("{kind}", zh["kind.chat"]), { exact: true }).waitFor();
+  const speechRow = main.locator(".card").filter({ has: page.locator(".card-header .card-title").filter({ hasText: /^opencode-go$/ }) })
+    .locator("tbody tr").filter({ hasText: SPEECH_MODEL });
+  await speechRow.getByText(zh["kind.tts"], { exact: true }).waitFor();
   await check("Models slots, catalogs, fallback and usage", 4);
+  // DU-91/98: the model drawer shows the stated kind, the price per million characters and the endpoint pasted into the address.
+  await speechRow.getByRole("button", { name: zh["common.editNamed"].replace("{name}", SPEECH_MODEL), exact: true }).click();
+  const modelDrawer = page.getByRole("dialog", { name: zh["mdrawer.editTitle"], exact: true });
+  await modelDrawer.waitFor();
+  await modelDrawer.getByRole("combobox", { name: zh["mdrawer.kind"], exact: true }).getByText(zh["kind.tts"], { exact: true }).waitFor();
+  assert.equal(await modelDrawer.getByLabel(zh["mdrawer.price.chars"]).inputValue(), "15", "Price per million characters");
+  await modelDrawer.locator(".field-note").getByText(zh["pdrawer.tailFound"].replace("{tail}", "/audio/speech"), { exact: true }).waitFor();
+  await modelDrawer.locator(".field-note").scrollIntoViewIfNeeded();
+  await check("Model drawer (speech)", 4);
+  await modelDrawer.locator(".drawer-header").getByRole("button", { name: zh["common.close"], exact: true }).click();
+  await modelDrawer.waitFor({ state: "detached" });
   // DU-101: the usage table runs the full width below the fallback card, so model names are not cut beside it.
   await heading(zh["usage.title"]).scrollIntoViewIfNeeded();
   await check("Models usage below the fallback card", 4);

@@ -110,6 +110,16 @@ test("OpenAI-compatible slots use provider auth and the multipart, speech, image
   expect(repos.usage.summarize(0).bySlot.find((x) => x.slot === "embedding")).toMatchObject({ calls: 1, failures: 0, inputTokens: 9 });
   // A speech endpoint reports no usage: the text spoken is counted, so speech adds to the daily budgets.
   expect(repos.usage.summarize(0).bySlot.find((x) => x.slot === "tts")).toMatchObject({ calls: 1, failures: 0, inputTokens: 3 });
+  const lastSpeechCost = () => (repos.db.query("SELECT cost_micro_usd AS cost FROM usage_events WHERE slot = 'tts' ORDER BY rowid DESC LIMIT 1").get() as { cost: number | null }).cost;
+  expect(lastSpeechCost()).toBeNull();
+  // DU-91: a speech model priced per million characters costs what it read aloud ("Read aloud": 10 characters at $16 per million).
+  repos.providers.upsertModel({ providerId: "gateway", modelId: "tts", displayName: "", protocol: null, baseUrl: null, supportsVision: null, enabled: true, kind: "tts", pricePerMChars: 16 });
+  await multimodal.synthesize("Read aloud", { voice: "nova", format: "opus" });
+  expect(lastSpeechCost()).toBe(160);
+  // A price per character wins over a token price; characters are counted, not UTF-16 units.
+  repos.providers.upsertModel({ ...repos.providers.getModel("gateway", "tts")!, priceIn: 1000, pricePerMChars: 1_000_000 });
+  await multimodal.synthesize("你好😀", { voice: "nova", format: "opus" });
+  expect(lastSpeechCost()).toBe(3_000_000);
 
   assign("image", "gpt-image-2");
   await multimodal.generateImage("Circle");
@@ -367,6 +377,50 @@ test("the authenticated Web Admin API assigns, probes and clears all four option
     expect(await saved.json()).toMatchObject({ slot, providerId: "gateway", modelId: slot });
     expect((await fetch(url + "/test", { method: "POST", headers })).status).toBe(200);
   }
+  // DU-98: a slot takes only a model of its kind. A known name of another kind is refused, an unknown name is let through,
+  // and a kind the operator stated wins over the name.
+  const put = (slot: string, body: object) => fetch(base + "llm/slots/" + slot, { method: "PUT", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(body) });
+  for (const modelId of ["text-embedding-3-small", "whisper-1", "claude-sonnet-4-6"]) {
+    const refused = await put("tts", { providerId: "gateway", modelId });
+    expect(refused.status).toBe(400);
+    expect(await refused.json()).toMatchObject({ code: "MODEL_KIND", field: "providerId" });
+  }
+  // The error names the kinds in words, not as their ids.
+  const worded = await (await fetch(base + "llm/slots/tts", {
+    method: "PUT", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ providerId: "gateway", modelId: "whisper-1" }),
+  })).json() as { error: string };
+  expect(worded.error).toContain("gateway/whisper-1 是语音转文字模型，这里只接受文字转语音模型");
+  // A slot set up before kinds existed keeps its model when its other settings change; only a new model is judged.
+  repos.providers.assignSlot({ slot: "tts", providerId: "gateway", modelId: "claude-sonnet-4-6", ...SLOT_DEFAULTS.tts });
+  expect((await put("tts", { providerId: "gateway", modelId: "claude-sonnet-4-6", timeoutMs: 45_000 })).status).toBe(200);
+  expect((await put("tts", { providerId: "gateway", modelId: "claude-sonnet-4-6", fallbacks: [{ providerId: "gateway", modelId: "whisper-1" }] })).status).toBe(400);
+  expect((await put("chat", { providerId: "gateway", modelId: "claude-sonnet-4-6", fallbacks: [{ providerId: "gateway", modelId: "tts-1" }] })).status).toBe(400);
+  expect((await put("chat", { providerId: "gateway", modelId: "dall-e-3" })).status).toBe(400);
+  expect((await put("tts", { providerId: "gateway", modelId: "house-model" })).status).toBe(200);
+  const stated = await fetch(base + "providers/gateway/models", {
+    method: "POST", headers: { ...headers, "content-type": "application/json" },
+    body: JSON.stringify({ modelId: "house-model", kind: "embedding", pricePerMChars: 12.5 }),
+  });
+  expect(stated.status).toBe(200);
+  expect(repos.providers.getModel("gateway", "house-model")).toMatchObject({ kind: "embedding", pricePerMChars: 12.5 });
+  // The tts slot holds house-model now: once it moves to another model, house-model (stated: embedding) cannot come back.
+  expect((await put("tts", { providerId: "gateway", modelId: "tts" })).status).toBe(200);
+  expect((await put("tts", { providerId: "gateway", modelId: "house-model" })).status).toBe(400);
+  expect((await put("embedding", { providerId: "gateway", modelId: "house-model" })).status).toBe(200);
+  expect((await put("embedding", { providerId: "gateway", modelId: "embedding" })).status).toBe(200);
+  // A conversation answers with a chat model.
+  const group = repos.settings.ensureChat({ instanceId: "main", platform: "fake", chatId: "-100777", chatType: "group", title: "Kinds" });
+  const conversation = (modelId: string) => fetch(base + "chats/" + encodeURIComponent(group.scopeKey) + "/conversation", {
+    method: "PUT", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ modelOverride: { providerId: "gateway", modelId } }),
+  });
+  const wrongOverride = await conversation("tts-1");
+  expect(wrongOverride.status).toBe(400);
+  expect(await wrongOverride.json()).toMatchObject({ code: "MODEL_KIND", field: "modelOverride" });
+  expect((await conversation("claude-sonnet-4-6")).status).toBe(200);
+  const badKind = await fetch(base + "providers/gateway/models", {
+    method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ modelId: "house-model", kind: "video" }),
+  });
+  expect(badKind.status).toBe(400);
   const list = async () => (await (await fetch(base + "llm/slots", { headers })).json()) as { slots: { slot: string }[] };
   expect((await list()).slots.map((slot) => slot.slot)).toEqual(expect.arrayContaining([...MULTIMODAL_SLOTS]));
   for (const slot of MULTIMODAL_SLOTS) {

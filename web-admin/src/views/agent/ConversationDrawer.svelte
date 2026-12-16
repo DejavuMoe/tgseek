@@ -8,6 +8,7 @@
   import { LANGS, t } from "../../lib/i18n.svelte";
   import type { BusyMode, ConversationView, Engagement, Locale, ModelRef, ProvidersResponse, StreamingMode, VoiceReplyMode } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
+  import { fitsSlot } from "../labels";
 
   /**
    * How the bot behaves in one conversation: when it joins in (groups only), the language of its own notices,
@@ -109,7 +110,7 @@
   void load();
   // The model choice is optional: without the list the override can still be kept or cleared.
   void api<ProvidersResponse>("providers").then(
-    (data) => { catalog = data.providers.filter((p) => p.enabled).flatMap((p) => p.models.filter((m) => m.enabled).map((m) => ({ providerId: p.id, modelId: m.modelId }))); },
+    (data) => { catalog = data.providers.filter((p) => p.enabled).flatMap((p) => p.models.filter((m) => m.enabled && fitsSlot(m, "chat")).map((m) => ({ providerId: p.id, modelId: m.modelId }))); },
     () => {},
   );
 

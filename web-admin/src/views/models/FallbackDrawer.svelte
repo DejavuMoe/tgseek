@@ -12,7 +12,7 @@
   import { t } from "../../lib/i18n.svelte";
   import type { Overview, Provider } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
-  import { protocolLabel } from "../labels";
+  import { fitsSlot, protocolLabel } from "../labels";
 
   type Mode = "auto" | "manual" | "off";
   type Target = { providerId: string; modelId: string };
@@ -33,7 +33,9 @@
   // The current backups (pinned or discovered) are the starting point of a manual chain.
   let chain = $state<Target[]>((current?.backups ?? []).map(({ providerId, modelId }) => ({ providerId, modelId })));
   let providerId = $state(usable[0]?.id ?? "");
-  let choice = $state((usable[0]?.models ?? [])[0]?.modelId ?? CUSTOM);
+  /** The chain stands in for chat: only chat models are offered (DU-98); the service refuses others. */
+  const chatModels = (models: Provider["models"]) => models.filter((m) => fitsSlot(m, "chat"));
+  let choice = $state(chatModels(usable[0]?.models ?? [])[0]?.modelId ?? CUSTOM);
   let custom = $state("");
   let addError = $state("");
   let busy = $state(false);
@@ -43,7 +45,7 @@
   const MODES: Mode[] = ["auto", "manual", "off"];
   const modeLabel = (value: Mode) => t(value === "auto" ? "fb.auto" : value === "manual" ? "fb.manual" : "fb.off");
   const modeHint = $derived(t(mode === "auto" ? "fbdrawer.autoHint" : mode === "manual" ? "fbdrawer.manualHint" : "fbdrawer.offHint"));
-  const catalog = $derived(providers.find((p) => p.id === providerId)?.models ?? []);
+  const catalog = $derived(chatModels(providers.find((p) => p.id === providerId)?.models ?? []));
   const modelId = $derived(choice === CUSTOM || catalog.length === 0 ? custom.trim() : choice);
   const full = $derived(chain.length >= MAX_CHAIN);
   const probesOnSave = $derived(mode === "manual" && chain.some((target) => !pinned.has(keyOf(target))));
@@ -56,7 +58,7 @@
 
   function changeProvider(id: string) {
     providerId = id;
-    choice = (providers.find((p) => p.id === id)?.models ?? [])[0]?.modelId ?? CUSTOM;
+    choice = chatModels(providers.find((p) => p.id === id)?.models ?? [])[0]?.modelId ?? CUSTOM;
     custom = "";
     addError = "";
   }

@@ -10,7 +10,7 @@
   import type { Preset, Protocol, Provider, ProxyMode, ProxyRouting } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
   import { PROTOCOL_OPTIONS, protocolLabel, PROXY_MODES, proxyModeLabel } from "../labels";
-  import { endpointProblem, HEADER_NAME_RE, PROVIDER_ID_RE } from "./validate";
+  import { endpointProblem, endpointTail, HEADER_NAME_RE, PROVIDER_ID_RE, withoutTail } from "./validate";
 
   let { provider, existing, presets, routing, onclose, onsaved }: {
     provider: Provider | null;
@@ -50,6 +50,8 @@
     if (!PROVIDER_ID_RE.test(key)) return t("pdrawer.idInvalid");
     return existing.includes(key) ? t("pdrawer.idTaken") : "";
   });
+  /** An endpoint path pasted at the end (`/chat/completions`, `/audio/speech`): the service leaves it out anyway (DU-98). */
+  const tail = $derived(endpointTail(baseUrl.trim()));
   const baseUrlError = $derived.by(() => {
     const value = baseUrl.trim();
     if (!value) return submitted ? t("pdrawer.baseUrlRequired") : "";
@@ -150,6 +152,12 @@
       </Field>
       <Field label={t("pdrawer.baseUrl")} span error={baseUrlError}>
         <input class="input mono" type="url" bind:value={baseUrl} placeholder="https://api.example.com/v1" required spellcheck="false" aria-invalid={Boolean(baseUrlError)} />
+        {#if tail}
+          <div class="field-note">
+            <span class="grow">{t("pdrawer.tailFound", { tail })}</span>
+            <button class="btn sm" type="button" onclick={() => (baseUrl = withoutTail(baseUrl.trim()))}>{t("pdrawer.tailCut", { tail })}</button>
+          </div>
+        {/if}
       </Field>
       <Field label={t("pdrawer.apiKey")} span hint={t("pdrawer.apiKeyHint")} error={keyError}>
         <!-- new-password: browsers must not offer a saved login password here. -->

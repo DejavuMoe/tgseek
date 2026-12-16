@@ -13,7 +13,7 @@
   import { t } from "../lib/i18n.svelte";
   import type { Overview, Preset, Protocol, Provider, ProviderModel, ProvidersResponse, ProxyRouting, Slot, SlotName, TextSlotName } from "../lib/types";
   import { confirmAction, toast } from "../lib/ui.svelte";
-  import { isMultimodalSlot, MULTIMODAL_SLOT_ORDER, protocolLabel, proxyModeLabel, slotHint, slotLabel, SLOT_ORDER } from "./labels";
+  import { fitsSlot, isMultimodalSlot, modelKindLabel, MULTIMODAL_SLOT_ORDER, protocolLabel, proxyModeLabel, slotHint, slotLabel, slotModelKind, SLOT_ORDER } from "./labels";
   import ModelDrawer from "./models/ModelDrawer.svelte";
   import ProviderDrawer from "./models/ProviderDrawer.svelte";
   import FallbackDrawer from "./models/FallbackDrawer.svelte";
@@ -120,6 +120,11 @@
   /** Slots whose model comes from this provider: disabling or deleting it breaks them. */
   const slotsUsing = (providerId: string) => slots.filter((slot) => slot.providerId === providerId).map((slot) => slotLabel(slot.slot));
   const providerOff = (providerId: string) => providers.find((p) => p.id === providerId)?.enabled === false;
+  /** DU-98: the kind of the model a slot holds when it is not the slot's own (a listed model only; an unlisted one is not judged here). */
+  const slotKindProblem = (slot: string, providerId: string, modelId: string) => {
+    const model = providers.find((p) => p.id === providerId)?.models.find((m) => m.modelId === modelId);
+    return model && !fitsSlot(model, slot) ? model.effective.kind : null;
+  };
 
   // Cooldowns end on their own: keep the list current while one is shown.
   $effect(() => {
@@ -295,6 +300,9 @@
                       {#if !multimodal}<span>{s.supportsVision ? t("slots.vision") : t("slots.textOnly")}</span>{/if}
                     </span>
                     {#if providerOff(s.providerId)}<span><Badge tone="warn" dot>{t("slots.providerOff")}</Badge></span>{/if}
+                    {#if slotKindProblem(row.name, s.providerId, s.modelId)}{@const kind = slotKindProblem(row.name, s.providerId, s.modelId)!}
+                      <span><Badge tone="warn" dot title={t("slots.wrongKindTip", { wanted: modelKindLabel(slotModelKind(row.name)) })}>{t("slots.wrongKind", { kind: modelKindLabel(kind) })}</Badge></span>
+                    {/if}
                     {#if standIn(row.name)}{@const by = standIn(row.name)!}<span class="cell-sub">{t("slots.servedByNow", { slot: slotLabel(by) })}</span>{/if}
                     {@render testError("slot:" + row.name)}
                   </div>
@@ -471,8 +479,11 @@
                     </td>
                     <td class="cell-nowrap fg-2">
                       <div class="cell">
-                        <span>{model.effectiveVision ? t("slots.vision") : t("slots.textOnly")}</span>
-                        <span class="cell-sub">{model.contextWindow !== null ? t("catalog.window", { n: tokensShort(model.contextWindow) }) : t("catalog.windowDefault")}{#if model.maxOutputTokens !== null} · {t("catalog.maxOut", { n: tokensShort(model.maxOutputTokens) })}{/if}</span>
+                        <!-- A speech, image or embedding model says what it is for; vision and the window concern chat models. -->
+                        <span>{model.effective.kind !== "chat" ? modelKindLabel(model.effective.kind) : model.effectiveVision ? t("slots.vision") : t("slots.textOnly")}</span>
+                        {#if model.effective.kind === "chat" || model.contextWindow !== null}
+                          <span class="cell-sub">{model.contextWindow !== null ? t("catalog.window", { n: tokensShort(model.contextWindow) }) : t("catalog.windowDefault")}{#if model.maxOutputTokens !== null} · {t("catalog.maxOut", { n: tokensShort(model.maxOutputTokens) })}{/if}</span>
+                        {/if}
                         {#if model.tokenRatio !== null}<span class="cell-sub" title={t("catalog.ratioHint")}>{t("catalog.ratio", { ratio: model.tokenRatio.toFixed(2) })}</span>{/if}
                       </div>
                     </td>

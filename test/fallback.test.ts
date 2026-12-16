@@ -174,6 +174,9 @@ describe("candidate ranking (§5.5)", () => {
       { provider: anthropic, model: model("foreign", { apis: ["chat-completions"] }) },
       { provider: anthropic, model: model("native", { apis: ["messages"] }) },
       { provider: go, model: model("unknown-api") },
+      // DU-98: a free model whose name says speech or images is no stand-in for chat, even when listed as chat.
+      { provider: go, model: model("gpt-4o-mini-tts") },
+      { provider: go, model: model("flux-1-schnell") },
     ];
     expect(rankCandidates(list, true).map((c) => c.model.id)).toEqual(["native", "unknown-api", "beta", "regional", "foreign"]);
   });
