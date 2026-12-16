@@ -1,8 +1,7 @@
 import { z } from "zod";
 import { chatLocale, render } from "../i18n";
 import { MAX_IMAGES_PER_TURN } from "../llm/media";
-import { loadFallbackState } from "../llm/fallback";
-import { modelSupportsVision, PROVIDER_PRESETS } from "../llm/presets";
+import { turnModelsSeeImages } from "../llm/vision";
 import type { LlmImagePart } from "../llm/types";
 import { BlockedUrlError } from "../web/ssrf";
 import { ARTICLE_FULL_MAX_CHARS, FetchError } from "../web/fetch";
@@ -163,23 +162,7 @@ export const webInspectImages = defineTool({
   scopes: ["chat", "channel", "dm"],
   phase: 2,
   visible(ctx) {
-    if (ctx.job) return false;
-    const { repos } = ctx.services;
-    const { providers } = repos;
-    const chat = providers.getSlot("chat");
-    if (!chat) return false;
-    const provider = providers.get(chat.providerId);
-    if (!provider?.enabled) return false;
-    const fallback = loadFallbackState(repos);
-    const targets = fallback.mode === "off" ? [chat] : [chat, ...fallback.backups];
-    // The registry may change targets between tool rounds while replaying the same messages.
-    return targets.every(({ providerId, modelId }) => {
-      const target = providers.get(providerId);
-      if (!target?.enabled) return true;
-      const model = providers.getModel(providerId, modelId);
-      const hint = Object.hasOwn(PROVIDER_PRESETS, providerId) ? providerId : model?.protocol ?? target.protocol;
-      return modelSupportsVision(hint, modelId, model?.supportsVision ?? undefined);
-    });
+    return !ctx.job && turnModelsSeeImages(ctx.services.repos);
   },
   async execute({ urls, question }, ctx) {
     const images: LlmImagePart[] = [];

@@ -147,6 +147,25 @@ export interface PluginToolContext {
   storage: PluginStorage;
   /** Read-only HTTP acting on the caller's behalf. */
   http: PluginHttp;
+  /**
+   * Shows images to the model beside the tool's result, for this turn only (since SDK 2.3.0). Absent when the chat
+   * model or one of its backups cannot see images, the turn has no room for another image, a scheduled job runs the
+   * tool, or the core is older: check before downloading anything.
+   */
+  images?: PluginToolImages;
+}
+
+/** Images a tool hands to the model with its result. They are never stored and are framed as untrusted material. */
+export interface PluginToolImages {
+  /** How many more images this call may attach (at most 4 per call, less when the turn is nearly full). */
+  readonly remaining: number;
+  /**
+   * Attaches one image: JPEG, PNG, WebP or GIF by its content (a declared type is not asked for), at most 4 MiB.
+   * Returns the number the model sees on that image ("Image 3": images of the whole turn are counted, so it need
+   * not start at 1), to name it in the result. Returns false, and attaches nothing, for anything else, when no
+   * room is left or after the call ended.
+   */
+  attach(bytes: Uint8Array): number | false;
 }
 
 export interface PluginToolSpec<S extends z.ZodObject = z.ZodObject> {

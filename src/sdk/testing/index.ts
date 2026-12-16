@@ -149,6 +149,8 @@ export interface CallOptions {
   /** Facts about the trigger message of a tool call. */
   turn?: PluginToolContext["turn"];
   signal?: AbortSignal;
+  /** How many images a tool call may attach (`ctx.images`); default 4, and 0 stands for a model that cannot see images. */
+  images?: number;
 }
 
 export interface TestChannelOptions {
@@ -206,6 +208,8 @@ export interface TestHost {
   readonly requests: TestHttpRequest[];
   /** Model calls the plugin made, in order. */
   readonly llmCalls: PluginLlmRequest[];
+  /** Images tools attached for the model (`ctx.images.attach`), in order. */
+  readonly toolImages: Uint8Array[];
 
   /** Switches the plugin on or off in a conversation, like the operator would. */
   enable(scopeKey: string): void;
@@ -482,6 +486,7 @@ export async function createTestHost(plugin: AnyPlugin, options: TestHostOptions
 
   // ---------------------------------------------------------------- model, history, memory, learning
   const llmCalls: PluginLlmRequest[] = [];
+  const toolImages: Uint8Array[] = [];
   const budgetLimit = options.llmBudget ?? DEFAULT_BUDGET;
   const state = { llmUsed: 0 };
   const budget = (): PluginLlmBudget => ({ limit: budgetLimit, used: state.llmUsed, remaining: Math.max(0, budgetLimit - state.llmUsed) });
@@ -723,6 +728,7 @@ export async function createTestHost(plugin: AnyPlugin, options: TestHostOptions
     goalEvents,
     requests,
     llmCalls,
+    toolImages,
     pendingMemories,
     get llmUsed() {
       return state.llmUsed;
@@ -758,7 +764,16 @@ export async function createTestHost(plugin: AnyPlugin, options: TestHostOptions
       admit(`Tool ${name}`, spec, chat, caller, isOwnerDm);
       const parsed = spec.schema.safeParse(args);
       if (!parsed.success) throw new PluginToolError(`Invalid arguments for ${name}: ${parsed.error.issues[0]?.message ?? "check the schema"}`);
-      return spec.execute(parsed.data, {
+      const room = Math.min(4, Math.max(0, opts.images ?? 4));
+      let attached = 0;
+      let open = true;
+      // The four kinds the host takes, by their first bytes.
+      const isImage = (b: Uint8Array) => {
+        const head = String.fromCharCode(...b.subarray(0, 12));
+        return head.startsWith("\xff\xd8\xff") || head.startsWith("\x89PNG\r\n\x1a\n") || head.startsWith("GIF87a") || head.startsWith("GIF89a") || (head.startsWith("RIFF") && head.slice(8, 12) === "WEBP");
+      };
+      try {
+        return await spec.execute(parsed.data, {
         caller,
         chat,
         isOwnerDm,
@@ -766,7 +781,18 @@ export async function createTestHost(plugin: AnyPlugin, options: TestHostOptions
         signal: signalOf(opts.signal),
         storage: guarded(chat.scopeKey, "chat"),
         http,
-      });
+          ...(room > 0 ? { images: {
+            get remaining() { return open ? room - attached : 0; },
+            attach(bytes: Uint8Array): number | false {
+              if (!open || attached >= room || !(bytes instanceof Uint8Array) || bytes.byteLength === 0 || bytes.byteLength > 4 * 1024 * 1024 || !isImage(bytes)) return false;
+              toolImages.push(bytes.slice());
+              return ++attached;
+            },
+          } } : {}),
+        });
+      } finally {
+        open = false;
+      }
     },
 
     command(text, opts = {}) {
