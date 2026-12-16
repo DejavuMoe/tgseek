@@ -8,6 +8,7 @@ import type { Memory } from "../src/db/repo/memories";
 import { ActionTokenStore } from "../src/format/action-tokens";
 import type { LlmRegistry } from "../src/llm/registry";
 import { isOwnDirectChat, PROFILE_INJECT_CHARS, PROFILE_MAX_ENTRIES, profileLines, ProfileStore, profileVisibility } from "../src/memory/profile";
+import { GlobalRuleWriter } from "../src/memory/rule-merge";
 import { MEMORY_ACTION_DISMISS, MEMORY_ACTION_PIN, proposeOwnerRule, registerRuleProposalActions } from "../src/memory/proposals";
 import { profileScopeKey, scopeFromKey, type Capability } from "../src/scope";
 import { createToolExecutor } from "../src/tools";
@@ -323,9 +324,10 @@ describe("profiles in real turns", () => {
 // Owner rule proposals
 
 describe("owner rule proposals", () => {
-  function setup() {
+  function setup(opts: { merge?: boolean } = {}) {
     const h = harness();
-    registerRuleProposalActions({ repos: h.repos, actions: h.actions, port: h.port, log: silentLog });
+    const writer = opts.merge ? new GlobalRuleWriter({ repos: h.repos }) : undefined;
+    registerRuleProposalActions({ repos: h.repos, actions: h.actions, port: h.port, log: silentLog, writer });
     const propose = async (fact: string) => {
       const memory = h.repos.memories.save({ scopeKey: "global", targetUserId: null, fact, createdBy: "system:auto-extract", category: "rule", source: "auto", confidence: 0.7 });
       await proposeOwnerRule({ repos: h.repos, actions: h.actions, port: h.port }, OWNER_DM, OWNER_ID, memory);
@@ -406,5 +408,17 @@ describe("owner rule proposals", () => {
     expect(h.repos.memories.get("global", memory.id)?.pinned).toBe(false);
     expect(h.repos.memories.countPinned("global")).toBe(10);
     expect(h.fake.sentTexts.at(-1)).toContain("10");
+  });
+
+  test("with the rule writer, pinning into a full set merges instead (DU-96)", async () => {
+    const h = setup({ merge: true });
+    const topics = ["memes", "links", "quotes", "units", "holidays", "nicknames", "threads", "invites", "polls", "stickers"];
+    for (const topic of topics) h.repos.memories.save({ scopeKey: "global", targetUserId: null, fact: `Keep the ${topic} policy strict`, createdBy: OWNER_ID, pinned: true });
+    const { memory, pin } = await h.propose("Keep the stickers policy strict in channels too");
+    expect(await h.press({ data: pin, user: OWNER })).toEqual(ok);
+    expect(h.repos.memories.countPinned("global")).toBe(10);
+    expect(h.repos.memories.getAny("global", memory.id)?.supersededReason).toBe("merged");
+    expect(globalMemoryLines(h.repos, "UTC").join("\n")).toContain("Keep the stickers policy strict; Keep the stickers policy strict in channels too");
+    expect(h.fake.sentTexts.at(-1)).toContain("Keep the stickers policy strict in channels too");
   });
 });

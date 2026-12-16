@@ -42,6 +42,7 @@ import { PLUGIN_ID_RE } from "../plugins/ids";
 import { GLOBAL_SCOPE_KEY, isProfileScopeKey, parseScopeKey, profileScopeKey } from "../scope";
 import type { TaskTracker } from "../util/tasks";
 import { PROFILE_MAX_ENTRIES, profileVisibility } from "./profile";
+import { undoRuleMerge } from "./rule-merge";
 import type { RecallHit, RecallOptions } from "./search";
 
 /** `created_by` of memories written by auto-extract. */
@@ -679,6 +680,8 @@ export class AutoExtractService {
       if (before === null || !memories.update(event.scopeKey, id, { fact: before })) throw new LedgerError("the memory no longer exists", "FAILED");
       return;
     }
+    // An owner's global rules merged to make room (DU-96): the originals come back as they were.
+    if (event.action === "merge" && event.scopeKey === GLOBAL_SCOPE_KEY) return undoRuleMerge(memories, event);
     if (event.action !== "add" && event.action !== "supersede") throw new LedgerError(`a memory ${event.action} cannot be undone`, "UNSUPPORTED", 501);
     // An entry the owner pinned meanwhile is theirs: it is taken back only because they ask for exactly that here.
     memories.retire(event.scopeKey, id, "forgotten", { force: true });
