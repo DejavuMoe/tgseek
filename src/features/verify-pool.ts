@@ -140,6 +140,9 @@ export interface PoolStatus {
   modelReady: boolean;
   /** Writing new questions is paused until this time after a failure (0 when it is not). */
   pausedUntil: number;
+  /** When the oldest and the newest question still in the library were written (absent when it is empty). */
+  oldestAt?: number;
+  newestAt?: number;
 }
 
 /** How many unfinished requests one language remembers; older ones are then accounted installation-wide. */
@@ -282,7 +285,15 @@ export class VerifyPool {
   private statusOf(locale: Locale): PoolStatus {
     // Asking is not using: a language without a library gets none from being looked at.
     const shelf = this.shelves.get(locale);
-    return { locale, size: shelf?.entries.length ?? 0, target: shelf?.target ?? 0, modelReady: this.ready(), pausedUntil: Math.max(0, this.pausedUntil, shelf?.quietUntil ?? 0) };
+    const added = shelf?.entries.map((e) => e.addedAt) ?? [];
+    return {
+      locale,
+      size: added.length,
+      target: shelf?.target ?? 0,
+      modelReady: this.ready(),
+      pausedUntil: Math.max(0, this.pausedUntil, shelf?.quietUntil ?? 0),
+      ...(added.length ? { oldestAt: Math.min(...added), newestAt: Math.max(...added) } : {}),
+    };
   }
 
   /** The owner asks for `count` more questions in `locale`: the library grows by that many and stays that large. */

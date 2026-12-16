@@ -1247,6 +1247,7 @@ export class InboundPipeline {
       omitted: c.omitted,
       canSpawnBackground,
       withheld,
+      ownerDmOnlyTools,
     });
     // Concurrent turns in one group interleave in the log; tag each with its caller and trigger.
     const turnLog = log.child({ scopeKey: scope.key, callerId: t.caller.id, messageId: msg.messageId });
@@ -1274,6 +1275,8 @@ export class InboundPipeline {
     const canSpawnBackground = visibleTools.includes("spawn_background_task");
     // What the speaker is offered nothing of, so a refusal can say so; and whether a claimed mute or deletion could be true at all.
     const withheld = deps.executor.withheld(toolCtx, visible);
+    // An owner outside their direct chat is told which of their tools wait there, so the model does not work around the scope.
+    const ownerDmOnlyTools = t.wake !== "random" && t.caller.isOwner && !isOwnerDm;
     const noMemberActions = t.wake === "random" || !deps.executor.offersMemberActions(toolCtx, visible);
     // Lessons: the caller's own, the conversation's, those of the tools on offer, and the global ones for an owner.
     const turnLessons = await this.lessonsFor({ scopeKey: scope.key, callerId: t.caller.id, includeGlobal: t.caller.isOwner, query: recallQuery.query, tools: visibleTools, now }, isOwnerDm, subject);

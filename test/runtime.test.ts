@@ -8,6 +8,7 @@ import { openDatabase } from "../src/db/client";
 import { migrate } from "../src/db/migrations";
 import { createRepos, type Repos } from "../src/db/repo";
 import { collectInboundImages, imageMime, MAX_IMAGE_BYTES, MAX_IMAGES_PER_TURN } from "../src/llm/media";
+import { callerKeyOf } from "../src/llm/budget";
 import { PROVIDER_PRESETS } from "../src/llm/presets";
 import { LlmRegistry } from "../src/llm/registry";
 import { Logger, redact, registerSecret, setLogSink } from "../src/logger";
@@ -262,32 +263,53 @@ function systemWorld(repos: Repos = freshRepos(), over: Parameters<typeof makeSe
 }
 
 describe("sys_verify_questions", () => {
-  test("an owner in their direct chat reads the library, asks for more and rotates; nobody else sees the tool", async () => {
+  test("an owner reads the library, asks for more and rotates, in their direct chat or a group; nobody else sees the tool", async () => {
     const calls: unknown[][] = [];
     const state = { locale: "zh-CN" as const, size: 3, target: 30, modelReady: true, pausedUntil: 0 };
     const verifyPool = {
       status: () => [state],
-      generate: (locale: string, count: number) => { calls.push(["generate", locale, count]); return { ...state, target: 35 }; },
-      rotate: (locale: string, count: number) => { calls.push(["rotate", locale, count]); return { ...state, size: 1, removed: 2 }; },
+      generate: (locale: string, count: number, payer?: unknown) => { calls.push(["generate", locale, count, payer]); return { ...state, target: 35 }; },
+      rotate: (locale: string, count: number, payer?: unknown) => { calls.push(["rotate", locale, count, payer]); return { ...state, size: 1, removed: 2 }; },
     };
     const repos = freshRepos();
     addOwner(repos);
     const world = systemWorld(repos, { verifyPool });
-    expect(JSON.parse((await world.execute("sys_verify_questions", { action: "status" })).content)).toEqual({ libraries: [state] });
-    expect(JSON.parse((await world.execute("sys_verify_questions", { action: "generate", count: 5 })).content)).toMatchObject({ ok: true, target: 35, writing: 32 });
-    expect(JSON.parse((await world.execute("sys_verify_questions", { action: "rotate", count: 2, language: "zh-CN" })).content)).toMatchObject({ ok: true, removed: 2, writing: 29 });
-    expect(calls).toEqual([["generate", "zh-CN", 5], ["rotate", "zh-CN", 2]]);
-    expect((await world.execute("sys_verify_questions", { action: "generate" })).isError).toBe(true);
-    expect((await world.execute("sys_verify_questions", { action: "generate", count: 51 })).isError).toBe(true);
+    // Only in a live turn of the owner's own.
+    const live = (ctx: ToolContext): ToolContext => ({ ...ctx, turn: { triggerMessageId: "1" } });
+    const ownerDm = live(world.ownerDm);
+    expect(JSON.parse((await world.execute("sys_verify_questions", { action: "status" }, ownerDm)).content)).toEqual({ libraries: [state] });
+    expect(JSON.parse((await world.execute("sys_verify_questions", { action: "generate", count: 5 }, ownerDm)).content)).toMatchObject({ ok: true, target: 35, writing: 32 });
+    expect(JSON.parse((await world.execute("sys_verify_questions", { action: "rotate", count: 2, language: "zh-CN" }, ownerDm)).content)).toMatchObject({ ok: true, removed: 2, writing: 29 });
+    const dmPayer = { scopeKey: OWNER_DM, callerKey: callerKeyOf(INSTANCE, OWNER_ID) };
+    expect(calls).toEqual([["generate", "zh-CN", 5, dmPayer], ["rotate", "zh-CN", 2, dmPayer]]);
+    expect((await world.execute("sys_verify_questions", { action: "generate" }, ownerDm)).isError).toBe(true);
+    expect((await world.execute("sys_verify_questions", { action: "generate", count: 51 }, ownerDm)).isError).toBe(true);
+    // The owner in a group gets counts, never a question, and the questions are paid as if asked in their direct chat (DU-93).
+    const ownerInGroup = live(toolCtx(world.services, { scopeKey: GROUP_SCOPE }));
+    expect(world.executor.visibleNames(ownerInGroup)).toContain("sys_verify_questions");
+    expect(JSON.parse((await world.execute("sys_verify_questions", { action: "status" }, ownerInGroup)).content)).toEqual({ libraries: [state] });
+    await world.execute("sys_verify_questions", { action: "generate", count: 3 }, ownerInGroup);
+    expect(calls[2]).toEqual(["generate", "zh-CN", 3, dmPayer]);
     // No guard model: nothing could be written, and rotating would only empty the library.
     state.modelReady = false;
-    expect((await world.execute("sys_verify_questions", { action: "rotate", count: 2 })).isError).toBe(true);
-    expect(calls).toHaveLength(2);
+    expect((await world.execute("sys_verify_questions", { action: "rotate", count: 2 }, ownerDm)).isError).toBe(true);
+    expect(calls).toHaveLength(3);
     // A moderator in the group never gets it.
-    const inGroup = toolCtx(world.services, { scopeKey: GROUP_SCOPE, callerId: "2000", caps: ["chat", "mod"] });
+    const inGroup = live(toolCtx(world.services, { scopeKey: GROUP_SCOPE, callerId: "2000", caps: ["chat", "mod"] }));
     expect(world.executor.visibleNames(inGroup)).not.toContain("sys_verify_questions");
     expect((await world.execute("sys_verify_questions", { action: "status" }, inGroup)).isError).toBe(true);
-    expect(world.executor.visibleNames(toolCtx(systemWorld(repos).services))).not.toContain("sys_verify_questions");
+    // Not even one handed every capability: the tool also asks whether the caller is an owner, when offered and when run.
+    const notOwner = live(toolCtx(world.services, { scopeKey: GROUP_SCOPE, callerId: "2000", caps: ["chat", "mod", "system"], isOwner: false }));
+    expect(world.executor.visibleNames(notOwner)).not.toContain("sys_verify_questions");
+    expect((await world.execute("sys_verify_questions", { action: "status" }, notOwner)).isError).toBe(true);
+    // An owner's scheduled job, goal wakeup or background task does not get it, nor does a call without a turn.
+    for (const auto of [{ job: { id: "j", title: "t" } }, { goalId: "g" }, { backgroundTaskId: "b" }]) {
+      const ctx = { ...ownerInGroup, ...auto };
+      expect(world.executor.visibleNames(ctx)).not.toContain("sys_verify_questions");
+      expect((await world.execute("sys_verify_questions", { action: "status" }, ctx)).isError).toBe(true);
+    }
+    expect(world.executor.visibleNames(world.ownerDm)).not.toContain("sys_verify_questions");
+    expect(world.executor.visibleNames(live(toolCtx(systemWorld(repos).services)))).not.toContain("sys_verify_questions");
   });
 });
 

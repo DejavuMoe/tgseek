@@ -84,7 +84,7 @@ Groups decide only how much is sent with a request. Who may call a tool is decid
 | `sys_persona_update` | admin | `system` | direct chat, group (more conditions in code) |  | View or hot-update the global persona (the owner can use it in groups or direct chats). |
 | `sys_inspect_chats` | admin | `system` | the owner's direct chat | yes | Read-only inspection across groups: without chat it lists every group/channel/direct chat the bot knows; with chat (chat_id, @username, scope key or name) it returns that conversation's settings, recent messages, memories and grants. |
 | `sys_runtime_config` | admin | `system` | direct chat, group |  | View or change the runtime limits on tool-call rounds (chatMaxIterations for foreground conversations, 1–50; bgMaxIterations for background sub-agents, 5–100), or lift primary-model cooldowns at once (clearCooldown=true) to switch back to the primary model. |
-| `sys_verify_questions` | admin | `system` | the owner's direct chat (more conditions in code) |  | The library of join-verification questions. |
+| `sys_verify_questions` | admin | `system` | direct chat, group (more conditions in code) |  | The library of join-verification questions. |
 
 ## Digests, publishing and web pages
 
