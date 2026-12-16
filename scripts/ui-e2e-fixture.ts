@@ -19,6 +19,7 @@ export const USERNAME = "ui-operator";
 export const PASSWORD = "ui-fixture-passphrase-0042";
 export const TASK_TITLE = "后台巡检任务 — Long background research " + "长标题与多行结果".repeat(10);
 export const ENDED_JOB_TITLE = "已结束的一次性提醒";
+export const PERSONA_REPEAT_RULE = "Never invent facts, links or numbers.";
 export const ENDED_GOAL_TITLE = "已完成的跟进";
 export const JOB_TITLE = "例行检查 — Scheduled review " + "检查文档与运行状态".repeat(12);
 export const GOAL_TITLE = "持续巡检 — Follow release notes " + "确认更新与渠道状态".repeat(12);
@@ -194,6 +195,8 @@ export async function seedStorage(dataDir: string, baseUrl: string): Promise<voi
       const old = repos.memories.save({ scopeKey: group.scopeKey, targetUserId: null, fact: index === 0 ? RETIRED_FACT : "已归档的记忆 " + reason, createdBy: OWNER_ID, source: "auto" });
       repos.memories.retire(group.scopeKey, old.id, reason, { by: reason === "superseded" || reason === "merged" ? 1 : null });
     }
+    // DU-96: a global rule that the default persona already says is marked in the list.
+    repos.memories.save({ scopeKey: "global", targetUserId: null, fact: PERSONA_REPEAT_RULE, createdBy: OWNER_ID, category: "rule", pinned: true, source: "tool" });
     const oldRule = repos.memories.save({ scopeKey: "global", targetUserId: null, fact: "旧的全局规则", createdBy: OWNER_ID, source: "admin" });
     repos.memories.retire("global", oldRule.id, "merged", { by: 1 });
 

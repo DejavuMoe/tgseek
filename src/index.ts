@@ -49,7 +49,8 @@ import { KnowledgeBase } from "./memory/kb";
 import { createLearning } from "./learning/wiring";
 import { CuratedNotes } from "./memory/notes";
 import { ProfileStore } from "./memory/profile";
-import { proposeOwnerRule, registerRuleProposalActions } from "./memory/proposals";
+import { proposeOwnerRule, registerRuleProposalActions, type RuleProposalDeps } from "./memory/proposals";
+import { GlobalRuleWriter, modelCombiner } from "./memory/rule-merge";
 import { MemoryIndexer, MemoryRecall } from "./memory/search";
 import { SemanticIndex, SemanticRecall } from "./memory/semantic";
 import { PlaybookRegistry, PlaybookRunner, type PlaybookRunnerDeps } from "./playbooks";
@@ -449,7 +450,7 @@ async function main(): Promise<void> {
     timeZone: config.timeZone,
   };
   const actions = new ActionTokenStore({ repo: repos.actionTokens });
-  const ruleProposals = { repos, actions, port, log: log.child({ mod: "memory" }) };
+  const ruleProposals: RuleProposalDeps = { repos, actions, port, log: log.child({ mod: "memory" }) };
   registerRuleProposalActions(ruleProposals);
   // A group that is not open to its members: one notice there, and the owners are asked who may talk.
   const accessGuide = new AccessGuide({ repos, actions, port, ownerDms: (instanceId) => owners.dmScopes(instanceId), log: log.child({ mod: "access" }) });
@@ -482,6 +483,16 @@ async function main(): Promise<void> {
     signal: shutdown.signal,
     log,
   });
+  // An owner's global rules merge themselves when they are full (DU-96), recorded in the ledger with undo.
+  const ruleWriter = new GlobalRuleWriter({
+    repos,
+    ledger: learning.ledger,
+    combine: modelCombiner(llm, () => llm.usable("fast"), shutdown.signal),
+    // A merged text that redaction would change (a secret, a server detail) is not kept.
+    scrub: (text) => redactOutbound(redact(text)),
+  });
+  services.ruleWriter = ruleWriter;
+  ruleProposals.writer = ruleWriter;
   const selfService = new SelfServiceGuide({
     settings: repos.settings, actions, port, ownerDms: (id) => owners.dmScopes(id), log: log.child({ mod: "selfService" }),
   });

@@ -166,6 +166,7 @@
                 <Badge>{categoryLabel(memory.category)}</Badge>
                 {#if memory.pinned}<Badge tone="accent">{t("mem.pinned")}</Badge>{/if}
                 {#if isGlobal && !memory.pinned && !expired}<Badge tone="warn" title={t("mem.inactiveTip")}>{t("mem.inactive")}</Badge>{/if}
+                {#if memory.repeatsPersona}<Badge tone="warn" title={t("mem.repeatsPersonaTip", { layer: t(`persona.${memory.repeatsPersona}`) })}>{t("mem.repeatsPersona")}</Badge>{/if}
                 {#if rank !== undefined && rank > pinLimit}<Badge tone="warn" title={t("mem.overLimitTip", { max: pinLimit })}>{t("mem.overLimit")}</Badge>{/if}
                 {#if memory.supersedesId}<Badge tone="ok" title={t("mem.mergedTip", { id: memory.supersedesId })}><Icon name="layers" size={12} />{t("mem.merged", { id: memory.supersedesId })}</Badge>{/if}
                 {#if memory.consolidatedAt}<Badge title={t("mem.reviewedTip", { when: datetime(memory.consolidatedAt) })}><Icon name="check" size={12} />{t("mem.reviewed")}</Badge>{/if}
