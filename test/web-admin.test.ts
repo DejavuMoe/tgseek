@@ -26,6 +26,7 @@ import { ConsolidationCoordinator } from "../src/memory/consolidator";
 import { PlaybookRegistry } from "../src/playbooks";
 import { createPluginManager, MarketplaceService, OFFICIAL_SOURCE, PluginEngine, registerHostVirtualModules } from "../src/plugins";
 import { JobScheduler } from "../src/scheduler/jobs";
+import { JobRepairError } from "../src/scheduler/review";
 import { ADMIN_ACTOR, scopeKeyOf } from "../src/scope";
 import { SecretsVault } from "../src/secrets/vault";
 import { msg } from "../src/i18n";
@@ -670,6 +671,71 @@ describe("web admin management API", () => {
     expect(await (await browser.call(`jobs/${digest.id}`, "DELETE")).json()).toEqual({ deleted: true });
     expect(removed).toEqual([digest.id]);
     expect((await browser.call(`jobs/${digest.id}`, "DELETE")).status).toBe(404);
+  });
+
+  test("an agent job's routing, its run gate and its reviewed fix through the console (DU-108 to DU-111, DU-114)", async () => {
+    const { deps, repos, runs } = fixture();
+    const now = Date.now();
+    const ownerDm = scopeKeyOf(INSTANCE, "dm", OWNER_ID);
+    const memberDm = scopeKeyOf(INSTANCE, "dm", "7");
+    for (const chat of [chatOf(OWNER_ID, "owner", "private"), chatOf("7", "member", "private"), chatOf("-1", "群"), chatOf("-100", "频道", "channel")]) repos.settings.ensureChat(chat);
+    const channel = scopeKeyOf(INSTANCE, "channel", "-100");
+    const agent = repos.jobs.create({
+      title: "早报", scopeKey: ownerDm, jobKind: "agent", cronExpr: "0 9 * * *", runAt: null, instructionPrompt: "x",
+      allowedTools: ["sandbox_read_file", "channel_publish"], params: {}, createdBy: OWNER_ID,
+    });
+    const memberJob = repos.jobs.create({
+      title: "m", scopeKey: groupScope("-1"), jobKind: "agent", cronExpr: "0 9 * * *", runAt: null, instructionPrompt: "x", allowedTools: [], params: {}, createdBy: "7",
+    });
+    const fixes: string[] = [];
+    deps.jobReview = {
+      review: async (job) => ({ jobId: job.id } as never),
+      repair: async (id, fingerprint, update) => {
+        if (fingerprint !== "fp-1") throw new JobRepairError("stale");
+        fixes.push(id);
+        return { job: (await update(id, { scopeKey: ownerDm }))!, proposal: { fingerprint } as never };
+      },
+      undo: async () => { throw new JobRepairError("no_repair"); },
+    };
+    const browser = client(serve(deps).base);
+    await browser.login();
+    const url = `jobs/${agent.id}`;
+    // Where it posts changes; where it runs and its tools do not.
+    const moved = await browser.call(url, "PATCH", { deliveryScopeKey: channel });
+    expect(moved.status).toBe(200);
+    expect(await moved.json()).toMatchObject({ creatorIsOwner: true });
+    expect(repos.jobs.get(agent.id)).toMatchObject({ scopeKey: ownerDm, deliveryScopeKey: channel, allowedTools: ["sandbox_read_file", "channel_publish"] });
+    expect((await browser.call(url, "PATCH", { deliveryScopeKey: scopeKeyOf("other", "channel", "-100") })).status).toBe(400);
+    expect((await browser.call(url, "PATCH", { deliveryScopeKey: scopeKeyOf(INSTANCE, "channel", "-404") })).status).toBe(404);
+    // A member's job posts only where it runs.
+    expect((await browser.call(`jobs/${memberJob.id}`, "PATCH", { deliveryScopeKey: channel })).status).toBe(400);
+    // Failure notices: never a channel, never another person's private chat.
+    expect((await browser.call(url, "PATCH", { failureScopeKey: channel })).status).toBe(400);
+    expect((await browser.call(url, "PATCH", { failureScopeKey: memberDm })).status).toBe(400);
+    expect((await browser.call(url, "PATCH", { failureScopeKey: groupScope("-1") })).status).toBe(200);
+    expect((await browser.call(url, "PATCH", { failureScopeKey: "off" })).status).toBe(200);
+    expect(repos.jobs.get(agent.id)!.failureScopeKey).toBe("off");
+    // A required tool must be one of the job's own; the console grants none.
+    expect((await browser.call(url, "PATCH", { requires: [{ tool: "web_search" }] })).status).toBe(400);
+    expect((await browser.call(url, "PATCH", { requires: [{ tool: "sandbox_read_file", args: { path: "hn/collected.md" } }] })).status).toBe(200);
+    expect(repos.jobs.get(agent.id)!.requires).toEqual([{ tool: "sandbox_read_file", args: { path: "hn/collected.md" } }]);
+    // A run that may have posted is started again only with a confirmation.
+    repos.taskStates.recordOutcome({ jobId: agent.id, startedAt: now - 2_000, finishedAt: now - 1_000, status: "failed", summary: "", outcome: "model_reported_failure", detail: { delivery: "by_tool" } });
+    const refused = await browser.call(url + "/run", "POST", {});
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ code: "RUN_UNCERTAIN" });
+    expect(runs).toEqual([]);
+    expect((await browser.call(url + "/run", "POST", { confirm: true })).status).toBe(202);
+    expect(runs).toEqual([agent.id]);
+    const { jobs } = await (await browser.call("jobs")).json() as { jobs: Array<{ id: string; lastRun: { status: string; outcome: string } | null }> };
+    expect(jobs.find((j) => j.id === agent.id)?.lastRun).toMatchObject({ status: "failed", outcome: "model_reported_failure" });
+    // A fix applies only the reviewed change; a stale one and a missing undo are refused with their codes.
+    expect(await (await browser.call(url + "/review")).json()).toEqual({ jobId: agent.id });
+    expect(await (await browser.call(url + "/repair", "POST", { fingerprint: "old" })).json()).toMatchObject({ code: "REPAIR_STALE" });
+    expect((await browser.call(url + "/repair", "POST", { fingerprint: "fp-1" })).status).toBe(200);
+    expect(fixes).toEqual([agent.id]);
+    expect(await (await browser.call(url + "/undo-repair", "POST")).json()).toMatchObject({ code: "REPAIR_UNDO_NONE" });
+    expect(await (await browser.call("jobs/review")).json()).toMatchObject({ reviews: expect.arrayContaining([{ jobId: agent.id }, { jobId: memberJob.id }]) });
   });
 
   test("a one-time job that ran is ended, and archived a week later; a waiting one is not (DU-95)", async () => {

@@ -7,8 +7,9 @@ import type { Logger } from "../logger";
 import type { Capability } from "../scope";
 import {
   CORE_GROUP, DEFER_ABOVE, LANE_GROUPS_IDLE_MS, MAX_SURFACE_LANES, SELF_SERVICE_KINDS, TOOL_LOAD, TOOL_LOAD_SPEC, WITHHELD_KINDS,
-  describeToolLoad, groupRank, mayActOnMembers, toolGroupOf, type DeferredGroup, type WithheldKind,
+  denialCorrectionNotice, describeToolLoad, groupRank, groupsForTopic, mayActOnMembers, toolGroupOf, type DeferredGroup, type WithheldKind,
 } from "./groups";
+import { denialSentences, looksLikeToolDenial } from "../llm/guards";
 import { holdsTool, intersectAccess, ToolError, ToolImageOutput, type ToolActivity, type ToolContext, type ToolSpec, type ToolSurface } from "./types";
 
 // biome-ignore lint/suspicious/noExplicitAny: heterogeneous registry of tool specs
@@ -27,6 +28,24 @@ function stringifyResult(value: unknown, maxChars = MAX_RESULT_CHARS): string {
   const text = typeof value === "string" ? value : JSON.stringify(value ?? { ok: true });
   return text.length > maxChars ? `${text.slice(0, maxChars)}…(truncated)` : text;
 }
+
+/**
+ * Which tools a caller has in one turn or run, and why the others are missing (DU-112): names and reason codes only.
+ * `excluded` maps a reason (`scope`, `owner_dm_only`, `permission`, `unavailable` or `unavailable:<code>`,
+ * `not_in_job`) to the registered tools it hides.
+ */
+export interface ToolAvailability {
+  /** Attached to the first model request. */
+  offered: string[];
+  /** Usable by the caller, but waiting in a group for `tool_load`. */
+  deferred: DeferredGroup[];
+  excluded: Record<string, string[]>;
+  /** A job's tool list names these, and no tool by that name is registered now (a plugin or MCP server went away). */
+  missing: string[];
+}
+
+/** Names kept per reason in a tool record; the rest are counted. */
+const EXCLUDED_NAMES_MAX = 60;
 
 /** A tool call that threw or whose arguments failed validation (self-learning traces). */
 export interface ToolFailure {
@@ -175,10 +194,68 @@ export class ToolExecutor {
   }
 
   isVisible(spec: AnyToolSpec, ctx: ToolContext): boolean {
-    if (!spec.scopes.includes(ctx.scope.type)) return false;
-    if (spec.ownerDmOnly && !ctx.isOwnerDm) return false;
-    if (!holdsTool(ctx.caller, spec.name, spec.anyOf)) return false;
-    return spec.visible ? spec.visible(ctx) : true;
+    return this.hiddenBecause(spec, ctx) === null;
+  }
+
+  /** Why a tool is not offered to this caller here, or null when it is. The same checks as `isVisible`, in its order. */
+  private hiddenBecause(spec: AnyToolSpec, ctx: ToolContext): string | null {
+    if (!spec.scopes.includes(ctx.scope.type)) return "scope";
+    if (spec.ownerDmOnly && !ctx.isOwnerDm) return "owner_dm_only";
+    if (!holdsTool(ctx.caller, spec.name, spec.anyOf)) return "permission";
+    if (spec.visible && !spec.visible(ctx)) {
+      let code: string | null = null;
+      try {
+        code = spec.unavailableReason?.(ctx) ?? null;
+      } catch {
+        // A reason is for the record only.
+      }
+      return code ? `unavailable:${code}` : "unavailable";
+    }
+    return null;
+  }
+
+  /**
+   * What the caller has here and why the rest is missing, as a turn or run would be offered it (DU-112). `allow` is a
+   * job's tool list; `lane` and `keep` as for `runner`. Reads only: nothing is attached.
+   */
+  explain(ctx: ToolContext, allow?: ReadonlySet<string>, opts: { lane?: string; keep?: readonly string[] } = {}): ToolAvailability {
+    const excluded: Record<string, string[]> = {};
+    const add = (reason: string, name: string) => {
+      const list = (excluded[reason] ??= []);
+      if (list.length < EXCLUDED_NAMES_MAX) list.push(name);
+    };
+    const visible: AnyToolSpec[] = [];
+    for (const spec of this.byName.values()) {
+      const why = this.hiddenBecause(spec, ctx);
+      if (why) add(why, spec.name);
+      else if (allow && !allow.has(spec.name)) add("not_in_job", spec.name);
+      else visible.push(spec);
+    }
+    const missing = allow ? [...allow].filter((name) => !this.byName.has(name)) : [];
+    if (allow || !opts.lane) return { offered: visible.map((s) => s.name), deferred: [], excluded, missing };
+    const { offered, deferred } = this.surface(ctx, opts.lane, new Set(opts.keep ?? []), visible);
+    return { offered: offered.map((s) => s.name), deferred, excluded, missing };
+  }
+
+  /**
+   * Attaches, for a lane, the deferred groups of tools the lane itself used in the turns its prompt still shows
+   * (DU-113): the transcript tells the model it used them, so they are there again after an idle pause or a restart.
+   * Only tools the caller may use here now are considered. Returns the groups attached.
+   */
+  warm(ctx: ToolContext, lane: string, toolNames: readonly string[]): string[] {
+    if (!toolNames.length) return [];
+    const { deferred } = this.surface(ctx, lane, new Set());
+    const open = new Set(deferred.map((item) => item.group));
+    const warmed: string[] = [];
+    for (const name of new Set(toolNames)) {
+      const spec = this.byName.get(name);
+      if (!spec) continue;
+      const group = toolGroupOf(spec);
+      if (!open.has(group) || warmed.includes(group) || !deferred.some((item) => item.group === group && item.tools.includes(name))) continue;
+      this.attach(lane, group);
+      warmed.push(group);
+    }
+    return warmed;
   }
 
   visibleSpecs(ctx: ToolContext): AnyToolSpec[] {
@@ -214,8 +291,17 @@ export class ToolExecutor {
         readOnly: (name) => this.byName.get(name)?.readOnly === true,
         run: (call, limits) =>
           allow && !allow.has(call.name)
-            ? Promise.resolve({ content: `Tool ${call.name} is not allowed in this task.`, isError: true })
+            ? Promise.resolve({ content: `Tool ${call.name} is not allowed in this task.`, isError: true, refused: "not_allowed" as const })
             : this.runChecked(call, { ...ctx, limits }),
+        correctDenial: (reply, request, called) => {
+          if (!looksLikeToolDenial(reply)) return null;
+          const offered = this.visibleSpecs(ctx).filter((s) => !allow || allow.has(s.name));
+          const groups = groupsForTopic(`${request}\n${denialSentences(reply)}`, [...new Set(offered.map((s) => toolGroupOf(s)))]);
+          const tools = offered.filter((s) => groups.includes(toolGroupOf(s))).map((s) => s.name);
+          // A turn that already used a tool of that kind knew it had one: what it says about it stands.
+          if (!tools.length || tools.some((name) => called.has(name))) return null;
+          return { groups, tools, notice: denialCorrectionNotice(tools) };
+        },
       };
     }
     this.touchLane(lane);
@@ -237,6 +323,19 @@ export class ToolExecutor {
         return tools;
       },
       readOnly: (name) => this.lookup(name)?.readOnly === true,
+      correctDenial: (reply, request, called) => {
+        if (!looksLikeToolDenial(reply)) return null;
+        const { offered, deferred } = this.surface(ctx, lane, keep);
+        const known = [...new Set([...offered.map((s) => toolGroupOf(s)), ...deferred.map((item) => item.group)])];
+        const groups = groupsForTopic(`${request}\n${denialSentences(reply)}`, known);
+        if (!groups.length) return null;
+        const tools: string[] = offered.filter((s) => groups.includes(toolGroupOf(s))).map((s) => s.name);
+        for (const item of deferred) if (groups.includes(item.group)) tools.push(...item.tools);
+        // A turn that already used a tool of that kind knew it had one: what it says about it stands.
+        if (!tools.length || tools.some((name) => called.has(name))) return null;
+        for (const item of deferred) if (groups.includes(item.group)) this.attach(lane, item.group);
+        return { groups, tools, notice: denialCorrectionNotice(tools) };
+      },
       run: (call, limits) => {
         const spec = this.byName.get(call.name);
         if (spec) {
@@ -253,8 +352,9 @@ export class ToolExecutor {
    * attached groups in their fixed order), and the groups still deferred. Nothing is deferred while
    * the whole set is small (`DEFER_ABOVE`).
    */
-  private surface(ctx: ToolContext, lane: string, keep: ReadonlySet<string>): { offered: AnyToolSpec[]; deferred: DeferredGroup[]; attached: Map<string, string[]> } {
-    const visible = this.visibleSpecs(ctx);
+  private surface(
+    ctx: ToolContext, lane: string, keep: ReadonlySet<string>, visible = this.visibleSpecs(ctx),
+  ): { offered: AnyToolSpec[]; deferred: DeferredGroup[]; attached: Map<string, string[]> } {
     if (visible.length <= DEFER_ABOVE) return { offered: visible, deferred: [], attached: new Map() };
     const loaded = this.loadedGroups(lane);
     const core: AnyToolSpec[] = [];
@@ -351,7 +451,7 @@ export class ToolExecutor {
     // Re-check visibility at execution time: a tool the caller cannot see is treated as nonexistent.
     if (!spec || !this.isVisible(spec, ctx)) {
       this.log.warn("blocked tool call outside caller's visible set", audit);
-      return { content: `Tool ${call.name} does not exist or the current user may not use it.`, isError: true };
+      return { content: `Tool ${call.name} does not exist or the current user may not use it.`, isError: true, refused: "not_visible" };
     }
     let rawArgs: unknown;
     try {

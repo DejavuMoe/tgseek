@@ -190,3 +190,41 @@ export const TOOL_LOAD_SPEC = defineTool({
     return { loaded: group, tools, note: "These tools are attached now. Call the one you need." };
   },
 });
+
+// i18n-exempt-begin: words people and models use for each kind of tool
+/**
+ * Words that point to a group of tools, in the languages the guards know (DU-113). Used only to choose which of the
+ * caller's own groups to check after a reply claimed a tool was missing; never to grant or offer anything else.
+ */
+const TOPIC_WORDS: Readonly<Record<Exclude<CoreToolGroup, "core">, RegExp>> = {
+  sandbox: /\b(?:files?|folders?|director(?:y|ies)|commands?|shell|scripts?|terminal|sandbox|workspace|execute|python|bash|\w+\.(?:md|txt|json|csv|log|py|js|ts|sh|ya?ml|html?))\b|文件|目录|文件夹|命令|脚本|沙箱|终端|工作区|执行代码|运行代码|ファイル|コマンド|スクリプト/iu,
+  memory: /\b(?:memor(?:y|ies)|remember|forget)\b|记忆|记住|忘记|忘掉|記憶|覚え/iu,
+  knowledge: /\b(?:knowledge[- ]base|documents?|docs)\b|知识库|文档|ナレッジ|ドキュメント/iu,
+  moderation: /\b(?:mute|ban|kick|pin|unpin|delete (?:the |his |her |their )?messages?)\b|禁言|封禁|踢出|移出|置顶|删除消息|撤回|ミュート|キック|BAN/iu,
+  admin: /\b(?:settings?|persona|providers?|plugins?|skills?|access rules?)\b|设置|人设|插件|技能|权限规则|設定|プラグイン/iu,
+  automation: /\b(?:schedul\w*|cron|jobs?|reminders?|goals?|background tasks?|digest|publish|post (?:it )?to (?:the )?channel)\b|定时|计划任务|提醒|目标|后台任务|摘要|日报|早报|发布|频道|スケジュール|リマインダー/iu,
+  history: /\b(?:chat history|message history|chat logs?|export)\b|聊天记录|历史记录|消息记录|导出|履歴/iu,
+  media: /\b(?:images?|pictures?|photos?|draw|polls?|voice|speech|audio)\b|图片|图像|画一?张|投票|语音|朗读|画像|音声/iu,
+};
+// i18n-exempt-end
+
+/**
+ * The groups among `groups` that `text` is about: a core group by its words, a plugin's or MCP server's group
+ * (`plugin:<id>`, `mcp:<id>`) by its id.
+ */
+export function groupsForTopic(text: string, groups: readonly string[]): string[] {
+  const lower = text.toLowerCase();
+  return groups.filter((group) => {
+    if (group === CORE_GROUP) return false;
+    const words = (TOPIC_WORDS as Record<string, RegExp | undefined>)[group];
+    if (words) return words.test(text);
+    const id = group.includes(":") ? group.slice(group.indexOf(":") + 1) : group;
+    return id.length >= 3 && lower.includes(id.toLowerCase());
+  });
+}
+
+/** The one correction a turn gets when its reply said a tool was missing that the caller has here (DU-113). */
+export function denialCorrectionNotice(tools: readonly string[]): string {
+  const names = tools.slice(0, CATALOG_NAMES).join(", ");
+  return `[system check] Your last reply says you have no tool or permission for this. The system checked: the current user may use these tools here, and they are attached now: ${names}. If one of them does what was asked, call it now and finish the request. If none of them fits, give your answer again without claiming a tool is missing.`;
+}

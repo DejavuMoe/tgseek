@@ -333,9 +333,11 @@ export class BackgroundTaskManager {
         ],
         signal,
         log: ctx.log,
+        request: task.prompt,
         tools: {
           definitions: runner.definitions,
           readOnly: (name) => runner.readOnly?.(name) ?? false,
+          ...(runner.correctDenial ? { correctDenial: runner.correctDenial } : {}),
           run: async (call, limits) => {
             signal.throwIfAborted();
             this.step(task, td("chat.background.stepRun", { tool: call.name }));

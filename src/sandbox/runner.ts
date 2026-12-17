@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, opendirSync, readdirSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { containsRegisteredSecret, redact, unfinishedSecretHead, unfinishedSecretTail } from "../logger";
+import { containsRegisteredSecret, longestSecret, redact, secretAround, unfinishedSecretHead, unfinishedSecretTail } from "../logger";
 import { capBytes, capBytesEnd, type SandboxRunChanges } from "../db/repo/sandbox-runs";
 import { CHANGES_DIR_MAX_BYTES, listWorkspace, workspaceChanges } from "./changes";
 import { globalSubjectId, type Capability, type Scope } from "../scope";
@@ -21,6 +21,8 @@ export const SANDBOX_TIMEOUT_MIN_SEC = 1;
 export const SANDBOX_MAX_OUTPUT_LIMIT = 262_144;
 export const SANDBOX_MAX_WRITE_BYTES = 512 * 1024;
 export const SANDBOX_MAX_READ_BYTES = 65_536;
+/** One page of `sandbox_read_file` when no length is asked for: what a tool result carries without being cut. */
+export const SANDBOX_READ_PAGE_BYTES = 16_384;
 export const SANDBOX_MAX_LIST_ENTRIES = 200;
 /** The console's file view: entries per directory and bytes of a text preview. */
 export const SANDBOX_VIEW_MAX_ENTRIES = 1000;
@@ -387,6 +389,9 @@ function openEnd(redacted: string): string {
   return line !== -1 && out.length - line <= EDGE_LINE_CHARS ? out.slice(0, line + 1) : out;
 }
 
+/** How far around a page `readRange` looks for a protected value one of its edges would cut. */
+const READ_SECRET_MARGIN_BYTES = 16_384;
+
 /** The shortest beginning of a protected value that is taken off a cut end. */
 const CUT_MIN_CHARS = 4;
 
@@ -529,6 +534,20 @@ export class SandboxRunner {
     if (actor.scope.type !== "dm" && actor.scope.type !== "chat") return false;
     if (actor.caller.isOwner) return mode === "owner_anywhere" || (actor.isOwnerDm && !actor.job);
     return actor.caller.id !== null && actor.caller.caps.has("code");
+  }
+
+  /**
+   * Why `canUse` refuses this caller, as a short code for the tool record and a job's dependency check (DU-109,
+   * DU-112): the sandbox is off, the conversation is not a private chat or a group, an owner's sandbox serves only
+   * their live private chat under this preset, or a member has no `code` grant. Null when it is usable.
+   */
+  unavailableReason(actor?: SandboxActor): string | null {
+    if (this.canUse(actor)) return null;
+    if (this.opts.settings().sandboxMode === "off") return "sandbox_off";
+    if (!actor) return null;
+    if (actor.scope.type !== "dm" && actor.scope.type !== "chat") return "sandbox_scope";
+    if (actor.caller.isOwner) return actor.job ? "sandbox_owner_jobs" : "sandbox_owner_dm_only";
+    return "sandbox_no_code";
   }
 
   private memberId(actor?: SandboxActor): string | null {
@@ -1055,7 +1074,7 @@ export class SandboxRunner {
     return Promise.allSettled(jobs.map((job) => job.done));
   }
 
-  private readBytes(file: string, limit: number, whole = false): { bytes: Buffer; size: number; mtimeMs: number } {
+  private readBytes(file: string, limit: number, whole = false, start = 0): { bytes: Buffer; size: number; mtimeMs: number } {
     const real = realpathSync(file);
     const before = lstatSync(real);
     if (!before.isFile() || before.nlink !== 1) throw new SandboxError("Not a regular file with a single link.");
@@ -1067,10 +1086,11 @@ export class SandboxRunner {
       }
       // A caller that needs the whole file is refused before anything is read.
       if (whole && st.size > limit) throw new SandboxError(`File is too large (at most ${limit / MIB} MiB).`);
-      const buf = Buffer.alloc(Math.min(st.size, limit));
+      const from = Math.min(Math.max(0, start), st.size);
+      const buf = Buffer.alloc(Math.min(st.size - from, limit));
       let read = 0;
       while (read < buf.length) {
-        const n = readSync(fd, buf, read, buf.length - read, read);
+        const n = readSync(fd, buf, read, buf.length - read, from + read);
         if (n <= 0) break;
         read += n;
       }
@@ -1132,6 +1152,74 @@ export class SandboxRunner {
     // A file longer than the limit: the limit may have cut a protected value in two, which redaction cannot match.
     const text = this.clean(bytes.toString("utf8"));
     return { path: display, content: truncated ? cutEnd(text) + TRUNCATED : text, size, truncated };
+  }
+
+  /**
+   * A part of a text file (`sandbox_read_file`): `length` bytes from `offset`, or the last `tail` bytes, so that a
+   * file longer than one result (an append-only log, a collected list) is read whole page by page or from its end.
+   * The edges are moved to whole UTF-8 characters, and an edge that would cut a registered protected value in two is
+   * moved so that the value is read whole and masked; nothing of the file is skipped. `nextOffset` is where the next page starts, or null at the end of the file.
+   */
+  readRange(relPath: string, range: { offset?: number; length?: number; tail?: number }, actor?: SandboxActor) {
+    const { file, display } = this.target(this.prepare(actor), relPath, this.mount(actor));
+    if (!existsSync(file)) throw new SandboxError(`File not found: ${relPath}`);
+    const size = statSync(file).size;
+    const length = clamp(range.tail ?? range.length ?? SANDBOX_READ_PAGE_BYTES, 1, SANDBOX_MAX_READ_BYTES);
+    const asked = range.tail !== undefined ? Math.max(0, size - length) : clamp(range.offset ?? 0, 0, size);
+    // Around the page, enough of the file to see a protected value that one of its edges would cut, and to finish a
+    // character the page would cut in two (four bytes at most).
+    const margin = Math.min(4 * longestSecret(), READ_SECRET_MARGIN_BYTES);
+    const from = Math.max(0, asked - margin - 4);
+    const read = this.readBytes(file, asked - from + length + 4 + margin, false, from);
+    const now = read.size;
+    const all = read.bytes;
+    const isTail = (b: number | undefined) => b !== undefined && (b & 0xc0) === 0x80;
+    // Positions in `all`. Whole characters only: a page never starts in the middle of one.
+    let s = asked - from;
+    for (let n = 0; s > 0 && n < 4 && s < all.length && isTail(all[s]); n++) s++;
+    let e = Math.min(all.length, s + length);
+    if (from + e < now) {
+      // A broken last character is left for the next page, unless it is the only one (a page is never empty).
+      let at = e;
+      while (at > s && isTail(all[at])) at--;
+      if (at > s) e = at;
+      else {
+        e = s + 1;
+        while (e < all.length && isTail(all[e])) e++;
+      }
+      // A page that does not reach the end of the file ends after its last whole line, so that the next one starts
+      // on a line and nothing between them is lost.
+      const newline = all.subarray(s, e).lastIndexOf(0x0a);
+      if (newline > 0) e = s + newline + 1;
+    }
+    // An edge that would cut a protected value in two moves to the value's start (or, when the page holds nothing
+    // else, past its end): the value is always read whole, so redaction masks it, and nothing of the file is lost.
+    if (margin > 0) {
+      let ws = 0;
+      while (ws < s && isTail(all[ws])) ws++;
+      const text = all.subarray(ws).toString("utf8");
+      const charAt = (b: number) => all.subarray(ws, b).toString("utf8").length;
+      const byteAt = (c: number) => ws + Buffer.byteLength(text.slice(0, c));
+      // (Only where characters and bytes line up: a file with invalid UTF-8 there keeps its edges.)
+      const exact = (c: number) => all.subarray(ws, byteAt(c)).toString("utf8") === text.slice(0, c);
+      const cutStart = s > 0 ? secretAround(text, charAt(s)) : null;
+      if (cutStart && exact(cutStart.from)) s = byteAt(cutStart.from);
+      const cutEnd = from + e < now ? secretAround(text, charAt(e)) : null;
+      if (cutEnd && exact(cutEnd.to)) e = byteAt(cutEnd.from) > s ? byteAt(cutEnd.from) : byteAt(cutEnd.to);
+    }
+    const bytes = all.subarray(s, e);
+    const start = from + s;
+    const stop = from + e;
+    return {
+      path: display,
+      content: this.clean(bytes.toString("utf8")),
+      size: now,
+      offset: start,
+      bytes: bytes.length,
+      nextOffset: stop < now ? stop : null,
+      // The page is not the whole file.
+      truncated: start > 0 || stop < now,
+    };
   }
 
   /**

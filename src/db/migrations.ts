@@ -1068,7 +1068,7 @@ function applyV12(db: Db): void {
 }
 
 /**
- * v13 (next release): accounting the operator can act on.
+ * v13 (tgseek v0.6.9): accounting the operator can act on.
  *
  * - `usage_events` gains `job_id`: the scheduled job a model call was made for
  *   (DU-94), so a run's and a job's tokens and cost can be read; null for every
@@ -1118,6 +1118,43 @@ function applyV13(db: Db): void {
   db.run("CREATE INDEX IF NOT EXISTS idx_scheduled_deletions_due ON scheduled_deletions(due_at)");
 }
 
+/**
+ * v14 (next release): scheduled work that says what it did (DU-108 to DU-112).
+ *
+ * - `scheduled_jobs` gains `delivery_scope_key` (an agent job's result goes there
+ *   while it keeps running where `scope_key` says; null delivers where it runs,
+ *   which is what every earlier job does), `failure_scope_key` (where a failed run
+ *   is reported; null: the creator's private chat) and `requires_json` (the tools
+ *   a job declares it needs, checked before and after each run; empty for every
+ *   earlier job).
+ * - `task_runs` gains `outcome` (why a run ended as it did; empty for earlier
+ *   rows), `turn_id` (the run's transcript turn and tool record) and
+ *   `detail_json` (delivery and notice, bounded, no message text). `status` may
+ *   now also be `uncertain`: a result may have reached its target.
+ * - `tool_audits`: per turn or run, which tools were authorized, offered,
+ *   deferred, loaded and called (names and reasons only), kept two weeks.
+ */
+function applyV14(db: Db): void {
+  addColumn(db, "scheduled_jobs", "delivery_scope_key", "TEXT");
+  addColumn(db, "scheduled_jobs", "failure_scope_key", "TEXT");
+  addColumn(db, "scheduled_jobs", "requires_json", "TEXT NOT NULL DEFAULT '[]'");
+  addColumn(db, "task_runs", "outcome", "TEXT NOT NULL DEFAULT ''");
+  addColumn(db, "task_runs", "turn_id", "TEXT");
+  addColumn(db, "task_runs", "detail_json", "TEXT NOT NULL DEFAULT '{}'");
+  db.run(`CREATE TABLE IF NOT EXISTS tool_audits (
+    turn_id TEXT PRIMARY KEY,
+    scope_key TEXT NOT NULL,
+    lane_key TEXT NOT NULL,
+    run_kind TEXT NOT NULL,
+    job_id TEXT,
+    created_at INTEGER NOT NULL,
+    audit_json TEXT NOT NULL
+  )`);
+  db.run("CREATE INDEX IF NOT EXISTS idx_tool_audits_scope ON tool_audits(scope_key, created_at DESC)");
+  db.run("CREATE INDEX IF NOT EXISTS idx_tool_audits_created ON tool_audits(created_at)");
+  db.run("CREATE INDEX IF NOT EXISTS idx_jobs_delivery ON scheduled_jobs(delivery_scope_key) WHERE delivery_scope_key IS NOT NULL");
+}
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: V1_INIT },
   { version: 2, name: "memory-v4", sql: V2_MEMORY },
@@ -1132,6 +1169,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 11, name: "working-computer", sql: V11_WORKING_COMPUTER, apply: applyV11 },
   { version: 12, name: "daily-use", sql: "SELECT 1;", apply: applyV12 },
   { version: 13, name: "accounting", sql: "SELECT 1;", apply: applyV13 },
+  { version: 14, name: "scheduled-integrity", sql: "SELECT 1;", apply: applyV14 },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;

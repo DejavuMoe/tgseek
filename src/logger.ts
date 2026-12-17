@@ -161,6 +161,26 @@ export function unfinishedSecretTail(text: string): number {
   return longest;
 }
 
+/** The length in characters of the longest registered secret (0 when none is registered). */
+export function longestSecret(): number {
+  let longest = 0;
+  for (const s of secrets) longest = Math.max(longest, s.length);
+  return longest;
+}
+
+/**
+ * The registered secret in `text` that position `index` falls strictly inside (one that begins at `index` is not cut
+ * there), as character positions; the earliest when several do. Null when an edge at `index` cuts no secret.
+ */
+export function secretAround(text: string, index: number): { from: number; to: number } | null {
+  let best: { from: number; to: number } | null = null;
+  for (const s of secrets) {
+    const i = text.indexOf(s, Math.max(0, index - s.length + 1));
+    if (i !== -1 && i < index && (!best || i < best.from)) best = { from: i, to: i + s.length };
+  }
+  return best;
+}
+
 /**
  * How many characters at the start of `text` are the end of a registered secret without being all of it: what a
  * text read from the middle of a file may have begun inside.

@@ -63,6 +63,21 @@ export class OutboundValidationError extends Error {
   override name = "OutboundValidationError";
 }
 
+/**
+ * Marks an error of a send that broke off after part of a long message went out (`sentIds`): whoever retries it
+ * would post that part twice (DU-110). The error itself is passed on unchanged otherwise.
+ */
+function withSentIds(err: unknown, ids: readonly string[]): unknown {
+  if (ids.length && err && typeof err === "object") {
+    try {
+      Object.defineProperty(err, "sentIds", { value: [...ids], enumerable: false, configurable: true });
+    } catch {
+      // a frozen error stays as it is
+    }
+  }
+  return err;
+}
+
 /** Optional outbound abilities a conversation's channel may have. */
 export type ChannelFeature = "sendDocument" | "sendMedia" | "react" | "sendPoll" | "stopPoll";
 
@@ -218,9 +233,17 @@ export class ActionPort {
     return format === "html" ? htmlToPlain(chunk) : chunk;
   }
 
-  private async sendChunks({ scope, port }: Target, chunks: string[], opts: SendOptions): Promise<string[]> {
-    const format = port.capabilities.richFormat;
+  private async sendChunks(target: Target, chunks: string[], opts: SendOptions): Promise<string[]> {
     const ids: string[] = [];
+    try {
+      return await this.sendEachChunk(target, chunks, opts, ids);
+    } catch (err) {
+      throw withSentIds(err, ids);
+    }
+  }
+
+  private async sendEachChunk({ scope, port }: Target, chunks: string[], opts: SendOptions, ids: string[]): Promise<string[]> {
+    const format = port.capabilities.richFormat;
     for (const [i, chunk] of chunks.entries()) {
       const first = i === 0;
       const sendOpts = {

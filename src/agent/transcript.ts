@@ -310,6 +310,16 @@ export function laneDigests(turns: readonly SessionTurn[], fullTurns = DIGEST_FU
   return out;
 }
 
+/** The tools the turns a lane replays used, as their digests name them (DU-113). */
+export function laneToolNames(turns: readonly SessionTurn[]): string[] {
+  const names = new Set<string>();
+  for (const turn of turns) {
+    if (!triggerOf(turn)) continue;
+    for (const exchange of exchangesOf(turn)) names.add(exchange.name);
+  }
+  return [...names];
+}
+
 /** A lane note keeps at most this many characters; the oldest lines go first. */
 export const LANE_NOTE_MAX_CHARS = 1_500;
 const LANE_NOTE_ARGS_CHARS = 120;

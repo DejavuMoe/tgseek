@@ -12,7 +12,10 @@ import {
   parseLocalDateTime,
   ScheduleError,
 } from "../scheduler/schedule";
-import { ADMIN_ACTOR, type Capability, type Scope, scopeFromKey } from "../scope";
+import { ADMIN_ACTOR, type Capability, instanceIdOfScope, type Scope, scopeFromKey } from "../scope";
+import { mayHavePosted, requirementLabel } from "../scheduler/completion";
+import { inferRequirements, NEVER_IN_JOBS } from "../scheduler/review";
+import { FAILURE_NOTICES_OFF, MAX_JOB_REQUIREMENTS, type JobRequirement } from "../db/repo/jobs";
 import { formatLocal, HHMM_RE } from "../util/time";
 import { describeChat, platformOf, resolveChat, scopeOfChat } from "./resolve";
 import { defineTool, type ToolContext, ToolError } from "./types";
@@ -23,8 +26,6 @@ export const MAX_JOBS_PER_SCOPE = 5;
 export const MAX_JOBS_TOTAL = 100;
 const MAX_ONE_SHOT_AHEAD_MS = 366 * 86_400_000;
 
-/** Tools an agent job may never use, whatever its creator holds. */
-const NEVER_IN_JOBS = /^(job_manage|acl_|sys_|chat_lookup$)/;
 
 const SUMMARIZABLE = ["group", "channel"] as const;
 
@@ -69,31 +70,63 @@ function describeSchedule(job: ScheduledJob, timeZone: string): string {
   return "—";
 }
 
+/** A conversation as a job's view names it. */
+function chatView(ctx: ToolContext, scopeKey: string) {
+  const cfg = ctx.services.repos.settings.getChat(scopeKey);
+  return { scopeKey, chatId: cfg?.chatId, title: cfg?.title ?? "", ...(cfg?.username ? { username: `@${cfg.username}` } : {}) };
+}
+
+function failureNoticesView(job: ScheduledJob): string {
+  if (job.failureScopeKey === FAILURE_NOTICES_OFF) return "off (console only)";
+  return job.failureScopeKey ? `to ${job.failureScopeKey}` : "to the creator's private chat";
+}
+
 function jobView(job: ScheduledJob, ctx: ToolContext) {
   const { repos, timeZone, jobs } = ctx.services;
+  // Where someone else's job runs and where it tells its failures is that person's (or an owner's) business.
+  const mine = ctx.caller.isOwner || (ctx.caller.id !== null && ctx.caller.id === job.createdBy);
+  const place = (scopeKey: string) => (mine || scopeKey === ctx.scope.key ? chatView(ctx, scopeKey) : { scopeKey: "another conversation" });
   const next = job.enabled ? jobs.nextRun(job.id) : null;
-  const target = repos.settings.getChat(job.scopeKey);
+  const agent = job.jobKind === "agent";
+  // Where the job's results go: for an agent job its destination, which may differ from where it runs.
+  const targetKey = agent && job.deliveryScopeKey ? job.deliveryScopeKey : job.scopeKey;
+  const shown = mine || targetKey === ctx.scope.key;
+  const target = shown ? repos.settings.getChat(targetKey) : null;
+  const last = repos.taskStates.lastRun(job.id);
   return {
     id: job.id,
     title: job.title,
     kind: `${job.jobKind} (${KIND_NAMES[job.jobKind] ?? job.jobKind})`,
     schedule: describeSchedule(job, timeZone),
-    target: {
-      scopeKey: job.scopeKey,
-      chatId: target?.chatId,
-      title: target?.title ?? "",
-      ...(target?.username ? { username: `@${target.username}` } : {}),
-    },
+    target: shown
+      ? {
+        scopeKey: targetKey,
+        chatId: target?.chatId,
+        title: target?.title ?? "",
+        ...(target?.username ? { username: `@${target.username}` } : {}),
+      }
+      : { scopeKey: "another conversation" },
     enabled: job.enabled,
     // A one-time job that ran: nothing more will happen unless it is given a new time (DU-95).
     ended: jobEndedAt(job, Date.now()) !== null ? true : undefined,
     nextRun: next ? formatLocal(next, timeZone) : null,
     lastRun: job.lastRunAt ? formatLocal(job.lastRunAt, timeZone) : null,
-    lastError: job.lastError ?? undefined,
+    // A stored error may name where the job posts: someone else's job shows it only when it posts here.
+    lastError: shown ? job.lastError ?? undefined : job.lastError ? "the last run failed" : undefined,
     playbookId: job.playbookId ?? undefined,
     instruction: job.instructionPrompt ? job.instructionPrompt.slice(0, 200) : undefined,
     params: Object.keys(job.params).length ? job.params : undefined,
     locked: job.jobKind === "mod_curfew" ? job.state.locked === true : undefined,
+    // DU-108: an agent job runs in one conversation (its tools, memory and workspace) and may post to another.
+    runsIn: agent ? place(job.scopeKey) : undefined,
+    postsTo: agent && job.deliveryScopeKey ? place(job.deliveryScopeKey) : undefined,
+    tools: agent ? job.allowedTools.length : undefined,
+    // The arguments of a requirement (a file in the creator's workspace) are the creator's.
+    requires: job.requires.length ? (mine ? job.requires.map(requirementLabel) : job.requires.map((req) => req.tool)) : undefined,
+    failureNotices: agent || job.jobKind === "digest" || job.jobKind === "web_push" || job.jobKind === "active_chat"
+      ? (mine ? failureNoticesView(job) : "set by its creator")
+      : undefined,
+    lastOutcome: last ? { status: last.status, outcome: last.outcome || undefined, at: formatLocal(last.startedAt, timeZone) } : undefined,
   };
 }
 
@@ -101,6 +134,16 @@ function jobView(job: ScheduledJob, ctx: ToolContext) {
 function curfewLocked(err: unknown): unknown {
   if (!(err instanceof CurfewLockedError)) return err;
   return new ToolError("This curfew still holds the group locked: the mute could not be lifted just now, so the curfew was left in place (deleting or moving it would lose the permissions to restore). Lifting it is tried again automatically. Check that the bot is still an administrator in that group, then repeat this.");
+}
+
+/**
+ * What a job does, and when it runs on request, is its creator's or an owner's to decide: a job runs with its
+ * creator's authority, so anyone else who could rewrite its instruction or start it would act as that person. Others
+ * who may manage jobs here may still pause, resume or delete it.
+ */
+function assertMayDirect(job: ScheduledJob, ctx: ToolContext): void {
+  if (ctx.caller.isOwner || (ctx.caller.id !== null && ctx.caller.id === job.createdBy)) return;
+  throw new ToolError("Only the job's creator or an owner can change this job or run it now: it runs with its creator's permissions. You can pause, resume or delete it.");
 }
 
 function findJob(ctx: ToolContext, ref: string | undefined): ScheduledJob {
@@ -114,8 +157,8 @@ function findJob(ctx: ToolContext, ref: string | undefined): ScheduledJob {
 const ChatRef = z.coerce.string().trim().min(1).max(200);
 
 const Schema = z.object({
-  action: z.enum(["create", "update", "list", "pause", "resume", "delete", "run_now", "templates"]),
-  jobId: z.string().trim().optional().describe("Required for update / pause / resume / delete / run_now: the job id or at least its last 6 characters"),
+  action: z.enum(["create", "update", "list", "pause", "resume", "delete", "run_now", "templates", "check"]),
+  jobId: z.string().trim().optional().describe("Required for update / pause / resume / delete / run_now: the job id or at least its last 6 characters; check: one job, default every job here"),
   kind: z
     .enum(JOB_KINDS)
     .optional()
@@ -131,8 +174,24 @@ const Schema = z.object({
     .describe("5-field cron 'minute hour day month weekday' in the bot's configured time zone. Examples: every day at 22:00 → '0 22 * * *'; every Sunday at 21:00 → '0 21 * * 0'; weekdays at 9:30 → '30 9 * * 1-5'"),
   runAt: z.string().trim().optional().describe("Run time of a one-shot job 'YYYY-MM-DD HH:MM' (bot time zone); use either this or cron; only for digest / agent / playbook"),
   target: ChatRef.optional().describe(
-    "Where the job posts its results: a chat_id, @username or group/channel name, written as the user said it, no need to look up the id first; default the current conversation. Only the owner can name another conversation",
+    "Where the job posts its results: a chat_id, @username or group/channel name, written as the user said it, no need to look up the id first; default the current conversation. Only the owner can name another conversation. For an agent job, update with target changes only where results go, never where it runs or its tools",
   ),
+  runIn: ChatRef.optional().describe(
+    "agent only: the conversation the job runs in (its tools, memory and workspace); 'here' for the current one. Default on create: the target. Set it to 'here' from the owner's private chat to give a job posting to a channel the tools of that private chat (sandbox files). Only the owner can name another conversation",
+  ),
+  requires: z
+    .array(z.object({
+      tool: z.string().trim().min(1).max(64),
+      args: z.record(z.string(), z.union([z.string().max(1024), z.number(), z.boolean()])).optional().describe("Arguments a call must carry to count, e.g. {\"path\":\"notes/list.md\"}"),
+    }))
+    .max(MAX_JOB_REQUIREMENTS)
+    .optional()
+    .describe("agent only: tools every run must call successfully, or the run fails and is not reported as done (e.g. the file a report is built from). Checked before each run; [] clears"),
+  tools: z.array(z.string().trim().min(1).max(64)).max(200).optional().describe("agent only: the exact tools the job may use (default on create: every tool you may use where it runs)"),
+  failureTarget: z.string().trim().max(200).optional().describe(
+    "Where failed runs are told: 'default' (the creator's private chat), 'off' (console only), or, owner only, a private chat or group of this channel",
+  ),
+  confirm: z.boolean().optional().describe("run_now: true after the user checked that an uncertain earlier result did not arrive"),
   instruction: z
     .string()
     .trim()
@@ -170,17 +229,136 @@ interface Target {
   scope: Scope;
 }
 
+const HERE = /^(here|this|current)$/i;
+
+function currentTarget(ctx: ToolContext): Target {
+  const cfg = ctx.services.repos.settings.getChat(ctx.scope.key);
+  if (!cfg) throw new ToolError("The bot does not know the current conversation yet.");
+  return { cfg, scope: ctx.scope };
+}
+
 /** Where a job should post. Non-owners may only name the current conversation, and only by what the bot already knows. */
 async function resolveTarget(ctx: ToolContext, ref: string | undefined): Promise<Target> {
-  if (ref === undefined) {
-    const cfg = ctx.services.repos.settings.getChat(ctx.scope.key);
-    if (!cfg) throw new ToolError("The bot does not know the current conversation yet.");
-    return { cfg, scope: ctx.scope };
-  }
+  if (ref === undefined || HERE.test(ref)) return currentTarget(ctx);
   const owner = ctx.caller.isOwner;
   const cfg = await resolveChat(ctx, ref, owner ? { post: true } : { localOnly: true });
   if (!owner && cfg.scopeKey !== ctx.scope.key) throw new ToolError(NOT_OWNER_TARGET);
   return { cfg, scope: cfg.scopeKey === ctx.scope.key ? ctx.scope : scopeOfChat(cfg) };
+}
+
+/** Where an agent job runs (DU-108): the current conversation, or for the owner one the bot knows. */
+async function resolveRunIn(ctx: ToolContext, ref: string, creatorId: string | null): Promise<Target> {
+  const owner = ctx.caller.isOwner;
+  const here = HERE.test(ref);
+  const cfg = here ? currentTarget(ctx).cfg : await resolveChat(ctx, ref, owner ? {} : { localOnly: true });
+  if (!owner && cfg.scopeKey !== ctx.scope.key) throw new ToolError("Only the owner can make a job run in another conversation.");
+  // A job uses the memory and files of where it runs: a private chat is its creator's own, never another person's
+  // (another owner's included).
+  if (cfg.chatType === "private" && cfg.chatId !== creatorId) {
+    throw new ToolError("A job can run in a private chat only when it is its creator's own private chat with the bot.");
+  }
+  if (here) return currentTarget(ctx);
+  return { cfg, scope: cfg.scopeKey === ctx.scope.key ? ctx.scope : scopeOfChat(cfg) };
+}
+
+/**
+ * Where failed runs are told (DU-114): `default` (null, the creator's private chat), `off`, or, for an owner's job and
+ * set by an owner, a private chat or group of the same channel instance; never a channel. Undefined keeps the setting.
+ */
+async function resolveFailureTarget(ctx: ToolContext, ref: string | undefined, instanceId: string, creatorIsOwner: boolean): Promise<string | null | undefined> {
+  if (ref === undefined) return undefined;
+  if (/^default$/i.test(ref)) return null;
+  if (/^off$/i.test(ref)) return FAILURE_NOTICES_OFF;
+  if (!ctx.caller.isOwner || !creatorIsOwner) throw new ToolError("Only the owner can send an owner's job's failure notices somewhere else; use 'default' or 'off'.");
+  const cfg = HERE.test(ref) ? currentTarget(ctx).cfg : await resolveChat(ctx, ref, { types: ["private", "group"] });
+  if (cfg.instanceId !== instanceId) throw new ToolError("Failure notices go to a conversation of the job's own channel.");
+  if (cfg.chatType === "channel") throw new ToolError("Failure notices are private: they never go to a channel.");
+  if (cfg.chatType === "private" && !isOwnerDm(ctx, cfg.scopeKey)) throw new ToolError("Failure notices go to an owner's own private chat, never to another person's.");
+  return cfg.scopeKey;
+}
+
+/** Whether `scopeKey` is the private chat of an owner of its channel instance. */
+function isOwnerDm(ctx: ToolContext, scopeKey: string): boolean {
+  return ctx.services.owners.dmScopes(instanceIdOfScope(scopeKey) ?? undefined).some((scope) => scope.key === scopeKey);
+}
+
+/** The context a job's run has in `scope` under its creator's authority, for freezing and explaining its tools. */
+function creatorContext(ctx: ToolContext, caller: ToolContext["caller"], scope: Scope, title: string): ToolContext {
+  return { ...ctx, caller, scope, isOwnerDm: false, job: { id: "pending", title } };
+}
+
+/** Tool names with the reason each cannot be used in `jobCtx`, for an error the model can relay. */
+function whyNot(ctx: ToolContext, jobCtx: ToolContext, names: readonly string[]): string {
+  const availability = ctx.services.tools.explain?.(jobCtx);
+  return names.map((name) => {
+    if (NEVER_IN_JOBS.test(name)) return `${name} (never available to scheduled jobs)`;
+    const reason = availability ? Object.entries(availability.excluded).find(([, list]) => list.includes(name))?.[0] : undefined;
+    const label = !availability ? "" : availability.missing.includes(name) ? "not installed" : reason === undefined
+      ? "not a tool"
+      : reason === "scope" || reason === "owner_dm_only" ? "not available in this kind of conversation"
+      : reason === "permission" ? "the job's creator lacks the permission there"
+      : reason.startsWith("unavailable:sandbox") ? `sandbox unavailable there (${reason.slice("unavailable:".length)})`
+      : "unavailable there now";
+    return label ? `${name} (${label})` : name;
+  }).join(", ");
+}
+
+interface ToolPlan {
+  allowed: string[];
+  requires: JobRequirement[];
+  added: string[];
+  removed: string[];
+}
+
+/**
+ * An agent job's tool list and requirements (DU-108, DU-109), checked against what its creator may use where it runs.
+ * Nothing is widened on its own: `current` (null when creating) keeps only what is still allowed there; a tool is
+ * added only when `tools` or `requires` names it, and only by the creator or an owner (`mayWiden`).
+ */
+function planTools(ctx: ToolContext, jobCtx: ToolContext, input: {
+  current: string[] | null;
+  tools?: string[];
+  requires?: JobRequirement[];
+  existingRequires: JobRequirement[];
+  mayWiden: boolean;
+}): ToolPlan {
+  const frozen = new Set(freezeTools(jobCtx));
+  const current = input.current;
+  let allowed: string[];
+  if (input.tools) {
+    const unique = [...new Set(input.tools)];
+    const bad = unique.filter((name) => !frozen.has(name));
+    if (bad.length) throw new ToolError(`These tools cannot be given to the job where it runs: ${whyNot(ctx, jobCtx, bad)}.`);
+    const wider = current ? unique.filter((name) => !current.includes(name)) : [];
+    if (wider.length && !input.mayWiden) throw new ToolError(`Only the job's creator or an owner can add tools to it: ${wider.join(", ")}.`);
+    allowed = unique;
+  } else {
+    allowed = current === null ? [...frozen] : current.filter((name) => frozen.has(name));
+  }
+  const requires = input.requires ?? input.existingRequires;
+  const seen = new Set<string>();
+  for (const req of requires) {
+    const key = `${req.tool} ${JSON.stringify(req.args ?? {})}`;
+    if (seen.has(key)) throw new ToolError(`${requirementLabel(req)} is listed twice in requires.`);
+    seen.add(key);
+    if (!frozen.has(req.tool)) throw new ToolError(`The job cannot require ${whyNot(ctx, jobCtx, [req.tool])}: it would fail every run. Make it run where that tool is available (runIn), or leave it out.`);
+    if (allowed.includes(req.tool)) continue;
+    if (current && !current.includes(req.tool) && !input.mayWiden) throw new ToolError(`Only the job's creator or an owner can add ${req.tool} to it.`);
+    allowed.push(req.tool);
+  }
+  const before = current ?? [];
+  return { allowed, requires, added: allowed.filter((name) => !before.includes(name)), removed: before.filter((name) => !allowed.includes(name)) };
+}
+
+/** Requirements the instruction's wording suggests and the job does not declare: hints, labelled as inferred. */
+function suggestions(instruction: string, requires: readonly JobRequirement[]) {
+  const list = inferRequirements(instruction).filter((s) => !requires.some((r) => r.tool === s.tool && JSON.stringify(r.args ?? {}) === JSON.stringify(s.args ?? {})));
+  return list.length
+    ? {
+      inferredRequirements: list.map((s) => ({ tool: s.tool, ...(s.args ? { args: s.args } : {}), why: s.why === "names_file" ? "the instruction names this file" : "the instruction names a web address" })),
+      inferredNote: "Guessed from the instruction's wording, not declared: ask the user before adding them with requires. A declared requirement makes a run fail instead of reporting success when that tool was not used.",
+    }
+    : {};
 }
 
 /** A digest's source: the owner may name any group or channel; others only the target itself. */
@@ -280,11 +458,9 @@ function listTemplates(ctx: ToolContext) {
   };
 }
 
-/** Agent jobs freeze their creator's tool set in the target (minus management tools). */
-function freezeTools(ctx: ToolContext, caller: ToolContext["caller"], scope: Scope, title: string): string[] {
-  return ctx.services.tools
-    .visibleNames({ ...ctx, caller, scope, isOwnerDm: false, job: { id: "pending", title } })
-    .filter((n) => !NEVER_IN_JOBS.test(n));
+/** Agent jobs freeze their creator's tool set where they run (minus management tools). */
+function freezeTools(jobCtx: ToolContext): string[] {
+  return jobCtx.services.tools.visibleNames(jobCtx).filter((n) => !NEVER_IN_JOBS.test(n));
 }
 
 function hasActiveTwin(ctx: ToolContext, kind: JobKind, target: Target, exceptId?: string): boolean {
@@ -301,11 +477,23 @@ async function createJob(args: Args, ctx: ToolContext) {
   const kind = args.kind;
   if (!kind) throw new ToolError("create needs kind.");
 
-  const target = await resolveTarget(ctx, args.target);
+  if (kind !== "agent") {
+    const agentOnly = (["runIn", "requires", "tools"] as const).filter((k) => args[k] !== undefined);
+    if (agentOnly.length) throw new ToolError(`${agentOnly.join(", ")} apply only to agent jobs.`);
+  }
+  const delivery = await resolveTarget(ctx, args.target);
+  // An agent job runs where it is asked to, and posts to its target (DU-108); every other kind runs where it posts.
+  const target = kind === "agent" && args.runIn !== undefined ? await resolveRunIn(ctx, args.runIn, ctx.caller.id) : delivery;
   const targetScope = target.scope;
+  const elsewhere = delivery.scope.key !== targetScope.key;
+  if (elsewhere) {
+    if (!owner) throw new ToolError(NOT_OWNER_TARGET);
+    if (delivery.scope.instanceId !== targetScope.instanceId) throw new ToolError("A job posts only to a conversation of the channel it runs in.");
+  }
   const isGroup = targetScope.type === "chat";
   const caps = targetScope.key === ctx.scope.key ? ctx.caller.caps : await auth.capabilitiesFor(creatorId, targetScope);
   if (!caps.has("task")) throw new ToolError("You do not have the task permission in the target conversation.");
+  const failureScopeKey = await resolveFailureTarget(ctx, args.failureTarget, targetScope.instanceId, owner);
 
   if (repos.jobs.countEnabled() >= MAX_JOBS_TOTAL) throw new ToolError(`Enabled jobs have reached the global limit of ${MAX_JOBS_TOTAL}.`);
   if (!owner && repos.jobs.countEnabled(targetScope.key) >= MAX_JOBS_PER_SCOPE) {
@@ -374,10 +562,16 @@ async function createJob(args: Args, ctx: ToolContext) {
   }
 
   const title = args.title ?? defaultTitle ?? td(KIND_LABELS[kind]);
-  const allowedTools = kind === "agent" ? freezeTools(ctx, { ...ctx.caller, caps }, targetScope, title) : [];
+  const plan = kind === "agent"
+    ? planTools(ctx, creatorContext(ctx, { ...ctx.caller, caps }, targetScope, title), { current: null, tools: args.tools, requires: args.requires, existingRequires: [], mayWiden: true })
+    : null;
+  const allowedTools = plan?.allowed ?? [];
   const job = jobs.create({
     title,
     scopeKey: targetScope.key,
+    ...(elsewhere ? { deliveryScopeKey: delivery.scope.key } : {}),
+    ...(failureScopeKey !== undefined ? { failureScopeKey } : {}),
+    ...(plan?.requires.length ? { requires: plan.requires } : {}),
     jobKind: kind,
     ...(playbookId ? { playbookId } : {}),
     cronExpr: schedule.cronExpr,
@@ -391,6 +585,10 @@ async function createJob(args: Args, ctx: ToolContext) {
     created: true,
     job: jobView(job, ctx),
     allowedTools: allowedTools.length ? allowedTools : undefined,
+    ...(elsewhere
+      ? { note: `It runs in ${describeChat(target.cfg)} with the tools and memory there, and posts only its final result to ${describeChat(delivery.cfg)}.` }
+      : {}),
+    ...(kind === "agent" ? suggestions(instruction, plan?.requires ?? []) : {}),
   };
 }
 
@@ -400,6 +598,9 @@ async function updateJob(args: Args, ctx: ToolContext) {
   const job = findJob(ctx, args.jobId);
   const updaterId = ctx.caller.id;
   if (updaterId === null) throw new ToolError("An anonymous admin cannot change jobs. Post as yourself.");
+  // Switching a job on or off is open to whoever may manage it here; anything else is its creator's or an owner's.
+  const onlySwitch = Object.entries(args).every(([key, value]) => value === undefined || key === "action" || key === "jobId" || key === "enabled");
+  if (!onlySwitch) assertMayDirect(job, ctx);
   if (args.kind && args.kind !== job.jobKind) throw new ToolError("The job kind cannot be changed: create a new job for another kind.");
   if (args.playbookId !== undefined && args.playbookId !== job.playbookId) throw new ToolError("The Playbook cannot be changed: create a new job for another Playbook.");
   const foreign = ALL_KIND_PARAMS.filter((k) => args[k] !== undefined && !KIND_PARAMS[job.jobKind].includes(k));
@@ -415,21 +616,56 @@ async function updateJob(args: Args, ctx: ToolContext) {
     return { cfg, scope: scopeFromKey(job.scopeKey) };
   })();
 
-  // ---- target -----------------------------------------------------------------
+  const agent = job.jobKind === "agent";
+  if (!agent) {
+    const agentOnly = (["runIn", "requires", "tools"] as const).filter((k) => args[k] !== undefined);
+    if (agentOnly.length) throw new ToolError(`${agentOnly.join(", ")} apply only to agent jobs.`);
+  }
+  const creatorIsOwner = owners.isOwner(job.channelInstanceId, job.createdBy);
+  // The creator or an owner may give a job more tools; anyone else who may change it may only take some away.
+  const mayWiden = ctx.caller.isOwner || job.createdBy === updaterId;
+  let toolsReport: { added?: string[]; removed?: string[]; availableToAdd?: string[] } = {};
+
+  // ---- where it runs (agent jobs, DU-108) ---------------------------------------
+  let delivery: string = job.deliveryScopeKey ?? job.scopeKey;
+  let execution: Target = target;
+  let creatorCaps: ReadonlySet<Capability> | null = null;
+  if (agent && args.runIn !== undefined) {
+    const next = await resolveRunIn(ctx, args.runIn, job.createdBy);
+    if (next.scope.key !== job.scopeKey) {
+      if (next.scope.instanceId !== job.channelInstanceId) throw new ToolError("A job runs only in a conversation of the channel it belongs to.");
+      const updaterCaps = next.scope.key === ctx.scope.key ? ctx.caller.caps : await auth.capabilitiesFor(updaterId, next.scope);
+      if (!updaterCaps.has("task")) throw new ToolError("You do not have the task permission in that conversation.");
+      creatorCaps = job.createdBy === updaterId ? updaterCaps : await auth.capabilitiesFor(job.createdBy, next.scope);
+      if (!creatorCaps.has("task") && !creatorIsOwner) throw new ToolError("The job's creator does not have the task permission in that conversation, so the job cannot run there.");
+      execution = next;
+      patch.scopeKey = next.scope.key;
+      changed.push(`now runs in ${describeChat(next.cfg)}`);
+    }
+  }
+
+  // ---- where it posts ------------------------------------------------------------
   if (args.target !== undefined) {
     const next = await resolveTarget(ctx, args.target);
-    if (next.cfg.scopeKey !== job.scopeKey) {
+    if (agent) {
+      // Only where the result goes changes: never where the job runs, its tools or its memory.
+      if (next.scope.key !== execution.scope.key) {
+        if (next.scope.instanceId !== job.channelInstanceId) throw new ToolError("A job posts only to a conversation of the channel it runs in.");
+        if (!creatorIsOwner) throw new ToolError("Only a job the owner created can post to another conversation than the one it runs in.");
+      }
+      if (next.scope.key !== delivery) changed.push(`results now go to ${describeChat(next.cfg)}; where it runs and its tools are unchanged`);
+      delivery = next.scope.key;
+    } else if (next.cfg.scopeKey !== job.scopeKey) {
       if ((job.jobKind === "mod_curfew" || job.jobKind === "active_chat") && next.scope.type !== "chat") {
         throw new ToolError(`A ${KIND_NAMES[job.jobKind]} job can only be used in a group.`);
       }
       const updaterCaps = next.scope.key === ctx.scope.key ? ctx.caller.caps : await auth.capabilitiesFor(updaterId, next.scope);
       if (!updaterCaps.has("task")) throw new ToolError("You do not have the task permission in the target conversation.");
       // The job keeps running on its creator's authority, so the creator must hold it there too.
-      const creatorIsOwner = owners.isOwner(next.scope.instanceId, job.createdBy);
-      const creatorCaps: ReadonlySet<Capability> =
+      const nextCreatorCaps: ReadonlySet<Capability> =
         job.createdBy === updaterId ? updaterCaps : await auth.capabilitiesFor(job.createdBy, next.scope);
-      if (!creatorCaps.has("task")) throw new ToolError("The job's creator does not have the task permission in the target conversation, so the job cannot be moved there.");
-      if (job.jobKind === "mod_curfew" && !creatorCaps.has("mod")) throw new ToolError("The curfew's creator does not have the mod permission in the target group.");
+      if (!nextCreatorCaps.has("task")) throw new ToolError("The job's creator does not have the task permission in the target conversation, so the job cannot be moved there.");
+      if (job.jobKind === "mod_curfew" && !nextCreatorCaps.has("mod")) throw new ToolError("The curfew's creator does not have the mod permission in the target group.");
       if ((job.jobKind === "mod_curfew" || job.jobKind === "active_chat") && hasActiveTwin(ctx, job.jobKind, next, job.id)) {
         throw new ToolError(`The target group already has an enabled ${KIND_NAMES[job.jobKind]} job.`);
       }
@@ -440,18 +676,53 @@ async function updateJob(args: Args, ctx: ToolContext) {
         else params.sourceScopeKey = source;
         paramsChanged = true;
       }
-      if (job.jobKind === "agent") {
-        const creator = repos.acl.getUser(platformOf(ctx, next.scope.instanceId), job.createdBy);
-        patch.allowedTools = freezeTools(
-          ctx,
-          { id: job.createdBy, displayName: creator?.displayName ?? "job creator", caps: creatorCaps, isOwner: creatorIsOwner },
-          next.scope,
-          args.title ?? job.title,
-        );
-      }
       patch.scopeKey = next.scope.key;
       target = next;
       changed.push(`target changed to ${describeChat(next.cfg)}`);
+    }
+  }
+  if (agent) {
+    // A run moved elsewhere keeps posting where it posted; a result posted where the job runs needs no second key.
+    const deliveryKey = delivery === execution.scope.key ? null : delivery;
+    if (deliveryKey !== null && !creatorIsOwner) throw new ToolError("Only a job the owner created can post to another conversation than the one it runs in.");
+    if (deliveryKey !== job.deliveryScopeKey) patch.deliveryScopeKey = deliveryKey;
+    target = execution;
+
+    // ---- tools and requirements (DU-109) -------------------------------------------
+    if (patch.scopeKey !== undefined || args.tools !== undefined || args.requires !== undefined) {
+      creatorCaps ??= job.createdBy === updaterId && execution.scope.key === ctx.scope.key
+        ? ctx.caller.caps
+        : await auth.capabilitiesFor(job.createdBy, execution.scope);
+      const creator = repos.acl.getUser(platformOf(ctx, execution.scope.instanceId), job.createdBy);
+      const jobCtx = creatorContext(
+        ctx,
+        { id: job.createdBy, displayName: creator?.displayName ?? "job creator", caps: new Set(creatorCaps), isOwner: creatorIsOwner },
+        execution.scope,
+        args.title ?? job.title,
+      );
+      const plan = planTools(ctx, jobCtx, { current: job.allowedTools, tools: args.tools, requires: args.requires, existingRequires: job.requires, mayWiden });
+      if (plan.added.length || plan.removed.length) {
+        patch.allowedTools = plan.allowed;
+        changed.push(`tools: ${plan.added.length} added, ${plan.removed.length} removed`);
+      }
+      if (args.requires !== undefined) {
+        patch.requires = plan.requires;
+        changed.push(plan.requires.length ? `requires ${plan.requires.map(requirementLabel).join("; ")}` : "no required tools");
+      }
+      const available = freezeTools(jobCtx).filter((name) => !plan.allowed.includes(name));
+      toolsReport = {
+        ...(plan.added.length ? { added: plan.added } : {}),
+        ...(plan.removed.length ? { removed: plan.removed } : {}),
+        // What it could be given on request: never added on its own.
+        ...(patch.scopeKey !== undefined && available.length ? { availableToAdd: available.slice(0, 40) } : {}),
+      };
+    }
+  }
+  if (args.failureTarget !== undefined) {
+    const failure = await resolveFailureTarget(ctx, args.failureTarget, job.channelInstanceId, creatorIsOwner || job.createdBy === ADMIN_ACTOR);
+    if (failure !== undefined && failure !== job.failureScopeKey) {
+      patch.failureScopeKey = failure;
+      changed.push(failure === null ? "failure notices go to the creator's private chat" : failure === FAILURE_NOTICES_OFF ? "failure notices off (console only)" : `failure notices go to ${failure}`);
     }
   }
 
@@ -533,7 +804,7 @@ async function updateJob(args: Args, ctx: ToolContext) {
   if (paramsChanged) patch.params = params;
 
   if (Object.keys(patch).length === 0 && args.enabled === undefined) {
-    throw new ToolError("Nothing to change: you can change target, cron / runAt, instruction, title, enabled or the parameters of this job kind.");
+    throw new ToolError("Nothing to change: you can change target, runIn, tools, requires, failureTarget, cron / runAt, instruction, title, enabled or the parameters of this job kind.");
   }
   let updated: ScheduledJob | null;
   try {
@@ -547,13 +818,14 @@ async function updateJob(args: Args, ctx: ToolContext) {
     updated = (await jobs.setEnabled(job.id, args.enabled)) ?? updated;
     changed.push(args.enabled ? "enabled" : "paused");
   }
-  return { ok: true, changed, job: jobView(updated, ctx) };
+  return { ok: true, changed, job: jobView(updated, ctx), ...(Object.keys(toolsReport).length ? { tools: toolsReport } : {}) };
 }
 
 export const jobManage = defineTool({
   name: "job_manage",
   description:
-    "For a one-time reminder to the speaker in this group, prefer self_remind when offered. Manage persistent scheduled jobs from natural language: templates lists job templates, their required parameters and whether their credentials are ready (call it first when the user mentions a template or a check); create creates one (kind sets the type; kind=playbook creates a read-only check from a job template); update changes a job in place by jobId (target conversation, cron / runAt, instruction, title, enabled state and kind parameters; do not delete and recreate); list lists; pause pauses; resume resumes; delete deletes; run_now runs it once now. " +
+    "For a one-time reminder to the speaker in this group, prefer self_remind when offered. Manage persistent scheduled jobs from natural language: templates lists job templates, their required parameters and whether their credentials are ready (call it first when the user mentions a template or a check); create creates one (kind sets the type; kind=playbook creates a read-only check from a job template); update changes a job in place by jobId (target conversation, cron / runAt, instruction, title, enabled state and kind parameters; do not delete and recreate); list lists; pause pauses; resume resumes; delete deletes; run_now runs it once now; check reviews jobs read-only (missing tools, delivery problems, last outcome) and proposes a fix. " +
+    "An agent job runs in one conversation (runIn: its tools, memory and workspace) and posts its final result to target; changing target never changes where it runs or its tools. Declare with requires the tools a run must use (a file it reads, a page it fetches), so that a run without them fails instead of reporting success. " +
     "For target / source, pass the @username, group/channel name or chat_id the user gave; the system resolves it. All times are in the bot's configured time zone; convert the user's time to cron or runAt before creating.",
   schema: Schema,
   anyOf: ["task", "system"],
@@ -595,9 +867,49 @@ export const jobManage = defineTool({
         }
         case "run_now": {
           const job = findJob(ctx, args.jobId);
+          // An agent job's run does what its instruction says with its creator's tools: starting one is theirs to do.
+          if (job.jobKind === "agent") assertMayDirect(job, ctx);
           if (!job.enabled) throw new ToolError("The job is paused; resume it first.");
+          // DU-110: a result that may already have arrived is not sent again on a guess.
+          const last = repos.taskStates.lastRun(job.id);
+          if (mayHavePosted(last) && !args.confirm) {
+            throw new ToolError("The last run may already have posted its result (its delivery could not be confirmed, or one of its tools posted before it failed). Ask the user to check the target conversation first, and call run_now again with confirm=true only if the result did not arrive.");
+          }
           if (!jobs.runNow(job.id)) throw new ToolError("This job cannot run right now. Check whether the job and its template are enabled.");
-          return { ok: true, note: "Triggered in the background; the result goes straight to the target conversation." };
+          return { ok: true, note: "Triggered in the background; the result goes straight to the target conversation, and a failure is told to the job's creator in private." };
+        }
+        case "check": {
+          const reviewer = ctx.services.jobReview;
+          if (!reviewer) throw new ToolError("Job checks are not available here.");
+          const list = args.jobId ? [findJob(ctx, args.jobId)] : (ctx.caller.isOwner && (args.all || ctx.isOwnerDm) ? repos.jobs.list() : repos.jobs.list(ctx.scope.key)).slice(0, 20);
+          const reviews = [];
+          for (const job of list) {
+            // A review reads the job under its creator's authority: it is shown to that person and to owners only.
+            if (!ctx.caller.isOwner && ctx.caller.id !== job.createdBy) {
+              reviews.push({ id: job.id, title: job.title, kind: job.jobKind, note: "Only its creator or an owner can check this job." });
+              continue;
+            }
+            const review = await reviewer.review(job);
+            reviews.push({
+              id: job.id, title: job.title, kind: job.jobKind, runsIn: review.executionScopeKey,
+              ...(review.deliveryScopeKey !== review.executionScopeKey ? { postsTo: review.deliveryScopeKey } : {}),
+              findings: review.findings, lastRun: review.lastRun ? { status: review.lastRun.status, outcome: review.lastRun.outcome || undefined } : undefined,
+              ...(review.suggestedRequires.length ? { inferredRequirements: review.suggestedRequires.map((r) => requirementLabel(r)) } : {}),
+              ...(review.proposal ? {
+                proposedFix: {
+                  reason: review.proposal.reason,
+                  ...(review.proposal.after.scopeKey !== review.proposal.before.scopeKey ? { runIn: review.proposal.after.scopeKey } : {}),
+                  addTools: review.proposal.addedTools,
+                  removeTools: review.proposal.removedTools.length ? review.proposal.removedTools : undefined,
+                  requires: review.proposal.after.requires.map(requirementLabel),
+                },
+              } : {}),
+            });
+          }
+          return {
+            note: "Read-only: nothing was changed. Findings marked inferred are guesses from the instruction's wording. A proposedFix is applied only when the user agrees, with action=update (runIn, requires, tools) or in the console.",
+            jobs: reviews,
+          };
         }
       }
     } catch (err) {
