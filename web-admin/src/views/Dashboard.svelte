@@ -227,6 +227,13 @@
         return { text: t("dash.hint.access_closed", { n: hint.groups }), cta: t("dash.hint.access_closedCta"), go: () => (accessOpen = true) };
       case "digest_unset":
         return { text: t("dash.hint.digest_unset"), cta: t("dash.hint.digest_unsetCta"), go: () => navigate("models") };
+      case "jobs_attention": {
+        const parts = [
+          ...(hint.failed ? [t("dash.hint.jobs_failed", { n: hint.failed })] : []),
+          ...(hint.uncertain ? [t("dash.hint.jobs_uncertain", { n: hint.uncertain })] : []),
+        ];
+        return { text: parts.join(" "), cta: t("dash.hint.jobs_attentionCta"), go: () => navigate("automation") };
+      }
       case "search_off":
         return {
           text: hint.problem ? t("dash.hint.search_broken", { problem: searchProblemLabel(hint.problem) }) : t("dash.hint.search_off"),

@@ -477,6 +477,34 @@ describe("routing (MG-2, MG-6)", () => {
     expect(seen.map((r) => r.body.model)).toEqual(["slot-model", "backup-1", "backup-2"]);
   });
 
+  test("a request with tools tries the backups that take tools first, and says when its tools were left out (DU-113)", async () => {
+    const repos = freshRepos();
+    using _db = repos.db;
+    repos.providers.upsert(provider("p"));
+    repos.providers.assignSlot({ ...slot("p", "slot-model"), fallbacks: [{ providerId: "p", modelId: "flash" }, { providerId: "p", modelId: "pro" }] });
+    repos.providers.upsertModel({ providerId: "p", modelId: "flash", displayName: "", protocol: null, baseUrl: null, supportsVision: null, enabled: true,
+      supportsTools: false, supportsStreaming: null, supportsDocuments: null, nativeSearch: null });
+    const registry = new LlmRegistry(repos, silentLog);
+    const tools = [{ name: "example", description: "test", parameters: {} }];
+    reset((req) => (req.body.model === "slot-model" ? refuse(500) : undefined));
+    const withTools = await registry.generate({ purpose: "chat", slot: "chat", sessionKey: "s", messages: user("hi"), tools });
+    expect(seen.map((r) => r.body.model)).toEqual(["slot-model", "pro"]);
+    expect(withTools).toMatchObject({ fallback: true });
+    expect(withTools.toolsDropped).toBeUndefined();
+    // Without tools the slot's own order stands.
+    registry.clearCooldown();
+    reset((req) => (req.body.model === "slot-model" ? refuse(500) : undefined));
+    await registry.generate({ purpose: "chat", slot: "chat", sessionKey: "s", messages: user("hi") });
+    expect(seen.map((r) => r.body.model)).toEqual(["slot-model", "flash"]);
+    // When only the toolless backup is left, the answer says its tools were left out.
+    registry.clearCooldown();
+    reset((req) => (req.body.model === "slot-model" || req.body.model === "pro" ? refuse(500) : undefined));
+    const dropped = await registry.generate({ purpose: "chat", slot: "chat", sessionKey: "s", messages: user("hi"), tools });
+    expect(seen.map((r) => r.body.model)).toEqual(["slot-model", "pro", "flash"]);
+    expect(dropped.toolsDropped).toBe(true);
+    expect(seen.at(-1)!.body.tools).toBeUndefined();
+  });
+
   test("upstream text and probe previews are scrubbed before clipping", async () => {
     const repos = freshRepos();
     using _db = repos.db;

@@ -39,7 +39,7 @@ Run this checklist on a VPS after deploying `v0.6.x`. Quoted phrases (*"…"*) a
 
 | # | Action | Expected result |
 | --- | --- | --- |
-| 1.1 | `docker compose up -d`, then `docker compose logs tgseek` | `tgseek starting`, `generated master key file`, one `ADMIN_AUTH_TOKEN: <token>` banner, `database ready` (`schemaTo: 13`), `web admin listening`, `tgseek ready` with `"channels":0` and `"providers":0`. No JSON line contains the token. |
+| 1.1 | `docker compose up -d`, then `docker compose logs tgseek` | `tgseek starting`, `generated master key file`, one `ADMIN_AUTH_TOKEN: <token>` banner, `database ready` (`schemaTo: 14`), `web admin listening`, `tgseek ready` with `"channels":0` and `"providers":0`. No JSON line contains the token. |
 | 1.2 ⚠️ | `docker compose exec tgseek id`; `docker inspect -f '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}}' tgseek` | `uid=10001(tgseek) gid=10001(tgseek)`; `true [ALL] [no-new-privileges:true]`. |
 | 1.3 ⚠️ | `ls -l ./data` | `tgseek.sqlite` and `.secret_key` (`-rw-------`, 64 hex characters), owned by `10001`. |
 | 1.4 | `curl -s http://127.0.0.1:8787/api/healthz`; `docker inspect -f '{{.State.Health.Status}}' tgseek` | `{"ok":true,"version":"v0.6.9","setupRequired":true}`; `healthy` after the start period. |
@@ -355,6 +355,32 @@ Needs a model for `chat` whose provider supports streaming, the Telegram instanc
 | 11a.9 ⚠️ | With a sandbox preset other than `off`, as Owner in a private chat: *"Run `sleep 120; echo done` as a long-running job"* | The bot answers at once with a job id; ordinary sandbox commands still run meanwhile; **System & Security → General → Sandbox activity** lists it with **Stop**; when it ends the chat gets a notice with the exit code, the duration and the last lines. A goal or a scheduled job asked to start a job is refused. |
 | 11a.10 ⚠️ | Run a few sandbox commands as Owner and as a member with `code` in a group, then ask each *"What did I run in the sandbox?"* | **Sandbox activity** shows every command, job and file sent with redacted output. In the group the member and the owner each see only their own runs of that group (the owner sees neither the member's runs nor their own runs from elsewhere); the owner in their direct chat may ask about any run. |
 | 11a.11 ⚠️ | With a sandbox preset other than `off`, as Owner: *"Write the text `hello` to `note.txt` in your workspace"*, then open **System & Security → General → Sandbox activity** and ask *"What did your last command change?"* | The record of that command shows a folded **Files changed (1)** with `note.txt`, its size in bytes and `created`. The bot answers from `sandbox_history` (`changedFiles`) and names the file. Records of jobs, files sent and runs from before the upgrade show no list. |
+
+---
+
+## 11b. Scheduled-run integrity ⚠️
+
+Use a test channel and test group only; never a real audience.
+
+| # | Action | Expected result |
+| --- | --- | --- |
+| 11b.1 ⚠️ | As an owner, with the sandbox on (`owner_dm`), in the direct chat: write `notes/collected.md` in the sandbox, then *"Every day at 07:20 read notes/collected.md and post a short brief; run it here, post it to @testchannel, it must read notes/collected.md"* | The job shows **runs in** the private chat and **posts to** the channel, one required tool `sandbox_read_file(path=notes/collected.md)`. **Run now** posts the brief to the channel; history says **Posted** with the call listed. |
+| 11b.2 ⚠️ | Rename the file in the sandbox, **Run now** | Nothing is posted to the channel. History says **Step failed**; the owner gets one private message with the reason. A second failure sends no further message. |
+| 11b.3 ⚠️ | Change only the destination of the job (another group) | Its tools stay the same; the sandbox tools are still there. Changing where it runs to the group drops the sandbox tools and says so. |
+| 11b.4 ⚠️ | As a member with `task`, try to make a job post to another conversation | Refused: only an owner may post a job's result elsewhere. |
+| 11b.5 ⚠️ | Remove the bot from the destination channel, **Run now** | The run does not ask a model; history says **Destination unavailable** and the owner gets one private message. Five such runs in a row pause the job. |
+| 11b.6 | Make a job whose instruction says to publish with `channel_publish` and then answer `[SKIP]` | History says **Done by its tools**; the channel has exactly one post. |
+| 11b.7 | **Check** an old job made before this version that names a file it cannot read | The check lists the problem, marks the guess as inferred, shows the proposed change; **Apply** changes the job, **Undo** puts it back. Nothing changes until **Apply**. |
+| 11b.8 | In a session, look at a turn under **Memory & chats → Session records** | The turn's tool record lists the tools offered, held back (with reasons) and called, and the model; no arguments or results. |
+| 11b.9 | In the owner's direct chat with the sandbox on, ask in Chinese and in English to read a sandbox file after a long pause | The bot reads it. If a reply says it has no file tool, it is sent back once and then reads the file; the turn's tool record shows the correction. |
+| 11b.10 ⚠️ | Upgrade an instance that has agent, digest and template jobs from the previous release; open **Automation** | Every job is still there and runs where it ran and posts where it posted; none gained tools or required tools. `--version` and `/api/healthz` report the new version; the log shows the schema at `v14`. **Check all** lists only jobs with something to say. |
+| 11b.11 ⚠️ | Move a job that uses the workaround (runs in the owner's private chat, publishes with `channel_publish`, then `[SKIP]`) to the job's own destination: **Edit** → **Post results to** the channel, **Required tools** `sandbox_read_file` with `path=…`, take the publishing step out of the instruction; **Run now** | One post in the channel, from the run itself; history says **Done**, the result **Sent**, the required tool **met**. Three scheduled runs after it look the same. Keeping the old instruction instead gives **Done (result sent by tools)** and still one post. |
+| 11b.12 ⚠️ | In a group, a member with `task` asks the bot to list the jobs there, while one of them is an owner's job that posts to a channel and requires a file | The list names the job, says it posts to "another conversation" and shows no channel name, no stored error text and no file path. The member can pause, resume and delete it, but editing it or **Run now** is refused (only its creator or an owner). |
+| 11b.13 ⚠️ | As an owner, try to make a job run in another owner's private chat, and to send failure notices to a member's private chat or to a channel | All three refused. Failure notices to a group the owner chooses, or **off**, are accepted. |
+| 11b.14 | Write a 40 KB file of numbered lines into the sandbox, with an extra sensitive value (**System & Security → General**) on one line; ask the bot in the owner's private chat to read it to the end and say the last number | The bot reads it in pages and gives the right last number; no line is missing; the sensitive value is masked whole, never half shown. |
+| 11b.15 | Set the chat model's backup to a model without tool support, make the main model fail (a wrong key on a test provider), **Run now** a job with a required tool | History says **The model is unsuitable for this job** (or **A required step was not done**), nothing is posted, the owner gets one private message. A text-only job on the same backup is **Done**. |
+| 11b.16 | Cold and warm, Chinese and English: in a new session ask the bot to read a sandbox file; then ask again in the same session; repeat with each backup model as the chat model | Every time the file is read. A reply that denies the tool is corrected once and the turn's tool record says so; note any reply that still denies it (DU-113 evidence). |
+| 11b.17 | **Automation** in Chinese and English, on a desktop and a phone width: the job list, **Check**, **Check all**, **Edit** with a required tool, a job's **History** with its tool record; keyboard only (Tab, Enter, Esc) | Nothing is cut or overflows the page; the drawers open, close with Esc and keep the focus; labels are in the console's language (tool names stay as they are). |
 
 ---
 

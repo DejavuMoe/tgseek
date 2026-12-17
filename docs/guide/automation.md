@@ -70,10 +70,58 @@ Rules that apply to all of them:
 - Each run re-checks its creator's current permissions.
 - **A one-time job** (a run time and no schedule) runs at most once. If the service restarts while it runs, it is not run again on its own, since that could repeat what it had already done. Its conversation gets one notice with **Run again**, for the person who created the job (a job made in the console has no button). Pressing it checks that person's permissions again and runs the job once; a second press does nothing.
 - **Ended jobs and goals.** A one-time job that ran (or was missed, or cut off by a restart) is shown as **Ended**, not as paused, and a completed or cancelled goal likewise. They leave the default list: **Automation** lists them under **Ended** for 7 days and under **Archived** after that. Nothing is deleted and nothing runs again; the bot's own job and goal lists leave the archived ones out too.
-- **History and cost.** **Record** shows every run of a job: when it ran, the outcome, the error, and the tokens and cost of its model calls. The list shows each job's tokens and cost over the last 7 days (a model without a price is shown as unpriced). An agent job's name and instruction can be changed with **Edit**; the schedule and the target stay, and the job still runs with its creator's permissions. Hold **Delete** to remove a job.
+- **History and cost.** **Record** shows every run of a job: when it ran, the outcome, the error, and the tokens and cost of its model calls. The list shows each job's tokens and cost over the last 7 days (a model without a price is shown as unpriced). An agent job's name and instruction, where it posts, its required tools and where failures are told can be changed with **Edit**; the schedule stays, and the job still runs with its creator's permissions. Hold **Delete** to remove a job.
 - **Work records of scheduled runs.** A scheduled run adds to **Memory & chats → Sessions → Work records** only when it failed or when its result differs from the job's previous run; a check that found the same thing again leaves no record, and these records are never summarized by a model.
 - **Five failures in a row pause a job**, or one permanent error does, and the owner is told.
 - **A curfew that cannot lift the mute** (for example the bot is no longer an administrator in that group) keeps trying: after 1, 5 and 15 minutes, then every hour. The owners get one message in their direct chat the first time it fails. Until the mute is lifted the curfew cannot be deleted, moved to another group or given other times, because it holds the permissions to put back. Make the bot an administrator again and the group is unmuted by itself, or lift the mute by hand on the platform.
+
+### Where an agent job runs and where it posts
+
+An agent job has two places:
+
+- **Runs in**: the conversation whose tools, files, memory and permissions the job uses. The sandbox and its files are there only when the job runs where the sandbox is allowed, normally an owner's private chat.
+- **Posts to**: where its result goes. By default the same conversation.
+
+An owner can keep a job running in their own private chat and have it post to a group or channel of the same platform account: in chat ("run it here and post to the channel"; `job_manage` `runIn` and `target`), or with **Edit** in **Automation → Scheduled jobs**. Changing only where it posts never changes its tools. Changing where it runs re-plans its tools for the new place, removes the ones that do not work there and says so; it never adds a tool by itself. Name a tool to add it. Before every run the bot checks both places again: the creator's permissions where it runs, and that the bot is still in the destination and may post there.
+
+A result posted elsewhere may carry what the job read where it runs; the instruction decides what goes into it. Only an owner can send a job's result to another conversation.
+
+### Tools a job must use
+
+If a job depends on a tool (reading `notes/collected.md`, fetching a page, publishing to a channel), declare it as **required**, with an argument when it matters (`sandbox_read_file` with `path=notes/collected.md`). Then:
+
+- a run that cannot use the tool where it runs stops before it asks a model, with the reason and what to change;
+- a run that never called it, or whose call failed, counts as failed, whatever the model's reply says;
+- the bot never swaps in another source for a required input.
+
+The bot may suggest a requirement it read from the instruction (a path or an address it mentions). Suggestions are marked as such and change nothing until you accept them. A job that only writes text needs nothing.
+
+### How a run ended
+
+**History** shows each run's outcome:
+
+| Outcome | Meaning |
+| --- | --- |
+| Posted | The result was sent |
+| Done by its tools | Its own tools published or changed something (for example `channel_publish`), then it had nothing more to send. Nothing is posted twice |
+| Nothing to post | It looked and found nothing worth sending |
+| Missing tool | A required tool is not available where it runs |
+| Step not done / step failed | A required tool was not called, or its call failed |
+| The model could not do it | The model answered `[FAIL]`; what it said goes only to the creator, in private |
+| Model without tools | The job needs tools and only a model without tool support answered |
+| Model error / timeout | The provider failed, or the run took too long |
+| Destination unavailable / post failed | The bot is not running on that platform, left the chat, may not post there, or the platform refused the message |
+| Post may have arrived | The send timed out or only part of a long message went out. It is never sent again by itself; **Run now** asks you first |
+
+A run that did not finish never counts as a success for the pause counter or for learning. The details of a run also list the tools it called and the tools it could not use, with the reason.
+
+### When a run fails
+
+The job's creator gets a short private message on the first failure of a streak and on every run whose result may have arrived: the reason, and what the run already did. An owner gets it in their own private chat; a member only if they already talk with the bot in private; a job made in the console tells every owner. An owner can send these messages to another chat of the same platform account, or switch them off (**Edit → Failure notices**). They never go to a channel, are sent once and never repeated. After five failures in a row the job is paused, as before, with its own notice.
+
+### Checking a job
+
+**Check** (or "check my jobs" in chat, `job_manage check`) reads a job without changing it and says what is wrong: a creator who lost a permission, a destination that is gone, a required tool that cannot be used, a file the instruction mentions but the job cannot read, a failed or uncertain last run. When a safe fix exists, it shows the change first: add tools the creator may use there, or, for an owner's job, run it in the owner's private chat and keep posting where it posts. **Apply** makes that change only if the job is still as it was checked; **Undo** puts it back while nobody changed the job since. **Check all** does the same for every job at once (the last run and where it posts for every kind; tools as well for agent jobs) and lists the ones that need attention. The dashboard says when a job's last run failed or may have arrived.
 
 ## Background tasks
 
@@ -110,6 +158,8 @@ An owner can have the bot start a command that runs for up to an hour next to or
 | --- | --- |
 | A goal is paused | Three runs failed in a row, or its creator lost the permission it needed. Read the run history, fix it, press **Resume** |
 | A goal never reports | It woke up and had nothing to say. Look at its run history: **Nothing to do** is normal |
+| A job reports "missing tool" | A tool it requires is not available where it runs. **Check** says why and what to change |
+| A job's result did not appear, and history says it may have arrived | The send timed out. Look in the destination before you press **Run now**; it asks first so nothing is posted twice |
 | A job stopped on its own | Five failures in a row, or a permanent error such as a plugin that was switched off. The owner got a notice; **History** has the reason |
 | "Today's model budget is used up" | Raise the daily limit or wait for midnight; see [Models](models.md) |
 | A task shows **Interrupted by a restart** | The service restarted while it ran. Press **Run again** in the chat notice, or ask the bot to do it again |

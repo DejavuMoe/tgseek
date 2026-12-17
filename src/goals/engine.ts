@@ -457,6 +457,7 @@ export class GoalEngine {
         maxIterations: this.deps.maxIterations?.(),
         messages,
         tools: this.deps.executor.runner(ctx, undefined, { lane: `goal:${goal.id}`, keep: ["goal_manage"] }),
+        request: goal.objective,
         signal,
         onToolRun: (call, outcome) => {
           transcript.tool(call, outcome);

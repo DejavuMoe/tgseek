@@ -61,6 +61,7 @@ import {
 } from "./plugins";
 import { PrivacyGuard } from "./privacy";
 import { JobRunner } from "./scheduler/job-runner";
+import { JobReviewer } from "./scheduler/review";
 import { JobScheduler } from "./scheduler/jobs";
 import { Runner } from "./scheduler/runner";
 import { KeyfileError, SecretsVault } from "./secrets";
@@ -450,6 +451,9 @@ async function main(): Promise<void> {
     kbImport,
     timeZone: config.timeZone,
   };
+  // DU-111: reads a job against what its creator holds now; repairs only what a person applies.
+  const jobReview = new JobReviewer({ repos, auth, owners, tools: executor, services: () => services, log: log.child({ mod: "job-review" }) });
+  services.jobReview = jobReview;
   const actions = new ActionTokenStore({ repo: repos.actionTokens });
   const ruleProposals: RuleProposalDeps = { repos, actions, port, log: log.child({ mod: "memory" }) };
   registerRuleProposalActions(ruleProposals);
@@ -802,6 +806,7 @@ async function main(): Promise<void> {
     runtimeInfo: { startedAt, channels: () => channels.health() },
     plugins,
     jobs: scheduler,
+    jobReview,
     timeZone: config.timeZone,
     previewJob: createPlaybookPreview(playbookRunnerDeps),
     playbooks,

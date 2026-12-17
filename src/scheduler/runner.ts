@@ -6,6 +6,7 @@ import type { Logger } from "../logger";
 import { TRACE_RETENTION_MS } from "../db/repo/traces";
 import { DURABLE_TASK_RETENTION_MS } from "../db/repo/durable-tasks";
 import { SANDBOX_RUN_RETENTION_MS } from "../db/repo/sandbox-runs";
+import { TOOL_AUDIT_RETENTION_MS } from "../db/repo/tool-audits";
 import { ConsolidationCoordinator } from "../memory/consolidator";
 import type { ReflectionService } from "../learning/reflection";
 import { localDate, localParts } from "../util/time";
@@ -113,6 +114,8 @@ export class Runner {
       const purgedTasks = repos.durableTasks.pruneOlderThan(now - DURABLE_TASK_RETENTION_MS);
       // DU-92: moderation records are kept 30 days; a removal more than a day overdue is given up.
       const purgedModeration = repos.moderation.prune(now);
+      // DU-112: the tool records of turns and runs are kept two weeks.
+      const purgedToolAudits = repos.toolAudits.pruneOlderThan(now - TOOL_AUDIT_RETENTION_MS);
       let purgedJobLogs = 0;
       try {
         purgedJobLogs = this.deps.sandboxJobs?.pruneLogs(now) ?? 0;
@@ -134,6 +137,7 @@ export class Runner {
         purgedSandboxRuns,
         purgedTasks,
         purgedModeration,
+        purgedToolAudits,
         purgedJobLogs,
       });
       this.deps.compaction?.startNightly(now);

@@ -16,6 +16,8 @@ export interface ToolRunOutcome {
   content: string;
   isError: boolean;
   images?: LlmImagePart[];
+  /** The call never ran: the tool is not the caller's here, not in a job's tools, or there was no time or room left. */
+  refused?: "not_visible" | "not_allowed" | "skipped";
 }
 
 export interface ToolRunLimits {
@@ -33,6 +35,34 @@ export interface ToolRunner {
    * response run at the same time; every other call runs alone, in order.
    */
   readOnly?(name: string): boolean;
+  /**
+   * Checks a reply that says a tool, an ability or a permission is missing against the tools the caller really has
+   * here (DU-113). Returns the correction to send back once, with the tools it names (attached by then), or null
+   * when the claim may well be true. `request` is what the turn answers; `called` the tools the turn already ran.
+   */
+  correctDenial?(reply: string, request: string, called: ReadonlySet<string>): DenialCorrection | null;
+}
+
+export interface DenialCorrection {
+  groups: string[];
+  tools: string[];
+  notice: string;
+}
+
+/** One model request of a loop as the tool record keeps it (DU-112): names and counts, never text. */
+export interface ModelRequestInfo {
+  /** Tool names attached to the request (none when the request went without tools). */
+  tools: string[];
+  toolChoice?: "auto" | "none";
+  /** `provider/model` that answered, when it answered. */
+  model?: string;
+  /** A backup model answered instead of the slot's own. */
+  fallback?: boolean;
+  /** The answering model takes no tools: they were left out of the request. */
+  toolsDropped?: boolean;
+  /** Tool calls in the answer. */
+  toolCalls: number;
+  ok: boolean;
 }
 
 export interface AgentLoopOptions {
@@ -78,6 +108,12 @@ export interface AgentLoopOptions {
   onToolRun?: (call: LlmToolCall, outcome: ToolRunOutcome, ms?: number) => void;
   /** One model call ended: how long it took and whether it answered (false: failed, stopped or out of time). */
   onModelCall?: (ms: number, ok: boolean) => void;
+  /** What the turn answers (the trigger, the job's instruction), for the check of a reply that says a tool is missing. */
+  request?: string;
+  /** One model request ended (DU-112). Must not throw. */
+  onRequest?: (info: ModelRequestInfo) => void;
+  /** The check of a reply that said a tool was missing sent the model back once (DU-113). Must not throw. */
+  onCorrection?: (correction: DenialCorrection) => void;
   /** Watches the answer while it is generated; with it the model calls are streamed. */
   stream?: AgentLoopStream;
   log?: Logger;
@@ -108,6 +144,10 @@ export interface AgentLoopResult {
   usage: { inputTokens: number; outputTokens: number; cachedTokens: number };
   /** The soft deadline ended the tool rounds; `text` is the wrap-up. */
   softDeadlineHit?: boolean;
+  /** A reply that said a tool was missing was checked and the model sent back once (DU-113). */
+  denialCorrected?: boolean;
+  /** At least one request was answered by a model that takes no tools, so its tools were left out. */
+  toolsDropped?: boolean;
   /** Prompt size the provider reported for the first call, and which model answered it (token calibration). */
   firstCall?: { promptTokens: number; providerTarget?: string };
 }
@@ -220,12 +260,27 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
     const timed = async () => {
       const started = performance.now();
       let ok = false;
+      let response: Awaited<ReturnType<LlmClient["generate"]>> | undefined;
       try {
-        const response = await llm.generate(params);
+        response = await llm.generate(params);
         ok = true;
         return response;
       } finally {
         opts.onModelCall?.(Math.round(performance.now() - started), ok);
+        if (response?.toolsDropped) result.toolsDropped = true;
+        try {
+          opts.onRequest?.({
+            tools: (request.tools ?? []).map((tool) => tool.name),
+            ...(request.toolChoice ? { toolChoice: request.toolChoice } : {}),
+            ...(response?.providerTarget ? { model: response.providerTarget } : {}),
+            ...(response?.fallback ? { fallback: true } : {}),
+            ...(response?.toolsDropped ? { toolsDropped: true } : {}),
+            toolCalls: response?.toolCalls.length ?? 0,
+            ok,
+          });
+        } catch {
+          // a record never changes the turn
+        }
       }
     };
     try {
@@ -289,6 +344,32 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
         messages.push({ role: "user", content: MEMBER_ACTION_NOTICE });
         stream?.reset();
         continue;
+      }
+      // DU-113: a reply that says a tool is missing, while the caller has a tool of that kind here, goes back once.
+      // Only after a reply without tool calls (nothing is run twice), within the rounds and the time left; never
+      // once something was changed in this turn (the nudge to finish must not repeat it), and never when the model
+      // answered without its tools (a backup that takes none: then the reply is true).
+      if (!result.denialCorrected && !result.guardFired && !acted && !response.toolsDropped && opts.tools?.correctDenial && tools
+        && round + 1 < max && !opts.softDeadline?.signal.aborted) {
+        const correction = opts.tools.correctDenial(response.text, opts.request ?? "", new Set(result.toolRuns.map((run) => run.name)));
+        if (correction) {
+          result.denialCorrected = true;
+          opts.log?.warn("agent loop caught a reply that says a tool is missing while the caller has one; sending it back once", {
+            slot: opts.slot, groups: correction.groups, tools: correction.tools.length,
+          });
+          try {
+            opts.onCorrection?.(correction);
+          } catch {
+            // a record never changes the turn
+          }
+          messages.push({ role: "assistant", content: response.text });
+          messages.push({ role: "user", content: correction.notice });
+          stream?.reset();
+          // The groups it attached are part of the next request.
+          const next = opts.tools.definitions();
+          if (next.length > 0) tools = next;
+          continue;
+        }
       }
       if (
         !result.guardFired &&
@@ -355,13 +436,13 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
         // The turn was stopped or ran out of time while a batch was running: nothing further starts.
         opts.signal?.throwIfAborted();
         if (opts.softDeadline?.signal.aborted) {
-          record(calls[i]!, { content: SKIPPED_FOR_TIME_NOTICE, isError: true });
+          record(calls[i]!, { content: SKIPPED_FOR_TIME_NOTICE, isError: true, refused: "skipped" });
           i++;
           continue;
         }
       }
       if (i >= MAX_CALLS_PER_ROUND) {
-        record(calls[i]!, { content: `At most ${MAX_CALLS_PER_ROUND} tool calls run per round; this call was skipped.`, isError: true });
+        record(calls[i]!, { content: `At most ${MAX_CALLS_PER_ROUND} tool calls run per round; this call was skipped.`, isError: true, refused: "skipped" });
         i++;
         continue;
       }

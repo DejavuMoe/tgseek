@@ -40,6 +40,8 @@ export function purgeDepartedChat(db: Db, scopeKey: string, options: ChatPurgeOp
       db.query("DELETE FROM turn_replies WHERE scope_key = ?").run(scopeKey);
       db.query("DELETE FROM turn_outcomes WHERE scope_key = ?").run(scopeKey);
       db.query("DELETE FROM agent_traces WHERE scope_key = ?").run(scopeKey);
+      // So do the tool records of its turns and runs.
+      db.query("DELETE FROM tool_audits WHERE scope_key = ?").run(scopeKey);
     }
     // Lessons are long-term memory of the conversation; their ledger entries leave with them.
     if (options.memories) {
@@ -58,6 +60,9 @@ export function purgeDepartedChat(db: Db, scopeKey: string, options: ChatPurgeOp
       db.query("DELETE FROM reminders WHERE scope_key = ?").run(scopeKey);
       db.query("DELETE FROM moderation_actions WHERE scope_key = ?").run(scopeKey);
       db.query("DELETE FROM scheduled_deletions WHERE scope_key = ?").run(scopeKey);
+      // A job that told its failures here tells its creator in private again (DU-114); one that posts here pauses at
+      // its next run, when it finds the conversation gone.
+      db.query("UPDATE scheduled_jobs SET failure_scope_key = NULL WHERE failure_scope_key = ?").run(scopeKey);
       const settings = new SettingsRepo(db);
       const signals = requests(settings, Date.now());
       for (const key of signals.keys()) if (key.slice(0, key.lastIndexOf("|")) === scopeKey) signals.delete(key);

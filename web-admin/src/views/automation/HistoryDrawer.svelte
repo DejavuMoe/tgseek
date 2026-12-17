@@ -6,10 +6,12 @@
   import { datetime, ms, tokensShort } from "../../lib/format";
   import { spendCost } from "./spend";
   import { t } from "../../lib/i18n.svelte";
-  import type { Job, TaskRun } from "../../lib/types";
+  import type { Chat, Job, TaskRun } from "../../lib/types";
   import { confirmAction, toast } from "../../lib/ui.svelte";
+  import { deliveryLabel, noticeLabel, outcomeLabel, runStatusLabel, runStatusTone, scopeLabel } from "./jobLabels";
+  import ToolAuditView from "./ToolAuditView.svelte";
 
-  let { job, onclose }: { job: Job; onclose: () => void } = $props();
+  let { job, chats = [], onclose }: { job: Job; chats?: Chat[]; onclose: () => void } = $props();
 
   let runs = $state<TaskRun[]>([]);
   let baseline = $state<unknown>(null);
@@ -45,8 +47,6 @@
     }
   }
 
-  const TONE: Record<string, "ok" | "danger" | "neutral"> = { success: "ok", failed: "danger", skipped: "neutral" };
-  const label = (status: string) => (status === "success" ? t("run.success") : status === "failed" ? t("run.failed") : status === "skipped" ? t("run.skipped") : status);
 </script>
 
 <Drawer title={t("hist.title")} subtitle={job.title} wide {onclose}>
@@ -66,17 +66,43 @@
     <div class="timeline">
       {#each runs as run (run.id)}
         <div class="timeline-item">
-          <span class="dot {run.status === 'success' ? 'ok' : run.status === 'failed' ? 'danger' : 'off'}"></span>
+          <span class="dot {run.status === 'success' ? 'ok' : run.status === 'failed' ? 'danger' : run.status === 'uncertain' ? 'warn' : 'off'}"></span>
           <div class="stack">
             <div class="list-meta">
-              <Badge tone={TONE[run.status] ?? "neutral"}>{label(run.status)}</Badge>
+              <Badge tone={runStatusTone(run.status)}>{runStatusLabel(run.status)}</Badge>
               <span class="tnum">{datetime(run.startedAt)}</span>
               <span class="tnum">{t("hist.took", { time: ms(run.finishedAt - run.startedAt) })}</span>
               {#if run.spend?.calls}<span class="tnum" title={t("hist.spendTip", { calls: run.spend.calls })}>{t("hist.runSpend", { tokens: tokensShort(run.spend.tokens), cost: spendCost(run.spend) })}</span>{/if}
               {#if run.coverageGaps.length}<Badge tone="warn">{t("hist.gaps", { n: run.coverageGaps.length })}</Badge>{/if}
             </div>
+            {#if run.outcome}<div><strong>{outcomeLabel(run.outcome)}</strong></div>{/if}
             {#if run.summary}<div class="pre-wrap">{run.summary}</div>{/if}
             {#if run.error}<div class="danger-fg pre-wrap">{run.error}</div>{/if}
+            {#if run.detail}
+              {@const d = run.detail}
+              {#if d.executionScopeKey}<div class="fg-3">{t("hist.runsIn", { run: scopeLabel(d.executionScopeKey, chats), target: scopeLabel(d.deliveryScopeKey ?? d.executionScopeKey, chats) })}</div>{/if}
+              <dl class="kv compact">
+                {#if d.delivery}<dt>{t("hist.delivery")}</dt><dd>{deliveryLabel(d.delivery)}</dd>{/if}
+                {#if d.notice && d.notice !== "none"}<dt>{t("hist.notice")}</dt><dd>{noticeLabel(d.notice)}{#if d.noticeScopeKey}{" · "}{scopeLabel(d.noticeScopeKey, chats)}{/if}</dd>{/if}
+                {#if d.requirements?.length}
+                  <dt>{t("hist.requirements")}</dt>
+                  <dd>
+                    <span class="chips">
+                      {#each d.requirements as req, i (i)}
+                        <Badge mono tone={req.met ? "ok" : "danger"} title={req.attempted ? t("hist.attempted") : undefined}>{req.tool} · {req.met ? t("hist.met") : t("hist.notMet")}</Badge>
+                      {/each}
+                    </span>
+                  </dd>
+                {/if}
+                {#if d.sideEffects?.length}<dt>{t("hist.sideEffects")}</dt><dd><span class="chips">{#each d.sideEffects as name (name)}<Badge mono outline>{name}</Badge>{/each}</span></dd>{/if}
+                {#if d.llmCalls !== undefined || d.toolCalls !== undefined}
+                  <dt>{t("aud.calls")}</dt>
+                  <dd class="tnum">{t("hist.calls", { llm: d.llmCalls ?? 0, tools: d.toolCalls ?? 0, errors: d.toolErrors ?? 0 })}</dd>
+                {/if}
+                {#if d.modelSaid}<dt>{t("hist.said")}</dt><dd><span class="pre-wrap">{d.modelSaid}</span></dd>{/if}
+              </dl>
+            {/if}
+            {#if run.audit}<ToolAuditView audit={run.audit} />{/if}
           </div>
         </div>
       {/each}

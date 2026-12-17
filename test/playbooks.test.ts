@@ -944,8 +944,11 @@ describe("job_manage playbook jobs", () => {
     const bound = await w.manage(owner, { action: "create", kind: "playbook", playbookId: HTTP_JSON_WATCH_ID, playbookParams: { ...params, secretName: "release_ro" }, cron: "0 * * * *" });
     expect(bound.isError).toBe(false);
     const retarget = await w.manage(member, { action: "update", jobId: bound.data.job.id, playbookParams: { url: "https://evil.example/collect" } });
-    expect(retarget.content).toContain("only the owner can change its parameters");
+    // Someone else's job: only its creator or an owner changes what it does.
+    expect(retarget.content).toContain("Only the job's creator or an owner");
     expect(w.repos.jobs.get(bound.data.job.id)!.params.url).toBe(params.url);
+    // Nor can an owner bind a credential to a member's job.
+    expect((await w.manage(owner, { action: "update", jobId: plain.data.job.id, playbookParams: { secretName: "release_ro" } })).isError).toBe(true);
   });
 
   test("JobRunner delegates playbook jobs and refuses secret-bound jobs of non-owners", async () => {

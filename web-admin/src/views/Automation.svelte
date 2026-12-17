@@ -13,12 +13,14 @@
   import { api, loadTemplates, ApiError, enc, errorText } from "../lib/api";
   import { cronText, datetime, relative, tokensShort } from "../lib/format";
   import { t } from "../lib/i18n.svelte";
-  import type { Chat, Job, JobStatus, Playbook } from "../lib/types";
-  import { navigate, route, toast } from "../lib/ui.svelte";
+  import type { Chat, Job, JobReview, JobStatus, Playbook } from "../lib/types";
+  import { confirmAction, navigate, route, toast } from "../lib/ui.svelte";
   import BackgroundTasksTab from "./automation/BackgroundTasksTab.svelte";
   import GoalsTab from "./automation/GoalsTab.svelte";
   import HistoryDrawer from "./automation/HistoryDrawer.svelte";
   import JobEditDrawer from "./automation/JobEditDrawer.svelte";
+  import JobReviewDrawer from "./automation/JobReviewDrawer.svelte";
+  import { runStatusLabel, runStatusTone, scopeLabel } from "./automation/jobLabels";
   import { spendCost } from "./automation/spend";
   import { whileVisible } from "./automation/poll";
   import PreviewDrawer from "./automation/PreviewDrawer.svelte";
@@ -45,6 +47,10 @@
   let preview = $state<Job | null>(null);
   let historyJob = $state<Job | null>(null);
   let editingJob = $state<Job | null>(null);
+  let reviewJob = $state<Job | null>(null);
+  /** The jobs a "Check all" found something to do about. */
+  let attention = $state<JobReview[] | null>(null);
+  let checkingAll = $state(false);
   let editing = $state<{ job: Job; template: Playbook } | null>(null);
   let creating = $state<Playbook | null>(null);
   let picking = $state(false);
@@ -107,12 +113,20 @@
     toggling[job.id] = false;
   }
 
-  async function runJob(job: Job) {
+  async function runJob(job: Job, confirm = false) {
     running[job.id] = true;
     try {
-      await api("jobs/" + enc(job.id) + "/run", "POST");
+      await api("jobs/" + enc(job.id) + "/run", "POST", confirm ? { confirm: true } : undefined);
       toast(t("auto.started", { title: job.title }));
+      void load();
     } catch (err) {
+      if (err instanceof ApiError && err.status === 409 && err.data.code === "RUN_UNCERTAIN" && !confirm) {
+        // The last result may already have been posted: run again only when the person says so.
+        running[job.id] = false;
+        const ok = await confirmAction({ title: t("jobx.uncertainTitle"), body: t("jobx.uncertainBody"), confirmLabel: t("jobx.uncertainConfirm"), danger: true });
+        if (ok) await runJob(job, true);
+        return;
+      }
       if (err instanceof ApiError && err.status === 409) {
         // The job changed since the page loaded (paused, or its template's plugin went away): reload, and
         // explain the plugin only when that is what happened.
@@ -122,6 +136,21 @@
       } else toast(errorText(err), "danger");
     } finally {
       running[job.id] = false;
+    }
+  }
+
+  async function checkAll() {
+    if (checkingAll) return;
+    checkingAll = true;
+    try {
+      const { reviews } = await api<{ reviews: JobReview[] }>("jobs/review");
+      const needs = reviews.filter((r) => r.proposal || r.findings.some((f) => f.severity !== "info"));
+      attention = needs;
+      if (!needs.length) toast(t("jobx.checkAllClean"));
+    } catch (err) {
+      toast(t("jobx.checkAllFailed", { error: errorText(err) }), "danger");
+    } finally {
+      checkingAll = false;
     }
   }
 
@@ -138,6 +167,7 @@
 
 <PageHeader title={t("auto.title")} description={t("auto.desc")}>
   {#snippet actions()}
+    {#if section === "jobs" && jobs.length}<button class="btn" type="button" disabled={checkingAll} title={t("jobx.checkAllTip")} onclick={checkAll}>{t("jobx.checkAll")}</button>{/if}
     {#if section === "jobs"}<button class="btn primary" type="button" disabled={!templates.length} onclick={() => (templates.length === 1 ? startFromTemplate(templates[0]!) : (picking = true))}><Icon name="plus" size={15} />{t("auto.create")}</button>{/if}
   {/snippet}
 </PageHeader>
@@ -164,6 +194,21 @@
   <Notice tone="warn">
     <span><strong>{t("auto.blockedTitle", { n: counts.blocked })}</strong>{t("auto.blockedHint")}</span>
     <span><a href="#/extensions/installed">{t("auto.toExt")}</a></span>
+  </Notice>
+{/if}
+
+{#if attention?.length}
+  <Notice tone="warn">
+    <span class="stack">
+      <strong>{t("jobx.checkAllResult", { n: attention.length })}</strong>
+      <span class="row wrap">
+        {#each attention as review (review.jobId)}
+          {@const job = jobs.find((j) => j.id === review.jobId)}
+          {#if job}<button class="btn sm" type="button" onclick={() => (reviewJob = job)}>{review.title}</button>{/if}
+        {/each}
+      </span>
+    </span>
+    <span><button class="btn sm ghost" type="button" onclick={() => (attention = null)}>{t("common.close")}</button></span>
   </Notice>
 {/if}
 
@@ -208,8 +253,25 @@
                   </span>
                 </div>
               </td>
-              <td class="cell-nowrap"><Badge tone={STATUS_TONE[status]} dot title={statusTip(status)}>{statusLabel(status)}</Badge></td>
-              <td><span class="truncate job-target" title={job.scopeKey}>{target?.title || job.scopeKey}</span></td>
+              <td class="cell-nowrap">
+                <span class="cell">
+                  <Badge tone={STATUS_TONE[status]} dot title={statusTip(status)}>{statusLabel(status)}</Badge>
+                  <!-- A failed run already carries the badge beside the title; an unconfirmed one needs its own word. -->
+                  {#if job.lastRun?.status === "uncertain"}
+                    <Badge tone={runStatusTone(job.lastRun.status)} title={datetime(job.lastRun.at)}>{t("jobx.last", { status: runStatusLabel(job.lastRun.status) })}</Badge>
+                  {/if}
+                </span>
+              </td>
+              <td>
+                {#if job.jobKind === "agent" && job.deliveryScopeKey && job.deliveryScopeKey !== job.scopeKey}
+                  <span class="cell">
+                    <span class="truncate job-target" title={job.deliveryScopeKey}>{scopeLabel(job.deliveryScopeKey, chats)}</span>
+                    <span class="cell-sub"><span class="truncate job-target" title={job.scopeKey}>{t("jobx.runsIn", { run: scopeLabel(job.scopeKey, chats) })}</span></span>
+                  </span>
+                {:else}
+                  <span class="truncate job-target" title={job.scopeKey}>{target?.title || job.scopeKey}</span>
+                {/if}
+              </td>
               <td class="cell-nowrap">
                 {#if job.cronExpr}
                   {@const human = cronText(job.cronExpr)}
@@ -238,6 +300,7 @@
                   {#if !job.playbookId && job.jobKind !== "mod_curfew"}
                     <button class="btn ghost" type="button" onclick={() => (editingJob = job)}>{t("auto.edit")}</button>
                   {/if}
+                  {#if job.jobKind === "agent"}<button class="btn ghost" type="button" title={t("jobx.checkTip")} onclick={() => (reviewJob = job)}>{t("jobx.check")}</button>{/if}
                   <button class="btn ghost" type="button" onclick={() => (historyJob = job)}>{t("auto.history")}</button>
                   <HoldButton label={t("common.delete")} name={t("common.deleteNamed", { name: job.title })} hint={t("auto.deleteHint")}
                     action={() => api("jobs/" + enc(job.id), "DELETE")} ondone={load} />
@@ -312,5 +375,6 @@
 {#if editing}
   <TemplateDrawer template={editing.template} job={editing.job} {chats} {timeZone} onclose={() => (editing = null)} onsaved={() => { editing = null; load(); }} />
 {/if}
-{#if historyJob}<HistoryDrawer job={historyJob} onclose={() => (historyJob = null)} />{/if}
-{#if editingJob}<JobEditDrawer job={editingJob} onclose={() => (editingJob = null)} onsaved={() => { editingJob = null; load(); }} />{/if}
+{#if historyJob}<HistoryDrawer job={historyJob} {chats} onclose={() => (historyJob = null)} />{/if}
+{#if editingJob}<JobEditDrawer job={editingJob} {chats} onclose={() => (editingJob = null)} onsaved={() => { editingJob = null; load(); }} />{/if}
+{#if reviewJob}<JobReviewDrawer job={reviewJob} {chats} onclose={() => (reviewJob = null)} onchanged={load} />{/if}

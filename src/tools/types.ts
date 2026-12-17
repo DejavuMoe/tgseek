@@ -25,6 +25,8 @@ import type { MemoryEmbedder, MemoryRecall } from "../memory/search";
 import type { SemanticRecall } from "../memory/semantic";
 import type { PlaybookRegistry } from "../playbooks/types";
 import type { JobControl } from "../scheduler/jobs";
+import type { JobReviewer } from "../scheduler/review";
+import type { ToolAvailability } from "./executor";
 import type { SecretsVault } from "../secrets/vault";
 import { isValidRawId, type Capability, type Scope, type ScopeType } from "../scope";
 import type { InboundAttachment } from "../channels/types";
@@ -54,6 +56,8 @@ export interface ToolServices {
   /** Capability lookup for scopes other than the current one (channels, job targets). */
   auth: Pick<AuthService, "capabilitiesFor" | "accessFor" | "boundFor">;
   jobs: JobControl;
+  /** Reviews a job against what its creator holds now (`job_manage` action=check, DU-111); absent hides the check. */
+  jobReview?: Pick<JobReviewer, "review">;
   digest: Pick<DigestService, "generate">;
   web: Pick<WebFetcher, "fetchClean" | "fetchImage"> & Partial<Pick<WebFetcher, "allows">>;
   /** Web search (`web_search`); absent or unconfigured hides the tool. */
@@ -65,6 +69,8 @@ export interface ToolServices {
     visibleNames(ctx: ToolContext): string[];
     /** The tools a capability adds to what `chat` gives: what a grant of it lets someone do. */
     bundle(capability: Capability): string[];
+    /** Why tools are missing for a context (DU-109): used to explain a job's tool and requirement choices. */
+    explain?(ctx: ToolContext, allow?: ReadonlySet<string>): ToolAvailability;
   };
   runtimeInfo?: { startedAt: number; channels: () => RegistryHealth };
   /** Encrypted credential vault (Phase 5): `job_manage` checks secret bindings against it. */
@@ -165,7 +171,12 @@ export interface ToolContext {
   /** Set by the runner of a turn whose tools are partly deferred; absent everywhere else. */
   toolSurface?: ToolSurface;
   /** Set when a scheduled job (not a live message) is running the tools. */
-  job?: { id: string; title: string };
+  job?: {
+    id: string;
+    title: string;
+    /** Where the job's result is posted, when that is not where it runs (DU-108). */
+    deliveryScopeKey?: string;
+  };
   backgroundTaskId?: string;
   /** Set while a persistent goal wakeup is running the tools (trusted: set by `GoalEngine`). */
   goalId?: string;
@@ -234,6 +245,11 @@ export interface ToolSpec<S extends z.ZodType = z.ZodType> {
   group?: string;
   /** Extra visibility predicate on top of capabilities and scopes. */
   visible?: (ctx: ToolContext) => boolean;
+  /**
+   * Why `visible` hides the tool here, as a short code (`sandbox_off`, …), for the tool record of a turn (DU-112).
+   * Read only for that record; it never decides anything.
+   */
+  unavailableReason?: (ctx: ToolContext) => string | null;
   execute(args: z.output<S>, ctx: ToolContext): Promise<unknown>;
 }
 

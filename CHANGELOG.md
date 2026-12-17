@@ -6,6 +6,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **A scheduled job can run in one place and post in another.** An agent job now keeps where it runs (its tools, files, memory and permissions) apart from where its result goes. An owner can run a job in their own private chat, with the sandbox and its files, and have it post to a channel of the same platform account: `job_manage` `runIn` / `target`, or **Automation → Scheduled jobs → Edit**. Moving only the destination no longer touches the job's tools; moving where it runs never adds tools on its own and reports what it dropped. Every run checks both places again (a destination the bot left, a channel it may no longer post in, an owner who is no longer one).
+- **Tools a job must use.** A job can name the tools every run has to call successfully (at most 8, with an argument such as a file path when it matters). A run without them stops before any model call with the reason and what to change; a run that skipped one, or saw it fail, counts as failed, whatever the model said. Text-only jobs need nothing new.
+- **Check a job before it fails.** `job_manage check`, and **Check** in the console, read a job and say what is wrong (a creator who lost permission, a destination that is gone, a tool it needs but cannot use, a file it mentions but cannot read, a failed or uncertain last run). Suggestions read from the instruction are marked as such. Where a safe fix exists the console shows the change before it applies it, and **Undo** puts the job back.
+- **A private note when a run fails.** The job's creator hears, in their own private chat, of the first failure of a streak and of every run whose result may or may not have arrived, with the reason and what the run already did. An owner may send these notes elsewhere or switch them off; they never go to a channel and are not repeated.
+- **Why a turn had the tools it had.** Every reply, job run, goal wakeup and background task keeps a short record of the tools it was offered, which ones were held back and why, which ones it called and how they ended, the model it used and whether a backup model dropped the tools. The console shows it in **Session records** and in a job's history; it holds names and counts only and is kept 14 days.
+- **Reading a long file in pages.** `sandbox_read_file` takes `offset`, `length` or `tail` and tells where the next page starts, so a file larger than one reply (a collection log, a long note) is read in full instead of cut off. Pages end after a whole line, and an edge that would cut a protected value moves so the value is read whole and masked: nothing of the file is skipped.
+
+### Changed
+
+- **A job's run says how it really ended.** History now tells apart: posted, done by its own tools (for example published by `channel_publish`, then nothing more to say), nothing to post, a tool it needs missing, a required step not done or failed, the model saying it could not do the work, a model without tool support, a model or provider failure, a timeout, a destination that could not be reached, a post that failed and a post that may have arrived. A reply that only said it failed is no longer counted as a success, and a run is never posted twice: after an uncertain run, **Run now** asks first.
+- **A model that cannot take tools is no longer chosen silently for work that needs them.** When a request carries tools, the backups that accept tools are tried first; a job with required tools that still ends up on a model without them stops instead of answering without its tools.
+- **The bot no longer claims it lacks a tool it has.** A reply that says a tool or ability is missing, while the person does have a tool of that kind here, is sent back to the model once with the right tools attached. It never adds a tool the person may not use, never switches on the sandbox and costs nothing in ordinary turns. Tools the conversation used recently stay attached while its history still mentions them.
+- **Only a job's creator or an owner changes what it does.** Anyone else who may manage jobs in that conversation may still pause, resume or delete it, but no longer edit its instruction, schedule, tools or parameters (any kind of job) or start an agent job by hand: a job runs with its creator's permissions. A job runs in a private chat only when it is its creator's own, and someone else listing a job no longer sees where it posts, its last error or the files it must read.
+- **Storage upgrades to schema `v14`** (additive, on first start): where an agent job posts and where its failures are told, the tools it requires, why each run ended and what it did, and the tool records of turns and runs. Existing jobs keep running and posting where they did; nothing is moved, widened or declared for them.
+
+### Fixed
+
+- **A scheduled job moved to a channel kept the tools it needs.** Changing a job's destination used to rebuild its tool list for the new place, so a job moved from a private chat to a channel lost its sandbox and file tools and then reported the missing file as its result.
+- **A long sandbox file is no longer cut off at 6 000 characters.** A read now returns up to 16 KiB per page and says where the rest starts.
+
+### Configuration Changes
+
+- `compose.yaml`: No changes.
+- `.env.example`: No changes.
+
 ## [v0.6.9] - 2026-12-16
 
 ### Added

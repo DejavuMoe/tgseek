@@ -6,12 +6,14 @@ import { chatLocale, defaultLocale, errorParam, msg, t, td, type Param } from ".
 import { PlaybookRegistry, TemplateUnavailableError } from "../playbooks/types";
 import { paramText } from "../playbooks/util";
 import type { Repos } from "../db/repo";
-import type { JobPatch, NewJob, ScheduledJob } from "../db/repo/jobs";
+import { FAILURE_NOTICES_OFF, type JobPatch, type NewJob, type ScheduledJob } from "../db/repo/jobs";
 import { redact, type Logger } from "../logger";
-import { ADMIN_ACTOR, scopeFromKey } from "../scope";
+import { ADMIN_ACTOR, instanceIdOfScope, makeScope, scopeFromKey } from "../scope";
+import type { TaskRunDetail, TaskRunStatus } from "../db/repo/task-states";
+import { JobRunFailure } from "./completion";
 import { withJobAttribution } from "../util/attribution";
 import type { TaskTracker } from "../util/tasks";
-import { type CurfewAction, type JobOutcome, JobPermanentError, type JobRunner } from "./job-runner";
+import { type CurfewAction, type JobOutcome, JobPermanentError, type JobRunner, type RunInitiator } from "./job-runner";
 import { ACTIVE_CHAT_CHECK_CRON, CRON_OPTIONS, CurfewLockedError, dailyCron, inDailyWindow } from "./schedule";
 
 export { CurfewLockedError };
@@ -22,6 +24,8 @@ export const JOB_TIMEOUT_MS = 5 * 60_000;
 export const PLAYBOOK_TIMEOUT_MS = 15 * 60_000;
 /** Consecutive failures after which a job pauses itself and the owner is told. */
 export const MAX_CONSECUTIVE_FAILURES = 5;
+/** Kinds of job whose failed runs are told to their creator in private (DU-114); a curfew and a playbook have their own notices. */
+const NOTICE_KINDS = new Set<string>(["agent", "digest", "web_push", "active_chat"]);
 /** A one-shot job missed while the bot was down still runs if it is at most this late. */
 export const MISSED_ONE_SHOT_GRACE_MS = 6 * 3_600_000;
 
@@ -171,7 +175,7 @@ export class JobScheduler implements JobControl {
   runNow(id: string): boolean {
     const job = this.deps.repos.jobs.get(id);
     if (!job?.enabled || this.blocked(job)) return false;
-    this.fire(id, job.jobKind === "mod_curfew" ? "reconcile" : undefined);
+    this.fire(id, job.jobKind === "mod_curfew" ? "reconcile" : undefined, "manual");
     return true;
   }
 
@@ -187,7 +191,7 @@ export class JobScheduler implements JobControl {
     const { runStartedAt: _started, ...state } = job.state;
     this.deps.repos.jobs.saveState(id, state);
     this.deps.repos.jobs.setEnabled(id, true);
-    this.fire(id);
+    this.fire(id, undefined, "rerun");
     return true;
   }
 
@@ -260,34 +264,116 @@ export class JobScheduler implements JobControl {
 
   /**
    * One line of the run history for a job that keeps no state of its own (a playbook writes its own runs). A check that
-   * found nothing to do (a curfew settling, an idle-chat check) is not a run worth a line.
+   * found nothing to do (a curfew settling, an idle-chat check) is not a run worth a line. Beside the status it keeps
+   * why the run ended (DU-110) and what was told to whom (DU-114).
    */
-  private recordHistory(job: ScheduledJob, started: number, outcome: JobOutcome | null, failure: unknown): void {
+  private recordHistory(job: ScheduledJob, started: number, outcome: JobOutcome | null, failure: unknown, notice: TaskRunDetail): void {
     if (job.jobKind === "playbook") return;
     if (outcome?.status === "skipped" && (job.jobKind === "mod_curfew" || job.jobKind === "active_chat")) return;
     try {
       const reason: Param | null = outcome ? null : (failure as { description?: string } | null)?.description ?? errorParam(failure);
+      const run = failure instanceof JobRunFailure ? failure : null;
+      const status: TaskRunStatus = outcome ? (outcome.status === "done" ? "success" : "skipped") : run?.uncertain ? "uncertain" : "failed";
       this.deps.repos.taskStates.recordOutcome({
-        jobId: job.id, startedAt: started, finishedAt: this.now(),
-        status: !outcome ? "failed" : outcome.status === "done" ? "success" : "skipped",
+        jobId: job.id, startedAt: started, finishedAt: this.now(), status,
         summary: "",
         // Kept for weeks and shown in the console: masked like a log line.
         error: reason === null ? null : redact(paramText(defaultLocale(), reason)),
+        outcome: outcome ? (outcome.outcome ?? outcome.status) : run?.code ?? (failure instanceof JobPermanentError ? "stopped" : "error"),
+        turnId: outcome?.turnId ?? run?.turnId ?? null,
+        detail: { ...(outcome?.facts ?? run?.facts ?? {}), ...notice },
       });
     } catch (err) {
       this.deps.log.warn("job run history could not be written", { jobId: job.id, err });
     }
   }
 
-  private fire(id: string, action?: CurfewAction): void {
+  /**
+   * Where the creator of a job hears that a run failed (DU-114): the place an owner chose, else the creator's own
+   * private chat on that instance (an owner's, or a member's the bot already talks with); a job made in the console
+   * tells every owner. Never a channel, never a conversation of another instance. Empty when there is nowhere safe.
+   */
+  private noticeTargets(job: ScheduledJob): Array<{ key: string; private: boolean }> {
+    const { repos, owners } = this.deps;
+    const instance = job.channelInstanceId;
+    const owner = job.createdBy !== ADMIN_ACTOR && (owners.isOwner?.(instance, job.createdBy) ?? false);
+    const ownerDms = () => owners.dmScopes(instance).map((scope) => scope.key);
+    const chosen = job.failureScopeKey;
+    // The place an owner chose, while it is still a known group or an owner's own private chat; else the default.
+    if (chosen && chosen !== FAILURE_NOTICES_OFF && (owner || job.createdBy === ADMIN_ACTOR) && instanceIdOfScope(chosen) === instance
+      && repos.settings.getChat(chosen)) {
+      const type = scopeFromKey(chosen).type;
+      if (type === "chat") return [{ key: chosen, private: false }];
+      if (type === "dm" && ownerDms().includes(chosen)) return [{ key: chosen, private: true }];
+    }
+    if (job.createdBy === ADMIN_ACTOR) return ownerDms().map((key) => ({ key, private: true }));
+    let own: string;
+    try {
+      own = makeScope(instance, "dm", job.createdBy).key;
+    } catch {
+      return [];
+    }
+    if (owner) {
+      const dms = ownerDms();
+      return (dms.includes(own) ? [own] : dms).map((key) => ({ key, private: true }));
+    }
+    // A member is told only where the bot already talks with them in private.
+    return repos.settings.getChat(own) ? [{ key: own, private: true }] : [];
+  }
+
+  /**
+   * Tells a job's creator that a run did not finish, or may have posted without confirmation (DU-114): on the first
+   * failure of a streak and on every uncertain run, never for a run that pauses the job (that has its own notice). A
+   * notice that cannot be sent is logged and recorded, never retried or reported through another notice.
+   */
+  private async failureNotice(job: ScheduledJob, failure: unknown, failures: number, pausing: boolean): Promise<TaskRunDetail> {
+    const run = failure instanceof JobRunFailure ? failure : null;
+    if (!NOTICE_KINDS.has(job.jobKind)) return {};
+    if (job.failureScopeKey === FAILURE_NOTICES_OFF) return { notice: "none" };
+    if (pausing) return {};
+    // The first failure of a streak is told; a run whose result may have arrived does not start one, so the first real
+    // failure after it is told too.
+    const first = failures === 1 || this.deps.repos.taskStates.lastRun(job.id)?.status === "uncertain";
+    if (!run?.uncertain && !first) return { notice: "suppressed" };
+    const targets = this.noticeTargets(job);
+    if (!targets.length) return { notice: "none" };
+    const reason: Param = (failure as { description?: Param } | null)?.description ?? errorParam(failure);
+    const facts = run?.facts ?? {};
+    let sent: string | undefined;
+    let failed = false;
+    for (const target of targets) {
+      const locale = chatLocale(this.deps.repos.settings, target.key);
+      const title = escapeHtml(job.title || job.jobKind);
+      const lines = [run?.uncertain
+        ? t(locale, "jobs.notice.uncertain", {
+          title, id: escapeHtml(job.id), reason: escapeHtml(paramText(locale, reason)),
+          chat: escapeHtml(this.deps.repos.settings.getChat(facts.deliveryScopeKey ?? job.scopeKey)?.title || (facts.deliveryScopeKey ?? job.scopeKey)),
+        })
+        : t(locale, "jobs.notice.failed", { title, id: escapeHtml(job.id), reason: escapeHtml(paramText(locale, reason)) })];
+      // What the model said and what the run's tools did stay in a private chat.
+      if (target.private && facts.modelSaid) lines.push(t(locale, "jobs.notice.modelSaid", { text: escapeHtml(facts.modelSaid) }));
+      if (target.private && facts.sideEffects?.length) lines.push(t(locale, "jobs.notice.sideEffects", { tools: escapeHtml(facts.sideEffects.join(", ")) }));
+      lines.push(t(locale, "jobs.notice.more"));
+      try {
+        await this.deps.port.sendHtml(target.key, lines.join("\n"), { record: false });
+        sent ??= target.key;
+      } catch (err) {
+        failed = true;
+        this.deps.log.warn("could not tell the creator about a failed job run", { jobId: job.id, target: target.key, err });
+      }
+    }
+    return sent ? { notice: "sent", noticeScopeKey: sent } : { notice: failed ? "failed" : "none" };
+  }
+
+  private fire(id: string, action?: CurfewAction, initiator: RunInitiator = "schedule"): void {
     const accepted = this.deps.tasks.spawn(
-      () => this.execute(id, action),
+      () => this.execute(id, action, initiator),
       (err) => this.deps.log.error("job execution crashed", { jobId: id, err }),
     );
     if (!accepted) this.deps.log.info("shutting down; job run skipped", { jobId: id });
   }
 
-  private async execute(id: string, action?: CurfewAction): Promise<void> {
+  private async execute(id: string, action?: CurfewAction, initiator: RunInitiator = "schedule"): Promise<void> {
     if (this.running.has(id)) {
       this.deps.log.info("previous run still in progress; skipping", { jobId: id });
       return;
@@ -314,7 +400,7 @@ export class JobScheduler implements JobControl {
       }
       try {
         // Every model call of the run is recorded with the job's id, for its run history and its cost (DU-94).
-        outcome = await withJobAttribution(id, () => this.deps.runner.run(job, { signal, action }));
+        outcome = await withJobAttribution(id, () => this.deps.runner.run(job, { signal, action, initiator }));
       } catch (err) {
         if (err instanceof TemplateUnavailableError) {
           this.closeRun(id, record, "cancelled");
@@ -334,8 +420,8 @@ export class JobScheduler implements JobControl {
       if (stopping && !once) return;
       // Cut short by the stop: its run record stays open, for the notice after the restart (the job is closed below).
       if (!stopping) this.closeRun(id, record, outcome ? "done" : "failed", failure);
-      if (!stopping) this.recordHistory(job, started, outcome, failure);
       if (outcome) {
+        if (!stopping) this.recordHistory(job, started, outcome, failure, {});
         repos.jobs.recordRun(id, started, null);
         log.info("job run finished", { jobId: id, kind: job.jobKind, action, status: outcome.status, detail: outcome.detail });
       } else {
@@ -347,7 +433,20 @@ export class JobScheduler implements JobControl {
         // it does not pause the curfew, which would take a group's nightly curfew away after an hour's outage.
         const lockHeld = repos.jobs.get(id);
         const unlockRefused = lockHeld !== null && this.unlockDue(lockHeld);
-        if (job.enabled && !unlockRefused && (failure instanceof JobPermanentError || failures >= MAX_CONSECUTIVE_FAILURES)) {
+        const pausing = job.enabled && !unlockRefused && (failure instanceof JobPermanentError || failures >= MAX_CONSECUTIVE_FAILURES);
+        // A run cut by the stop is told about after the restart (TaskRecovery), not here.
+        let notice: TaskRunDetail = {};
+        if (!stopping) {
+          try {
+            notice = await this.failureNotice(job, failure, failures, pausing);
+          } catch (err) {
+            // A notice that could not even be written never stops the run's record or the pause.
+            log.warn("could not prepare the failure notice of a job run", { jobId: id, err });
+            notice = { notice: "failed" };
+          }
+        }
+        if (!stopping) this.recordHistory(job, started, outcome, failure, notice);
+        if (pausing) {
           await this.autoPause(job, failure instanceof JobPermanentError ? reason : msg("jobs.pause.repeated", { n: failures, error: reason }));
         }
       }
@@ -416,7 +515,12 @@ export class JobScheduler implements JobControl {
 
   private async autoPause(job: ScheduledJob, reason: Param): Promise<void> {
     await this.setEnabled(job.id, false);
-    for (const owner of this.deps.owners.dmScopes(job.channelInstanceId)) {
+    // A member who made the job hears it in their own private chat too (never what the run did: the reason only).
+    const owner = job.createdBy === ADMIN_ACTOR || (this.deps.owners.isOwner?.(job.channelInstanceId, job.createdBy) ?? false);
+    const member = !owner && NOTICE_KINDS.has(job.jobKind) && job.failureScopeKey !== FAILURE_NOTICES_OFF
+      ? this.noticeTargets(job).filter((target) => target.private)
+      : [];
+    for (const owner of [...this.deps.owners.dmScopes(job.channelInstanceId), ...member.map((target) => ({ key: target.key }))]) {
       const locale = chatLocale(this.deps.repos.settings, owner.key);
       const html = t(locale, "jobs.pause.notice", {
         title: escapeHtml(job.title || job.jobKind),
