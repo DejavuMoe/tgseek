@@ -1119,7 +1119,7 @@ function applyV13(db: Db): void {
 }
 
 /**
- * v14 (next release): scheduled work that says what it did (DU-108 to DU-112).
+ * v14 (tgseek v0.6.10): scheduled work that says what it did (DU-108 to DU-112).
  *
  * - `scheduled_jobs` gains `delivery_scope_key` (an agent job's result goes there
  *   while it keeps running where `scope_key` says; null delivers where it runs,
