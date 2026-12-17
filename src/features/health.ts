@@ -20,10 +20,12 @@ export type HealthHint =
   /** Web search is off, or switched on and unable to run. */
   | { code: "search_off"; problem?: SearchProblem }
   /** A channel driver reported a set-up problem of one instance. */
-  | { code: "channel_problem"; instanceId: string; problem: string; message: string };
+  | { code: "channel_problem"; instanceId: string; problem: string; message: string }
+  /** Enabled scheduled jobs whose last run failed, or may have posted without confirmation (DU-110, DU-111). */
+  | { code: "jobs_attention"; failed: number; uncertain: number };
 
 export interface HealthDeps {
-  repos: Pick<Repos, "acl" | "settings" | "providers" | "channels">;
+  repos: Pick<Repos, "acl" | "settings" | "providers" | "channels"> & Partial<Pick<Repos, "jobs" | "taskStates">>;
   search?: { status(): SearchStatus };
 }
 
@@ -69,6 +71,17 @@ export function healthHints(deps: HealthDeps): HealthHint[] {
       hints.push({ code: "channel_problem", instanceId: instance.id, problem: problem.code, message: problem.message });
     }
   }
+  if (repos.jobs && repos.taskStates) {
+    let failed = 0;
+    let uncertain = 0;
+    for (const job of repos.jobs.list()) {
+      if (!job.enabled) continue;
+      const status = repos.taskStates.lastRun(job.id)?.status;
+      if (status === "failed") failed++;
+      else if (status === "uncertain") uncertain++;
+    }
+    if (failed || uncertain) hints.push({ code: "jobs_attention", failed, uncertain });
+  }
   return hints;
 }
 
@@ -81,6 +94,8 @@ export function describeHint(hint: HealthHint): string {
       return `The bot is in ${hint.groups} group(s) and none is open to members or group admins: only owners get an answer there. The owner can open a group with the buttons sent to their private chat, with acl_grant, or under Chats in the console.`;
     case "digest_unset":
       return "No model is set for the digest slot, so digests, summaries and memory extraction run on the chat model. A cheaper model in that slot lowers the cost.";
+    case "jobs_attention":
+      return `Scheduled jobs need a look: ${hint.failed} enabled job(s) failed their last run${hint.uncertain ? `, and ${hint.uncertain} may have posted their last result without confirmation (check the target before running them again)` : ""}. job_manage action=check explains why.`;
     case "search_off":
       return hint.problem
         ? `Web search is switched on but cannot run (${hint.problem}). Check Settings → Web search in the console.`

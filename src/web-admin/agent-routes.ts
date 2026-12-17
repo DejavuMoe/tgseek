@@ -144,7 +144,7 @@ async function dispatch(req: Request, url: URL, deps: AgentApiDeps): Promise<Res
       if (rest.length === 1 && rest[0] === "traces" && method === "GET") return traces(url, need(deps.reflection));
       return null;
     case "sessions":
-      if (rest.length === 0 && method === "GET") return sessions(url, need(deps.repos.sessionEvents), deps.repos.settings);
+      if (rest.length === 0 && method === "GET") return sessions(url, need(deps.repos.sessionEvents), deps.repos.settings, (deps.repos as Partial<Pick<Repos, "toolAudits">>).toolAudits);
       return null;
     case "skills": return skills(req, method, rest, need(deps.skills), deps.retiredSkill);
     case "skill-drafts": return skillDrafts(req, url, rest, need(deps.skills));
@@ -330,7 +330,7 @@ const sessionQuery = z.object({
  * event id of a turn. Stored content was redacted when it was written; secrets registered
  * since are masked again here.
  */
-function sessions(url: URL, repo: SessionEventsRepo, settings: Pick<Repos["settings"], "getChat">): Response {
+function sessions(url: URL, repo: SessionEventsRepo, settings: Pick<Repos["settings"], "getChat">, audits?: Pick<Repos["toolAudits"], "forTurns">): Response {
   const q = validate(sessionQuery, {
     scope: url.searchParams.get("scope") ?? undefined,
     limit: url.searchParams.get("limit") ?? undefined,
@@ -342,6 +342,8 @@ function sessions(url: URL, repo: SessionEventsRepo, settings: Pick<Repos["setti
   const turns = repo.scopeTurns(q.scope, q.limit, q.before);
   // The paging key is a turn's last event id, the key `scopeTurns` orders by.
   const oldest = turns.at(-1)?.events.at(-1)?.id ?? null;
+  // Each turn's tool record (DU-112): which tools it had, why others were missing, what it called. Names and codes only.
+  const records = audits?.forTurns(turns.map((turn) => turn.turnId));
   return json({
     turns: turns.map((turn) => ({
       turnId: turn.turnId,
@@ -360,6 +362,7 @@ function sessions(url: URL, repo: SessionEventsRepo, settings: Pick<Repos["setti
         tokensEst: e.tokensEst,
         createdAt: e.createdAt,
       })),
+      toolAudit: records?.get(turn.turnId)?.audit ?? null,
     })),
     nextBefore: turns.length === q.limit ? oldest : null,
   });

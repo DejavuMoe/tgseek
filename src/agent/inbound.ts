@@ -63,11 +63,12 @@ import { looksLikeMemberActionClaim, looksLikeOwnActionClaim, looksLikeUnperform
 import { afterWatermark, chatBudget, fitHistory, HISTORY_FETCH_LIMIT, MIN_CONTEXT_BUDGET, type ContextBudgetPreset } from "./context";
 import {
   MAX_STORED_TEXT_CHARS,
-  authorityOf, coversAuthority, foldLaneNote, laneDigests, lastEventId, renderLaneNote, renderTurnDigest, splitLaneTurns, TurnTranscript,
+  authorityOf, coversAuthority, foldLaneNote, laneDigests, laneToolNames, lastEventId, renderLaneNote, renderTurnDigest, splitLaneTurns, TurnTranscript,
   type TurnAuthority,
 } from "./transcript";
 import { GLOBAL_SCOPE_KEY, isValidRawId, parseScopeKey, scopeForChat, type Capability, type Scope } from "../scope";
 import type { ToolExecutor } from "../tools/executor";
+import { ToolAuditRecorder } from "../tools/audit";
 import { TOOL_LOAD } from "../tools/groups";
 import { intersectAccess, type Caller, type ToolContext, type ToolServices } from "../tools/types";
 import type { ChatRateLimiter } from "../util/ratelimit";
@@ -543,6 +544,8 @@ interface TurnContext {
   omitted: number;
   summary: string | null;
   toolDigests: Map<string, string>;
+  /** The tools those digests name: their groups are attached again for this turn (DU-113). */
+  laneTools: string[];
   laneNote: string | null;
 }
 
@@ -1358,7 +1361,18 @@ export class InboundPipeline {
     let acted = false;
     // Every tool call the loop made, as the loop itself counts them for its check of a claimed action.
     let toolCalls = 0;
+    // The tools the lane's replayed turns used are attached again (DU-113): the prompt tells the model it used them,
+    // and their group may have lapsed meanwhile (an idle pause, a restart). Only what the caller may use here now.
+    const warmed = t.wake === "random" ? [] : deps.executor.warm?.(toolCtx, lane, context.laneTools) ?? [];
     const toolRunner = t.wake === "random" ? undefined : deps.executor.runner(toolCtx, undefined, { lane });
+    // The turn's tool record (DU-112): names, counts and codes only.
+    const audit = toolRunner && deps.repos.toolAudits && deps.executor.explain
+      ? new ToolAuditRecorder({
+        turnId: transcript.turnId, laneKey: lane, runKind: "live", initiator: t.wake,
+        identity: { callerId: t.caller.id, role: t.caller.isOwner ? "owner" : toolCtx.caller.caps.has("mod") ? "moderator" : toolCtx.caller.caps.size ? "member" : "none" },
+        executionScope: scope.key, slot: "chat", availability: deps.executor.explain(toolCtx, undefined, { lane }), warmed,
+      }, this.now())
+      : null;
     // What this turn's tools did, for the memory write path (context only; facts come from the user's message).
     const toolNotes: string[] = [];
     const ranTools: Array<{ name: string; isError: boolean }> = [];
@@ -1371,8 +1385,12 @@ export class InboundPipeline {
     });
     const skillsRead = new Set<string>();
     // What the learning pipeline is told when the turn ends, however it ends.
-    const finished = (status: TurnStatus, more: { reply?: string; replyMessageIds?: readonly string[]; hitLimit?: boolean; guardFired?: boolean } = {}) =>
-      this.learnFrom(t, {
+    const finished = (status: TurnStatus, more: { reply?: string; replyMessageIds?: readonly string[]; hitLimit?: boolean; guardFired?: boolean } = {}) => {
+      if (audit) {
+        audit.verdict({ status, outcome: status, basis: [`tool calls: ${toolCalls}`] });
+        audit.save(deps.repos.toolAudits, turnLog);
+      }
+      return this.learnFrom(t, {
         turnId: transcript.turnId, laneKey: lane, status, reply: more.reply ?? "", toolRuns: ranTools,
         hitLimit: more.hitLimit ?? false, guardFired: more.guardFired ?? false,
         lessonIds: turnLessons.ids, skillIds: [...skillsRead], replyMessageIds: more.replyMessageIds ?? [],
@@ -1383,6 +1401,7 @@ export class InboundPipeline {
           .map((m) => ({ sender: m.senderId === t.me.id ? "assistant" : m.senderName || "member", text: m.content })),
         toolDigest: toolNotes.slice(0, 12).join("\n") || null,
       });
+    };
     const timeoutSec = deps.chatTurnTimeoutSec?.();
     const turnTimeoutMs = timeoutSec ? timeoutSec * 1_000 : TURN_TIMEOUT_MS;
     const turnStartedAt = this.now();
@@ -1411,7 +1430,11 @@ export class InboundPipeline {
           noMemberActions,
           ...(steer ? { additions: () => steer.take() } : {}),
           onModelCall: (ms, ok) => { steps.push({ kind: "model", ms, ok }); },
+          request: msg.text,
+          onRequest: audit ? (info) => audit.request(info) : undefined,
+          onCorrection: audit ? (correction) => audit.correction(correction) : undefined,
           onToolRun: (call, outcome, ms) => {
+            audit?.call(call, outcome, ms);
             toolCalls++;
             if (ms !== undefined) steps.push({ kind: "tool", name: call.name, ms, ok: !outcome.isError });
             // Attaching a group of tools is not work of the turn: it is not counted, recorded or learned from.
@@ -1823,6 +1846,7 @@ export class InboundPipeline {
       omitted: fit.dropped,
       summary,
       toolDigests: laneDigests(lane.turns, input.fullDigests),
+      laneTools: laneToolNames(lane.turns),
       laneNote: renderLaneNote(lane.note),
     };
   }

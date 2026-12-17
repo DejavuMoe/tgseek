@@ -436,6 +436,8 @@ export type HealthHint =
   | { code: "self_service_wanted"; scopeKey: string; title: string; kind: "self_mute" | "self_kick" | "self_delete" | "self_remind"; count: number }
   | { code: "access_closed"; groups: number }
   | { code: "digest_unset" }
+  /** Scheduled jobs whose last run failed or whose result is unconfirmed. */
+  | { code: "jobs_attention"; failed: number; uncertain: number }
   | { code: "search_off"; problem?: SearchProblem }
   /** `message` is English text from the channel plugin. */
   | { code: "channel_problem"; instanceId: string; problem: string; message: string };
@@ -456,7 +458,7 @@ export interface SessionEvent {
   /** A tool result: how long the tool ran. A reply: how long the whole turn took. */
   ms?: number;
 }
-export interface SessionTurn { turnId: string; laneKey: string; callerId: string; startedAt: number; events: SessionEvent[] }
+export interface SessionTurn { turnId: string; laneKey: string; callerId: string; startedAt: number; events: SessionEvent[]; toolAudit?: ToolAudit | null }
 export type SandboxMode = "off" | "owner_dm" | "owner_anywhere";
 export type LearningMode = "auto" | "confirm" | "off";
 /** One mode per kind of learned item: never, only after an owner approves, or at once (with an undo). */
@@ -695,11 +697,74 @@ export interface Job {
   instructionPrompt: string;
   /** What the job's model calls used in the last seven days. */
   spend7d: JobSpend;
+  /** Agent jobs: where results are posted; null means the conversation the job runs in (`scopeKey`). */
+  deliveryScopeKey: string | null;
+  /** Where a failed or unconfirmed run is reported: null is the creator's private chat, "off" is the console only. */
+  failureScopeKey: string | null;
+  /** Tools a run must use; each is one of `allowedTools`. */
+  requires: JobRequirement[];
+  /** The tools an agent job was given. */
+  allowedTools: string[];
+  lastRun: { status: RunStatus; outcome: string; at: number } | null;
+  lastRepair: { at: number } | null;
+  /** Whether the job's creator is an owner: only such a job may post or tell its failures elsewhere. */
+  creatorIsOwner?: boolean;
+}
+export type RunStatus = "success" | "skipped" | "failed" | "uncertain";
+export interface JobRequirement { tool: string; args?: Record<string, string | number | boolean> }
+export type ReviewSeverity = "error" | "warning" | "info";
+export type ReviewFindingCode =
+  | "creator_lost_task" | "execution_unknown" | "delivery_unknown" | "delivery_other_instance" | "delivery_owner_only"
+  | "delivery_not_member" | "missing_dependency" | "tools_unregistered" | "tools_hidden" | "inferred_unavailable"
+  | "inferred_not_required" | "last_run_uncertain" | "last_run_failed";
+export interface ReviewFinding {
+  code: ReviewFindingCode; severity: ReviewSeverity; tools?: string[];
+  /** Tool to why it cannot be used. */
+  reasons?: Record<string, string>;
+  inferred?: true; outcome?: string;
+}
+export interface JobShape { scopeKey: string; deliveryScopeKey: string | null; allowedTools: string[]; requires: JobRequirement[] }
+export interface RepairProposal {
+  reason: "move_execution" | "add_tools"; before: JobShape; after: JobShape;
+  addedTools: string[]; removedTools: string[]; fingerprint: string;
+}
+export interface JobReview {
+  jobId: string; title: string; kind: string; executionScopeKey: string; deliveryScopeKey: string;
+  creatorRole: "owner" | "console" | "member";
+  findings: ReviewFinding[]; suggestedRequires: Array<JobRequirement & { why: "names_file" | "names_url" }>;
+  lastRun: { status: RunStatus; outcome: string; at: number } | null;
+  proposal: RepairProposal | null;
+}
+/** The tool record of one turn or run: names, codes and counts only. */
+export interface ToolAudit {
+  v: 1; runKind: "live" | "job" | "goal" | "bg"; initiator: string;
+  identity: { callerId: string | null; role: "owner" | "moderator" | "member" | "none" };
+  executionScope: string; deliveryScope?: string; slot: string; jobTools?: number;
+  availability: { offered: string[]; deferred: Array<{ group: string; tools: string[] }>; excluded: Record<string, string[]>; missing: string[] };
+  warmed?: string[];
+  offeredSets: string[][];
+  requests: Array<{ set: number; toolChoice?: "auto" | "none"; model?: string; fallback?: boolean; toolsDropped?: boolean; toolCalls: number; ok: boolean }>;
+  moreRequests?: number;
+  loaded: string[];
+  calls: Array<{ name: string; status: "ok" | "error" | "refused" | "skipped"; ms?: number }>;
+  moreCalls?: number;
+  correction?: { groups: string[]; tools: string[] };
+  verdict?: { status: string; outcome: string; basis: string[] };
 }
 export interface JobSpend { calls: number; tokens: number; costMicroUsd: number; unpricedTokens: number }
 export interface TaskRun {
-  id: string; startedAt: number; finishedAt: number; status: "success" | "failed" | "skipped";
+  id: string; startedAt: number; finishedAt: number; status: RunStatus;
   summary: string; coverageGaps: Array<{ area?: string; reason?: string }>; error: string | null;
+  /** Why the run ended as it did (a code; empty on old records). */
+  outcome?: string; turnId?: string | null;
+  detail?: {
+    executionScopeKey?: string; deliveryScopeKey?: string;
+    delivery?: "sent" | "not_sent" | "uncertain" | "by_tool" | "none";
+    notice?: "sent" | "failed" | "suppressed" | "none"; noticeScopeKey?: string;
+    requirements?: Array<{ tool: string; met: boolean; attempted: boolean }>;
+    sideEffects?: string[]; llmCalls?: number; toolCalls?: number; toolErrors?: number; modelSaid?: string;
+  };
+  audit?: ToolAudit | null;
   /** What the run's model calls used. */
   spend?: JobSpend;
 }

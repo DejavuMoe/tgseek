@@ -112,3 +112,42 @@ export function looksLikeOwnActionClaim(text: string): boolean {
   if (!trimmed) return false;
   return CLAIM_PATTERNS.some((table) => table.own.some((pattern) => pattern.test(trimmed)));
 }
+
+// i18n-exempt-begin: patterns matching what models write in each language
+/**
+ * A reply that says the bot has no tool, ability or permission for something (DU-113). Only a trigger: it lets the
+ * runner check the claim against the tools the caller really has; it is never taken as a fact about them.
+ */
+const TOOL_DENIALS: readonly RegExp[] = [
+  /\bI (?:do not|don't|did not|didn't) have (?:any |a |the )?(?:access to |a way to )?(?:(?:\w+ ){0,3})?(?:tools?|ability|capability|permission|means)\b/i,
+  /\b(?:no|lack (?:the|a|any)|without (?:a|any|the)) (?:(?:\w+ ){0,2})?(?:tools?|capability|ability)\b[^.?!\n]{0,40}\b(?:available|provided|offered|in this (?:turn|conversation|chat))\b/i,
+  /\b(?:tools?|capability) (?:is|are|was|were) (?:not|n't) (?:available|provided|offered|attached)\b/i,
+  /\bI(?: cannot| can't| can not|'m unable to| am unable to|'m not able to| am not able to) (?:directly )?(?:read|open|access|run|execute|write|create|list|see|view|load) (?:files?|the file|that file|commands?|code|scripts?|the sandbox|your (?:files?|workspace))\b/i,
+  /\bI (?:do not|don't|did not|didn't) have access to (?:the |your |a )?(?:file ?system|files?|sandbox|workspace)\b/i,
+  /(?:没有|未|并未|不具备|缺少|缺乏)(?:被)?(?:提供|配备|开放|开通)?(?:可用的?|相应的?|相关的?|对应的?|这个|该|此|任何)?[^，。！？!?\n]{0,8}(?:工具|权限|能力|功能)/u,
+  /(?:无法|不能|没法|没办法|不可以|做不到)(?:直接)?(?:读取|访问|打开|执行|运行|写入|查看|列出|创建|操作|调用)/u,
+  /(?:本轮|这一轮|当前|这次|此次|目前)(?:对话)?(?:没有|未|并未)(?:提供|开放|配备)/u,
+  /工具[^，。！？!?\n]{0,6}(?:不可用|未提供|没有提供|无法使用|不存在)/u,
+  /(?:ツール|権限|機能)(?:が|は)(?:ありません|ない|使えません|提供されていません)/u,
+  /(?:読み込|読み取|実行|アクセス|開)(?:め|れ|でき|け)ません/u,
+];
+// i18n-exempt-end
+
+/** Typographic apostrophes read as plain ones, as models write both. */
+const plain = (text: string) => text.replace(/[\u2018\u2019\u02bc]/g, "'");
+
+/** Whether `text` says the bot lacks a tool, an ability or a permission (in any known language). */
+export function looksLikeToolDenial(text: string): boolean {
+  const trimmed = plain(text.trim());
+  if (!trimmed || trimmed.length > 4_000) return false;
+  return TOOL_DENIALS.some((pattern) => pattern.test(trimmed));
+}
+
+/**
+ * The sentences of `text` that say a tool is missing, joined: what the denial is about is read from these and from
+ * the request, not from the rest of a long reply (whose other words would point at unrelated tools).
+ */
+export function denialSentences(text: string): string {
+  const sentences = plain(text).split(/(?<=[.!?\u3002\uff01\uff1f])\s*|\n+/);
+  return sentences.filter((sentence) => TOOL_DENIALS.some((pattern) => pattern.test(sentence))).join("\n");
+}

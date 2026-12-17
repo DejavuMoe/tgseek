@@ -30,6 +30,7 @@ import { SkillDraftsRepo, SkillRevisionsRepo } from "./skill-evolution";
 import { SkillsRepo } from "./skills";
 import { ChatSummariesRepo } from "./summaries";
 import { TaskStatesRepo } from "./task-states";
+import { ToolAuditsRepo } from "./tool-audits";
 import { TracesRepo } from "./traces";
 import { UsageRepo } from "./usage";
 import { VerificationsRepo } from "./verifications";
@@ -94,6 +95,8 @@ export interface Repos {
   sandboxRuns: SandboxRunsRepo;
   /** `chat_configs.rules_json`, `moderation_actions` and `scheduled_deletions`: a group's rules and what they did (DU-92). */
   moderation: ModerationRepo;
+  /** `tool_audits`: which tools each turn or run had, was offered and called, and why others were missing (DU-112). */
+  toolAudits: ToolAuditsRepo;
 }
 
 export function createRepos(db: Db): Repos {
@@ -137,5 +140,6 @@ export function createRepos(db: Db): Repos {
     durableTasks: new DurableTasksRepo(db),
     sandboxRuns: new SandboxRunsRepo(db),
     moderation: new ModerationRepo(db),
+    toolAudits: new ToolAuditsRepo(db),
   };
 }

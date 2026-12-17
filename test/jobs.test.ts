@@ -524,7 +524,7 @@ describe("JobRunner", () => {
     const fetch = { id: "f", name: "web_fetch_clean", argumentsJson: JSON.stringify({ url: "https://news.example/" }) };
     const r = runnerWorld((i) => (i < 2 ? { toolCalls: [fetch] } : { text: "summary" }), { maxIterations: () => limit });
     const j = r.job({ jobKind: "agent", cronExpr: "0 9 * * *", instructionPrompt: "research", allowedTools: ["web_fetch_clean"] });
-    expect(await r.runner.run(j)).toEqual({ status: "done", detail: "sent (2 tool calls)" });
+    expect(await r.runner.run(j)).toMatchObject({ status: "done", detail: "sent (2 tool calls)", outcome: "done", facts: { delivery: "sent", toolCalls: 2 } });
     expect(r.llm.calls.map((call) => call.toolChoice)).toEqual(["auto", "auto", "none"]);
     limit = 1;
     r.llm.calls.length = 0;

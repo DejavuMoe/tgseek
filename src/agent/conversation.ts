@@ -690,6 +690,11 @@ export interface ConversationTurnInput {
   /** Observes every tool call with its outcome (session transcript). */
   onToolRun?: AgentLoopOptions["onToolRun"];
   onModelCall?: AgentLoopOptions["onModelCall"];
+  /** What the turn answers (the trigger message), for the check of a reply that says a tool is missing (DU-113). */
+  request?: string;
+  /** Every model request with the tools it carried, and the one correction of a false "no tool" reply (DU-112). */
+  onRequest?: AgentLoopOptions["onRequest"];
+  onCorrection?: AgentLoopOptions["onCorrection"];
   /** Receives the answer while it is written (`ReplyStream.sink`); without it the model is asked for the whole answer at once. */
   stream?: AgentLoopOptions["stream"];
   /**
@@ -748,7 +753,11 @@ export async function runConversationTurn(deps: ConversationTurnDeps, input: Con
       definitions: () => tools.definitions(),
       run: (call, limits) => tools.run(call, limits),
       readOnly: (name) => tools.readOnly?.(name) ?? false,
+      ...(tools.correctDenial ? { correctDenial: (reply: string, request: string, called: ReadonlySet<string>) => tools.correctDenial!(reply, request, called) } : {}),
     },
+    request: input.request,
+    onRequest: input.onRequest,
+    onCorrection: input.onCorrection,
     signal: input.signal ? AbortSignal.any([input.signal, timeout]) : timeout,
     maxIterations: input.maxIterations,
     onToolRun: input.onToolRun,

@@ -12,7 +12,7 @@ import {
   type SandboxJobManager,
 } from "../sandbox/jobs";
 import { readHistory, recordArtifact, recordCommand } from "../sandbox/records";
-import { SANDBOX_MAX_WRITE_BYTES, SANDBOX_TIMEOUT_MIN_SEC, SandboxError, type ExecResult, type SandboxRunner } from "../sandbox/runner";
+import { SANDBOX_MAX_READ_BYTES, SANDBOX_MAX_WRITE_BYTES, SANDBOX_READ_PAGE_BYTES, SANDBOX_TIMEOUT_MIN_SEC, SandboxError, type ExecResult, type SandboxRunner } from "../sandbox/runner";
 import { SANDBOX_TIMEOUT_MAX_SEC } from "../settings";
 import { resolveChat, turnEnded } from "./resolve";
 import { defineTool, type ToolContext, ToolError } from "./types";
@@ -96,6 +96,7 @@ export interface SandboxToolOptions {
 
 export function createSandboxTools(runner: SandboxRunner, options: SandboxToolOptions = {}) {
   const visible = (ctx: ToolContext) => runner.canUse(ctx);
+  const unavailableReason = (ctx: ToolContext) => runner.unavailableReason(ctx);
   const relPath = z.string().trim().min(1).max(1024);
   const scrub = (ctx: ToolContext) => (text: string) => ctx.services.privacy.forModel(text, false);
   return [
@@ -111,6 +112,7 @@ export function createSandboxTools(runner: SandboxRunner, options: SandboxToolOp
       }),
       ...ACCESS,
       visible,
+      unavailableReason,
       execute: (args, ctx) => guarded(async () => {
         // SB-8: every command that ran is recorded, redacted and bounded (D14), with the real end of its output even
         // when what the model reads was cut. `recordTail` is for the record only. A command the caller stopped ran
@@ -127,11 +129,26 @@ export function createSandboxTools(runner: SandboxRunner, options: SandboxToolOp
       name: "sandbox_read_file",
       activity: "code",
       readOnly: true,
-      description: "Read a text file in the sandbox workspace (UTF-8, up to 64 KiB; sensitive information is redacted). path is relative to the workspace.",
-      schema: z.object({ path: relPath }),
+      description:
+        "Read a text file in the sandbox workspace (UTF-8; sensitive information is redacted). path is relative to the workspace. " +
+        `Returns one page of at most ${SANDBOX_READ_PAGE_BYTES} bytes by default (length up to ${SANDBOX_MAX_READ_BYTES}) with the file's size; when nextOffset is not null the file goes on: ` +
+        "call again with offset=nextOffset for the next page, or use tail to read the last bytes of a log or of a list that grows at its end.",
+      schema: z.object({
+        path: relPath,
+        offset: z.number().int().min(0).optional().describe("Byte position to start at (the nextOffset of the previous page); default 0"),
+        length: z.number().int().min(1).max(SANDBOX_MAX_READ_BYTES).optional().describe(`Bytes to read; default ${SANDBOX_READ_PAGE_BYTES}`),
+        tail: z.number().int().min(1).max(SANDBOX_MAX_READ_BYTES).optional().describe("Read the last this many bytes instead of from offset"),
+      }),
+      // One page of the largest size, escaped as JSON, still arrives whole: a control character is written as six
+      // (\u0001), so a page of them is the worst case; ordinary text stays near its own length.
+      maxResultChars: SANDBOX_MAX_READ_BYTES * 6 + 1_000,
       ...ACCESS,
       visible,
-      execute: (args, ctx) => guarded(() => frame(ctx, runner.readFile(args.path, undefined, ctx))),
+      unavailableReason,
+      execute: (args, ctx) => guarded(() => {
+        if (args.tail !== undefined && args.offset !== undefined) throw new ToolError("Use either offset or tail, not both.");
+        return frame(ctx, runner.readRange(args.path, args, ctx));
+      }),
     }),
     defineTool({
       name: "sandbox_write_file",
@@ -140,6 +157,7 @@ export function createSandboxTools(runner: SandboxRunner, options: SandboxToolOp
       schema: z.object({ path: relPath, content: z.string().max(SANDBOX_MAX_WRITE_BYTES) }),
       ...ACCESS,
       visible,
+      unavailableReason,
       execute: (args, ctx) => guarded(() => runner.writeFile(args.path, args.content, ctx)),
     }),
     defineTool({
@@ -150,6 +168,7 @@ export function createSandboxTools(runner: SandboxRunner, options: SandboxToolOp
       schema: z.object({ path: relPath.optional() }),
       ...ACCESS,
       visible,
+      unavailableReason,
       execute: (args, ctx) => guarded(() => frame(ctx, runner.listFiles(args.path, undefined, ctx))),
     }),
     defineTool({
@@ -164,6 +183,7 @@ export function createSandboxTools(runner: SandboxRunner, options: SandboxToolOp
       }),
       ...ACCESS,
       visible,
+      unavailableReason,
       execute: (args, ctx) => guarded(() => runner.editFile(args.path, args.oldText, args.newText, args, ctx)),
     }),
     defineTool({
@@ -178,6 +198,7 @@ export function createSandboxTools(runner: SandboxRunner, options: SandboxToolOp
       }),
       ...ACCESS,
       visible,
+      unavailableReason,
       execute: (args, ctx) => guarded(async () => {
         const { name, bytes } = runner.readArtifact(args.path, ctx);
         // Elsewhere is an owner's decision alone, and only a channel the bot may post to (as `channel_publish`).

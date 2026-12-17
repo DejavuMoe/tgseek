@@ -27,13 +27,60 @@ export function jobEndedAt(
 }
 
 export type JobParams = Record<string, unknown>;
+
+/**
+ * A tool an agent job declares it needs (DU-109). Before a run the tool must be in the job's tools and usable
+ * by its creator where the job runs; after it, at least one call of it must have succeeded, with `args` (when
+ * given) among the call's arguments. Declared by a person (the creator, an owner, the console); a model's guess
+ * is only ever offered as a suggestion.
+ */
+export interface JobRequirement {
+  tool: string;
+  args?: Record<string, string | number | boolean>;
+}
+
+/** Declared requirements a job keeps at most. */
+export const MAX_JOB_REQUIREMENTS = 8;
+/** `failure_scope_key` value of a job whose failures are told nowhere but the console (DU-114). */
+export const FAILURE_NOTICES_OFF = "off";
+
+export function parseRequirements(raw: unknown): JobRequirement[] {
+  if (!Array.isArray(raw)) return [];
+  const out: JobRequirement[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== "object") continue;
+    const tool = (item as { tool?: unknown }).tool;
+    if (typeof tool !== "string" || !tool) continue;
+    const rawArgs = (item as { args?: unknown }).args;
+    const args: Record<string, string | number | boolean> = {};
+    if (rawArgs && typeof rawArgs === "object" && !Array.isArray(rawArgs)) {
+      for (const [k, v] of Object.entries(rawArgs)) if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") args[k] = v;
+    }
+    out.push(Object.keys(args).length ? { tool, args } : { tool });
+    if (out.length >= MAX_JOB_REQUIREMENTS) break;
+  }
+  return out;
+}
 export type JobState = Record<string, unknown>;
 
 export interface ScheduledJob {
   id: string;
   title: string;
-  /** The conversation the job belongs to and reports into. */
+  /**
+   * The conversation the job belongs to and runs in: its creator's authority is checked here, and an agent job
+   * gets this conversation's tools, memory, workspace and transcript lane. Every job reports here unless an agent
+   * job names `deliveryScopeKey`.
+   */
   scopeKey: string;
+  /**
+   * Agent jobs only: where the job's result is posted while it keeps running in `scopeKey` (DU-108). Null: where it
+   * runs. Always on the same channel instance; set only by an owner (or the console).
+   */
+  deliveryScopeKey: string | null;
+  /** Where a failed or unconfirmed run is reported (DU-114). Null: the creator's own private chat. Never a channel. */
+  failureScopeKey: string | null;
+  /** Tools the job declared it needs (DU-109); empty for a job that declared none. */
+  requires: JobRequirement[];
   /** Channel instance of `scopeKey` (kept in its own column for per-instance queries). */
   channelInstanceId: string;
   jobKind: JobKind;
@@ -59,11 +106,12 @@ export interface ScheduledJob {
 export type NewJob = Pick<
   ScheduledJob,
   "title" | "scopeKey" | "jobKind" | "cronExpr" | "runAt" | "instructionPrompt" | "allowedTools" | "params" | "createdBy"
-> & Partial<Pick<ScheduledJob, "playbookId">>;
+> & Partial<Pick<ScheduledJob, "playbookId" | "deliveryScopeKey" | "failureScopeKey" | "requires">>;
 
 /** Fields `job_manage update` may change in place (§7.8.1). */
 export type JobPatch = Partial<
-  Pick<ScheduledJob, "title" | "scopeKey" | "playbookId" | "cronExpr" | "runAt" | "instructionPrompt" | "allowedTools" | "params" | "state">
+  Pick<ScheduledJob, "title" | "scopeKey" | "playbookId" | "cronExpr" | "runAt" | "instructionPrompt" | "allowedTools" | "params" | "state" |
+    "deliveryScopeKey" | "failureScopeKey" | "requires">
 >;
 
 const PATCH_COLUMNS: Record<keyof JobPatch, { column: string; encode: (v: never) => unknown }> = {
@@ -76,6 +124,9 @@ const PATCH_COLUMNS: Record<keyof JobPatch, { column: string; encode: (v: never)
   allowedTools: { column: "allowed_tools_json", encode: (v: string[]) => JSON.stringify(v) },
   params: { column: "params_json", encode: (v: JobParams) => JSON.stringify(v) },
   state: { column: "state_json", encode: (v: JobState) => JSON.stringify(v) },
+  deliveryScopeKey: { column: "delivery_scope_key", encode: (v: string | null) => v },
+  failureScopeKey: { column: "failure_scope_key", encode: (v: string | null) => v },
+  requires: { column: "requires_json", encode: (v: JobRequirement[]) => JSON.stringify(v) },
 };
 
 interface Row {
@@ -90,6 +141,9 @@ interface Row {
   allowed_tools_json: string;
   params_json: string;
   state_json: string;
+  delivery_scope_key: string | null;
+  failure_scope_key: string | null;
+  requires_json: string;
   channel_instance_id: string;
   enabled: number;
   last_run_at: number | null;
@@ -108,6 +162,14 @@ function parseObject(raw: string): Record<string, unknown> {
   }
 }
 
+function parseJsonValue(raw: string | null | undefined): unknown {
+  try {
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
 function parseStringArray(raw: string): string[] {
   try {
     const v: unknown = JSON.parse(raw);
@@ -122,6 +184,9 @@ function toJob(row: Row): ScheduledJob {
     id: row.id,
     title: row.title,
     scopeKey: row.scope_key,
+    deliveryScopeKey: row.delivery_scope_key ?? null,
+    failureScopeKey: row.failure_scope_key ?? null,
+    requires: parseRequirements(parseJsonValue(row.requires_json)),
     channelInstanceId: row.channel_instance_id,
     jobKind: row.job_kind as JobKind,
     playbookId: row.playbook_id,
@@ -148,9 +213,11 @@ export class JobsRepo {
     this.db
       .query(
         `INSERT INTO scheduled_jobs (id, title, scope_key, channel_instance_id, job_kind, playbook_id, cron_expr, run_at,
-           instruction_prompt, allowed_tools_json, params_json, enabled, created_by, created_at)
+           instruction_prompt, allowed_tools_json, params_json, enabled, created_by, created_at,
+           delivery_scope_key, failure_scope_key, requires_json)
          VALUES ($id, $title, $scope_key, $channel_instance_id, $job_kind, $playbook_id, $cron_expr, $run_at,
-           $instruction_prompt, $allowed_tools_json, $params_json, 1, $created_by, $now)`,
+           $instruction_prompt, $allowed_tools_json, $params_json, 1, $created_by, $now,
+           $delivery_scope_key, $failure_scope_key, $requires_json)`,
       )
       .run({
         id,
@@ -166,6 +233,9 @@ export class JobsRepo {
         params_json: JSON.stringify(j.params),
         created_by: j.createdBy,
         now: Date.now(),
+        delivery_scope_key: j.deliveryScopeKey ?? null,
+        failure_scope_key: j.failureScopeKey ?? null,
+        requires_json: JSON.stringify(j.requires ?? []),
       });
     const saved = this.get(id);
     if (!saved) throw new Error("job was not saved");

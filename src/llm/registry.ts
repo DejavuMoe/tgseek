@@ -481,7 +481,7 @@ export class LlmRegistry implements LlmClient {
    * model resting for a short while is a last resort; one whose provider named a later time is not asked
    * before it. When that leaves nothing, the primary is asked: a request is never refused unsent.
    */
-  private attemptOrder(primary: ResolvedTarget, fallbacks: ResolvedTarget[], needs: { documents?: boolean; nativeSearch?: boolean } = {}): ResolvedTarget[] {
+  private attemptOrder(primary: ResolvedTarget, fallbacks: ResolvedTarget[], needs: { documents?: boolean; nativeSearch?: boolean; tools?: boolean } = {}): ResolvedTarget[] {
     const suits = (target: ResolvedTarget): boolean => {
       const caps = this.capabilities(target.provider, target.modelId);
       if (needs.documents && !caps.documents) return false;
@@ -498,7 +498,15 @@ export class LlmRegistry implements LlmClient {
       const ms = left.get(target) as number;
       return ms > 0 && ms <= QUOTA_COOLDOWN_MS;
     });
-    const order = [...ready, ...resting];
+    let order = [...ready, ...resting];
+    if (needs.tools) {
+      // DU-113: a request with tools goes to a backup that takes them before one that does not (which would answer
+      // without them). The slot's own model keeps its place: the operator chose it. A tool-capable model that is
+      // resting after a quota error is still tried before a ready one without tools: one more refused call costs less
+      // than a run that answers without the tools it needed (the scheduled run of 2026-12-17).
+      const takesTools = (target: ResolvedTarget) => target === primary || this.capabilities(target.provider, target.modelId).tools;
+      order = [...order.filter(takesTools), ...order.filter((target) => !takesTools(target))];
+    }
     return order.length ? order : [all[0] ?? primary];
   }
 
@@ -622,7 +630,9 @@ export class LlmRegistry implements LlmClient {
     const fallbacks = this.resolveFallbacks(primary, params.slot, own);
     const keyOf = (target: ResolvedTarget) => `m:${target.provider.id}/${target.modelId}`;
     const probe = params.nativeSearch?.probe === true;
-    const order = probe ? [primary] : this.attemptOrder(primary, fallbacks, { documents: params.requireDocuments, nativeSearch: !!params.nativeSearch });
+    const order = probe ? [primary] : this.attemptOrder(primary, fallbacks, {
+      documents: params.requireDocuments, nativeSearch: !!params.nativeSearch, tools: (params.tools?.length ?? 0) > 0,
+    });
     for (let i = 0; ; i++) {
       const target = order[i] as ResolvedTarget;
       // Other conversations share the record: only the rest this attempt saw may be lifted by its success.
@@ -832,7 +842,9 @@ export class LlmRegistry implements LlmClient {
         finish: result.finishReason,
         streamed,
       });
-      return { ...result, latencyMs, providerTarget };
+      const dropped = !caps.tools && (params.tools?.length ?? 0) > 0;
+      if (dropped) this.log.warn("model takes no tools; the request went without them", { slot: params.slot, provider: target.provider.id, model: target.modelId });
+      return { ...result, latencyMs, providerTarget, ...(isFallback ? { fallback: true } : {}), ...(dropped ? { toolsDropped: true } : {}) };
     } catch (err) {
       if (hasToolImages && supportsVision) {
         // A provider error can echo a rejected image payload.

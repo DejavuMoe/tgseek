@@ -193,6 +193,10 @@ export interface LlmGenerateResult {
   finishReason?: string;
   /** Sources of an answer made with `nativeSearch`, in the order the provider gave them, without duplicates. */
   citations?: LlmCitation[];
+  /** A backup model answered instead of the slot's own (DU-112). */
+  fallback?: boolean;
+  /** The request carried tools and the answering model takes none: they were left out (DU-113). */
+  toolsDropped?: boolean;
 }
 
 /** Everything an adapter needs for one request, resolved from a slot (or an ad-hoc probe). */

@@ -7,6 +7,7 @@
   import { count, datetime, datetimeFull, ms } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import type { SessionEvent, SessionTurn } from "../../lib/types";
+  import ToolAuditView from "../automation/ToolAuditView.svelte";
 
   /** The turn-by-turn replay of one conversation; the conversation is chosen in the list beside it. */
   let { scope }: { scope: string } = $props();
@@ -98,6 +99,7 @@
       </header>
       <div class="card-body sess-events">
         {#each turn.events as e (e.id)}{@render eventView(e)}{/each}
+        {#if turn.toolAudit}<ToolAuditView audit={turn.toolAudit} />{/if}
       </div>
     </article>
   {/each}
