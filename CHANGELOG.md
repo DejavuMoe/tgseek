@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.6.10] - 2026-12-17
+
 ### Added
 
 - **A scheduled job can run in one place and post in another.** An agent job now keeps where it runs (its tools, files, memory and permissions) apart from where its result goes. An owner can run a job in their own private chat, with the sandbox and its files, and have it post to a channel of the same platform account: `job_manage` `runIn` / `target`, or **Automation → Scheduled jobs → Edit**. Moving only the destination no longer touches the job's tools; moving where it runs never adds tools on its own and reports what it dropped. Every run checks both places again (a destination the bot left, a channel it may no longer post in, an owner who is no longer one).
@@ -31,7 +33,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Configuration Changes
 
 - `compose.yaml`: No changes.
-- `.env.example`: No changes.
+- `.env.example` pins the new image. If your deployment pins a tag, update `TGSEEK_VERSION` in `.env` before pulling and recreating the container.
+
+```diff
+-TGSEEK_VERSION=v0.6.9
++TGSEEK_VERSION=v0.6.10
+```
 
 ## [v0.6.9] - 2026-12-16
 
