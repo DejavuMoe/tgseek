@@ -6,6 +6,7 @@ import { UNTRUSTED_DATA_RULE } from "../llm/prompts";
 import { redact } from "../logger";
 import { ARTIFACT_KINDS, detectArtifactMedia } from "../sandbox/artifact";
 import {
+  jobRefusal,
   SANDBOX_JOB_TAIL_MAX_BYTES,
   SANDBOX_JOB_TIMEOUT_DEFAULT_SEC,
   SANDBOX_JOB_TIMEOUT_MAX_SEC,
@@ -13,6 +14,7 @@ import {
   type SandboxJobManager,
 } from "../sandbox/jobs";
 import { readHistory, recordArtifact, recordCommand } from "../sandbox/records";
+import { MAX_SNAPSHOT_NOTE, SnapshotError } from "../sandbox/snapshots";
 import { SANDBOX_MAX_READ_BYTES, SANDBOX_MAX_WRITE_BYTES, SANDBOX_READ_PAGE_BYTES, SANDBOX_TIMEOUT_MIN_SEC, SandboxError, type ExecResult, type SandboxRunner } from "../sandbox/runner";
 import { SANDBOX_TIMEOUT_MAX_SEC } from "../settings";
 import { resolveChat, turnEnded } from "./resolve";
@@ -73,7 +75,7 @@ async function guarded<T>(fn: () => T | Promise<T>): Promise<T> {
   try {
     return await fn();
   } catch (err) {
-    if (err instanceof SandboxError) throw new ToolError(err.message);
+    if (err instanceof SandboxError || err instanceof SnapshotError) throw new ToolError(err.message);
     const code = (err as { code?: string }).code;
     if (code === "ENOENT" || code === "EACCES" || code === "EISDIR" || code === "ENOTDIR" || code === "EEXIST") {
       throw new ToolError(`Sandbox file operation failed (${code}).`);
@@ -316,6 +318,29 @@ export function createSandboxTools(runner: SandboxRunner, options: SandboxToolOp
         const result = { runs: runs.map((run) => recordView(run, args.withOutput === true)), count: runs.length };
         return `${RECORD_FRAME}\n${JSON.stringify(result)}`;
       },
+    }),
+    defineTool({
+      name: "sandbox_snapshot",
+      activity: "code",
+      description: "List, create, restore or delete an owner workspace snapshot. Restore replaces all workspace files except .jobs, .inbox and .cache. Snapshots share the toolbox cap. Use a lowercase name (1-48 letters, digits, dots, underscores or hyphens, starting with a letter or digit, no '..').",
+      schema: z.object({
+        action: z.enum(["list", "create", "restore", "delete"]),
+        name: z.string().max(48).optional(),
+        note: z.string().max(MAX_SNAPSHOT_NOTE).optional(),
+        overwrite: z.boolean().optional(),
+      }),
+      anyOf: ["system"],
+      scopes: ["dm", "chat"],
+      phase: 1,
+      readOnly: false,
+      visible: ctx => jobRefusal(ctx, runner) === null,
+      execute: (args, ctx) => guarded(async () => {
+        if (jobRefusal(ctx, runner)) throw new ToolError("Snapshots require an owner's live turn or background task with sandbox access.");
+        if (args.action === "list") return { snapshots: runner.snapshots.list() };
+        if (!args.name) throw new ToolError("Snapshot name required.");
+        if (args.action === "create") return runner.snapshots.create(args.name, args);
+        return runner.snapshots[args.action](args.name);
+      }),
     }),
     ...(options.jobs ? createJobTools(options.jobs) : []),
   ];

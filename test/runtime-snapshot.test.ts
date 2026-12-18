@@ -315,7 +315,7 @@ describe("shared wiring of the service and the prompt evaluation (src/agent/wiri
       ...ALL_TOOLS.map((s) => s.name),
       "sys_secret_manage",
       "sandbox_exec", "sandbox_read_file", "sandbox_write_file", "sandbox_list_files", "sandbox_edit_file", "sandbox_send_file",
-      "sandbox_history", "sandbox_job_start", "sandbox_job_tail", "sandbox_job_list", "sandbox_job_stop",
+      "sandbox_history", "sandbox_snapshot", "sandbox_job_start", "sandbox_job_tail", "sandbox_job_list", "sandbox_job_stop",
       "skill_read", "skill_create", "skill_update",
     ]);
   });
