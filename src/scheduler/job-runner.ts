@@ -306,8 +306,12 @@ export class JobRunner {
                 },
               ];
         for (const item of items) {
-          current.push(item.id);
-          if (!seen.has(item.id) && !fresh.some((f) => f.id === item.id)) fresh.push(item);
+          // A feed's own id (an RSS guid such as "1") is unique only within that feed: two links of one job may both
+          // have an item "1" (BUG-18). Such an id is remembered under its link; an address is unique as it is. A
+          // bare id remembered before this change still counts as seen, so nothing is pushed again after an upgrade.
+          const key = feedItemKey(url, item.id);
+          current.push(key);
+          if (!seen.has(key) && !seen.has(item.id) && !fresh.some((f) => f.id === key)) fresh.push({ ...item, id: key });
         }
       } catch (err) {
         errors.push({ url, error: errorParam(err) });
@@ -797,4 +801,9 @@ export class JobRunner {
     await this.deps.port.sendHtml(scopeKey, body);
     return { status: "done", detail: doneText };
   }
+}
+
+/** The key a web push remembers an item by: an absolute address as it is, any other id together with its link. */
+function feedItemKey(url: string, id: string): string {
+  return /^[a-z][a-z0-9+.-]*:/i.test(id) && URL.canParse(id) ? id : `${url}\n${id}`;
 }

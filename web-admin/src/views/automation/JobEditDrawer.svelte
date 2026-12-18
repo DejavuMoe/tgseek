@@ -84,21 +84,16 @@
     busy = true;
     error = "";
     try {
-      if (metaChanged) {
-        await api("jobs/" + enc(job.id), "PATCH", {
-          ...(title.trim() !== job.title ? { title: title.trim() } : {}),
-          ...(agent && instruction.trim() !== job.instructionPrompt ? { instruction: instruction.trim() } : {}),
-        });
-      }
-      // A separate request: the server takes a name and instruction, or the routing, never both in one body.
-      if (routingChanged) {
-        const requires: JobRequirement[] = parsedRows.map((r) => ({ tool: r.tool, ...(r.args && r.args !== "invalid" ? { args: r.args } : {}) }));
-        await api("jobs/" + enc(job.id), "PATCH", {
-          ...(delivery !== (job.deliveryScopeKey ?? SAME) ? { deliveryScopeKey: delivery === SAME ? null : delivery } : {}),
-          ...(failure !== (job.failureScopeKey ?? SAME) ? { failureScopeKey: failure === SAME ? null : failure } : {}),
-          ...(rowsChanged ? { requires } : {}),
-        });
-      }
+      // One request: the server checks every field before it writes any, so a refused destination never leaves a new
+      // instruction behind that would post to the old one.
+      const requires: JobRequirement[] = parsedRows.map((r) => ({ tool: r.tool, ...(r.args && r.args !== "invalid" ? { args: r.args } : {}) }));
+      await api("jobs/" + enc(job.id), "PATCH", {
+        ...(title.trim() !== job.title ? { title: title.trim() } : {}),
+        ...(agent && instruction.trim() !== job.instructionPrompt ? { instruction: instruction.trim() } : {}),
+        ...(agent && delivery !== (job.deliveryScopeKey ?? SAME) ? { deliveryScopeKey: delivery === SAME ? null : delivery } : {}),
+        ...(agent && failure !== (job.failureScopeKey ?? SAME) ? { failureScopeKey: failure === SAME ? null : failure } : {}),
+        ...(agent && rowsChanged ? { requires } : {}),
+      });
       toast(t("job.edit.saved", { title: title.trim() }));
       onsaved();
     } catch (err) {

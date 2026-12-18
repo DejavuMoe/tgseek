@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ENDED_ARCHIVE_MS, JOB_KINDS, jobEndedAt, type JobKind, type JobPatch, type ScheduledJob } from "../db/repo/jobs";
+import { ENDED_ARCHIVE_MS, JOB_KINDS, jobEndedAt, type JobKind, type JobPatch, type JobsRepo, type ScheduledJob } from "../db/repo/jobs";
 import type { ChatConfig } from "../db/repo/settings";
 import { td, type Key } from "../i18n";
 import { autofillSecrets, DEFAULT_TEMPLATE_CRON, describeTemplate, TemplateError, validateTemplateParams } from "../playbooks/templates";
@@ -14,6 +14,7 @@ import {
 } from "../scheduler/schedule";
 import { ADMIN_ACTOR, type Capability, instanceIdOfScope, type Scope, scopeFromKey } from "../scope";
 import { mayHavePosted, requirementLabel } from "../scheduler/completion";
+import { type EnabledJob, JobRunningError } from "../scheduler/jobs";
 import { inferRequirements, NEVER_IN_JOBS } from "../scheduler/review";
 import { FAILURE_NOTICES_OFF, MAX_JOB_REQUIREMENTS, type JobRequirement } from "../db/repo/jobs";
 import { formatLocal, HHMM_RE } from "../util/time";
@@ -130,10 +131,71 @@ function jobView(job: ScheduledJob, ctx: ToolContext) {
   };
 }
 
-/** A curfew that could not give the group its permissions back is not deleted or moved; anything else passes through. */
+/**
+ * A curfew that could not give the group its permissions back is not deleted or moved, and a one-time job in the middle
+ * of its run is not moved (BUG-09); anything else passes through.
+ */
 function curfewLocked(err: unknown): unknown {
+  if (err instanceof JobRunningError) {
+    return new ToolError("This one-time job is running right now, so it cannot move to another conversation until that run ends. Nothing was changed; try again once it has finished.");
+  }
   if (!(err instanceof CurfewLockedError)) return err;
   return new ToolError("This curfew still holds the group locked: the mute could not be lifted just now, so the curfew was left in place (deleting or moving it would lose the permissions to restore). Lifting it is tried again automatically. Check that the bot is still an administrator in that group, then repeat this.");
+}
+
+/** Why a job may not be switched on (BUG-13): the same limits whether it is created, updated, resumed or toggled. */
+export type ActivationRefusal = { code: "total" } | { code: "scope" } | { code: "twin"; kind: "mod_curfew" | "active_chat" };
+
+/**
+ * Whether switching a job on would pass a limit: the global count of enabled jobs (owners included), the count per
+ * conversation (`exemptFromScopeLimit` for an owner's or the console's), and one enabled curfew and one proactive topic
+ * job per group. A job that is already on passes: switching it on again changes nothing. `job.id` is left out when
+ * the job does not exist yet.
+ */
+export function activationRefusal(
+  repo: Pick<JobsRepo, "countEnabled" | "list">,
+  job: { id?: string; scopeKey: string; jobKind: JobKind; enabled?: boolean },
+  exemptFromScopeLimit: boolean,
+): ActivationRefusal | null {
+  if (job.enabled) return null;
+  if (repo.countEnabled() >= MAX_JOBS_TOTAL) return { code: "total" };
+  if (!exemptFromScopeLimit && repo.countEnabled(job.scopeKey) >= MAX_JOBS_PER_SCOPE) return { code: "scope" };
+  const kind = job.jobKind;
+  if ((kind === "mod_curfew" || kind === "active_chat") && repo.list(job.scopeKey).some((j) => j.id !== job.id && j.enabled && j.jobKind === kind)) {
+    return { code: "twin", kind };
+  }
+  return null;
+}
+
+function activationError(refusal: ActivationRefusal): ToolError {
+  switch (refusal.code) {
+    case "total": return new ToolError(`Enabled jobs have reached the global limit of ${MAX_JOBS_TOTAL}.`);
+    case "scope": return new ToolError(`Each conversation may have at most ${MAX_JOBS_PER_SCOPE} enabled jobs. Delete or pause some first.`);
+    case "twin": return new ToolError(refusal.kind === "mod_curfew" ? "This group already has an enabled curfew job." : "This group already has an enabled proactive topic job.");
+  }
+}
+
+/** Refuses switching a job on that would pass a limit; an owner, and a job an owner made, are not held to the per-conversation one. */
+function assertActivatable(ctx: ToolContext, job: ScheduledJob, scopeKey: string = job.scopeKey): void {
+  const exempt = ctx.caller.isOwner || job.createdBy === ADMIN_ACTOR || ctx.services.owners.isOwner(job.channelInstanceId, job.createdBy);
+  const refusal = activationRefusal(ctx.services.repos.jobs, { id: job.id, scopeKey, jobKind: job.jobKind, enabled: job.enabled }, exempt);
+  if (refusal) throw activationError(refusal);
+}
+
+/** What switching a job on did (DU-118c), for the model to tell the user: a late one-time job may run at once. */
+function schedulingReport(job: EnabledJob | null) {
+  switch (job?.scheduling) {
+    case "ran_now":
+      return { scheduling: job.scheduling, note: "Its one-time run time had already passed (by less than 6 hours), so it is running now. Tell the user." };
+    case "closed_missed":
+      return { scheduling: job.scheduling, note: "Its one-time run time has passed and it is not run again (it already ran, or the time is more than 6 hours past), so it stays ended. Give it a new time with runAt to run it." };
+    case "unchanged":
+      return { scheduling: job.scheduling, note: "It was already enabled: nothing changed." };
+    case "scheduled":
+      return { scheduling: job.scheduling };
+    default:
+      return {};
+  }
 }
 
 /**
@@ -495,10 +557,8 @@ async function createJob(args: Args, ctx: ToolContext) {
   if (!caps.has("task")) throw new ToolError("You do not have the task permission in the target conversation.");
   const failureScopeKey = await resolveFailureTarget(ctx, args.failureTarget, targetScope.instanceId, owner);
 
-  if (repos.jobs.countEnabled() >= MAX_JOBS_TOTAL) throw new ToolError(`Enabled jobs have reached the global limit of ${MAX_JOBS_TOTAL}.`);
-  if (!owner && repos.jobs.countEnabled(targetScope.key) >= MAX_JOBS_PER_SCOPE) {
-    throw new ToolError(`Each conversation may have at most ${MAX_JOBS_PER_SCOPE} enabled jobs. Delete or pause some first.`);
-  }
+  const refusal = activationRefusal(repos.jobs, { scopeKey: targetScope.key, jobKind: kind }, owner);
+  if (refusal) throw activationError(refusal);
 
   let schedule: { cronExpr: string | null; runAt: number | null } = { cronExpr: null, runAt: null };
   const needSchedule = () => {
@@ -531,7 +591,6 @@ async function createJob(args: Args, ctx: ToolContext) {
       if (!isGroup) throw new ToolError("A curfew can only be used in a group.");
       if (!caps.has("mod")) throw new ToolError("Creating a curfew requires you to have the mod permission in that group.");
       if (!args.start || !args.end || args.start === args.end) throw new ToolError("A curfew needs different start and end times (HH:MM).");
-      if (hasActiveTwin(ctx, kind, target)) throw new ToolError("This group already has an enabled curfew job.");
       params.start = args.start;
       params.end = args.end;
       params.notice = args.notice ?? true;
@@ -540,7 +599,6 @@ async function createJob(args: Args, ctx: ToolContext) {
     }
     case "active_chat": {
       if (!isGroup) throw new ToolError("Proactive topics can only be used in a group.");
-      if (hasActiveTwin(ctx, kind, target)) throw new ToolError("This group already has an enabled proactive topic job.");
       params.idleMinutes = args.idleMinutes ?? 180;
       break;
     }
@@ -684,7 +742,15 @@ async function updateJob(args: Args, ctx: ToolContext) {
   if (agent) {
     // A run moved elsewhere keeps posting where it posted; a result posted where the job runs needs no second key.
     const deliveryKey = delivery === execution.scope.key ? null : delivery;
-    if (deliveryKey !== null && !creatorIsOwner) throw new ToolError("Only a job the owner created can post to another conversation than the one it runs in.");
+    if (deliveryKey !== null && !creatorIsOwner) {
+      // Kept from when its creator was an owner (DU-118e): every run fails like this, and only bringing the results
+      // back where it runs makes it a job its creator may have again.
+      if (deliveryKey === job.deliveryScopeKey) {
+        const back = execution.scope.key === ctx.scope.key ? `target="here"` : `target="${execution.cfg.chatId}"`;
+        throw new ToolError(`This job's creator is no longer an owner, and only an owner's job may post to another conversation than the one it runs in, so its runs fail and it cannot be changed as it is. First bring its results back to where it runs: update it with ${back} alone (that changes nothing else). Then make the other changes.`);
+      }
+      throw new ToolError("Only a job the owner created can post to another conversation than the one it runs in.");
+    }
     if (deliveryKey !== job.deliveryScopeKey) patch.deliveryScopeKey = deliveryKey;
     target = execution;
 
@@ -806,7 +872,9 @@ async function updateJob(args: Args, ctx: ToolContext) {
   if (Object.keys(patch).length === 0 && args.enabled === undefined) {
     throw new ToolError("Nothing to change: you can change target, runIn, tools, requires, failureTarget, cron / runAt, instruction, title, enabled or the parameters of this job kind.");
   }
-  let updated: ScheduledJob | null;
+  // Switching it on is checked before anything is written (BUG-12): a refusal leaves the job as it was.
+  if (args.enabled === true) assertActivatable(ctx, job, patch.scopeKey ?? job.scopeKey);
+  let updated: EnabledJob | null;
   try {
     updated = Object.keys(patch).length ? await jobs.update(job.id, patch) : job;
   } catch (err) {
@@ -814,11 +882,13 @@ async function updateJob(args: Args, ctx: ToolContext) {
   }
   if (!updated) throw new ToolError("The job was deleted while it was being changed.");
   if (args.enabled !== undefined && args.enabled !== updated.enabled) {
-    if (args.enabled && repos.jobs.countEnabled() >= MAX_JOBS_TOTAL) throw new ToolError(`Enabled jobs have reached the global limit of ${MAX_JOBS_TOTAL}.`);
     updated = (await jobs.setEnabled(job.id, args.enabled)) ?? updated;
     changed.push(args.enabled ? "enabled" : "paused");
   }
-  return { ok: true, changed, job: jobView(updated, ctx), ...(Object.keys(toolsReport).length ? { tools: toolsReport } : {}) };
+  return {
+    ok: true, changed, job: jobView(updated, ctx), ...(args.enabled ? schedulingReport(updated) : {}),
+    ...(Object.keys(toolsReport).length ? { tools: toolsReport } : {}),
+  };
 }
 
 export const jobManage = defineTool({
@@ -854,8 +924,11 @@ export const jobManage = defineTool({
         case "pause":
         case "resume": {
           const job = findJob(ctx, args.jobId);
-          const updated = await jobs.setEnabled(job.id, args.action === "resume");
-          return { ok: true, job: updated ? jobView(updated, ctx) : null };
+          const resume = args.action === "resume";
+          // Resuming is held to the same limits as creating (BUG-13).
+          if (resume) assertActivatable(ctx, job);
+          const updated = await jobs.setEnabled(job.id, resume);
+          return { ok: true, job: updated ? jobView(updated, ctx) : null, ...(resume ? schedulingReport(updated) : {}) };
         }
         case "delete": {
           const job = findJob(ctx, args.jobId);
@@ -875,6 +948,8 @@ export const jobManage = defineTool({
           if (mayHavePosted(last) && !args.confirm) {
             throw new ToolError("The last run may already have posted its result (its delivery could not be confirmed, or one of its tools posted before it failed). Ask the user to check the target conversation first, and call run_now again with confirm=true only if the result did not arrive.");
           }
+          // A run in progress would swallow this one (BUG-25): say so instead of acknowledging it.
+          if (jobs.isRunning?.(job.id)) throw new ToolError("This job is still running: a run now would do nothing. Wait for that run to end, then run it again if needed.");
           if (!jobs.runNow(job.id)) throw new ToolError("This job cannot run right now. Check whether the job and its template are enabled.");
           return { ok: true, note: "Triggered in the background; the result goes straight to the target conversation, and a failure is told to the job's creator in private." };
         }

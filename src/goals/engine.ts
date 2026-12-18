@@ -512,19 +512,24 @@ export class GoalEngine {
         return this.recordFailure(goal, trigger, timed, td("goals.run.sendFailed", { error: detail }), startedAt);
       }
     }
+    // Read again after the delivery: while it was being sent, a person may have cancelled, paused or deleted the goal,
+    // or given it another wake time. What they decided stands; this run only adds its record.
+    const settled = repos.goals.get(goal.id);
+    if (!settled) return null;
     // The agent marked the goal done (goal_manage complete) during this run.
-    if (fresh.status === "completed") status = "completed";
+    if (settled.status === "completed") status = "completed";
 
     const patch: GoalPatch = {};
-    // The agent may have rescheduled (schedule_followup / goal_manage) or finished the goal itself.
-    const rescheduled = fresh.nextWakeAt !== goal.nextWakeAt;
-    if (timed && fresh.status === "active" && !rescheduled) {
-      if (fresh.cadenceMin > 0) {
-        patch.nextWakeAt = this.now() + fresh.cadenceMin * 60_000;
+    // The agent may have rescheduled (schedule_followup / goal_manage) or finished the goal itself, and a person may
+    // have changed it during the delivery.
+    const rescheduled = fresh.nextWakeAt !== goal.nextWakeAt || settled.nextWakeAt !== fresh.nextWakeAt;
+    if (timed && fresh.status === "active" && settled.status === "active" && !rescheduled) {
+      if (settled.cadenceMin > 0) {
+        patch.nextWakeAt = this.now() + settled.cadenceMin * 60_000;
       } else {
         patch.nextWakeAt = null;
         // A one-shot follow-up has nothing left to wake it: it is done once it has fired.
-        if (!hasEventTrigger(fresh.eventTrigger)) patch.status = "completed";
+        if (!hasEventTrigger(settled.eventTrigger)) patch.status = "completed";
       }
     }
     return this.record(goal, trigger, status, summary, startedAt, patch);

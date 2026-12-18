@@ -2,7 +2,7 @@ import { Cron } from "croner";
 import type { OwnerDirectory } from "../auth";
 import type { ActionPort } from "../channels/action-port";
 import { escapeHtml } from "../format/html";
-import { chatLocale, defaultLocale, errorParam, msg, t, td, type Param } from "../i18n";
+import { chatLocale, defaultLocale, errorParam, type Key, msg, t, td, type Param } from "../i18n";
 import { PlaybookRegistry, TemplateUnavailableError } from "../playbooks/types";
 import { paramText } from "../playbooks/util";
 import type { Repos } from "../db/repo";
@@ -10,13 +10,24 @@ import { FAILURE_NOTICES_OFF, type JobPatch, type NewJob, type ScheduledJob } fr
 import { redact, type Logger } from "../logger";
 import { ADMIN_ACTOR, instanceIdOfScope, makeScope, scopeFromKey } from "../scope";
 import type { TaskRunDetail, TaskRunStatus } from "../db/repo/task-states";
-import { JobRunFailure } from "./completion";
+import { JobRunFailure, type RunFailureCode } from "./completion";
 import { withJobAttribution } from "../util/attribution";
 import type { TaskTracker } from "../util/tasks";
 import { type CurfewAction, type JobOutcome, JobPermanentError, type JobRunner, type RunInitiator } from "./job-runner";
 import { ACTIVE_CHAT_CHECK_CRON, CRON_OPTIONS, CurfewLockedError, dailyCron, inDailyWindow } from "./schedule";
 
 export { CurfewLockedError };
+
+/**
+ * A one-time job is not moved to another conversation in the middle of its run (BUG-09): the stored record of that
+ * run belongs to the conversation it started in, and "Run again" after a restart is checked there.
+ */
+export class JobRunningError extends Error {
+  override name = "JobRunningError";
+  constructor(readonly jobId: string) {
+    super(`job ${jobId} is running: it cannot move to another conversation until the run ends`);
+  }
+}
 
 /** A run may take at most this long (LLM calls, fetches) before it is aborted. */
 export const JOB_TIMEOUT_MS = 5 * 60_000;
@@ -26,6 +37,23 @@ export const PLAYBOOK_TIMEOUT_MS = 15 * 60_000;
 export const MAX_CONSECUTIVE_FAILURES = 5;
 /** Kinds of job whose failed runs are told to their creator in private (DU-114); a curfew and a playbook have their own notices. */
 const NOTICE_KINDS = new Set<string>(["agent", "digest", "web_push", "active_chat"]);
+/**
+ * How a failed run is worded in a group an owner chose for failure notices (DU-118d): from its outcome code only. The
+ * reason itself may quote a provider's or a tool's error text, which stays in the creator's private chat.
+ */
+const GROUP_NOTICE_REASONS: Record<RunFailureCode | "error", Key> = {
+  missing_dependency: "jobs.notice.code.missingDependency",
+  required_step_missing: "jobs.notice.code.requiredStepMissing",
+  required_step_failed: "jobs.notice.code.requiredStepFailed",
+  model_reported_failure: "jobs.notice.code.modelReportedFailure",
+  model_unsuitable: "jobs.notice.code.modelUnsuitable",
+  model_error: "jobs.notice.code.modelError",
+  timeout: "jobs.notice.code.timeout",
+  delivery_unavailable: "jobs.notice.code.deliveryUnavailable",
+  delivery_failed: "jobs.notice.code.deliveryFailed",
+  delivery_uncertain: "jobs.notice.code.deliveryUncertain",
+  error: "jobs.notice.code.error",
+};
 /** A one-shot job missed while the bot was down still runs if it is at most this late. */
 export const MISSED_ONE_SHOT_GRACE_MS = 6 * 3_600_000;
 
@@ -34,15 +62,30 @@ export const CURFEW_RETRY_CHECK_MS = 60_000;
 /** The waits before a failed unlock is tried again; the last one repeats. */
 export const CURFEW_RETRY_DELAYS_MS: readonly number[] = [60_000, 5 * 60_000, 15 * 60_000, 60 * 60_000];
 
+/**
+ * What switching a job on did (DU-118c): it runs now (a one-time job inside the grace after its time), it was closed
+ * because its time is too long past, it waits for its next time, or it was already on.
+ */
+export type SchedulingOutcome = "ran_now" | "closed_missed" | "scheduled" | "unchanged";
+
+/** A job as `setEnabled` leaves it, with what switching it on did (absent when it was switched off). */
+export type EnabledJob = ScheduledJob & { scheduling?: SchedulingOutcome };
+
 /** Job lifecycle operations offered to tools (`job_manage`). */
 export interface JobControl {
   create(job: NewJob): ScheduledJob;
-  /** Changes a job in place and reschedules it (§7.8.1). Throws `CurfewLockedError` for a curfew whose lock cannot be lifted first. */
+  /**
+   * Changes a job in place and reschedules it (§7.8.1). Throws `CurfewLockedError` for a curfew whose lock cannot be
+   * lifted first, and `JobRunningError` for a one-time job moved to another conversation in the middle of its run.
+   */
   update(id: string, patch: JobPatch): Promise<ScheduledJob | null>;
-  setEnabled(id: string, enabled: boolean): Promise<ScheduledJob | null>;
+  setEnabled(id: string, enabled: boolean): Promise<EnabledJob | null>;
   /** Throws `CurfewLockedError` for a curfew whose lock cannot be lifted first. */
   remove(id: string): Promise<boolean>;
+  /** Starts a run; false when the job is off, blocked, already running or the service is going down. */
   runNow(id: string): boolean;
+  /** True while a run of the job is in progress (a "run now" then starts nothing). */
+  isRunning?(id: string): boolean;
   nextRun(id: string): number | null;
 }
 
@@ -128,27 +171,46 @@ export class JobScheduler implements JobControl {
       await this.releaseIdle(id);
       this.refuseWhileLocked(id);
     }
-    // A one-time job that moves in the middle of its run keeps the mark of that run: a restart must still find it.
-    const mark = this.running.has(id) && before.state.runStartedAt !== undefined ? { runStartedAt: before.state.runStartedAt } : {};
-    const after = this.deps.repos.jobs.update(id, moved && patch.state === undefined ? { ...patch, state: mark } : patch);
+    // A one-time job in the middle of its run stays where it started until the run ends (BUG-09).
+    const inFlight = this.running.has(id) && before.state.runStartedAt !== undefined;
+    if (moved && inFlight) throw new JobRunningError(id);
+    const retimed = (patch.cronExpr !== undefined && patch.cronExpr !== before.cronExpr) || (patch.runAt !== undefined && patch.runAt !== before.runAt);
+    let next: JobPatch = patch;
+    if (moved && patch.state === undefined) {
+      // A job that moves starts over in its new conversation.
+      next = { ...patch, state: {} };
+    } else if (retimed && !this.running.has(id)) {
+      // A mark left by a run that an unclean stop cut is about the old time: given a new time, the job is an ordinary
+      // one again, and is not closed as interrupted when it is switched on (BUG-21). Its stored run record stays.
+      const state = patch.state ?? before.state;
+      if (state.runStartedAt !== undefined) {
+        const { runStartedAt: _started, ...rest } = state;
+        next = { ...patch, state: rest };
+      }
+    }
+    const after = this.deps.repos.jobs.update(id, next);
     const paramsOnly = before.jobKind === "playbook" && patch.params !== undefined && Object.keys(patch).length === 1;
     if (after && !paramsOnly) this.schedule(after);
     return after;
   }
 
-  async setEnabled(id: string, enabled: boolean): Promise<ScheduledJob | null> {
+  async setEnabled(id: string, enabled: boolean): Promise<EnabledJob | null> {
     const job = this.deps.repos.jobs.get(id);
     if (!job) return null;
     if (!enabled) {
       this.unschedule(id);
       this.deps.repos.jobs.setEnabled(id, false);
       await this.releaseCurfew(job);
-    } else {
-      this.deps.repos.jobs.setEnabled(id, true);
-      const fresh = this.deps.repos.jobs.get(id);
-      if (fresh) this.schedule(fresh);
+      return this.deps.repos.jobs.get(id);
     }
-    return this.deps.repos.jobs.get(id);
+    this.deps.repos.jobs.setEnabled(id, true);
+    const fresh = this.deps.repos.jobs.get(id);
+    // Scheduled again even when it was on (a reload), but only a change is reported as one.
+    const outcome = fresh ? this.schedule(fresh) : null;
+    const saved = this.deps.repos.jobs.get(id);
+    if (!saved) return null;
+    const scheduling: SchedulingOutcome | null = job.enabled && (outcome === "scheduled" || outcome === null) ? "unchanged" : outcome;
+    return scheduling ? { ...saved, scheduling } : saved;
   }
 
   async remove(id: string): Promise<boolean> {
@@ -175,8 +237,9 @@ export class JobScheduler implements JobControl {
   runNow(id: string): boolean {
     const job = this.deps.repos.jobs.get(id);
     if (!job?.enabled || this.blocked(job)) return false;
-    this.fire(id, job.jobKind === "mod_curfew" ? "reconcile" : undefined, "manual");
-    return true;
+    // A run in progress would make this one a no-op (BUG-25): nothing is acknowledged that will not happen.
+    if (this.running.has(id)) return false;
+    return this.fire(id, job.jobKind === "mod_curfew" ? "reconcile" : undefined, "manual");
   }
 
   /**
@@ -195,6 +258,10 @@ export class JobScheduler implements JobControl {
     return true;
   }
 
+  isRunning(id: string): boolean {
+    return this.running.has(id);
+  }
+
   nextRun(id: string): number | null {
     const times = (this.crons.get(id) ?? [])
       .map((c) => c.nextRun()?.getTime())
@@ -208,9 +275,11 @@ export class JobScheduler implements JobControl {
     return job.jobKind === "playbook" && this.deps.playbooks !== undefined && !this.deps.playbooks.has(job.playbookId ?? "");
   }
 
-  private schedule(job: ScheduledJob): void {
+  /** Puts a job on its timers; says whether it was run at once, closed, or left waiting (null: not scheduled). */
+  private schedule(job: ScheduledJob): SchedulingOutcome | null {
     this.unschedule(job.id);
-    if (!this.started || !job.enabled || this.blocked(job)) return;
+    if (!this.started || !job.enabled || this.blocked(job)) return null;
+    let outcome: SchedulingOutcome | null = "scheduled";
     const opts = { ...CRON_OPTIONS, timezone: this.deps.timeZone, catch: true };
     const crons: Cron[] = [];
     try {
@@ -218,33 +287,38 @@ export class JobScheduler implements JobControl {
         case "mod_curfew": {
           const start = String(job.params.start ?? "");
           const end = String(job.params.end ?? "");
-          crons.push(new Cron(dailyCron(start), opts, () => this.fire(job.id, "lock")));
-          crons.push(new Cron(dailyCron(end), opts, () => this.fire(job.id, "unlock")));
+          crons.push(new Cron(dailyCron(start), opts, () => void this.fire(job.id, "lock")));
+          crons.push(new Cron(dailyCron(end), opts, () => void this.fire(job.id, "unlock")));
           // Restarted inside the window (or outside it while locked): converge now.
           this.fire(job.id, "reconcile");
           break;
         }
         case "active_chat":
-          crons.push(new Cron(ACTIVE_CHAT_CHECK_CRON, opts, () => this.fire(job.id)));
+          crons.push(new Cron(ACTIVE_CHAT_CHECK_CRON, opts, () => void this.fire(job.id)));
           break;
         default:
           if (job.cronExpr) {
-            crons.push(new Cron(job.cronExpr, opts, () => this.fire(job.id)));
+            crons.push(new Cron(job.cronExpr, opts, () => void this.fire(job.id)));
           } else if (job.runAt !== null && job.state.runStartedAt !== undefined && !this.running.has(job.id)) {
             // Its run had started when the service died: at most once, so it is closed, never run again on its
             // own. The stored run record becomes the notice with "Run again" for its creator (`TaskRecovery`).
             // The mark goes with it, so the job can be given a new time later.
             this.finishOneShot(job.id, td("jobs.run.interrupted"));
+            outcome = "closed_missed";
           } else if (job.runAt !== null) {
             const late = this.now() - job.runAt;
             if (late >= 0) {
               // DU-66: whether this time was served is read against the time itself. A last run from before it
               // (the job was recurring then, or had another time, or was run by hand) does not count.
               const served = job.lastRunAt !== null && job.lastRunAt >= job.runAt;
-              if (!served && late <= MISSED_ONE_SHOT_GRACE_MS) this.fire(job.id);
-              else this.finishOneShot(job.id, served ? null : td("jobs.run.missed"));
+              if (!served && late <= MISSED_ONE_SHOT_GRACE_MS) {
+                outcome = this.fire(job.id) ? "ran_now" : null;
+              } else {
+                this.finishOneShot(job.id, served ? null : td("jobs.run.missed"));
+                outcome = "closed_missed";
+              }
             } else {
-              crons.push(new Cron(new Date(job.runAt), { timezone: this.deps.timeZone, catch: true }, () => this.fire(job.id)));
+              crons.push(new Cron(new Date(job.runAt), { timezone: this.deps.timeZone, catch: true }, () => void this.fire(job.id)));
             }
           }
       }
@@ -252,9 +326,10 @@ export class JobScheduler implements JobControl {
       for (const c of crons) c.stop();
       this.deps.log.error("could not schedule job", { jobId: job.id, err });
       this.deps.repos.jobs.recordRun(job.id, this.now(), td("jobs.run.unschedulable", { error: errorParam(err) }));
-      return;
+      return null;
     }
     if (crons.length) this.crons.set(job.id, crons);
+    return outcome;
   }
 
   private unschedule(id: string): void {
@@ -344,12 +419,14 @@ export class JobScheduler implements JobControl {
     for (const target of targets) {
       const locale = chatLocale(this.deps.repos.settings, target.key);
       const title = escapeHtml(job.title || job.jobKind);
+      // A group hears what kind of failure it was; the reason's own words stay in a private chat.
+      const why = escapeHtml(target.private ? paramText(locale, reason) : t(locale, GROUP_NOTICE_REASONS[run?.code ?? "error"]));
       const lines = [run?.uncertain
         ? t(locale, "jobs.notice.uncertain", {
-          title, id: escapeHtml(job.id), reason: escapeHtml(paramText(locale, reason)),
+          title, id: escapeHtml(job.id), reason: why,
           chat: escapeHtml(this.deps.repos.settings.getChat(facts.deliveryScopeKey ?? job.scopeKey)?.title || (facts.deliveryScopeKey ?? job.scopeKey)),
         })
-        : t(locale, "jobs.notice.failed", { title, id: escapeHtml(job.id), reason: escapeHtml(paramText(locale, reason)) })];
+        : t(locale, "jobs.notice.failed", { title, id: escapeHtml(job.id), reason: why })];
       // What the model said and what the run's tools did stay in a private chat.
       if (target.private && facts.modelSaid) lines.push(t(locale, "jobs.notice.modelSaid", { text: escapeHtml(facts.modelSaid) }));
       if (target.private && facts.sideEffects?.length) lines.push(t(locale, "jobs.notice.sideEffects", { tools: escapeHtml(facts.sideEffects.join(", ")) }));
@@ -365,12 +442,14 @@ export class JobScheduler implements JobControl {
     return sent ? { notice: "sent", noticeScopeKey: sent } : { notice: failed ? "failed" : "none" };
   }
 
-  private fire(id: string, action?: CurfewAction, initiator: RunInitiator = "schedule"): void {
+  /** Starts a run in the background; false when the service is going down and nothing was started. */
+  private fire(id: string, action?: CurfewAction, initiator: RunInitiator = "schedule"): boolean {
     const accepted = this.deps.tasks.spawn(
       () => this.execute(id, action, initiator),
       (err) => this.deps.log.error("job execution crashed", { jobId: id, err }),
     );
     if (!accepted) this.deps.log.info("shutting down; job run skipped", { jobId: id });
+    return accepted;
   }
 
   private async execute(id: string, action?: CurfewAction, initiator: RunInitiator = "schedule"): Promise<void> {
@@ -383,6 +462,8 @@ export class JobScheduler implements JobControl {
     let end!: () => void;
     this.ended.set(id, new Promise<void>((resolve) => (end = resolve)));
     const { repos, log } = this.deps;
+    /** A one-time job given a new time during its run: put on that time once the run is over. */
+    let reschedule = false;
     try {
       const job = repos.jobs.get(id);
       if (!job || this.blocked(job) || (!job.enabled && action !== "unlock")) return;
@@ -450,13 +531,27 @@ export class JobScheduler implements JobControl {
           await this.autoPause(job, failure instanceof JobPermanentError ? reason : msg("jobs.pause.repeated", { n: failures, error: reason }));
         }
       }
-      if (once) this.finishOneShot(id, null);
+      if (once) {
+        // Given a new time (or made recurring) while this run went on: the job keeps that schedule, which `update`
+        // already set, instead of being closed with the run that started under the old time (BUG-01).
+        const fresh = repos.jobs.get(id);
+        if (fresh && (fresh.cronExpr !== job.cronExpr || fresh.runAt !== job.runAt)) {
+          this.clearMark(id);
+          reschedule = true;
+        } else {
+          this.finishOneShot(id, null);
+        }
+      }
       if (job.jobKind === "mod_curfew") await this.curfewSettled(id, failure);
     } finally {
       this.running.delete(id);
       this.ended.delete(id);
       end();
     }
+    // Scheduled once the run is no longer in progress: a new time that passed during the run is served now (inside the
+    // grace), where its timer, which fired while this run went on, was skipped.
+    const fresh = reschedule ? repos.jobs.get(id) : null;
+    if (fresh) this.schedule(fresh);
   }
 
   /** The stored record of a one-time job's run: left open by a stop, it is what the restart finds (`TaskRecovery`). */
@@ -505,12 +600,17 @@ export class JobScheduler implements JobControl {
     this.unschedule(id);
     this.deps.repos.jobs.setEnabled(id, false);
     // A closed job carries no mark of a run: enabled again with a new time, it is an ordinary job.
+    this.clearMark(id);
+    if (error) this.deps.repos.jobs.recordRun(id, this.now(), error);
+  }
+
+  /** Removes the mark of a one-time job's run from its state. */
+  private clearMark(id: string): void {
     const state = this.deps.repos.jobs.get(id)?.state;
     if (state && state.runStartedAt !== undefined) {
       const { runStartedAt: _started, ...rest } = state;
       this.deps.repos.jobs.saveState(id, rest);
     }
-    if (error) this.deps.repos.jobs.recordRun(id, this.now(), error);
   }
 
   private async autoPause(job: ScheduledJob, reason: Param): Promise<void> {
