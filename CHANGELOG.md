@@ -6,6 +6,46 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.6.17] - 2026-12-19
+
+### Fixed
+
+- **Memory and knowledge base** (MK-01 to MK-12):
+  - The nightly `MEMORY.md` refresh reads the file again instead of trusting a cached copy, so an edit made meanwhile is kept (MK-01). A global rule or a rule proposal is checked against the live row before it is saved and waits when the rule was edited during the model call (MK-02); an automatic extraction can no longer replace a memory that changed after it was read (MK-03).
+  - Two identical facts saved by a plugin at the same time take one slot (MK-04). Retention and eviction count a memory's latest edit, not only its creation or last use (MK-05), and expired vectors no longer take ranks from live results in search by meaning (MK-06).
+  - Knowledge-base files whose names normalize to the same path no longer take over an existing document or leave stale hashes behind (MK-07); removing a sync source waits for a run in progress and refuses a new one until it is gone (MK-08).
+  - An import is embedded and announced once, with the caller and its provenance (MK-09); a single very long code line is split into bounded fenced passages (MK-10); a JSON table with a missing field never picks up an inherited method name (MK-11); citations numbered `[K100]` and above count toward the six-source limit (MK-12).
+- **Features and web** (MK-13 to MK-18):
+  - The join-verification sweep claims an expired prompt atomically, so a kick that is still running cannot expire the replacement prompt (MK-13). Quiz options that only differ after truncation are kept distinct on the buttons themselves (MK-14).
+  - Channel digests count posts without a sender when the bot's own identity is not known (MK-15).
+  - JSON is always decoded as UTF-8 as RFC 8259 requires, while HTML without a `Content-Type` charset still honors its own `<meta charset>` (MK-16). A clipped article reports `truncated` correctly, the ellipsis included in its budget (MK-17). A plugin search cancelled before it starts is never dispatched and spends nothing of the chat's allowance (MK-18).
+- **Model gateway and tasks**:
+  - An Anthropic request that carries no tools turns earlier tool calls and results into plain text instead of failing when a dynamic catalogue changed between turns.
+  - An embedding provider is remembered as not supporting batches only when every single-item fallback succeeded.
+  - Updating a stored task with a new payload and a pending delivery keeps both.
+  - The claimed-action guard no longer reads "the microphone is now muted" (or a speaker, device or volume) as a muted member.
+  - An unknown workspace-snapshot error code is caught at compile time in the console API.
+- **Web Admin Console** (35 visual audit findings):
+  - **Dashboard**: hint badges keep their natural width, **Dismiss** and the action share aligned columns, and a card whose hints are all dismissed is a plain header.
+  - **Models**: the catalog date and its buttons sit in the section header; resting keys and cooling backups wrap as whole units, and cooldown counts are localized.
+  - **Web search**: the reason reads as sentences, the model provider's own search is one row per provider with a segmented switch, and **Retry** sits in the notice.
+  - **Toolbox** and **Workspace snapshots**: matching **Refresh** and **Rescan** header buttons, a two-part usage line with a GiB tier, stacked rows on a phone and shorter hints.
+  - **Group rules**: both warnings share one card body and the failure notice links to the rule log.
+  - **Conversation** and **Goal** drawers: clearer reasoning-effort copy, an amber counter from 90% of the notes limit and a visible border on an invalid field.
+  - **Automation**: every job row has two tiers of actions, the schedule stays on one line and the destination is clamped to two lines.
+  - **Sign-in and setup**: the card keeps its margins on a phone and the reset command never breaks.
+  - Sizes and relative times keep the number and its unit together.
+
+### Configuration Changes
+
+- `compose.yaml` has no changes. Schema stays at `v14`, `@tgseek/sdk` stays at `2.5.0` and the `plugins/` revision stays `f63f1e9`. No new runtime setting.
+- `.env.example` pins the new image. For pinned deployments update `TGSEEK_VERSION` in `.env` before pulling the image and recreating the container.
+
+```diff
+-TGSEEK_VERSION=v0.6.16
++TGSEEK_VERSION=v0.6.17
+```
+
 ## [v0.6.16] - 2026-12-19
 
 ### Added
