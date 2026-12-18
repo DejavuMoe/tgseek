@@ -14,6 +14,7 @@
   import type { EgressProbe, EgressTestResult, ProxyMode, ProxyRouting, ProxyStatus, RuntimeSettingsValues, SandboxEnvironment } from "../../lib/types";
   import { markUnsaved, navigateSafely, toast } from "../../lib/ui.svelte";
   import { PROXY_MODES, proxyModeLabel } from "../labels";
+  import type { TestState } from "./test-state";
 
   type Direct = RuntimeSettingsValues["webDirectAccess"];
   type Domain = "webAndPlugins" | "llm" | "channelsDefault" | "sandbox";
@@ -45,11 +46,10 @@
   let checking = $state(false);
   /** Only the newest status request may update the card (the first load and a save can overlap). */
   let checkSeq = 0;
-  let testing = $state(false);
-  let testResult = $state<EgressTestResult | null>(null);
-  let testError = $state("");
-  /** The test was asked for while the form held unsaved edits: it says so instead of testing. */
-  let testBlocked = $state(false);
+  let generation = 0;
+  let test = $state<TestState<EgressTestResult>>({ s: "idle" });
+  const testing = $derived(test.s === "running");
+  const testResult = $derived(test.s === "done" ? test.result : null);
   /** What the kernel enforces for the sandbox route (null until known, or from an older service). */
   let sandboxEnv = $state<SandboxEnvironment | null>(null);
   /** The service gives each probe this long (`EGRESS_TEST_TIMEOUT_MS`). */
@@ -113,8 +113,17 @@
   /** The address was edited but still holds the masked password: saving it would store "***" as the password. */
   const maskedPassword = $derived(proxyChanged && MASKED_PASSWORD.test(proxy.trim()));
   const sandboxRouteEdited = $derived(!!saved && !!routing && routeOf(routing, "sandbox") !== routeOf(saved.proxyRouting, "sandbox"));
-  const routingChanged = $derived(!!saved && !!routing && DOMAINS.some((d) => routeOf(routing!, d) !== routeOf(saved!.proxyRouting, d)));
-  const dirty = $derived(!!saved && (proxyChanged || direct !== saved.webDirectAccess || routingChanged));
+  const routeChanges = $derived.by(() => {
+    const changes: Partial<Record<Domain, ProxyMode>> = {};
+    if (routing && saved) {
+      for (const domain of DOMAINS) {
+        const mode = routeOf(routing, domain);
+        if (mode !== routeOf(saved.proxyRouting, domain)) changes[domain] = mode;
+      }
+    }
+    return changes;
+  });
+  const dirty = $derived(!!saved && (proxyChanged || direct !== saved.webDirectAccess || Object.keys(routeChanges).length > 0));
   const providerOverrides = $derived(Object.keys(routing?.providers ?? {}).length);
 
   $effect(() => {
@@ -128,21 +137,23 @@
 
   /** Measures the saved routes; with unsaved edits it would test something other than the form shows. */
   async function runTest() {
-    if (testing) return;
-    testError = "";
-    testBlocked = dirty;
-    if (dirty) return;
-    testing = true;
+    if (testing || busy || !saved) return;
+    if (dirty) {
+      test = { s: "blocked" };
+      return;
+    }
+    const gen = generation;
+    test = { s: "running", gen };
     try {
-      testResult = (await api<{ test: EgressTestResult }>("proxy/test", "POST", {})).test;
+      const result = (await api<{ test: EgressTestResult }>("proxy/test", "POST", {})).test;
+      if (gen === generation) test = { s: "done", gen, result };
     } catch (err) {
-      testError = errorText(err);
-    } finally {
-      testing = false;
+      if (gen !== generation) return;
+      test = { s: "failed", gen, message: errorText(err) };
     }
   }
   // The notice goes once the edits are saved or reverted.
-  $effect(() => { if (!dirty) testBlocked = false; });
+  $effect(() => { if (!dirty && test.s === "blocked") test = { s: "idle" }; });
 
   async function save(event: SubmitEvent) {
     event.preventDefault();
@@ -151,20 +162,19 @@
     const patch: Partial<RuntimeSettingsValues> = {};
     if (proxyChanged) patch.webProxy = proxy.trim() || null;
     if (direct !== saved.webDirectAccess) patch.webDirectAccess = direct;
-    // Per-provider overrides are edited under Models; they go back as the service last sent them.
-    if (routingChanged) {
-      patch.proxyRouting = {
-        webAndPlugins: routing.webAndPlugins, llm: routing.llm, channelsDefault: routing.channelsDefault, sandbox: routeOf(routing, "sandbox"),
-        providers: { ...saved.proxyRouting.providers },
-      };
-    }
+    const changes = routeChanges;
+    generation++;
+    test = { s: "idle" };
     busy = true;
     error = "";
     try {
+      // A signal bypasses shared reads. The service replaces the whole object, including Models overrides.
+      if (Object.keys(changes).length) {
+        const fresh = await api<{ settings: RuntimeSettingsValues }>("settings", "GET", undefined, new AbortController().signal);
+        patch.proxyRouting = { ...fresh.settings.proxyRouting, ...changes };
+      }
       const data = await api<{ settings: RuntimeSettingsValues }>("settings", "PUT", patch);
       apply(data.settings);
-      // A result measured on the previous settings would now describe routes that are gone.
-      testResult = null;
       toast(t("net.saved"));
       void check();
       void loadSandbox();
@@ -178,21 +188,21 @@
 
 {#snippet probe(result: EgressProbe, isDirect: boolean)}
   {#if result.status === "ok"}
-    <Badge tone="ok" dot mono>{ms(Math.max(1, result.ms))}</Badge>
-    {#if result.colo}<span class="fg-3">{t("net.test.colo", { colo: result.colo })}</span>{/if}
-    {#if result.warp && !isDirect}<span class="fg-3">{t("net.test.warp", { warp: result.warp })}</span>{/if}
+    <Badge tone="ok" dot mono><span class="tnum">{ms(Math.max(1, result.ms))}</span></Badge>
+    {#if result.colo}<span class="fg-2">{t("net.test.colo", { colo: result.colo })}</span>{/if}
+    {#if result.warp && !isDirect}<span class="fg-2">{t("net.test.warp", { warp: result.warp })}</span>{/if}
     {#if result.ownIp}<Badge tone="warn" title={t("net.test.ownIpTip")}>{t("net.test.ownIp")}</Badge>{/if}
   {:else if result.status === "failed"}
     <Badge tone="danger" dot>{result.reason === "unavailable" ? t("net.test.unavailable") : result.reason === "timeout" ? t("net.test.timeout", { sec: TEST_TIMEOUT_SEC }) : t("net.test.failed")}</Badge>
-    {#if result.detail}<span class="mono break-anywhere fg-3">{result.detail}</span>{/if}
+    {#if result.detail}<span class="mono break-anywhere fg-2">{result.detail}</span>{/if}
   {:else}
-    <span class="fg-3">{result.reason === "notConfigured" ? t("net.test.notConfigured") : t("net.test.notAllowed")}</span>
+    <span class="fg-2">{result.reason === "notConfigured" ? t("net.test.notConfigured") : t("net.test.notAllowed")}</span>
   {/if}
 {/snippet}
 
-<Section title={t("net.status")} description={t("net.statusDesc")}>
+<Section title={t("net.status")}>
   {#snippet actions()}
-    <button class="btn sm" type="button" disabled={testing || !saved} onclick={() => void runTest()}>
+    <button class="btn sm" type="button" disabled={testing || busy ||  !saved} onclick={() => void runTest()}>
       <span class:spin={testing}><Icon name={testing ? "loader" : "activity"} size={14} /></span>{testing ? t("net.testing") : t("net.test")}
     </button>
     <button class="btn sm" type="button" disabled={checking} onclick={() => void check()}><span class:spin={checking}><Icon name="refresh" size={14} /></span>{t("net.check")}</button>
@@ -209,19 +219,19 @@
           {#if status.kind === "none"}<Badge dot>{t("net.kind.none")}</Badge>
           {:else}
             {#if status.broken}<Badge tone="danger" dot>{t("net.broken")}</Badge>{:else}<Badge tone="ok" dot>{t("net.healthy")}</Badge>{/if}
-            <span class="fg-3">{kindLabel(status.kind)}</span>
+            <span class="fg-2">{kindLabel(status.kind)}</span>
           {/if}
         </dd>
         {#if status.endpoint}<dt>{t("net.endpoint")}</dt><dd class="mono">{status.endpoint}</dd>{/if}
         <!-- Demoted: only useful to see that a save was applied (the number goes up). -->
-        <dt>{t("net.generation")}</dt><dd class="mono fg-3">{status.generation}</dd>
+        <dt>{t("net.generation")}</dt><dd class="mono fg-2">{status.generation}</dd>
       </dl>
     </div>
   {:else if !statusError}
     <div class="card card-body"><div class="skeleton"><span></span></div></div>
   {/if}
-  {#if testBlocked}<Notice tone="warn">{t("net.testUnsaved")}</Notice>{/if}
-  {#if testError}<Notice tone="danger">{t("net.testFailed", { error: testError })}</Notice>{/if}
+  {#if test.s === "blocked"}<Notice tone="warn">{t("net.testUnsaved")}</Notice>{/if}
+  {#if test.s === "failed"}<Notice tone="danger">{t("net.testFailed", { error: test.message })}</Notice>{/if}
   {#if testResult}
     <div class="card" aria-live="polite">
       <dl class="kv">
@@ -230,7 +240,7 @@
         <dt>{t("net.test.direct")}</dt>
         <dd>
           {@render probe(testResult.direct, true)}
-          {#if testResult.directDomains.length}<span class="fg-3">{t("net.test.directFor", { list: list(testResult.directDomains.map(domainLabel)) })}</span>{/if}
+          {#if testResult.directDomains.length}<span class="fg-2">{t("net.test.directFor", { list: list(testResult.directDomains.map(domainLabel)) })}</span>{/if}
         </dd>
       </dl>
       <div class="card-footer" title={datetimeFull(testResult.testedAt)}>{t("net.test.footer", { host: PROBE_HOST, when: relative(testResult.testedAt) })}</div>
@@ -238,7 +248,7 @@
   {/if}
 </Section>
 
-<Section title={t("net.title")} description={t("net.desc")}>
+<Section title={t("net.title")}>
   {#if error}<Notice tone="danger">{error}</Notice>{/if}
   {#if loadError && !routing}
     <div class="card">
@@ -268,10 +278,10 @@
               <!-- The route in effect (saved settings); hidden while the selector holds an unsaved change. -->
               {#if domain === "sandbox" && sandboxEnv && !sandboxRouteEdited}
                 {#if sandboxEnv.network === "proxy"}
-                  <span class="setting-desc fg-3">{t("net.route.sandbox.viaProxy")}</span>
+                  <span class="setting-desc fg-2">{t("net.route.sandbox.viaProxy")}</span>
                   {#if sandboxEnv.available}
                     {#if sandboxEnv.proxyKernelEnforced}
-                      <span class="setting-desc fg-3">{t("net.route.sandbox.enforced", { abi: sandboxEnv.landlockAbi })}</span>
+                      <span class="setting-desc fg-2">{t("net.route.sandbox.enforced", { abi: sandboxEnv.landlockAbi })}</span>
                     {:else}
                       <span class="setting-desc warn-fg">{t("net.route.sandbox.notEnforced", { abi: sandboxEnv.landlockAbi })}</span>
                     {/if}
@@ -279,7 +289,7 @@
                 {:else if sandboxEnv.network === "blocked"}
                   <span class="setting-desc warn-fg">{t("net.route.sandbox.blocked")}</span>
                 {:else}
-                  <span class="setting-desc fg-3">{t("net.route.sandbox.direct")}</span>
+                  <span class="setting-desc fg-2">{t("net.route.sandbox.direct")}</span>
                 {/if}
               {/if}
             {/snippet}
@@ -291,7 +301,7 @@
         {#if providerOverrides}
           <button class="btn ghost sm" type="button" onclick={() => void navigateSafely("models")}>{t("net.perProvider", { n: providerOverrides })}</button>
         {:else if !proxy.trim()}
-          <span class="fg-3">{t("net.noProxy")}</span>
+          <span class="fg-2">{t("net.noProxy")}</span>
         {/if}
         <span class="grow"></span>
         <button class="btn" type="button" disabled={busy || !dirty} onclick={() => saved && apply(saved)}>{t("common.revert")}</button>
