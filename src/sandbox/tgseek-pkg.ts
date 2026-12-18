@@ -600,17 +600,22 @@ export function toolPath(bin: string, file: string): string {
   return file.replace(/^([A-Za-z]):[\\/]/, (_m, drive: string) => `/${drive.toLowerCase()}/`).replaceAll("\\", "/");
 }
 
-function runVerifier(verifier: Verifier, args: string[]): void {
+function runVerifier(verifier: Verifier, args: string[]): string {
   const argv = args.map((a) => (path.isAbsolute(a) ? toolPath(verifier.bin, a) : a));
-  const r = spawnSync(verifier.bin, argv, { encoding: "utf8", timeout: 60_000, stdio: ["ignore", "pipe", "pipe"] });
+  const r = spawnSync(verifier.bin, argv, { encoding: "utf8", maxBuffer: 16 * MIB, timeout: 60_000, stdio: ["ignore", "pipe", "pipe"] });
   if (r.error || r.status !== 0) {
     const detail = (r.stderr || r.error?.message || "").trim().split("\n").slice(-3).join(" ");
     throw new PkgError(`The archive signature could not be verified (${verifier.kind}${detail ? `: ${detail}` : ""}). Nothing was installed.`);
   }
+  return r.stdout;
 }
 
 /** A clear-signed `InRelease`: its signature is checked and the *authenticated* text is returned. */
 export function verifyCleartext(verifier: Verifier, keyring: string, signed: string, work: string): string {
+  // Native Windows gpgv can report success without creating its output file. Read its verified stdout instead.
+  if (process.platform === "win32" && verifier.kind === "gpgv") {
+    return runVerifier(verifier, ["--keyring", keyring, "--output", "-", signed]);
+  }
   const out = `${work}.out`;
   rmSync(out, { force: true });
   runVerifier(verifier, verifier.kind === "sqv"
@@ -1486,7 +1491,11 @@ export function toolboxLibraries(toolbox: string) {
       } catch { /* unreadable optional directory */ }
     }
   }
-  const privateDirs = candidates.sort().slice(0, 64).filter((dir) => libraryEntries(dir, false).length);
+  const privateDirs: string[] = [];
+  for (const dir of candidates.sort()) {
+    if (libraryEntries(dir, false).length) privateDirs.push(dir);
+    if (privateDirs.length === 64) break;
+  }
   return { primary, privateDirs };
 }
 
