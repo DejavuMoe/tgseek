@@ -359,8 +359,10 @@ export class RuntimeSettings {
     const next = normalizeRuntimeSettings(parsed.data);
     parseProxy(next.webProxy);
     // Every command sees these values, a member's included: a vault secret or the proxy's credentials never go there.
+    const sensitive = next.sensitiveValues.filter((secret) => secret.length >= 6).map((secret) => secret.toLowerCase());
     for (const [key, value] of Object.entries(next.sandboxEnv)) {
-      if (containsRegisteredSecret(value) || next.sensitiveValues.some((secret) => value.includes(secret))) {
+      const lower = value.toLowerCase();
+      if (containsRegisteredSecret(value) || sensitive.some((secret) => lower.includes(secret))) {
         throw new RuntimeSettingsError(`Invalid runtime setting sandboxEnv.${key}: the value carries a secret`);
       }
     }

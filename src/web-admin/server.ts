@@ -55,6 +55,8 @@ const STREAM_ROUTES: ReadonlySet<string> = new Set(["/api/logs/stream"]);
 
 /** Requests that wait on a download, a model provider or a plugin's own startup. */
 const SLOW_ROUTES: ReadonlyArray<readonly [method: string, path: RegExp]> = [
+  ["GET", /^\/api\/jobs\/review$/],
+  ["POST", /^\/api\/jobs\/review$/],
   ["POST", /^\/api\/(providers\/[^/]+\/test|jobs\/[^/]+\/run|playground\/run|skills\/import-url)$/],
   ["POST", /^\/api\/(?:llm\/)?slots\/[^/]+\/test$/],
   ["POST", /^\/api\/(mcp\/servers|mcp\/servers\/[^/]+\/(sync|test)|channels|channels\/[^/]+\/(start|stop|restart))$/],
@@ -321,9 +323,9 @@ export class WebAdminServer {
     if (session.scope !== "admin") return error(403, ADMIN_SETUP_REQUIRED, ADMIN_SETUP_REQUIRED);
 
     if (STREAM_ROUTES.has(pathname) && method === "GET") allowSlowResponse(0);
-    // A manual sync or a deletion waiting for it can outlast Bun's maximum nonzero idle timeout.
+    // Sync owns its ten-minute deadline and shutdown signal, including when deletion waits for it.
     else if ((method === "POST" && /^\/api\/kb-sources\/[1-9]\d*\/run$/.test(pathname)) ||
-             (method === "DELETE" && /^\/api\/kb-sources\/[1-9]\d*$/.test(pathname))) allowSlowResponse(255);
+             (method === "DELETE" && /^\/api\/kb-sources\/[1-9]\d*$/.test(pathname))) allowSlowResponse(0);
     else if (SLOW_ROUTES.some(([slowMethod, path]) => slowMethod === method && path.test(pathname))) allowSlowResponse();
     return handleAdminApi(req, url, this.deps);
   }

@@ -280,8 +280,6 @@ async function goals(req: Request, url: URL, rest: string[], engine: GoalEngine)
   if (rest.length === 1) {
     if (patch) {
       if (!goal) throw new RouteError(404, msg("api.goals.notFound"));
-      // A leftover heartbeat would otherwise run as a one-shot follow-up.
-      if (goal.cadenceMin > 0 && patch.cadenceMin === 0 && patch.nextWakeAt === undefined) patch.nextWakeAt = null;
       return json({ goal: goalView(engine, engine.update(id, patch)) });
     }
     if (method === "DELETE") {
