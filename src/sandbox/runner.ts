@@ -1069,7 +1069,7 @@ export class SandboxRunner {
     }
   }
 
-  private readBytes(file: string, limit: number, whole = false, start = 0): { bytes: Buffer; size: number; mtimeMs: number } {
+  private readBytes(file: string, limit: number, whole = false, start = 0) {
     const real = realpathSync(file);
     const before = lstatSync(real);
     if (!before.isFile() || before.nlink !== 1) throw new SandboxError("Not a regular file with a single link.");
@@ -1089,7 +1089,7 @@ export class SandboxRunner {
         if (n <= 0) break;
         read += n;
       }
-      return { bytes: buf.subarray(0, read), size: st.size, mtimeMs: st.mtimeMs };
+      return { bytes: buf.subarray(0, read), size: st.size, mtimeMs: st.mtimeMs, dev: st.dev, ino: st.ino };
     } finally {
       closeSync(fd);
     }
@@ -1155,18 +1155,24 @@ export class SandboxRunner {
    * The edges are moved to whole UTF-8 characters, and an edge that would cut a registered protected value in two is
    * moved so that the value is read whole and masked; nothing of the file is skipped. `nextOffset` is where the next page starts, or null at the end of the file.
    */
-  readRange(relPath: string, range: { offset?: number; length?: number; tail?: number }, actor?: SandboxActor) {
-    const { file, display } = this.target(this.prepare(actor), relPath, this.mount(actor));
+  readRange(relPath: string, range: { offset?: number; length?: number; tail?: number }, actor?: SandboxActor,
+    resume?: (file: string, identity: string, size: number) => { offset: number; reason?: string; save(next: number): void }) {
+    const root = this.prepare(actor);
+    const { file, display } = this.target(root, relPath, this.mount(actor));
     if (!existsSync(file)) throw new SandboxError(`File not found: ${relPath}`);
-    const size = statSync(file).size;
+    const { size, dev, ino } = statSync(file);
+    const cursor = resume?.(path.relative(realpathSync(root), realpathSync(file)), `${dev}:${ino}`, size);
     const length = clamp(range.tail ?? range.length ?? SANDBOX_READ_PAGE_BYTES, 1, SANDBOX_MAX_READ_BYTES);
-    const asked = range.tail !== undefined ? Math.max(0, size - length) : clamp(range.offset ?? 0, 0, size);
+    const asked = cursor?.offset ?? (range.tail !== undefined ? Math.max(0, size - length) : clamp(range.offset ?? 0, 0, size));
     // Around the page, enough of the file to see a protected value that one of its edges would cut, and to finish a
     // character the page would cut in two (four bytes at most).
     const privacy = this.opts.privacy;
     const margin = privacy?.size ? READ_SECRET_MARGIN_BYTES : Math.min(4 * longestSecret(), READ_SECRET_MARGIN_BYTES);
     const from = Math.max(0, asked - margin - 4);
     const read = this.readBytes(file, asked - from + length + 4 + margin, false, from);
+    if (cursor && (dev !== read.dev || ino !== read.ino || read.size < size || from + read.bytes.length < Math.min(read.size, asked + length))) {
+      throw new SandboxError("File changed during the read. Retry to resume.");
+    }
     const now = read.size;
     const all = read.bytes;
     const isTail = (b: number | undefined) => b !== undefined && (b & 0xc0) === 0x80;
@@ -1203,13 +1209,22 @@ export class SandboxRunner {
       if (cutStart && exact(cutStart.from)) s = byteAt(cutStart.from);
       const cutEnd = from + e < now ? around(e) : null;
       if (cutEnd && exact(cutEnd.to)) e = byteAt(cutEnd.from) > s ? byteAt(cutEnd.from) : byteAt(cutEnd.to);
+      // The lookahead can reach an unfinished value at EOF even when this page would end inside it.
+      if (cursor && from + all.length === now) {
+        const held = text.slice(settled(text, privacy).length);
+        e = Math.max(s, Math.min(e, all.length - Buffer.byteLength(held)));
+      }
     }
     const bytes = all.subarray(s, e);
     const start = from + s;
     const stop = from + e;
+    const content = this.clean(bytes.toString("utf8"));
+    cursor?.save(stop);
     return {
       path: display,
-      content: this.clean(bytes.toString("utf8")),
+      content,
+      ...(cursor && { cursorStart: start, cursorNext: stop, unchanged: start === now,
+        ...(cursor.reason && { cursorReset: true, reason: cursor.reason }) }),
       size: now,
       offset: start,
       bytes: bytes.length,

@@ -414,6 +414,21 @@ describe("command execution", () => {
     }
   });
 
+  test.skipIf(!LINUX)("a command loads a private toolbox library without a manual search path", async () => {
+    const { runner: r } = runner();
+    const root = r.ensureRoot();
+    const dir = path.join(r.toolbox, "usr/lib/x86_64-linux-gnu/pulseaudio");
+    mkdirSync(dir, { recursive: true });
+    const compile = (source: string, ...args: string[]) => {
+      const result = Bun.spawnSync(["cc", "-x", "c", "-", ...args], { stdin: Buffer.from(source) });
+      if (!result.success) throw new Error(result.stderr.toString());
+    };
+    compile("int answer(void) { return 42; }", "-shared", "-fPIC", "-o", path.join(dir, "libtb5.so"));
+    compile("extern int answer(void); int main(void) { return answer() != 42; }",
+      "-L", dir, "-ltb5", "-o", path.join(root, "check"));
+    expect((await r.exec("./check")).exitCode).toBe(0);
+  });
+
   test.skipIf(!LINUX)("relative cwd stays inside the workspace", async () => {
     const { runner: r } = runner();
     r.writeFile("sub/a.txt", "x");
