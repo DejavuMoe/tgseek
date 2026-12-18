@@ -250,6 +250,26 @@ export interface ToolSpec<S extends z.ZodType = z.ZodType> {
    * Read only for that record; it never decides anything.
    */
   unavailableReason?: (ctx: ToolContext) => string | null;
+  /**
+   * For a name served by several routes (a channel driver's tool on each of its instances): the route of this
+   * caller's conversation, whose description, schema and `execute` then stand for the spec's own when the tool is
+   * offered and called (BUG-08). `null` when the conversation has no route. It decides nothing about access: the
+   * spec's capabilities, scopes and `visible` are checked first, as for any tool.
+   */
+  resolve?: (ctx: ToolContext) => ToolRoute | null;
+  /**
+   * Every route of a tool with `resolve`, by channel instance id: the tool's schema version (DU-97) is taken over
+   * them, per conversation or across all of them. Read for that fingerprint only; it decides nothing.
+   */
+  routes?: () => ReadonlyMap<string, ToolRoute>;
+  execute(args: z.output<S>, ctx: ToolContext): Promise<unknown>;
+}
+
+/** What `ToolSpec.resolve` returns: the parts of a tool that may differ between its routes. */
+export interface ToolRoute<S extends z.ZodType = z.ZodType> {
+  description: string;
+  schema: S;
+  parameters?: Record<string, unknown>;
   execute(args: z.output<S>, ctx: ToolContext): Promise<unknown>;
 }
 

@@ -2,8 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { ActionPort, ChannelUnsupportedError, formatOutboundChunks, renderHtmlToMarkdown } from "../src/channels";
 import { ChannelRegistry, ChannelUnavailableError } from "../src/channels/registry";
 import { ChannelFormatError, type InboundEvent } from "../src/channels/types";
+import { ReminderService } from "../src/features/reminders";
 import { PrivacyGuard } from "../src/privacy";
-import { BOT, FakeChannel, freshRepos, GROUP_ID, GROUP_SCOPE, groupScope, inbound, makePort, OWNER_DM, OWNER_ID, silentLog } from "./helpers";
+import { BOT, FakeChannel, freshRepos, GROUP_ID, GROUP_SCOPE, groupScope, inbound, INSTANCE, makePort, OWNER_DM, OWNER_ID, PLATFORM, silentLog } from "./helpers";
 
 describe("renderHtmlToMarkdown", () => {
   test("inline styles, links and spoilers", () => {
@@ -329,6 +330,45 @@ describe("ActionPort", () => {
     await port.sendDraft(GROUP_SCOPE, 1, "key: hunter2-super-secret");
     expect(JSON.stringify(fake.calls)).not.toContain("hunter2-super-secret");
     expect(JSON.stringify(repos.messages.recent(GROUP_SCOPE, 10))).not.toContain("hunter2-super-secret");
+  });
+
+  test("a registered channel that is not running is not available, so a due reminder waits for it (BUG-10)", async () => {
+    const repos = freshRepos();
+    const { port, fake, channels } = makePort(repos);
+    // Registered, but its connection is not up (a reverse WebSocket nobody connected to yet, a reconnect).
+    fake.running = false;
+    expect(channels.has(INSTANCE)).toBe(true);
+    expect(channels.isRunning(INSTANCE)).toBe(false);
+    expect(port.isAvailable(GROUP_SCOPE)).toBe(false);
+    fake.running = true;
+    expect(channels.isRunning(INSTANCE)).toBe(true);
+    expect(port.isAvailable(GROUP_SCOPE)).toBe(true);
+    // An adapter whose check throws counts as not running; an unknown instance as well.
+    const broken = new FakeChannel("broken");
+    broken.isRunning = () => { throw new Error("boom"); };
+    channels.register(broken);
+    expect(channels.isRunning("broken")).toBe(false);
+    expect(port.isAvailable("broken:chat:-1")).toBe(false);
+    expect(channels.isRunning("nowhere")).toBe(false);
+    expect(port.isAvailable("nowhere:chat:-1")).toBe(false);
+
+    // The reminder is not claimed and lost while the channel is down: it stays pending and is sent once when it is up.
+    repos.settings.ensureChat({ instanceId: INSTANCE, platform: PLATFORM, chatId: GROUP_ID, chatType: "group", title: "Group" });
+    repos.settings.updateChatConfig(GROUP_SCOPE, { selfRemind: true });
+    const clock = { now: 1_800_000_000_000 };
+    const reminders = new ReminderService({ repos, port, log: silentLog, now: () => clock.now });
+    const note = repos.reminders.create({ scopeKey: GROUP_SCOPE, userId: "7", userName: "Ann", text: "stretch", dueAt: clock.now + 60_000, replyToId: null }, clock.now);
+    const statusOf = () => repos.db.query<{ status: string }, [number]>("SELECT status FROM reminders WHERE id = ?").get(note.id)?.status;
+    clock.now += 60_000;
+    fake.running = false;
+    expect(await reminders.tick()).toBe(0);
+    expect(statusOf()).toBe("pending");
+    expect(fake.sent).toEqual([]);
+    fake.running = true;
+    expect(await reminders.tick()).toBe(1);
+    expect(statusOf()).toBe("sent");
+    expect(await reminders.tick()).toBe(0);
+    expect(fake.sent).toHaveLength(1);
   });
 
   test("a conversation whose channel is not connected fails every send, softly where best-effort", async () => {

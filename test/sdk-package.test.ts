@@ -32,6 +32,7 @@ import { sdkWorkspace, type SdkWorkspace } from "./sdk-workspace";
 
 const REPO = resolve(import.meta.dir, "..");
 const TEMPLATES = ["channel-driver", "command-event", "kb-importer", "observer-llm", "tool", "tool-memory-skill"];
+const displayName = (template: string) => `My "${template}" \\ $& */`;
 
 const disposers: Array<() => unknown> = [];
 afterEach(async () => {
@@ -115,6 +116,41 @@ describe("create-tgseek-plugin", () => {
     mkdirSync(join(root, "empty"));
     expect(scaffold({ dir: join(root, "empty"), template: "tool", id: "into-empty" }).id).toBe("into-empty");
   });
+
+  test("a display name with quotes, backslashes, `$` patterns or `*/` is written as itself in every template (BUG-22)", () => {
+    const root = mkdtempSync(join(tmpdir(), "tgseek-scaffold-names-"));
+    disposers.push(() => rmSync(root, { recursive: true, force: true }));
+    const transpiler = new Bun.Transpiler({ loader: "ts" });
+    const names = ['Office "A"', "Back\\slash", "Team $&", "a */ b", "Dollar $' $` $$ $1", `All "of" \\ $& */ it`];
+    let n = 0;
+    for (const { template, name: original } of listTemplates()) {
+      // The template's own name inside the new one is written once, not replaced again (review of BUG-22).
+      for (const name of [...names, `${original} "Pro"`, `${original} \\ $& */ ${original}`]) {
+        const id = `name-check-${n++}`;
+        const made = scaffold({ dir: join(root, id), template, id, name });
+        expect(made.name).toBe(name);
+        const source = readFileSync(join(made.dir, "src", "index.ts"), "utf8");
+        // The source still parses: nothing in the name ended a string or the header comment.
+        expect(() => transpiler.transformSync(source), `${template} / ${name}`).not.toThrow();
+        // Every `name:` literal that held the template's name now holds exactly the new one.
+        const literals = [...source.matchAll(/\bname: ("(?:[^"\\\n]|\\.)*")/g)].map((match) => JSON.parse(match[1]!) as string);
+        expect(literals[0], `${template} / ${name}`).toBe(name);
+        expect(literals).not.toContain(original);
+        if (!name.includes(original)) expect(source).not.toContain(original);
+        // The header comment is still one comment, and still names the plugin.
+        const header = source.slice(0, source.indexOf("*/") + 2);
+        expect(header.startsWith("/**")).toBe(true);
+        expect(header.split("\n")[1]).toContain(name.replaceAll("*/", "* /"));
+        // The README's heading is the name as typed.
+        expect(readFileSync(join(made.dir, "README.md"), "utf8").split("\n")[0]).toBe(`# ${name}`);
+      }
+    }
+    // A name that would break a line (or carries other control characters) is refused before anything is written.
+    for (const bad of ["two\nlines", "carriage\rreturn", "nul\u0000byte", "tab\there", "sep\u2028arator"]) {
+      expect(() => scaffold({ dir: join(root, "bad-name"), template: "tool", id: "bad-name", name: bad })).toThrow(ScaffoldError);
+      expect(existsSync(join(root, "bad-name"))).toBe(false);
+    }
+  });
 });
 
 describe("the npm packages in an empty project", () => {
@@ -173,7 +209,8 @@ describe("the npm packages in an empty project", () => {
   test("every template type-checks, passes its tests and builds a plugin the host accepts", async () => {
     const results = await Promise.all(TEMPLATES.map(async (template) => {
       const id = `my-${template}`.slice(0, 32);
-      const project = await ws.scaffold(template, id, `My ${template}`);
+      // A name a plugin author may well type: quotes, a backslash, a `$` pattern and `*/` survive into the manifest (BUG-22).
+      const project = await ws.scaffold(template, id, displayName(template));
       const typecheck = await ws.tsc(["--noEmit", "-p", project], project);
       const tests = await ws.bun(["test"], project);
       const built = typecheck.exitCode === 0 && tests.exitCode === 0 ? await ws.build(project) : null;
@@ -187,7 +224,7 @@ describe("the npm packages in an empty project", () => {
       const { manifest, bundle } = built!;
       // What the host checks before it stores a bundle.
       const parsed = pluginManifestSchema.parse(manifest);
-      expect(parsed).toMatchObject({ id, name: `My ${template}`, kind: "plugin", version: "1.0.0", minCoreVersion: SDK_MIN_CORE_VERSION, author: "Your Name", entry: "src/index.ts" });
+      expect(parsed).toMatchObject({ id, name: displayName(template), kind: "plugin", version: "1.0.0", minCoreVersion: SDK_MIN_CORE_VERSION, author: "Your Name", entry: "src/index.ts" });
       expect(effectiveRisk(parsed)).toBe(parsed.risk);
       const inspected = inspectBundle(bundle);
       expect(inspected.imports.every((name) => Object.hasOwn(HOST_MODULES, name))).toBe(true);

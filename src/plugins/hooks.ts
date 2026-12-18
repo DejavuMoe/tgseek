@@ -6,7 +6,12 @@
  * every plugin that is switched on in that conversation and handled there one
  * at a time; a handler has two seconds, and when a plugin falls behind, its
  * oldest waiting events are dropped. Nothing a handler returns or throws can
- * block or change a message.
+ * block or change a message. An event for a plugin that is still starting
+ * waits for it within the same two seconds: one deadline covers the wait and
+ * the handler. One it cannot be handed to (the plugin did not finish starting
+ * in time, failed to start, or was stopped while the event waited) is counted
+ * as dropped; one for a conversation the plugin was switched off in meanwhile
+ * is skipped and counted nowhere.
  */
 import { detachedFromJob } from "../util/attribution";
 import type { Logger } from "../logger";
@@ -29,6 +34,23 @@ export type HookKind = keyof HookEvents;
 
 /** Runs one handler of a plugin; `signal` aborts when its time is up. */
 export type HookDeliver<K extends HookKind> = (event: HookEvents[K], signal: AbortSignal) => unknown;
+
+/**
+ * Whether the subscriber can take an event now: resolves once its plugin finished starting (true) or will never
+ * take it (false: the plugin failed to start or was stopped). `signal` aborts when the event's time is up; the
+ * subscriber then resolves false and lets go of the wait, so a plugin that never finishes starting holds nothing
+ * per event.
+ */
+export type HookReady = (signal: AbortSignal) => boolean | Promise<boolean>;
+
+/** What a handler returns when it did not take the event: the mount was not active (dropped) or the conversation is off (skipped). */
+export const HOOK_DROPPED: unique symbol = Symbol("hook-dropped");
+export const HOOK_SKIPPED: unique symbol = Symbol("hook-skipped");
+
+interface Subscriber<K extends HookKind> {
+  deliver: HookDeliver<K>;
+  ready?: HookReady;
+}
 
 /** A slash command as the core runs it: the caller and the conversation come from the channel event. */
 export interface CommandInvocation {
@@ -81,7 +103,7 @@ export interface PluginHooksOptions {
 }
 
 export class PluginHooks {
-  private readonly subscribers: { [K in HookKind]: Map<string, Set<HookDeliver<K>>> } = {
+  private readonly subscribers: { [K in HookKind]: Map<string, Set<Subscriber<K>>> } = {
     message: new Map(),
     member: new Map(),
     reaction: new Map(),
@@ -97,14 +119,18 @@ export class PluginHooks {
     this.queueLimit = options.queueLimit ?? HOOK_QUEUE_LIMIT;
   }
 
-  /** Subscribes a plugin to one kind of event; returns a disposer. */
-  on<K extends HookKind>(kind: K, pluginId: string, deliver: HookDeliver<K>): () => void {
-    const byPlugin = this.subscribers[kind] as Map<string, Set<HookDeliver<K>>>;
+  /**
+   * Subscribes a plugin to one kind of event; returns a disposer. `ready` is asked before each delivery (an event
+   * queued before the disposer ran still asks it), so a subscriber whose plugin is starting or has stopped says so.
+   */
+  on<K extends HookKind>(kind: K, pluginId: string, deliver: HookDeliver<K>, ready?: HookReady): () => void {
+    const byPlugin = this.subscribers[kind] as Map<string, Set<Subscriber<K>>>;
     let set = byPlugin.get(pluginId);
     if (!set) byPlugin.set(pluginId, (set = new Set()));
-    set.add(deliver);
+    const subscriber: Subscriber<K> = { deliver, ...(ready ? { ready } : {}) };
+    set.add(subscriber);
     return () => {
-      set.delete(deliver);
+      set.delete(subscriber);
       if (set.size === 0 && byPlugin.get(pluginId) === set) byPlugin.delete(pluginId);
     };
   }
@@ -116,16 +142,16 @@ export class PluginHooks {
 
   /** Hands an event to every plugin that is switched on in its conversation. Never throws, never waits. */
   emit<K extends HookKind>(kind: K, scopeKey: string, event: HookEvents[K]): void {
-    const byPlugin = this.subscribers[kind] as Map<string, Set<HookDeliver<K>>>;
+    const byPlugin = this.subscribers[kind] as Map<string, Set<Subscriber<K>>>;
     for (const [pluginId, handlers] of byPlugin) {
       if (!this.options.scopes.isEnabled(pluginId, scopeKey)) continue;
       // Its own copy: what one plugin does to an event, no other plugin sees.
       const copy = structuredClone(event);
-      for (const deliver of handlers) this.enqueue(pluginId, kind, scopeKey, (signal) => deliver(copy, signal));
+      for (const { deliver, ready } of handlers) this.enqueue(pluginId, kind, scopeKey, (signal) => deliver(copy, signal), ready);
     }
   }
 
-  private enqueue(pluginId: string, kind: HookKind, scopeKey: string, work: (signal: AbortSignal) => unknown): void {
+  private enqueue(pluginId: string, kind: HookKind, scopeKey: string, work: (signal: AbortSignal) => unknown, ready?: HookReady): void {
     let queue = this.queues.get(pluginId);
     if (!queue) this.queues.set(pluginId, (queue = { items: [], running: false, stats: { delivered: 0, failed: 0, timedOut: 0, dropped: 0 }, warnedAt: 0, stuck: 0 }));
     const q = queue;
@@ -139,11 +165,27 @@ export class PluginHooks {
       }
     }
     q.items.push(async () => {
-      // The event waited: the plugin may have been switched off in this conversation meanwhile.
-      if (!this.options.scopes.isEnabled(pluginId, scopeKey)) return;
+      // The event waited: the plugin may have been switched off in this conversation meanwhile. A subscriber with a
+      // ready check is asked about its mount first: a mount that failed or stopped also withdraws its scopes, and an
+      // event it never takes is counted as dropped, not skipped as if only the conversation were off.
+      if (!ready && !this.options.scopes.isEnabled(pluginId, scopeKey)) return;
       // Handlers that ignore their abort signal keep running after their time is up. While several of them
       // are still at it, the plugin gets nothing new, so the work it holds on to stays bounded.
       if (q.stuck >= HOOK_STUCK_LIMIT) {
+        q.stats.dropped++;
+        return;
+      }
+      // One deadline for the whole delivery: waiting for a plugin that is still starting, then its handler.
+      const deadline = Date.now() + this.timeoutMs;
+      // A plugin that cannot take the event in time (or ever) loses it, counted.
+      if (ready && !(await this.whenReady(ready, deadline))) {
+        q.stats.dropped++;
+        return;
+      }
+      // Its mount can take it; the conversation may be off (switched off while it waited, or while the plugin started).
+      if (ready && !this.options.scopes.isEnabled(pluginId, scopeKey)) return;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
         q.stats.dropped++;
         return;
       }
@@ -153,17 +195,20 @@ export class PluginHooks {
         timer = setTimeout(() => {
           controller.abort(new Error("timeout"));
           resolve("timeout");
-        }, this.timeoutMs);
+        }, remaining);
       });
       try {
-        const running = Promise.resolve().then(() => work(controller.signal)).then(() => "done" as const);
+        const running = Promise.resolve().then(() => work(controller.signal))
+          .then((result) => (result === HOOK_DROPPED ? "dropped" as const : result === HOOK_SKIPPED ? "skipped" as const : "done" as const));
         const outcome = await Promise.race([running, timeout]);
         if (outcome === "timeout") {
           q.stats.timedOut++;
           q.stuck++;
           void running.catch(() => undefined).finally(() => { q.stuck--; });
           this.options.log.warn("plugin handler ran out of time", { plugin: pluginId, event: kind, timeoutMs: this.timeoutMs });
-        } else {
+        } else if (outcome === "dropped") {
+          q.stats.dropped++;
+        } else if (outcome === "done") {
           q.stats.delivered++;
         }
       } catch (err) {
@@ -175,6 +220,27 @@ export class PluginHooks {
     });
     // The queue is shared by every conversation: its drain is never part of a job's run.
     if (!q.running) void detachedFromJob(() => this.drain(q));
+  }
+
+  /**
+   * `ready`, or false when it throws or has not answered by the deadline. Its signal is aborted when this returns,
+   * whatever the answer, so the subscriber drops its wait; the timer is always cleared.
+   */
+  private async whenReady(ready: HookReady, deadline: number): Promise<boolean> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), Math.max(0, deadline - Date.now()));
+    let onAbort: (() => void) | undefined;
+    const expired = new Promise<false>((resolve) => {
+      onAbort = () => resolve(false);
+      controller.signal.addEventListener("abort", onAbort, { once: true });
+    });
+    try {
+      return await Promise.race([Promise.resolve().then(() => ready(controller.signal)).then((ok) => ok === true, () => false), expired]);
+    } finally {
+      clearTimeout(timer);
+      if (onAbort) controller.signal.removeEventListener("abort", onAbort);
+      controller.abort();
+    }
   }
 
   private async drain(queue: Queue): Promise<void> {

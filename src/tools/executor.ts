@@ -4,13 +4,13 @@ import { z } from "zod";
 import type { ToolRunOutcome, ToolRunner } from "../llm/agent-loop";
 import type { JsonSchemaTool, LlmToolCall } from "../llm/types";
 import type { Logger } from "../logger";
-import type { Capability } from "../scope";
+import { instanceIdOfScope, type Capability } from "../scope";
 import {
   CORE_GROUP, DEFER_ABOVE, LANE_GROUPS_IDLE_MS, MAX_SURFACE_LANES, SELF_SERVICE_KINDS, TOOL_LOAD, TOOL_LOAD_SPEC, WITHHELD_KINDS,
   denialCorrectionNotice, describeToolLoad, groupRank, groupsForTopic, mayActOnMembers, toolGroupOf, type DeferredGroup, type WithheldKind,
 } from "./groups";
 import { denialSentences, looksLikeToolDenial } from "../llm/guards";
-import { holdsTool, intersectAccess, ToolError, ToolImageOutput, type ToolActivity, type ToolContext, type ToolSpec, type ToolSurface } from "./types";
+import { holdsTool, intersectAccess, ToolError, ToolImageOutput, type ToolActivity, type ToolContext, type ToolRoute, type ToolSpec, type ToolSurface } from "./types";
 
 // biome-ignore lint/suspicious/noExplicitAny: heterogeneous registry of tool specs
 export type AnyToolSpec = ToolSpec<any>;
@@ -69,7 +69,8 @@ export interface ToolFailure {
  */
 export class ToolExecutor {
   private readonly byName = new Map<string, AnyToolSpec>();
-  private readonly schemaCache = new Map<string, Record<string, unknown>>();
+  /** JSON schemas by the zod schema they were made from: two routes of one tool name never share an entry. */
+  private readonly schemaCache = new WeakMap<z.ZodType, Record<string, unknown>>();
   private failureListener: ((failure: ToolFailure) => void) | null = null;
   /** Groups a lane attached with `tool_load`, kept while the lane is in use. Never part of an authorization. */
   private readonly lanes = new Map<string, { groups: Set<string>; at: number }>();
@@ -115,11 +116,30 @@ export class ToolExecutor {
   /**
    * A short fingerprint of a registered tool's argument schema, or `null` when no tool has the name: a tool lesson is
    * bound to it and retired when it changes (DU-97). The description is left out; rewording does not change a tool.
+   *
+   * A tool with routes (a channel tool on several instances) has one schema per route. With the `scopeKey` of a
+   * conversation the fingerprint is that conversation's route (`null` when its instance has none); without one, or
+   * for `global`, it is taken over the distinct schemas of every route, sorted, so it does not depend on the order
+   * the instances started in and changes when any of them changes. One distinct schema gives the plain fingerprint.
    */
-  schemaVersion(name: string): string | null {
+  schemaVersion(name: string, scopeKey?: string): string | null {
     const spec = this.lookup(name);
     if (!spec) return null;
-    return createHash("sha256").update(JSON.stringify(schemaShape(this.jsonSchemaOf(spec)))).digest("hex").slice(0, 16);
+    const routes = spec.resolve ? spec.routes?.() : undefined;
+    if (!routes) return this.fingerprint(spec);
+    const instanceId = scopeKey === undefined ? null : instanceIdOfScope(scopeKey);
+    if (instanceId !== null) {
+      const route = routes.get(instanceId);
+      return route ? this.fingerprint(route) : null;
+    }
+    const versions = [...new Set([...routes.values()].map((route) => this.fingerprint(route)))].sort();
+    if (versions.length === 0) return null;
+    if (versions.length === 1) return versions[0]!;
+    return createHash("sha256").update(JSON.stringify(versions)).digest("hex").slice(0, 16);
+  }
+
+  private fingerprint(source: Pick<ToolRoute, "schema" | "parameters">): string {
+    return createHash("sha256").update(JSON.stringify(schemaShape(this.jsonSchemaOf(source)))).digest("hex").slice(0, 16);
   }
 
   /** A registered tool, or the executor's own `tool_load` (never part of `specs()`: it exists only in a turn with deferred groups). */
@@ -170,21 +190,18 @@ export class ToolExecutor {
 
   /**
    * Adds a tool at runtime (plugins, §12.2.1). Throws when a tool with the same
-   * name is active. The returned disposer removes exactly this spec and its
-   * cached JSON schema; calling it again, or after the name was re-registered
-   * by someone else, is a no-op.
+   * name is active. The returned disposer removes exactly this spec; calling it
+   * again, or after the name was re-registered by someone else, is a no-op.
    */
   register(spec: AnyToolSpec): () => void {
     if (this.byName.has(spec.name) || spec.name === TOOL_LOAD) throw new Error(`duplicate tool name: ${spec.name}`);
     this.byName.set(spec.name, spec);
-    this.schemaCache.delete(spec.name);
     let disposed = false;
     return () => {
       if (disposed) return;
       disposed = true;
       if (this.byName.get(spec.name) !== spec) return;
       this.byName.delete(spec.name);
-      this.schemaCache.delete(spec.name);
     };
   }
 
@@ -211,6 +228,8 @@ export class ToolExecutor {
       }
       return code ? `unavailable:${code}` : "unavailable";
     }
+    // A tool with routes and none for this conversation is not offered, listed or loaded here: `execute` refuses it.
+    if (spec.resolve && !this.routeOf(spec, ctx)) return "unavailable:no_route";
     return null;
   }
 
@@ -269,7 +288,7 @@ export class ToolExecutor {
   getVisibleTools(ctx: ToolContext, allow?: ReadonlySet<string>): JsonSchemaTool[] {
     return this.visibleSpecs(ctx)
       .filter((s) => !allow || allow.has(s.name))
-      .map((s) => this.definitionOf(s));
+      .map((s) => this.definitionOf(s, ctx));
   }
 
   /**
@@ -318,7 +337,7 @@ export class ToolExecutor {
     return {
       definitions: () => {
         const { offered, deferred } = this.surface(ctx, lane, keep);
-        const tools = offered.map((s) => this.definitionOf(s));
+        const tools = offered.map((s) => this.definitionOf(s, ctx));
         if (deferred.length) tools.push({ ...this.definitionOf(TOOL_LOAD_SPEC), description: describeToolLoad(deferred) });
         return tools;
       },
@@ -418,8 +437,21 @@ export class ToolExecutor {
     else entry.at = this.now();
   }
 
-  private definitionOf(spec: AnyToolSpec): JsonSchemaTool {
-    return { name: spec.name, description: spec.description, parameters: this.jsonSchemaOf(spec) };
+  /** What the model is told about a tool: for a tool with routes, the route of this caller's conversation. */
+  private definitionOf(spec: AnyToolSpec, ctx?: ToolContext): JsonSchemaTool {
+    const route = (ctx && this.routeOf(spec, ctx)) || spec;
+    return { name: spec.name, description: route.description, parameters: this.jsonSchemaOf(route) };
+  }
+
+  /** The part of a tool that describes, parses and runs a call here: its route (`ToolSpec.resolve`), else the spec itself. */
+  // biome-ignore lint/suspicious/noExplicitAny: heterogeneous registry of tool specs
+  private routeOf(spec: AnyToolSpec, ctx: ToolContext): ToolRoute<any> | null {
+    if (!spec.resolve) return spec;
+    try {
+      return spec.resolve(ctx);
+    } catch {
+      return null;
+    }
   }
 
   /** A model may have been waiting since the tools were offered. Never let a revoked grant
@@ -449,7 +481,9 @@ export class ToolExecutor {
     };
     const spec = this.lookup(call.name);
     // Re-check visibility at execution time: a tool the caller cannot see is treated as nonexistent.
-    if (!spec || !this.isVisible(spec, ctx)) {
+    // A tool with routes is parsed and run by the route of this conversation, with that route's own schema, once.
+    const route = spec && this.isVisible(spec, ctx) ? this.routeOf(spec, ctx) : null;
+    if (!spec || !route) {
       this.log.warn("blocked tool call outside caller's visible set", audit);
       return { content: `Tool ${call.name} does not exist or the current user may not use it.`, isError: true, refused: "not_visible" };
     }
@@ -459,14 +493,14 @@ export class ToolExecutor {
     } catch {
       return { content: "The arguments are not valid JSON. Fix them and try again.", isError: true };
     }
-    const parsed = spec.schema.safeParse(rawArgs);
+    const parsed = route.schema.safeParse(rawArgs);
     if (!parsed.success) {
       const content = `Argument validation failed: ${summarizeIssues(parsed.error)}`;
       this.reportFailure(call, ctx, content);
       return { content, isError: true };
     }
     try {
-      const result = await spec.execute(parsed.data, ctx);
+      const result = await route.execute(parsed.data, ctx);
       const data = result instanceof ToolImageOutput ? result.data : result;
       this.log.info("tool executed", { ...audit, ok: true, ms: Math.round(performance.now() - started) });
       return {
@@ -490,15 +524,15 @@ export class ToolExecutor {
     }
   }
 
-  private jsonSchemaOf(spec: AnyToolSpec): Record<string, unknown> {
-    if (spec.parameters) return spec.parameters;
-    let schema = this.schemaCache.get(spec.name);
+  private jsonSchemaOf(source: Pick<ToolRoute, "schema" | "parameters">): Record<string, unknown> {
+    if (source.parameters) return source.parameters;
+    let schema = this.schemaCache.get(source.schema);
     if (!schema) {
-      schema = z.toJSONSchema(spec.schema, { target: "draft-07", io: "input", unrepresentable: "any" }) as Record<
+      schema = z.toJSONSchema(source.schema, { target: "draft-07", io: "input", unrepresentable: "any" }) as Record<
         string,
         unknown
       >;
-      this.schemaCache.set(spec.name, schema);
+      this.schemaCache.set(source.schema, schema);
     }
     return schema;
   }
