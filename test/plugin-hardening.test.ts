@@ -294,6 +294,91 @@ describe("where a handler may act", () => {
   }, 20_000);
 });
 
+// ---------------------------------------------------------------- events during set-up or a reload (BUG-33)
+
+describe("an event that arrives while the plugin is starting or stopping", () => {
+  const message = (text: string) => ({ scopeKey: GROUP, messageId: `m-${text}`, sender: { id: "7", name: "Alice" }, text, attachments: [], at: 1 });
+
+  /** A reader whose set-up waits for `release` after it subscribed. */
+  function slowStart() {
+    const heard: string[] = [];
+    const setup = Promise.withResolvers<void>();
+    const w = world({ automation: ["observe:message"] }, async (api) => {
+      api.on("message", (event) => { heard.push(event.text); });
+      await setup.promise;
+    });
+    w.scopes.set("probe", GROUP, true, "test");
+    return { w, heard, release: () => setup.resolve(), fail: (err: Error) => setup.reject(err) };
+  }
+
+  test("is delivered once set-up finishes within the handler's time", async () => {
+    const { w, heard, release } = slowStart();
+    const enabling = w.manager.enable("probe");
+    for (let i = 0; i < 100 && !w.hooks.has("message"); i++) await Bun.sleep(1);
+    expect(w.hooks.has("message")).toBe(true);
+    w.hooks.emit("message", GROUP, message("early"));
+    await Bun.sleep(10);
+    expect(heard).toEqual([]);
+    release();
+    await enabling;
+    await w.hooks.idle();
+    expect(heard).toEqual(["early"]);
+    expect(w.hooks.stats("probe")).toEqual({ delivered: 1, failed: 0, timedOut: 0, dropped: 0 });
+  });
+
+  test("is counted as dropped when set-up does not finish in time, or fails", async () => {
+    const stalled = slowStart();
+    const enabling = stalled.w.manager.enable("probe");
+    for (let i = 0; i < 100 && !stalled.w.hooks.has("message"); i++) await Bun.sleep(1);
+    stalled.w.hooks.emit("message", GROUP, message("too early"));
+    // The world's handlers have 50 ms: the wait for set-up is bounded by the same time.
+    await stalled.w.hooks.idle();
+    expect(stalled.w.hooks.stats("probe")).toEqual({ delivered: 0, failed: 0, timedOut: 0, dropped: 1 });
+    stalled.release();
+    await enabling;
+    await stalled.w.hooks.idle();
+    expect(stalled.heard).toEqual([]);
+    // Once it runs, events reach it as usual.
+    stalled.w.hooks.emit("message", GROUP, message("later"));
+    await stalled.w.hooks.idle();
+    expect(stalled.heard).toEqual(["later"]);
+    expect(stalled.w.hooks.stats("probe")).toMatchObject({ delivered: 1, dropped: 1 });
+
+    const failing = slowStart();
+    const failed = failing.w.manager.enable("probe");
+    for (let i = 0; i < 100 && !failing.w.hooks.has("message"); i++) await Bun.sleep(1);
+    failing.w.hooks.emit("message", GROUP, message("never"));
+    failing.fail(new Error("set-up failed"));
+    await expect(failed).rejects.toThrow("set-up failed");
+    await failing.w.hooks.idle();
+    expect(failing.heard).toEqual([]);
+    expect(failing.w.hooks.stats("probe")).toEqual({ delivered: 0, failed: 0, timedOut: 0, dropped: 1 });
+  });
+
+  test("that waited for a mount that has since been stopped is counted as dropped, not handled", async () => {
+    const heard: string[] = [];
+    const gate = Promise.withResolvers<void>();
+    const w = world({ automation: ["observe:message"] }, (api) => {
+      api.on("message", async (event) => {
+        heard.push(event.text);
+        if (event.text === "first") await gate.promise;
+      });
+    });
+    await w.manager.enable("probe");
+    w.scopes.set("probe", GROUP, true, "test");
+    w.hooks.emit("message", GROUP, message("first"));
+    w.hooks.emit("message", GROUP, message("second"));
+    await Bun.sleep(5);
+    // The plugin stops (a disable, or the first half of a reload) while "second" waits in its queue.
+    const stopping = w.manager.disable("probe");
+    gate.resolve();
+    await stopping;
+    await w.hooks.idle();
+    expect(heard).toEqual(["first"]);
+    expect(w.hooks.stats("probe")).toMatchObject({ dropped: 1 });
+  });
+});
+
 // ---------------------------------------------------------------- scheduled jobs
 
 describe("a scheduled job of a plugin", () => {

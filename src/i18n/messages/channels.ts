@@ -11,7 +11,6 @@ export const channels = messages(
     "channels.error.notFound": "找不到这个通道实例。",
     "channels.tool.noStorage": "工具 {name} 无法使用插件存储或网络。",
     "channels.tool.unavailable": "工具 {name} 在这个会话的通道里不可用。",
-    "channels.tool.invalidArgs": "参数校验失败：{issues}",
   },
   {
     "channels.error.invalidId": "A channel instance ID may contain only lowercase letters, digits and hyphens.",
@@ -22,6 +21,5 @@ export const channels = messages(
     "channels.error.notFound": "Channel instance not found.",
     "channels.tool.noStorage": "The tool {name} cannot use plugin storage or the network.",
     "channels.tool.unavailable": "The tool {name} is not available on the channel of this conversation.",
-    "channels.tool.invalidArgs": "Invalid arguments: {issues}",
   },
 );

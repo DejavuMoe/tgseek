@@ -94,9 +94,6 @@ function mediaPlaceholder(kind: OutboundMedia["kind"], filename: string): string
   return `[${td(`chat.history.media.${known}`)} ${filename}]`;
 }
 
-/** How many message ids one `deleteMessages` round reports on. */
-export const DELETE_BATCH_SIZE = 100;
-
 interface Target {
   scope: Scope;
   port: ChannelPort;
@@ -113,7 +110,7 @@ interface Target {
  */
 export class ActionPort {
   constructor(
-    private readonly channels: Pick<ChannelRegistry, "findPort">,
+    private readonly channels: Pick<ChannelRegistry, "findPort" | "isRunning">,
     private readonly repos: Pick<Repos, "messages" | "settings">,
     private readonly log: Logger,
     /** Scrubs server details and secrets from every outgoing text (§6.5). */
@@ -141,11 +138,15 @@ export class ActionPort {
     return chatLocale(this.repos.settings, scopeKey);
   }
 
-  /** True when the channel instance of the conversation is connected. */
+  /**
+   * True when the channel instance of the conversation is registered and its adapter says it is running (BUG-10):
+   * a driver that is waiting for its connection (a reverse WebSocket, a reconnect) is not available yet, so work
+   * that waits for the channel (reminders, recovery notices, scheduled deletions) keeps waiting instead of failing.
+   */
   isAvailable(scopeKey: string): boolean {
     try {
-      this.target(scopeKey);
-      return true;
+      const { scope } = this.target(scopeKey);
+      return this.channels.isRunning(scope.instanceId);
     } catch {
       return false;
     }

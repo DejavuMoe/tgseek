@@ -360,6 +360,57 @@ describe("channel-scoped native tools", () => {
     expect((await h.run("alpha:chat:-1")).content).toBe("core");
   });
 
+  test("instances whose tool takes different arguments: each route's own schema describes, parses once and runs (BUG-08)", async () => {
+    // `city*` instances take { city }, `zip*` instances { zip }; the zip schema counts how often it is parsed.
+    const counted = { parses: 0 };
+    const routeTool = (id: string): ChannelToolSpec =>
+      id.startsWith("city")
+        ? demoAction(id, [], {
+          description: `city lookup of ${id}`,
+          schema: z.object({ city: z.string() }),
+          execute: async (args) => ({ instance: id, got: args }),
+        })
+        : demoAction(id, [], {
+          description: `zip lookup of ${id}`,
+          schema: z.object({ zip: z.string().transform((zip) => { counted.parses++; return `zip:${zip}`; }) }),
+          execute: async (args) => ({ instance: id, got: args }),
+        });
+    const propertiesOf = (h: ReturnType<typeof toolHarness>, scopeKey: string) => {
+      const definition = h.executor.getVisibleTools(h.ctx(scopeKey)).find((tool) => tool.name === "demo_action");
+      return { description: definition?.description, properties: Object.keys((definition?.parameters as { properties?: object } | undefined)?.properties ?? {}) };
+    };
+    for (const order of [["city1", "zip1", "zip2"], ["zip1", "city1", "zip2"], ["zip2", "zip1", "city1"]]) {
+      const h = toolHarness();
+      h.drivers.register(registration({ tools: (id) => [routeTool(id)] }, []));
+      for (const id of order) await h.manager.create({ id, platform: "multi", name: id, enabled: true });
+      expect(h.drivers.toolRoutes("demo_action").sort()).toEqual(["city1", "zip1", "zip2"]);
+
+      // What the model is told comes from the route of the caller's instance.
+      expect(propertiesOf(h, "city1:chat:-1")).toEqual({ description: "city lookup of city1", properties: ["city"] });
+      expect(propertiesOf(h, "zip1:chat:-2")).toEqual({ description: "zip lookup of zip1", properties: ["zip"] });
+      expect(propertiesOf(h, "zip2:chat:-3")).toEqual({ description: "zip lookup of zip2", properties: ["zip"] });
+
+      for (const zipInstance of ["zip1", "zip2"]) {
+        counted.parses = 0;
+        const out = await h.run(`${zipInstance}:chat:-2`, { zip: "10001" });
+        expect(out.isError, `${order.join(",")} → ${zipInstance}: ${out.content}`).toBe(false);
+        expect(JSON.parse(out.content)).toEqual({ instance: zipInstance, got: { zip: "zip:10001" } });
+        // Exactly one parse: the executor's, with the route's own schema.
+        expect(counted.parses).toBe(1);
+      }
+      const city = await h.run("city1:chat:-1", { city: "Paris" });
+      expect(city.isError, city.content).toBe(false);
+      expect(JSON.parse(city.content)).toEqual({ instance: "city1", got: { city: "Paris" } });
+      // The other instance's arguments do not pass the route's schema.
+      const wrong = await h.run("city1:chat:-1", { zip: "10001" });
+      expect(wrong.isError).toBe(true);
+      expect(wrong.content).toContain("city");
+      // The visibility rules are those of the route: the tool is still for groups only.
+      expect(h.executor.visibleNames(h.ctx("zip1:dm:5"))).not.toContain("demo_action");
+      expect((await h.executor.execute({ id: "t", name: "demo_action", argumentsJson: '{"zip":"1"}' }, h.ctx("zip1:dm:5"))).refused).toBe("not_visible");
+    }
+  });
+
   test("standard RBAC applies per route", async () => {
     const h = toolHarness();
     h.drivers.register(registration({ tools: (id) => [demoAction(id, [], { name: "demo_admin", anyOf: ["mod"] })] }, []));

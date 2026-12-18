@@ -528,16 +528,17 @@ export class ChannelDriverRegistry {
         if (!holdsTool(ctx.caller, name, route.anyOf)) return false;
         return route.visible ? route.visible(ctx) : true;
       },
+      // Instances of one driver may describe a tool differently: the executor offers, parses (once) and runs the
+      // route of the caller's instance, after the checks above.
+      resolve: (ctx) => {
+        const route = routeOf(ctx);
+        return route ? { description: route.description, schema: route.schema, ...(route.parameters ? { parameters: route.parameters } : {}), execute: (args, at) => route.execute(args, at) } : null;
+      },
       async execute(args, ctx) {
+        // The executor runs the resolved route; a caller that does not resolve gets the route without a second parse.
         const route = routeOf(ctx);
         if (!route) throw new ToolError(msg("channels.tool.unavailable", { name }));
-        // Instances of one driver may describe a tool differently: the route's own schema decides.
-        if (route.schema === primary.schema) return route.execute(args, ctx);
-        const parsed = route.schema.safeParse(args);
-        if (!parsed.success) {
-          throw new ToolError(msg("channels.tool.invalidArgs", { issues: parsed.error.issues.slice(0, 3).map((issue: { message: string }) => issue.message).join("; ") }));
-        }
-        return route.execute(parsed.data, ctx);
+        return route.execute(args, ctx);
       },
     };
     entry.unregister = this.tools.register(dispatcher);

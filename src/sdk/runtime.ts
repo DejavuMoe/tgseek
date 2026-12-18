@@ -403,6 +403,8 @@ function createPluginApi(
         allow("storage", "chat-history");
         if (!host?.history) throw missing("chat history");
         reachable(scopeKey);
+        // A handle kept from a mount that has stopped (a reload) reads nothing, even where the plugin is on again.
+        if (!lifetime.active()) throw new PluginToolError("The plugin is not active.");
         return host.history(scopeKey, limit);
       },
     },
@@ -411,6 +413,7 @@ function createPluginApi(
         allow("storage", "memory");
         if (!host?.memory) throw missing("memory");
         reachable(scopeKey);
+        if (!lifetime.active()) throw new PluginToolError("The plugin is not active.");
         const memory = host.memory;
         return await lifetime.track(() => memory.search(scopeKey, query, options.limit ?? 5));
       },
@@ -495,6 +498,12 @@ function createPluginApi(
           const threadId = event === "message" ? (payload as { threadId?: string }).threadId : undefined;
           const context = eventContext(chatOf(payload.scopeKey), AbortSignal.any([signal, lifetime.signal]), { free: false, ...(threadId ? { threadId } : {}) });
           await lifetime.track(async () => handle(payload, context));
+        }, async () => {
+          // Subscribed during set-up: an event may arrive before set-up finished. The hooks bound this wait by the
+          // handler's time and count an event this mount never takes (set-up failed, or the mount was stopped) as dropped.
+          if (lifetime.active()) return true;
+          await lifetime.ready;
+          return lifetime.active();
         }), `plugin:on:${event}`);
       } else {
         throw new Error(`plugin ${pluginId}: unknown event ${String(event)}`);
