@@ -215,7 +215,10 @@ export async function requestStream(
   const type = res.headers.get("content-type") ?? "";
   if (!res.body || /\bjson\b/i.test(type)) {
     const json = parseJsonBody(await readText(res, signal), res.status);
-    if (!isRecord(json)) throw new LlmError("malformed provider response");
+    // Gemini gateways may return the entire stream as a JSON array of chunks.
+    if (!isRecord(json) && !(Array.isArray(json) && json.length && json.every(isRecord))) {
+      throw new LlmError("malformed provider response");
+    }
     return { json };
   }
   const source = sseEvents(res.body, onActivity);

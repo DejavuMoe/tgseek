@@ -187,7 +187,7 @@ export class Playground {
         quiet: true,
         sessionKey: "playground",
         messages,
-        ...(definitions.length && !last ? { tools: definitions, toolChoice: "auto" as const } : {}),
+        ...(definitions.length ? { tools: definitions, toolChoice: last ? "none" : "auto" } : {}),
         ...(signal ? { abortSignal: signal } : {}),
       });
       callLatencyMs.push(response.latencyMs);

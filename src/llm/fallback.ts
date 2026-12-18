@@ -587,6 +587,7 @@ export class FallbackManager {
 
     const tried: FallbackProbeOutcome[] = [];
     const backups: BackupModel[] = [];
+    let budgetStopped = false;
     for (const c of ranked.slice(0, MAX_FALLBACK_PROBES)) {
       if (this.abort.signal.aborted) return prev;
       try {
@@ -607,7 +608,10 @@ export class FallbackManager {
           if (backups.length === MAX_AUTO_FALLBACKS) break;
         }
       } catch (err) {
-        if (err instanceof BudgetExhaustedError) break;
+        if (err instanceof BudgetExhaustedError) {
+          budgetStopped = true;
+          break;
+        }
         const error = errorParam(err);
         tried.push({ providerId: c.provider.id, modelId: c.model.id, training: c.model.training, result: td("llm.fallback.probe.error", { error }), error });
       }
@@ -626,7 +630,7 @@ export class FallbackManager {
       })
       : "";
     const chosen = backups[0];
-    if (chosen) {
+    if (chosen && !budgetStopped) {
       const changed = chosen.providerId !== prev.providerId || chosen.modelId !== prev.modelId;
       state = {
         ...state,
@@ -658,11 +662,23 @@ export class FallbackManager {
     const refused = new Set(tried.filter((c) => TRAINING_REJECTED_RE.test(c.detail ?? c.result)).map((c) => `${c.providerId}/${c.modelId}`));
     const retained: BackupModel[] = [];
     for (const backup of prev.backups) {
-      if (refused.has(`${backup.providerId}/${backup.modelId}`)) continue;
+      if (!budgetStopped && refused.has(`${backup.providerId}/${backup.modelId}`)) continue;
       const fresh = found.find(({ provider, model }) => provider.id === backup.providerId && model.id === backup.modelId)?.model;
       if (fresh && (fresh.free === false || fresh.tools === false || (fresh.type !== null && fresh.type !== "chat"))) continue;
       const updated = { ...backup, training: fresh?.training ?? backup.training };
       if (backupAllowed(state, updated)) retained.push(updated);
+    }
+    state = {
+      ...state, backups: retained,
+      providerId: retained[0]?.providerId ?? null,
+      modelId: retained[0]?.modelId ?? null,
+      training: retained[0]?.training ?? null,
+      selectedAt: retained[0] ? prev.selectedAt : null,
+    };
+    // An incomplete scan can disqualify old entries from listings but cannot report a probe outcome.
+    if (budgetStopped) {
+      saveFallbackState(repos, state);
+      return state;
     }
     const noteFor = (locale: Locale) => {
       const parts = { retained: retained.length ? t(locale, "llm.fallback.note.retained") : "", errors: errorsNote(locale) };
@@ -671,13 +687,7 @@ export class FallbackManager {
         : t(locale, "llm.fallback.note.noneFound", parts);
     };
     const note = noteFor(defaultLocale());
-    state = {
-      ...state, checkedAt, note, candidates, backups: retained,
-      providerId: retained[0]?.providerId ?? null,
-      modelId: retained[0]?.modelId ?? null,
-      training: retained[0]?.training ?? null,
-      selectedAt: retained[0] ? prev.selectedAt : null,
-    };
+    state = { ...state, checkedAt, note, candidates };
     saveFallbackState(repos, state);
     const modelOf = (c: FallbackProbeOutcome) => `${c.providerId}/${c.modelId}`;
     log.warn("no fallback model available", { note, candidates: tried.map((c) => `${modelOf(c)}: ${candidateReason(c, "en")}`) });
