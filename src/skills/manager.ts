@@ -419,7 +419,9 @@ export class SkillManager {
     const reason = (input.reason ?? "").trim().slice(0, 1_000);
     const files = proposedFiles ?? current?.files ?? {};
     if (input.mode === "confirm") {
+      const base = current ? this.version(id) : null;
       const draft = this.draftsRepo().create({ skillId: id, action, content, files, scopes, reason });
+      if (base) this.opts.repo.bindDraft(draft.id, base);
       this.opts.log?.info("skill draft saved for approval", { skill: id, action, draft: draft.id, source: input.source });
       return this.proposed(input, { applied: false, action, draft });
     }
@@ -468,6 +470,10 @@ export class SkillManager {
     const fields = { content: draft.content, files: draft.files, scopes: draft.scopes, source: "agent" as const, note };
     let skill: SkillDetail;
     const existing = this.opts.repo.get(draft.skillId);
+    if (draft.action === "create" && existing) throw new SkillError(msg("skills.error.idTaken"), 409, "SKILL_EXISTS");
+    if (draft.action === "update" && existing && this.opts.repo.draftBase(draft.id) !== this.version(draft.skillId)) {
+      throw new SkillError("The skill changed since this draft was created.", 409, "SKILL_DRAFT_STALE");
+    }
     const previousRevisionId = existing ? this.ensureBaseline(existing) : null;
     if (existing) {
       skill = this.update(draft.skillId, fields);
@@ -478,6 +484,7 @@ export class SkillManager {
     }
     drafts.resolve(draft.id, "approved");
     const revisionId = this.opts.revisions?.latest(draft.skillId)?.id ?? null;
+    this.opts.repo.forgetDraft(draft.id);
     const resolved = drafts.get(draft.id) ?? draft;
     this.resolved(resolved, "approved", { previousRevisionId, revisionId });
     return { draft: resolved, skill, revisionId };
@@ -488,6 +495,7 @@ export class SkillManager {
     const drafts = this.draftsRepo();
     const draft = this.pendingDraft(draftId);
     drafts.resolve(draft.id, "rejected");
+    this.opts.repo.forgetDraft(draft.id);
     const resolved = drafts.get(draft.id) ?? draft;
     this.resolved(resolved, "rejected");
     return resolved;
@@ -508,6 +516,12 @@ export class SkillManager {
   private draftsRepo(): SkillDraftsRepo {
     if (!this.opts.drafts) throw new SkillError(msg("skills.error.draftsUnavailable"), 503, "SKILL_DRAFTS_UNAVAILABLE");
     return this.opts.drafts;
+  }
+
+  version(id: string): string | null {
+    const skill = this.opts.repo.get(id);
+    if (!skill) return null;
+    return JSON.stringify([this.ensureBaseline(skill), skill.trackedSince, skill.enabled, skill.updatedAt]);
   }
 
   /** The id of the newest revision, recording the current text first when the skill has none. */
@@ -730,7 +744,9 @@ export class SkillManager {
         } catch {
           dir = null;
         }
-        return this.read(args.id, ctx.scope.key, SKILL_READ_LIMIT, dir);
+        const result = this.read(args.id, ctx.scope.key, SKILL_READ_LIMIT, dir);
+        if (ctx.turn?.turnId) this.opts.repo.noteRead(ctx.turn.turnId, args.id);
+        return result;
       },
     }) as unknown as ToolSpec;
   }

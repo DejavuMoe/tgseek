@@ -68,7 +68,7 @@ function harness() {
     }));
   };
   /** Records the outcome only (nothing is queued). */
-  const record = (t: FinishedTurn) => pipeline.turnEnded({ ...t, learningEnabled: false });
+  const record = (t: FinishedTurn) => pipeline.turnEnded({ ...t, wake: "random" });
   /** Records the turn and runs the learning step now, returning its report. */
   const learnNow = (t: FinishedTurn, recovered = false) => {
     record(t);
@@ -499,6 +499,7 @@ describe("pipeline: learning after the turn", () => {
     expect(owner.revisions).toEqual([{
       skillId: "release-notes", content: SKILL_MD.replace("changelog", "changelog and the tags"), reason: "step 1 was incomplete", ownerId: OWNER_ID,
       evidence: { turnId: second.turnId, turns: [second.turnId], reason: "Also read the tags" },
+      trusted: [second.userText, "Also read the tags"], untrusted: [],
     }]);
     expect(first.turnId).not.toBe(second.turnId);
 

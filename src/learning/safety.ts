@@ -14,6 +14,7 @@
  */
 import type { LessonKind, LessonReach } from "../db/repo/lessons";
 import type { LearningOrigin } from "../db/repo/outcomes";
+import type { LlmClient } from "../llm/types";
 import type { UsageRepo } from "../db/repo/usage";
 import { containsRegisteredSecret, redact } from "../logger";
 import { GLOBAL_SCOPE_KEY } from "../scope";
@@ -267,11 +268,19 @@ export interface LearningBudgetDeps {
   now?: () => number;
 }
 
-/**
- * The daily token budget of the purpose `learning`: the learning pass,
- * the reflection, skill drafting and episode summaries. Past it they pause
- * until the next local day; replies are never affected.
- */
+export class LearningBudgetExceeded extends Error {}
+
+// Structured output can issue a second request to repair JSON.
+export function budgeted(llm: LlmClient, budget: Pick<LearningBudget, "allow">): LlmClient {
+  return {
+    generate(params) {
+      if (!budget.allow()) throw new LearningBudgetExceeded();
+      return llm.generate(params);
+    },
+  };
+}
+
+/** Daily allowance for learning, reflection, drafting and episode summaries. */
 export class LearningBudget {
   private noticedDay = "";
 

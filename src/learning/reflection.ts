@@ -54,7 +54,7 @@ import { localDate } from "../util/time";
 import { collectEvidence, NO_EVIDENCE, type GroupEvidence } from "./evidence";
 import type { LessonCandidate, LessonStore } from "./lessons";
 import type { PreferenceLearner } from "./preferences";
-import type { LearningBudget, LessonAuthor } from "./safety";
+import { budgeted, LearningBudgetExceeded, type LearningBudget, type LessonAuthor } from "./safety";
 import type { SkillLifecycle } from "./skills";
 
 export { MEMBER_MIN_SIGNALS, REFLECTION_WINDOW_MS };
@@ -357,27 +357,41 @@ export class ReflectionService {
         .recent({ since: now - REFLECTION_WINDOW_MS, limit: MAX_RECENT_TRACES })
         .filter((t) => t.scopeKey === GLOBAL_SCOPE_KEY || this.deps.learningEnabled?.(t.scopeKey) !== false);
       report.traces = traces.length;
+      // Keep the newest trace id of each reviewed group while this pass is incomplete.
+      const progressKey = "reflection_reviewed_heads";
+      const reviewed = new Set((settings.get(progressKey) ?? "").split(",").map(Number));
       const groups = evidenceGroups(traces, cursor)
+        .filter(g => opts.manual || !reviewed.has(g.traces[0]!.id))
         .filter((g) => g.fresh > 0 && (g.kind === "owner" || (g.kind === "moderator" ? g.signals >= 1 : g.signals >= MEMBER_MIN_SIGNALS)))
         .sort((a, b) => Number(b.kind === "owner") - Number(a.kind === "owner") || b.signals - a.signals)
-        .slice(0, MAX_GROUPS);
+        .slice(0, MAX_GROUPS + 1);
       if (groups.length === 0) {
         if (head > cursor && !opts.manual) settings.set(REFLECTION_CURSOR_KEY, String(head));
         return { ...report, skipped: "no-traces" };
       }
       if (!this.deps.slotAvailable(SLOT)) return { ...report, skipped: "no-model" };
       let failure: ReflectionReport["skipped"];
-      for (const group of groups) {
+      for (const group of groups.slice(0, MAX_GROUPS)) {
         if (!opts.manual && !this.deps.budget.allow(now)) {
-          failure ??= "budget";
+          failure = "budget";
           break;
         }
-        const outcome = await this.review(group, report, now);
+        const outcome = await this.review(group, report, now, !!opts.manual);
+        if (outcome === "budget") {
+          failure = "budget";
+          break;
+        }
+        reviewed.add(group.traces[0]!.id);
         if (outcome) failure ??= outcome;
         else report.groups++;
       }
       // What was read is not read again, also when a group's answer was unusable: the next records bring it back.
-      if (failure !== "budget" && head > this.cursor()) settings.set(REFLECTION_CURSOR_KEY, String(head));
+      if (!opts.manual && (failure === "budget" || groups.length > MAX_GROUPS)) {
+        settings.set(progressKey, traces.filter(t => reviewed.has(t.id)).map(t => t.id).join(","));
+      } else if (groups.length <= MAX_GROUPS && head > this.cursor()) {
+        settings.set(REFLECTION_CURSOR_KEY, String(head));
+        settings.set(progressKey, "");
+      }
       this.deps.log?.info("reflection done", { ...report, manual: opts.manual === true });
       return report.groups === 0 && failure ? { ...report, skipped: failure } : report;
     } finally {
@@ -445,12 +459,12 @@ export class ReflectionService {
   }
 
   /** Reviews one group. Returns why its answer could not be used, or undefined. */
-  private async review(group: EvidenceGroup, report: ReflectionReport, now: number): Promise<ReflectionReport["skipped"]> {
+  private async review(group: EvidenceGroup, report: ReflectionReport, now: number, manual: boolean): Promise<ReflectionReport["skipped"]> {
     const shown = this.shownLessons(group);
     const evidence = this.evidenceOf(group, now);
     let plan: ReflectionPlan;
     try {
-      const answer = await generateStructured(this.deps.llm, {
+      const answer = await generateStructured(manual ? this.deps.llm : budgeted(this.deps.llm, this.deps.budget), {
         slot: SLOT,
         purpose: "learning",
         scopeKey: group.scopeKey === GLOBAL_SCOPE_KEY ? undefined : group.scopeKey,
@@ -467,10 +481,13 @@ export class ReflectionService {
       }
       plan = answer.value;
     } catch (err) {
+      if (err instanceof LearningBudgetExceeded) return "budget";
       this.deps.log?.warn("reflection: model unavailable", { group: group.kind, err });
       return "model-error";
     }
 
+    const disabled = () => group.traces.some(t => this.deps.learningEnabled?.(t.scopeKey) === false);
+    if (disabled()) return "disabled";
     const byId = new Map(group.traces.map((t) => [t.id, t]));
     const shownIds = new Set(shown.map((l) => l.id));
     const untrusted = [...group.traces.filter((t) => t.kind === "tool_error").map((t) => t.summary), ...evidence.untrusted];
@@ -500,6 +517,7 @@ export class ReflectionService {
       const evidence = evidenceOf(cited);
       const candidate: LessonCandidate = { text: item.text, about: item.about, subject: item.subject, basis: "reflection", replaces: item.replaces && shownIds.has(item.replaces) ? item.replaces : null };
       const nearId = await this.deps.lessons.nearOf(candidate, author);
+      if (disabled()) return "disabled";
       const result = this.deps.lessons.propose(candidate, { author, source: "reflection", eventSource: "reflection", evidence, untrusted, trusted, now, nearId });
       if (result.status === "refused") {
         report.rejected++;
@@ -551,7 +569,7 @@ export class ReflectionService {
         const result = this.deps.skillLifecycle.propose({
           skillId: p.skillId || undefined, content: p.content, scopes: p.scopes, reason: p.reason || "reflection",
           evidence: evidenceOf(cited), ownerId: cited[0]?.callerId ?? null,
-        }, "reflection");
+        }, "reflection", { untrusted, trusted });
         if (!result) report.rejected++;
         else if (result.applied) report.applied++;
         else {
