@@ -9,7 +9,7 @@ import { MAX_TRANSCRIPTION_BYTES, mediaKindOf, MultimodalClient } from "../src/l
 import { BudgetExhaustedError, BudgetService } from "../src/llm/budget";
 import { LlmRegistry } from "../src/llm/registry";
 import { messageTextOf } from "../src/llm/types";
-import { indexMemoryEmbeddings, searchMemoriesHybrid } from "../src/memory/search";
+import { MemoryIndexer, searchMemoriesHybrid } from "../src/memory/search";
 import { PlaybookRegistry } from "../src/playbooks";
 import { SecretsVault } from "../src/secrets/vault";
 import { RuntimeSettings } from "../src/settings";
@@ -328,11 +328,15 @@ test("the active embedding slot indexes old facts and updates hybrid recall afte
   const memory = repos.memories.save({ scopeKey: GROUP_SCOPE, fact: "Conference location", createdBy: OWNER_ID, targetUserId: null });
   const signal = new AbortController().signal;
   const current = () => multimodal.memoryEmbedder(signal);
-  await indexMemoryEmbeddings(repos, current, 0, (text) => text, signal);
+  const tasks = new TaskTracker();
+  const indexer = new MemoryIndexer({ repos, embedder: current, scrub: (text) => text, tasks, signal });
+  indexer.tick();
+  expect(await tasks.idle(5_000)).toBe(true);
   expect(seen).toHaveLength(0);
   assign("embedding");
   const openai = current()!;
-  await indexMemoryEmbeddings(repos, current, 0, (text) => text, signal);
+  indexer.tick();
+  expect(await tasks.idle(5_000)).toBe(true);
   // Automatic recall (`related`): the question shares no word with the fact, so only the vectors can find it.
   const recall = { scopeKey: GROUP_SCOPE, query: "Where is the venue?", related: true };
   expect(await searchMemoriesHybrid(repos, { ...recall, ...openai })).toEqual([memory]);
@@ -340,7 +344,8 @@ test("the active embedding slot indexes old facts and updates hybrid recall afte
   const gemini = current()!;
   // Vectors of another model are never compared: nothing is found until the new model has indexed the fact.
   expect(await searchMemoriesHybrid(repos, { ...recall, ...gemini })).toEqual([]);
-  await indexMemoryEmbeddings(repos, current, 0, (text) => text, signal);
+  indexer.tick();
+  expect(await tasks.idle(5_000)).toBe(true);
   expect(await searchMemoriesHybrid(repos, { ...recall, ...gemini })).toEqual([memory]);
   expect(repos.memories.hasEmbeddings(GROUP_SCOPE, openai.model, Date.now())).toBe(false);
 });

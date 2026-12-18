@@ -39,7 +39,7 @@ function world() {
   });
   const call = async (ctx: ToolContext, args: Record<string, unknown>) => {
     const out = await executor.execute({ id: "c", name: TOOL, argumentsJson: JSON.stringify(args) }, ctx);
-    const data = (out.isError ? {} : JSON.parse(out.content)) as { count: number; matches: Match[]; searched: string; note: string; hint?: string };
+    const data = (out.isError ? {} : JSON.parse(out.content)) as { count: number; omittedForLength?: number; matches: Match[]; searched: string; note: string; hint?: string };
     return { ...out, data };
   };
   const ids = async (ctx: ToolContext, args: Record<string, unknown>) => (await call(ctx, args)).data.matches.map((m) => m.messageId);
@@ -231,6 +231,8 @@ describe("chat_history_search: results", () => {
     const r = await w.call(w.ctxFor("7"), { query: "keyword", limit: 20 });
     expect(r.isError).toBe(false);
     expect(r.content.length).toBeLessThan(6000);
+    expect(r.data.omittedForLength).toBeGreaterThan(0);
+    expect(r.data.matches.length + r.data.omittedForLength!).toBe(20);
     expect(r.data.count).toBeGreaterThan(0);
   });
 });

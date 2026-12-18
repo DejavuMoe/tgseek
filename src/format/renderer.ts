@@ -60,10 +60,6 @@ export function compileMarkdown(source: string, options?: TableOptions): TableRe
   return renderRichHtml(parseMarkdown(source), options);
 }
 
-export function renderMarkdown(document: MarkdownDocument): string {
-  return document.source;
-}
-
 export function renderPlainText(document: MarkdownDocument): string {
   return htmlToPlain(renderRichHtml(document).html);
 }

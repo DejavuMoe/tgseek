@@ -324,11 +324,6 @@ export function laneToolNames(turns: readonly SessionTurn[]): string[] {
 export const LANE_NOTE_MAX_CHARS = 1_500;
 const LANE_NOTE_ARGS_CHARS = 120;
 
-/** Whether a turn left tool work behind. */
-export function usedTools(turn: SessionTurn): boolean {
-  return turn.events.some((e) => e.kind === "tool_result");
-}
-
 /**
  * Splits a lane's turns (oldest first) into the ones still replayed and the
  * ones folded into the lane note: a turn is folded when its trigger message

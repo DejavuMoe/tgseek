@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { parseJsonAnswer } from "../src/llm/structured";
 import type { AgentTrace, NewAgentTrace } from "../src/db/repo/traces";
 import {
-  EARLY_GAP_MS, EARLY_IDLE_MS, evidenceGroups, parseReflectionPlan, REFLECTION_CURSOR_KEY, REFLECTION_PROMPT,
+  EARLY_GAP_MS, EARLY_IDLE_MS, evidenceGroups, ReflectionPlanSchema, REFLECTION_CURSOR_KEY, REFLECTION_PROMPT,
 } from "../src/learning/reflection";
 import {
   EVIDENCE_LANES, GROUP_EPISODE_CHARS, GROUP_EPISODES, GROUP_EXCERPT_CHARS, LANE_EXCERPT_CHARS, LANE_TURNS,
@@ -99,14 +100,15 @@ describe("evidence groups", () => {
   });
 });
 
-describe("parseReflectionPlan", () => {
+describe("ReflectionPlanSchema", () => {
   test("reads the first JSON object, also in a code fence, and repairs bad fields", () => {
-    const plan = parseReflectionPlan("Here you go:\n```json\n{\"lessons\":[{\"text\":\"Quote the release date\",\"about\":\"planet\",\"evidence\":\"x\"}],\"retire\":5}\n```");
-    expect(plan).toEqual({
+    const plan = parseJsonAnswer("Here you go:\n```json\n{\"lessons\":[{\"text\":\"Quote the release date\",\"about\":\"planet\",\"evidence\":\"x\"}],\"retire\":5}\n```", ReflectionPlanSchema);
+    if (!plan.ok) throw new Error(plan.reason);
+    expect(plan.value).toEqual({
       lessons: [{ text: "Quote the release date", about: "general", subject: undefined, evidence: [], replaces: undefined, merges: [] }],
       retire: [], preferences: [], skillProposals: [],
-    } as never);
-    expect(parseReflectionPlan("no json here")).toBeNull();
+    });
+    expect(parseJsonAnswer("no json here", ReflectionPlanSchema).ok).toBe(false);
   });
 });
 

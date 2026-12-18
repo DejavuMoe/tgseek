@@ -35,7 +35,7 @@ import type { LearnMode } from "../settings";
 import { AUTO_CONFIDENCE, MEMORY_CATEGORIES, normalizeFact, type Memory, type MemoryCategory } from "../db/repo/memories";
 import type { StoredMessage } from "../db/repo/messages";
 import { UNTRUSTED_DATA_RULE } from "../llm/prompts";
-import { generateStructured, parseJsonAnswer } from "../llm/structured";
+import { generateStructured } from "../llm/structured";
 import type { LlmClient, ModelSlotName } from "../llm/types";
 import { redact, type Logger } from "../logger";
 import { PLUGIN_ID_RE } from "../plugins/ids";
@@ -237,7 +237,7 @@ export interface AutoExtractDeps {
   llm: LlmClient;
   /** Whether a request on the slot can be served (by its own model or a stand-in). */
   slotAvailable: (slot: ModelSlotName) => boolean;
-  /** The `autoExtractEnabled` runtime setting. */
+  /** Enabled when `factLearningMode !== "off"`. */
   enabled: () => boolean;
   /** The `factLearningMode` runtime setting; `confirm` leaves facts in the ledger for the owner. Defaults to `auto`. */
   mode?: () => LearnMode;
@@ -252,12 +252,6 @@ export interface AutoExtractDeps {
   /** Extra redaction (server details, vault secrets) applied before anything is stored or sent. */
   scrub?: (text: string) => string;
   signal?: AbortSignal;
-}
-
-/** Validates the first JSON object of a model reply (tolerates code fences and stray text). */
-export function parseAutoExtract(text: string): AutoExtractPlan | null {
-  const parsed = parseJsonAnswer(text, AutoExtractSchema);
-  return parsed.ok ? parsed.value : null;
 }
 
 /** Whether a message is too short or too trivial to carry a durable fact. */

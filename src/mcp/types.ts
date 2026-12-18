@@ -4,7 +4,6 @@ import { SECRET_NAME_RE } from "../secrets/vault";
 
 /** `streamable-http` (MCP 2025-03-26+), `sse` (legacy HTTP+SSE, 2024-11-05) and `stdio` (local child process). */
 export const MCP_TRANSPORTS = ["streamable-http", "sse", "stdio"] as const;
-export type McpTransportKind = (typeof MCP_TRANSPORTS)[number];
 
 /** Commands a `stdio` server may run. Bare names only, looked up on `PATH`; no shell is involved. */
 export const STDIO_COMMANDS = ["bunx", "npx", "uvx", "bun", "node", "uv", "python3"] as const;

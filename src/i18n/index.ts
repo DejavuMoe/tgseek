@@ -52,10 +52,6 @@ export function msg(key: Key, params?: Params): Msg {
   return params ? { key, params } : { key };
 }
 
-export function isMsg(value: unknown): value is Msg {
-  return typeof value === "object" && value !== null && typeof (value as { key?: unknown }).key === "string" && (value as Msg).key in ZH;
-}
-
 const TABLES: Record<Locale, Record<string, string>> = { "zh-CN": ZH, en: EN };
 const PLACEHOLDER = /\{([A-Za-z][A-Za-z0-9_]*)\}/g;
 const plural = new Intl.PluralRules("en");

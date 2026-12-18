@@ -15,7 +15,7 @@
  * notice is current, and the console list always carries the cap as set now.
  */
 import { lstat, readdir, readFile, readlink, realpath, rm } from "node:fs/promises";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
 import { redact } from "../logger";
@@ -76,59 +76,6 @@ export function toolboxSearchPaths(toolbox: string): { PATH: string; LD_LIBRARY_
     LD_LIBRARY_PATH: [path.join(toolbox, "lib"), path.join(toolbox, "usr", "lib"), path.join(toolbox, "usr", "lib", "x86_64-linux-gnu"),
       path.join(toolbox, "usr", "lib", "aarch64-linux-gnu")].join(":"),
   };
-}
-
-/** The Python an MCP server may use when the image has none: the toolbox's `python3`, then a `uv`-installed one. */
-export function findToolboxExecutable(toolbox: string, name: string): string | null {
-  const direct = [path.join(toolbox, "bin", name), path.join(toolbox, "usr", "bin", name)];
-  for (const file of direct) if (isExecutableFile(file)) return file;
-  if (name === "python3" || name === "python") {
-    const root = path.join(toolbox, "uv", "python");
-    let dirs: string[] = [];
-    try {
-      dirs = readdirSyncSafe(root).filter((d) => /^(cpython|pypy)-/.test(d)).sort(compareInterpreters);
-    } catch { /* none */ }
-    for (const dir of dirs) {
-      for (const bin of [name, "python3", "python"]) {
-        const file = path.join(root, dir, "bin", bin);
-        if (isExecutableFile(file)) return file;
-      }
-    }
-  }
-  return null;
-}
-
-/** The numeric parts of the version in a uv interpreter directory name (`cpython-3.12.4-linux-…`). */
-function interpreterVersion(name: string): number[] {
-  const m = /^(?:cpython|pypy)-(\d+(?:\.\d+)*)/.exec(name);
-  return m ? m[1]!.split(".").map(Number) : [];
-}
-
-/** Newest first, compared as numbers: 3.12 is newer than 3.9. A name without a version comes last. */
-export function compareInterpreters(a: string, b: string): number {
-  const x = interpreterVersion(a);
-  const y = interpreterVersion(b);
-  for (let i = 0; i < Math.max(x.length, y.length); i++) {
-    const d = (y[i] ?? -1) - (x[i] ?? -1);
-    if (d !== 0) return d;
-  }
-  return a.localeCompare(b);
-}
-
-function readdirSyncSafe(dir: string): string[] {
-  try {
-    return readdirSync(dir);
-  } catch {
-    return [];
-  }
-}
-
-function isExecutableFile(file: string): boolean {
-  try {
-    return statSync(file).isFile() && (process.platform === "win32" || (statSync(file).mode & 0o111) !== 0);
-  } catch {
-    return false;
-  }
 }
 
 // ---------------------------------------------------------------------------------------------
