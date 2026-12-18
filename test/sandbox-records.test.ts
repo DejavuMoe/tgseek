@@ -848,7 +848,7 @@ describe("stored tasks and the restart (DT-1, P6)", () => {
     expect(await recovery.deliverPending()).toBe(0);
     const notice = fake.sent.filter((m) => m.chatId === OWNER_ID).at(-1)!;
     expect(notice.opts?.buttons).toBeUndefined();
-    expect(fake.sentTexts.some((text) => text.includes(t(locale, "chat.task.interrupted.noRerun")))).toBe(true);
+    expect(fake.sentTexts.some((text) => text.includes(t(locale, "chat.task.interrupted.protectedCommand")))).toBe(true);
     // A button issued earlier (or forged into the store) still runs nothing.
     const data = actions.issue({ kind: TASK_RERUN_ACTION, scopeKey: dm, requiredCaps: "owner", allowedUserId: OWNER_ID, payload: { taskId: "job_0000dead" }, ttlMs: 60_000 });
     await actions.get(data)!.run(scopeFromKey(dm), OWNER_ID);
@@ -981,24 +981,31 @@ describe("stored tasks and the restart (DT-1, P6)", () => {
     expect(jobRuns).toEqual([]);
 
     // Made in the console: nobody to bind a button to.
+    const noRerun = t(services.port.localeOf(GROUP_SCOPE), "chat.task.interrupted.noRerun");
     const buttonsBefore = fake.sent.filter((m) => m.opts?.buttons).length;
     stored("sj-console", { id: null, isOwner: false }, job.id);
     recovery.markInterrupted();
     await recovery.deliverPending();
     expect(fake.sentTexts.some((text) => text.includes("sj-console"))).toBe(true);
+    expect(fake.sentTexts.at(-1)).not.toContain(noRerun);
     expect(fake.sent.filter((m) => m.opts?.buttons).length).toBe(buttonsBefore);
 
     // The job is another person's now, or moved to another conversation: the press of the first creator runs nothing.
     expect(scheduled.current.rerunOneShot(job.id, { scopeKey: GROUP_SCOPE, createdBy: "8" })).toBe(false);
     expect(scheduled.current.rerunOneShot(job.id, { scopeKey: groupScope("-100999"), createdBy: "7" })).toBe(false);
 
+    const expectUnavailable = async (id: string, callerId: string) => {
+      stored(id, { id: callerId, isOwner: false }, job.id);
+      recovery.markInterrupted();
+      await recovery.deliverPending();
+      expect(fake.sentTexts.at(-1)).toContain(id);
+      expect(fake.sentTexts.at(-1)).toContain(noRerun);
+      expect(fake.sent.at(-1)?.opts?.buttons).toBeUndefined();
+    };
+    await expectUnavailable("sj-changed-creator", "8");
     // A legacy run can predate the ban on moving an active job. Never offer a dead button in its old chat.
     repos.jobs.update(job.id, { scopeKey: groupScope("-100999") });
-    stored("sj-moved", { id: "7", isOwner: false }, job.id);
-    recovery.markInterrupted();
-    await recovery.deliverPending();
-    expect(fake.sentTexts.at(-1)).toContain("sj-moved");
-    expect(fake.sent.at(-1)?.opts?.buttons).toBeUndefined();
+    await expectUnavailable("sj-moved", "7");
 
     // The job was deleted after the button was sent.
     repos.jobs.update(job.id, { scopeKey: GROUP_SCOPE });
@@ -1009,6 +1016,7 @@ describe("stored tasks and the restart (DT-1, P6)", () => {
     await actions.get(rerunButton(fake, "-100123"))!.run(scopeFromKey(GROUP_SCOPE), "7");
     const denied = t(services.port.localeOf(GROUP_SCOPE), "chat.task.rerun.denied", { title: "Old job" });
     expect(fake.sentTexts.filter((text) => text.includes(denied.slice(0, 8))).length).toBeGreaterThanOrEqual(2);
+    await expectUnavailable("sj-deleted", "7");
     expect(jobRuns).toEqual([]);
   });
 });

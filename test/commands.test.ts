@@ -6,7 +6,6 @@
  * language that are never recorded; anything else takes the ordinary path.
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { closeAll, learningWorld } from "./learning-helpers";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,6 +30,7 @@ import { TaskTracker } from "../src/util/tasks";
 import {
   dmScope, FakeLlm, freshRepos, GROUP_ID, GROUP_SCOPE, groupScope, inbound, INSTANCE, makePort, makeServices, OWNER_DM, OWNER_ID, PLATFORM, sender, silentLog,
 } from "./helpers";
+import { closeAll, learningWorld } from "./learning-helpers";
 import { fullPermissions } from "./plugin-bundles";
 
 const ALICE = "7";

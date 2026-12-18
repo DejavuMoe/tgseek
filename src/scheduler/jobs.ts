@@ -152,8 +152,8 @@ export class JobScheduler implements JobControl {
         enabled++;
         this.schedule(job);
       } else if (oneShot(job) && job.state.runStartedAt !== undefined && !this.running.has(job.id)) {
-        // Recovery reports the interrupted run. Leave it paused until an explicit resume.
-        this.clearMark(job.id);
+        // A plain resume must see this time as served. Only Run again may repeat the interrupted run.
+        this.finishOneShot(job.id, td("jobs.run.interrupted"));
       }
     }
     this.retryTimer = setInterval(() => this.retryUnlocks(), CURFEW_RETRY_CHECK_MS);

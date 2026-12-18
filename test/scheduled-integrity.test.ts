@@ -852,14 +852,8 @@ describe("verified bugs of the scheduled-run batch", () => {
     expect(undone.state.lastRepair).toBeUndefined();
   });
 
-  test("a repair or its undo that moves a paused interrupted one-time job keeps the mark of its cut run (§3)", async () => {
+  test("repair and undo preserve the startup closure of a paused interrupted one-time job (§3)", async () => {
     const w = world();
-    const tasks = new TaskTracker();
-    const scheduler = new JobScheduler({
-      repos: w.repos, runner: w.runner, port: w.port, tasks, timeZone: TZ, owners: w.owners, shutdown: new AbortController().signal, log: silentLog,
-    });
-    scheduler.start();
-    // Seed the mark after startup recovery to test repair and undo in isolation.
     const was = Date.now() - 10 * 60_000;
     const job = w.job({
       scopeKey: CHANNEL_SCOPE, cronExpr: null, runAt: was, instructionPrompt: `Read ${FILE} in the workspace and post the brief`, allowedTools: ["channel_publish"],
@@ -869,15 +863,24 @@ describe("verified bugs of the scheduled-run batch", () => {
     const r = reviewerWith(w, w.auth);
     const { proposal } = await r.review(w.repos.jobs.get(job.id)!);
     expect(proposal?.reason).toBe("move_execution");
+    const tasks = new TaskTracker();
+    const scheduler = new JobScheduler({
+      repos: w.repos, runner: w.runner, port: w.port, tasks, timeZone: TZ, owners: w.owners, shutdown: new AbortController().signal, log: silentLog,
+    });
+    scheduler.start();
+    const closed = w.repos.jobs.get(job.id)!;
+    expect(closed.lastRunAt).toBeGreaterThanOrEqual(was);
+    expect(closed.state.runStartedAt).toBeUndefined();
     const update = (id: string, patch: object) => scheduler.update(id, patch);
     const { job: repaired } = await r.repair(job.id, proposal!.fingerprint, update);
     expect(repaired.scopeKey).toBe(OWNER_DM);
-    expect(repaired.state.runStartedAt).toBe(was);
+    expect(repaired.lastRunAt).toBe(closed.lastRunAt);
+    expect(repaired.state.runStartedAt).toBeUndefined();
     const undone = await r.undo(job.id, update);
     expect(undone.scopeKey).toBe(CHANNEL_SCOPE);
-    expect(undone.state).toEqual({ runStartedAt: was });
-    // Switched on inside the grace, it is closed as interrupted, never run again on its own.
-    expect(await scheduler.setEnabled(job.id, true)).toMatchObject({ enabled: false, lastError: "执行到一半时服务重启，没有再次执行" });
+    expect(undone.state).toEqual({});
+    expect(undone.lastRunAt).toBe(closed.lastRunAt);
+    expect(await scheduler.setEnabled(job.id, true)).toMatchObject({ enabled: false, lastError: "执行到一半时服务重启，没有再次执行", scheduling: "closed_missed" });
     await tasks.idle(2000);
     expect(w.llm.calls).toHaveLength(0);
     scheduler.stop();
