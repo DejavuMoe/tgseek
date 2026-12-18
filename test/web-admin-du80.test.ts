@@ -310,23 +310,36 @@ async function listener() {
 
 test("WA-16 sync owns its timeout and job reviews receive the extended idle timeout", async () => {
   const { respond } = await listener();
-  const timeouts: Array<number | undefined> = [];
-  const record = (seconds?: number) => timeouts.push(seconds);
-  await respond("kb-sources/1/run", "POST", "{}", record);
-  await respond("kb-sources/1", "DELETE", undefined, record);
-  await respond("jobs/review", "GET", undefined, record);
-  await respond("jobs/review", "POST", "{}", record);
-  await respond("kb-sources/1", "GET", undefined, record);
-  expect(timeouts).toEqual([0, 0, undefined, undefined]);
+  const results = [];
+  for (const [method, path, body] of [
+    ["POST", "kb-sources/1/run", "{}"],
+    ["DELETE", "kb-sources/1"],
+    ["GET", "jobs/review"],
+    ["POST", "jobs/review", "{}"],
+    ["GET", "kb-sources/1"],
+  ] as const) {
+    const timeoutsMs: number[] = [];
+    const response = await respond(path, method, body, (seconds = 150) => timeoutsMs.push(seconds * 1000));
+    results.push([`${method} ${path}`, timeoutsMs, response.status]);
+  }
+  expect(results).toEqual([
+    ["POST kb-sources/1/run", [0], 503],
+    ["DELETE kb-sources/1", [0], 503],
+    ["GET jobs/review", [150_000], 200],
+    ["POST jobs/review", [150_000], 200],
+    ["GET kb-sources/1", [], 503],
+  ]);
 });
 
 test("WA-16 real listener keeps manual sync and concurrent delete alive past 15 seconds", async () => {
   const { deps, call } = await listener();
-  const wait = Bun.sleep(20_000);
+  const runStarted = Promise.withResolvers<void>();
+  const deleteStarted = Promise.withResolvers<void>();
+  const wait = Promise.all([runStarted.promise, deleteStarted.promise]).then(() => Bun.sleep(20_000));
   deps.kbSync = {
-    run: async () => { await wait; return { imported: 1 }; },
+    run: async () => { runStarted.resolve(); await wait; return { imported: 1 }; },
     get: () => ({ id: 1 }),
-    remove: async () => { await wait; return { deleted: true }; },
+    remove: async () => { deleteStarted.resolve(); await wait; return { deleted: true }; },
   } as unknown as WebAdminDeps["kbSync"];
   const [run, remove] = await Promise.all([call("kb-sources/1/run", "POST"), call("kb-sources/1", "DELETE")]);
   expect(await run.json()).toMatchObject({ stats: { imported: 1 } });
