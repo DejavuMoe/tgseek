@@ -589,6 +589,7 @@ export class JobRunner {
     const creator = cfg ? repos.acl.getUser(cfg.platform, job.createdBy) : null;
     // Every send the run's own tools make is noted, so that a result one of them already posted is not posted twice.
     const posts: RunPosts = { sure: new Set(), maybe: new Set(), texts: new Set() };
+    const uncertainPost = new AbortController();
     const ctx: ToolContext = {
       caller: { id: job.createdBy, displayName: creator?.displayName ?? "job creator", caps, isOwner },
       scope,
@@ -596,7 +597,19 @@ export class JobRunner {
       isOwnerDm: false,
       services: { ...this.deps.services, port: notingSends(this.deps.services.port, posts) },
       log: this.deps.log.child({ jobId: job.id }),
-      job: { id: job.id, title: job.title, ...(delivery.elsewhere ? { deliveryScopeKey: delivery.scopeKey } : {}) },
+      job: {
+        id: job.id, title: job.title, ...(delivery.elsewhere ? { deliveryScopeKey: delivery.scopeKey } : {}),
+        notePost(scopeKey, kind, certainty) {
+          if (certainty === "uncertain") {
+            posts.maybe.add(scopeKey);
+            // Stop before the next tool, even if the model requested another send in this batch.
+            if (scopeKey === delivery.scopeKey) uncertainPost.abort();
+          } else {
+            posts.sure.add(scopeKey);
+            if (kind === "text") posts.texts.add(scopeKey);
+          }
+        },
+      },
     };
     const allow = new Set(job.allowedTools);
     const tools = this.deps.executor.runner(ctx, allow);
@@ -677,7 +690,7 @@ export class JobRunner {
         sessionKey: job.id,
         messages,
         tools,
-        signal,
+        signal: signal ? AbortSignal.any([signal, uncertainPost.signal]) : uncertainPost.signal,
         request: job.instructionPrompt,
         maxIterations: this.deps.maxIterations?.(),
         onRequest: (info) => audit.request(info),
@@ -696,12 +709,14 @@ export class JobRunner {
         },
         log: this.deps.log,
       });
+      uncertainPost.signal.throwIfAborted();
       signal?.throwIfAborted();
     } catch (err) {
       // A used-up budget is not a run that failed.
       if (err instanceof BudgetExhaustedError) throw err;
       ended(signal?.aborted ? "timeout" : "failed", "");
       const more: TaskRunDetail = { toolCalls: calls.length, ...(sideEffects.size ? { sideEffects: [...sideEffects] } : {}), delivery: byToolsOf() };
+      if (uncertainPost.signal.aborted) throw fail("delivery_uncertain", msg("jobs.fail.toolPostUncertain"), { ...more, delivery: "uncertain" });
       if (signal?.aborted) throw fail("timeout", msg("jobs.fail.timeout"), more, null, err);
       throw fail("model_error", msg("jobs.fail.modelError", { error: errorParam(err) }), more, null, err);
     }
@@ -743,8 +758,7 @@ export class JobRunner {
       ended("ok", status === "done" ? text : "");
       return { status, detail, outcome, turnId: transcript.turnId, facts: all };
     };
-    // A post of its own tools that nobody could confirm, where the result goes, and nothing confirmed there: the result
-    // may have arrived. It is not posted again, and the run is not counted as done.
+    // A tool's unconfirmed send may have arrived. Do not send the result again.
     if (byTools === "uncertain") {
       ended("failed", "");
       throw fail("delivery_uncertain", msg("jobs.fail.toolPostUncertain"), { ...runFacts, ...reqFacts, delivery: "uncertain" });

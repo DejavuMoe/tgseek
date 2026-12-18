@@ -176,6 +176,8 @@ export interface ToolContext {
     title: string;
     /** Where the job's result is posted, when that is not where it runs (DU-108). */
     deliveryScopeKey?: string;
+    /** A native channel tool posted outside the run's ActionPort. */
+    notePost?(scopeKey: string, kind: "text" | "media", certainty: "sent" | "uncertain"): void;
   };
   backgroundTaskId?: string;
   /** Set while a persistent goal wakeup is running the tools (trusted: set by `GoalEngine`). */
@@ -267,6 +269,7 @@ export interface ToolSpec<S extends z.ZodType = z.ZodType> {
 
 /** What `ToolSpec.resolve` returns: the parts of a tool that may differ between its routes. */
 export interface ToolRoute<S extends z.ZodType = z.ZodType> {
+  nativeChannel?: boolean;
   description: string;
   schema: S;
   parameters?: Record<string, unknown>;
