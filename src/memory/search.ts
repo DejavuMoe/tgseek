@@ -20,7 +20,19 @@ import type { TaskTracker } from "../util/tasks";
 
 export interface MemoryEmbedder {
   model: string;
+  embedBatch?(texts: readonly string[], subject?: BudgetSubject): Promise<Array<Float32Array | null>>;
   embed: (text: string, subject?: BudgetSubject) => Promise<Float32Array | null>;
+}
+
+/** A later group in a queued page can pick up a replacement embedder without batch support. */
+export async function embedGroup(embedder: MemoryEmbedder, texts: string[], subject: BudgetSubject | undefined, signal: AbortSignal) {
+  if (embedder.embedBatch) return embedder.embedBatch(texts, subject);
+  const vectors = [];
+  for (const text of texts) {
+    if (signal.aborted) break;
+    vectors.push(await embedder.embed(text, subject));
+  }
+  return vectors;
 }
 
 // ---------------------------------------------------------------------------
@@ -106,24 +118,34 @@ export class MemoryIndexer {
     this.running = true;
     const started = this.deps.tasks.spawn(async () => {
       try {
-        for (let item = this.queue.shift(); item; item = this.queue.shift()) {
-          this.queued.delete(item.id);
-          if (this.deps.signal.aborted) return;
-          const embedder = this.deps.embedder();
-          if (!embedder) return;
-          const memory = this.deps.repos.memories.get(item.scopeKey, item.id);
-          if (!memory) continue;
-          try {
-            const vector = await embedder.embed(this.deps.scrub(memory.fact), { scopeKey: memory.scopeKey });
+        while (this.queue.length && !this.deps.signal.aborted) {
+          const current = this.deps.embedder();
+          if (!current) return;
+          const page = this.queue.splice(0, current.embedBatch ? 100 : 1);
+          for (const [scopeKey, group] of Map.groupBy(page, (item) => item.scopeKey)) {
             if (this.deps.signal.aborted) return;
-            // `saveEmbedding` refuses the vector when the fact changed meanwhile; the change queued it again.
-            if (vector && this.deps.embedder()?.model === embedder.model) this.deps.repos.memories.saveEmbedding(memory, embedder.model, vector);
-          } catch (err) {
-            // A failed request is retried by the next sweep; do not hammer a failing provider.
-            this.deps.log?.debug("memory embedding failed", { memoryId: item.id, err });
-            this.queue.length = 0;
-            this.queued.clear();
-            return;
+            const embedder = this.deps.embedder();
+            const memories = group.map(({ id }) => {
+              this.queued.delete(id);
+              return this.deps.repos.memories.get(scopeKey, id);
+            }).filter((memory) => memory != null);
+            if (!embedder || !memories.length) continue;
+            try {
+              const texts = memories.map((memory) => this.deps.scrub(memory.fact));
+              const vectors = await embedGroup(embedder, texts, { scopeKey }, this.deps.signal);
+              if (this.deps.signal.aborted) return;
+              if (this.deps.embedder()?.model !== embedder.model) continue;
+              // saveEmbedding rejects a fact changed while the request was in flight.
+              memories.forEach((memory, i) => {
+                const vector = vectors[i];
+                if (vector) this.deps.repos.memories.saveEmbedding(memory, embedder.model, vector);
+              });
+            } catch (err) {
+              this.deps.log?.debug("memory embedding failed", { memoryId: group[0]!.id, err });
+              this.queue.length = 0;
+              this.queued.clear();
+              return;
+            }
           }
         }
       } finally {

@@ -20,6 +20,9 @@ export const MAX_TRANSCRIPTION_BYTES = 10 * 1024 * 1024;
 type MediaUsage = Partial<LlmUsage> & { chars?: number };
 /** How long a failed embedding call waits before its one retry. */
 const EMBED_RETRY_MS = 400;
+const EMBED_BATCH_MAX_ITEMS = 16;
+const EMBED_BATCH_MAX_CHARS = 24_000;
+const EMBED_BATCH_UNSUPPORTED = new Set([400, 404, 422]);
 const MAX_GENERATED_BYTES = 16 * 1024 * 1024;
 const AUDIO_FORMATS = { mp3: "audio/mpeg", opus: "audio/ogg", wav: "audio/wav" } as const;
 const AUDIO_EXTENSIONS = { mp3: "mp3", opus: "ogg", wav: "wav" } as const;
@@ -39,7 +42,6 @@ const INPUT_MIMES: Record<string, string> = {
 interface GeminiResult {
   candidates?: { content?: { parts?: { text?: string; thought?: boolean; inlineData?: { data?: string } }[] } }[];
   predictions?: { bytesBase64Encoded?: string }[];
-  embedding?: { values?: unknown };
 }
 
 async function readBytes(response: Response, limit: number): Promise<Uint8Array<ArrayBuffer>> {
@@ -120,6 +122,7 @@ export function mediaFailureClass(err: unknown): UsageErrorClass {
 export class MultimodalClient {
   /** When each embedding model's failure was last logged: one line a minute says why, without flooding the log. */
   private readonly embedFailureLoggedAt = new Map<string, number>();
+  private readonly batchUnsupported = new Set<string>();
 
   constructor(
     private readonly llm: LlmRegistry,
@@ -181,7 +184,7 @@ export class MultimodalClient {
         await this.generateImage("A simple blue circle on a white background.", { signal, target });
         break;
       case "embedding":
-        if (target) await this.embedOnce(target, "Model connection test.", signal);
+        if (target) await this.embedOnce(target, ["Model connection test."], signal);
         else if (!await this.embed("Model connection test.", signal)) throw new ToolError(msg("llm.media.noVector"));
         break;
     }
@@ -318,9 +321,9 @@ export class MultimodalClient {
       usage?: { prompt_tokens?: number; completion_tokens?: number; input_tokens?: number; output_tokens?: number };
       usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; cachedContentTokenCount?: number };
     };
-    const input = raw.usage?.prompt_tokens ?? raw.usage?.input_tokens ?? raw.usageMetadata?.promptTokenCount;
-    const output = raw.usage?.completion_tokens ?? raw.usage?.output_tokens ?? raw.usageMetadata?.candidatesTokenCount;
-    const cached = raw.usageMetadata?.cachedContentTokenCount;
+    const input = raw?.usage?.prompt_tokens ?? raw?.usage?.input_tokens ?? raw?.usageMetadata?.promptTokenCount;
+    const output = raw?.usage?.completion_tokens ?? raw?.usage?.output_tokens ?? raw?.usageMetadata?.candidatesTokenCount;
+    const cached = raw?.usageMetadata?.cachedContentTokenCount;
     if (typeof input === "number" && Number.isSafeInteger(input) && input >= 0) usage.inputTokens = input;
     if (typeof output === "number" && Number.isSafeInteger(output) && output >= 0) usage.outputTokens = output;
     if (typeof cached === "number" && Number.isSafeInteger(cached) && cached >= 0) usage.cachedTokens = cached;
@@ -477,35 +480,113 @@ export class MultimodalClient {
       ? this.backups("embedding").find((backup) => !this.llm.isCooling(backup))
       : target;
     if (!resolved) return undefined;
-    return { model: embedderModel(resolved), embed: (text, subject) => this.embedWith(resolved, text, signal, subject) };
+    return {
+      model: embedderModel(resolved),
+      embed: async (text, subject) => (await this.embedWith(resolved, [text], signal, subject))?.[0] ?? null,
+      embedBatch: (texts, subject) => this.batchWith(resolved, texts, signal, subject),
+    };
   }
 
-  private async embedWith(target: ResolvedTarget, text: string, abort?: AbortSignal, subject?: BudgetSubject): Promise<Float32Array | null> {
-    if (!text.trim()) return null;
-    for (let attempt = 0; ; attempt++) {
+  async embedBatch(texts: readonly string[], subject?: BudgetSubject): Promise<Array<Float32Array | null>> {
+    return this.memoryEmbedder()?.embedBatch!(texts, subject) ?? texts.map(() => null);
+  }
+
+  private async batchWith(target: ResolvedTarget, texts: readonly string[], signal?: AbortSignal, subject?: BudgetSubject) {
+    const result = Array<Float32Array | null>(texts.length).fill(null);
+    const pending = texts.flatMap((text, i) => text.trim() ? [i] : []);
+    for (let start = 0; start < pending.length;) {
+      let end = start;
+      let chars = 0;
+      while (end < pending.length && end - start < EMBED_BATCH_MAX_ITEMS) {
+        chars += texts[pending[end]!]!.length;
+        if (end > start && chars > EMBED_BATCH_MAX_CHARS) break;
+        end++;
+      }
+      const indices = pending.slice(start, end);
+      const chunk = indices.map((i) => texts[i]!);
+      const vectors = chunk.length === 1 && pending.length > 1
+        ? await this.embedSingles(target, chunk, signal, subject)
+        : await this.embedWith(target, chunk, signal, subject);
+      if (!vectors) break;
+      indices.forEach((i, j) => { result[i] = vectors[j] ?? null; });
+      if (vectors.length < indices.length) break; // A single-item fallback stopped partway through.
+      start = end;
+    }
+    return result;
+  }
+
+  private async embedSingles(target: ResolvedTarget, texts: string[], signal?: AbortSignal, subject?: BudgetSubject) {
+    const vectors: Array<Float32Array | null> = [];
+    let lastError: unknown;
+    for (const text of texts) {
       try {
-        return await this.embedOnce(target, text, abort, subject);
+        vectors.push(...await this.embedRequest(target, [text], signal, subject));
       } catch (err) {
-        if (abort?.aborted || err instanceof BudgetExhaustedError) return null;
-        // A server error, a timeout or a dropped connection is tried once more before the model is rested: one hiccup must not switch
-        // recall by meaning off for a minute.
+        if (signal?.aborted || err instanceof BudgetExhaustedError) return vectors;
+        const status = Number(err instanceof ToolError ? err.msg?.params?.status : 0);
+        const rejected = status >= 400 && status < 500 && ![401, 403, 408, 429].includes(status);
+        if (!rejected && !(err instanceof ToolError && err.msg?.key === "llm.media.noVector")) {
+          this.restEmbedding(target, err);
+          return vectors;
+        }
+        lastError = err;
+        vectors.push(null);
+      }
+    }
+    // One oversized input can be bad on its own. A whole rejected fallback chunk points to the model.
+    if (texts.length > 1 && !vectors.some(Boolean)) {
+      this.restEmbedding(target, lastError);
+      return null;
+    }
+    return vectors;
+  }
+
+  private async embedWith(target: ResolvedTarget, texts: string[], abort?: AbortSignal, subject?: BudgetSubject) {
+    if (abort?.aborted || !texts[0]?.trim()) return null;
+    const model = texts.length > 1 ? embedderModel(target) : null;
+    if (model && this.batchUnsupported.has(model)) return this.embedSingles(target, texts, abort, subject);
+    try {
+      return await this.embedRequest(target, texts, abort, subject);
+    } catch (err) {
+      if (abort?.aborted || err instanceof BudgetExhaustedError) return null;
+      const status = Number(err instanceof ToolError ? err.msg?.params?.status : 0);
+      const invalid = err instanceof ToolError && err.msg?.key === "llm.media.noVector";
+      const unsupported = EMBED_BATCH_UNSUPPORTED.has(status);
+      if (model && (unsupported || status === 413 || invalid)) {
+        const vectors = await this.embedSingles(target, texts, abort, subject);
+        // A size refusal or malformed response doesn't establish that arrays are unsupported.
+        if (unsupported && vectors?.some(Boolean)) {
+          if (this.batchUnsupported.size >= 500) this.batchUnsupported.delete(this.batchUnsupported.values().next().value!);
+          this.batchUnsupported.add(model);
+        }
+        return vectors;
+      }
+      this.restEmbedding(target, err);
+      return null;
+    }
+  }
+
+  private async embedRequest(target: ResolvedTarget, texts: string[], abort?: AbortSignal, subject?: BudgetSubject) {
+    for (let attempt = 0; ; attempt++) {
+      abort?.throwIfAborted();
+      try {
+        return await this.embedOnce(target, texts, abort, subject);
+      } catch (err) {
         const key = err instanceof ToolError ? err.msg?.key : undefined;
         const status = Number(err instanceof ToolError ? err.msg?.params?.status : 0);
         // A dropped connection ("llm.media.failed") and a request timeout (408) are hiccups of the same kind.
         const transient = key === "llm.media.timeout" || key === "llm.media.failed"
           || (key === "llm.media.httpFailed" && (status >= 500 || status === 408));
-        if (transient && attempt === 0) {
-          await Bun.sleep(EMBED_RETRY_MS);
-          // Cancelled while waiting: no second request, and nothing to record.
-          if (abort?.aborted) return null;
-          continue;
-        }
-        const wait = err instanceof ToolError ? namedWaits.get(err) : undefined;
-        this.llm.restModel(target, wait, mediaFailureClass(err));
-        this.noteEmbeddingFailure(target, err, wait);
-        return null;
+        if (!transient || attempt > 0 || abort?.aborted) throw err;
+        await Bun.sleep(EMBED_RETRY_MS);
       }
     }
+  }
+
+  private restEmbedding(target: ResolvedTarget, err: unknown): void {
+    const wait = err instanceof ToolError ? namedWaits.get(err) : undefined;
+    this.llm.restModel(target, wait, mediaFailureClass(err));
+    this.noteEmbeddingFailure(target, err, wait);
   }
 
   /** Says why an embedding call failed, at most once a minute per model. The reason is one of the fixed messages (a status at most). */
@@ -519,22 +600,45 @@ export class MultimodalClient {
     });
   }
 
-  private async embedOnce(target: ResolvedTarget, text: string, abort?: AbortSignal, subject?: BudgetSubject): Promise<Float32Array> {
-    {
-      const { value } = await this.run("embedding", target, { signal: abort, subject }, async (signal, usage) => {
-        const values = target.provider.protocol === "gemini"
-          ? (await this.json<GeminiResult>(target, geminiEndpoint(target, "embedContent"), {
-              content: { parts: [{ text }] },
-            }, signal, usage)).embedding?.values
-          : (await this.json<{ data?: { embedding?: unknown }[] }>(target, "embeddings", {
-              model: target.modelId, input: text,
-            }, signal, usage)).data?.[0]?.embedding;
+  private async embedOnce(target: ResolvedTarget, texts: string[], abort?: AbortSignal, subject?: BudgetSubject): Promise<Float32Array[]> {
+    const { value } = await this.run("embedding", target, { signal: abort, subject }, async (signal, usage) => {
+      const batch = texts.length > 1;
+      const invalid = () => new ToolError(msg("llm.media.noVector"));
+      const vector = (values: unknown) => {
         if (!Array.isArray(values) || !values.length || !values.every((v) => typeof v === "number" && Number.isFinite(Math.fround(v)))) {
-          throw new ToolError(msg("llm.media.noVector"));
+          throw invalid();
         }
         return Float32Array.from(values);
-      });
-      return value;
-    }
+      };
+      try {
+        if (target.provider.protocol === "gemini") {
+          const content = (text: string) => ({ parts: [{ text }] });
+          const model = `models/${target.modelId.replace(/^models\//, "")}`;
+          const response = await this.json<{ embedding?: { values?: unknown }; embeddings?: { values?: unknown }[] }>(
+            target, geminiEndpoint(target, batch ? "batchEmbedContents" : "embedContent"),
+            batch ? { requests: texts.map((text) => ({ model, content: content(text) })) } : { content: content(texts[0]!) },
+            signal, usage, batch ? MAX_GENERATED_BYTES : undefined);
+          const entries = batch ? response?.embeddings : [response?.embedding];
+          if (!Array.isArray(entries) || entries.length !== texts.length) throw invalid();
+          return entries.map((entry) => vector(entry?.values));
+        }
+        const response = await this.json<{ data?: { index?: number; embedding?: unknown }[] }>(target, "embeddings", {
+          model: target.modelId, input: batch ? texts : texts[0],
+        }, signal, usage, batch ? MAX_GENERATED_BYTES : undefined);
+        const data = response?.data;
+        if (!Array.isArray(data) || data.length !== texts.length) throw invalid();
+        const vectors: Float32Array[] = [];
+        for (const [position, entry] of data.entries()) {
+          const index = typeof entry?.index === "number" ? entry.index : position;
+          if (!Number.isInteger(index) || index < 0 || index >= data.length || vectors[index]) throw invalid();
+          vectors[index] = vector(entry?.embedding);
+        }
+        return vectors;
+      } catch (err) {
+        if (batch && err instanceof SyntaxError) throw invalid();
+        throw err;
+      }
+    });
+    return value;
   }
 }
