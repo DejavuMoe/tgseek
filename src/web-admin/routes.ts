@@ -820,7 +820,9 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       const fetchText = available(deps.fetchCatalogText);
       try {
         return json(await refreshModelCatalog({ fetchText, settings: repos.settings }));
-      } catch {
+      } catch (err) {
+        const reason = err instanceof SyntaxError || err instanceof z.ZodError ? "Invalid catalog data" : redact(errorText(err, locale)).slice(0, 200);
+        log.warn("model catalog refresh failed", { reason });
         throw new ApiError(503, msg("api.server.unavailable"), "CATALOG_REFRESH_FAILED");
       }
     }

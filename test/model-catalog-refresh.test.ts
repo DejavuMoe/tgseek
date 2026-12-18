@@ -1,5 +1,7 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { OwnerDirectory } from "../src/auth";
+import { msg } from "../src/i18n";
+import { log } from "../src/logger";
 import {
   catalogRow, catalogStatus, clearCatalogOverlayInMemory, loadCatalogOverlay, MODEL_CATALOG_URL,
   modelCapabilities, refreshModelCatalog, resetCatalogOverlay,
@@ -55,8 +57,10 @@ test("catalog JSON transport returns complete text only and caps even oversized 
   for (const maxBytes of [4, 0, -1, NaN, Infinity]) {
     await expect(web.fetchJsonText(MODEL_CATALOG_URL, { maxBytes })).rejects.toThrow();
   }
-  data = " ".repeat(8 * 1024 * 1024) + "{}";
-  await expect(web.fetchJsonText(MODEL_CATALOG_URL, { maxBytes: 16 * 1024 * 1024 })).rejects.toBeInstanceOf(FetchError);
+  data = " ".repeat(16 * 1024 * 1024 - 2) + "{}";
+  expect((await web.fetchJsonText(MODEL_CATALOG_URL, { maxBytes: 16 * 1024 * 1024 })).length).toBe(data.length);
+  data += " ";
+  await expect(web.fetchJsonText(MODEL_CATALOG_URL, { maxBytes: 32 * 1024 * 1024 })).rejects.toBeInstanceOf(FetchError);
 });
 
 test("first-party order, chat filters, normalized ids and all seven flags", () => {
@@ -125,13 +129,13 @@ test("concurrent refreshes share one result and failed writes never activate a s
   const { db, settings } = freshRepos();
   using _db = db;
   let calls = 0;
-  const fetchText = async () => { calls++; return body; };
+  const fetchText = async () => { calls++; return body.padEnd(16 * 1024 * 1024); };
   const [first, second] = await Promise.all([refreshModelCatalog({ settings, fetchText }), refreshModelCatalog({ settings, fetchText })]);
   expect(calls).toBe(1);
   expect(second).toEqual(first);
   const failing = { set: () => { throw new Error("write failed"); } };
   await expect(refreshModelCatalog({ settings: failing, fetchText: async () => JSON.stringify(listing({ other: chat })) })).rejects.toThrow("write failed");
-  await expect(refreshModelCatalog({ settings, fetchText: async () => " ".repeat(8 * 1024 * 1024) + body })).rejects.toThrow();
+  await expect(refreshModelCatalog({ settings, fetchText: async () => " ".repeat(16 * 1024 * 1024) + body })).rejects.toThrow();
   expect(catalogRow("nova")?.[0]).toBe(7);
   expect(catalogRow("other")).toBeUndefined();
 });
@@ -166,7 +170,12 @@ test("admin HTTP requires auth and CSRF, refreshes only on POST and preserves th
     repos: r, owners: new OwnerDirectory(r.owners), secrets: new SecretsVault(r.secrets, { key: TEST_KEY }), playbooks: new PlaybookRegistry(),
     llm: { clearCooldown: () => 0, cooldowns: () => [], probe: async (providerId, modelId) => ({ providerId, modelId, ok: true, steps: [] }) },
     jobs: { nextRun: () => null, setEnabled: async (id) => r.jobs.get(id), runNow: () => true },
-    fetchCatalogText: async (url) => { urls.push(url); if (!reply) throw new Error("private details"); return reply; },
+    fetchCatalogText: async (url) => {
+      urls.push(url);
+      if (!reply) throw new FetchError(msg("net.fetch.httpStatus", { status: 429, host: "models.dev" }));
+      if (reply === "network") throw new Error("Bearer private-token " + "x".repeat(300));
+      return reply;
+    },
   };
   const server = new WebAdminServer({ bind: "127.0.0.1", port: 0, trustProxyBind: false }, deps, {
     adminAuth: r.adminAuth, adminSessions: r.adminSessions, settings: r.settings, keys: TEST_KEYS,
@@ -186,13 +195,17 @@ test("admin HTTP requires auth and CSRF, refreshes only on POST and preserves th
     expect(await (await call("POST")).json()).toMatchObject({ added: 1, updated: 1, overlayCount: 2 });
     expect(urls).toEqual([MODEL_CATALOG_URL]);
     const saved = r.settings.get(key);
-    for (reply of ["{}", "{", ""]) {
+    using warnings = spyOn(log, "warn").mockImplementation(() => {});
+    for (reply of ["{}", "{private details", "network", ""]) {
       const failed = await call("POST");
       expect(failed.status).toBe(503);
       expect(await failed.text()).not.toContain("private details");
       expect(r.settings.get(key)).toBe(saved);
       expect(catalogRow("nova")?.[0]).toBe(7);
     }
+    expect(warnings).toHaveBeenCalledWith("model catalog refresh failed", { reason: expect.stringContaining("429") });
+    expect(JSON.stringify(warnings.mock.calls)).not.toContain("private");
+    expect(JSON.stringify(warnings.mock.calls)).not.toContain("x".repeat(201));
     expect(await (await call("DELETE")).json()).toEqual(defaults);
     expect(r.settings.get(key)).toBeNull();
   } finally {
