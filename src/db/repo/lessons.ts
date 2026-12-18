@@ -173,7 +173,8 @@ export function validReach(reach: LessonReach): boolean {
 
 const clamp = (v: number): number => Math.max(0, Math.min(1, v));
 
-/** `lessons`: what the agent learned about how to work. Rows are retired, never overwritten. */
+export class LessonCapacityError extends Error {}
+
 export class LessonsRepo {
   /** Told of every lesson that was written or reworded, so its vector can be made; a write never fails because of it. */
   onChange: ((lesson: Pick<Lesson, "id">) => void) | null = null;
@@ -194,6 +195,10 @@ export class LessonsRepo {
    * returned so the caller can record it.
    */
   add(l: NewLesson): { lesson: Lesson; evicted: Lesson | null } {
+    return this.db.transaction(() => this.insert(l)).immediate();
+  }
+
+  private insert(l: NewLesson): { lesson: Lesson; evicted: Lesson | null } {
     const reach = { kind: l.kind, scopeKey: l.scopeKey, subject: l.subject ?? "" };
     if (!validReach(reach)) throw new Error(`invalid lesson reach: ${l.kind} in ${l.scopeKey}`);
     const text = cleanLessonText(l.text);
@@ -204,10 +209,12 @@ export class LessonsRepo {
       const victim = this.db
         .query<Row, Record<string, string>>(
           `SELECT * FROM lessons WHERE kind = $kind AND scope_key = $scope AND subject = $subject AND retired_at IS NULL
+             AND source NOT IN ('admin', 'file')
            ORDER BY confidence ASC, use_count ASC, created_at ASC LIMIT 1`,
         )
         .get({ kind: reach.kind, scope: reach.scopeKey, subject: reach.subject });
-      if (victim && this.retire(victim.id, "evicted", { at: now })) evicted = { ...toLesson(victim), retiredAt: now, retiredReason: "evicted" };
+      if (!victim || !this.retire(victim.id, "evicted", { at: now })) throw new LessonCapacityError("all lesson slots are protected");
+      evicted = { ...toLesson(victim), retiredAt: now, retiredReason: "evicted" };
     }
     const row = this.db
       .query<Row, Record<string, string | number>>(

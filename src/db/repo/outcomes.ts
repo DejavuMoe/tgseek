@@ -1,4 +1,5 @@
 import type { Db } from "../client";
+import { normalizeThreadId } from "./messages";
 
 /** How a conversation turn ended. */
 export const TURN_STATUSES = ["ok", "failed", "timeout", "stopped"] as const;
@@ -54,6 +55,7 @@ export interface TurnOutcome {
   lessons: number[];
   /** Ids of the skills the turn read. */
   skills: string[];
+  skillGenerations?: Record<string, string>;
   /** `live` for a conversation turn; otherwise the kind of autonomous run (`origin` is then `autonomous` or `untrusted`). */
   runKind: RunKind;
   /** The person an autonomous run belongs to (whoever created the goal, job or task); null for a live turn. */
@@ -112,6 +114,9 @@ const isId = (v: unknown): v is number => typeof v === "number" && Number.isSafe
 const isText = (v: unknown): v is string => typeof v === "string" && v.length > 0;
 
 function toOutcome(row: Row): TurnOutcome {
+  // Older outcomes contain just the skill ids.
+  const reads = parseList(row.skills_json, (v): v is string | [string, string] =>
+    isText(v) || (Array.isArray(v) && isText(v[0]) && isText(v[1])));
   return {
     turnId: row.turn_id,
     scopeKey: row.scope_key,
@@ -129,7 +134,8 @@ function toOutcome(row: Row): TurnOutcome {
     feedbackSource: row.feedback_source === "reaction" || row.feedback_source === "message" ? row.feedback_source : null,
     retried: row.retried === 1,
     lessons: parseList(row.lessons_json, isId),
-    skills: parseList(row.skills_json, isText),
+    skills: reads.map(read => typeof read === "string" ? read : read[0]),
+    skillGenerations: Object.fromEntries(reads.filter(read => typeof read !== "string")),
     runKind: (RUN_KINDS as readonly string[]).includes(row.run_kind) ? (row.run_kind as RunKind) : "live",
     creatorUserId: row.creator_user_id,
     creatorOrigin: row.creator_origin ? toOrigin(row.creator_origin) : null,
@@ -168,7 +174,7 @@ export class OutcomesRepo {
       .run({
         turn_id: o.turnId,
         scope_key: o.scopeKey,
-        thread_id: o.threadId ?? "",
+        thread_id: normalizeThreadId(o.threadId),
         lane_key: o.laneKey,
         caller_id: o.callerId,
         origin: o.origin,
@@ -179,7 +185,8 @@ export class OutcomesRepo {
         hit_limit: o.hitLimit ? 1 : 0,
         guard_fired: o.guardFired ? 1 : 0,
         lessons: JSON.stringify([...new Set(o.lessons)].slice(0, 50)),
-        skills: JSON.stringify([...new Set(o.skills)].slice(0, 50)),
+        skills: JSON.stringify([...new Set(o.skills)].slice(0, 50).map(id =>
+          o.skillGenerations?.[id] ? [id, o.skillGenerations[id]] : id)),
         run_kind: o.runKind ?? "live",
         creator_user_id: o.creatorUserId ?? null,
         creator_origin: o.creatorOrigin ?? "",
@@ -194,13 +201,19 @@ export class OutcomesRepo {
   }
 
   /** The newest turn of a lane that ended before `before` (the turn a follow-up message answers). */
-  previousInLane(laneKey: string, before: number, excludeTurnId?: string): TurnOutcome | null {
+  previousInLane(laneKey: string, before: number, excludeTurnId?: string, caller?: { callerId: string | null; threadId?: string }): TurnOutcome | null {
     const row = this.db
-      .query<Row, { lane: string; before: number; exclude: string }>(
+      .query<Row, Record<string, string | number | null>>(
         `SELECT * FROM turn_outcomes WHERE lane_key = $lane AND ended_at <= $before AND turn_id <> $exclude
+           AND run_kind = 'live' AND thread_id = $thread AND ($anyCaller OR caller_id IS $caller)
+           AND started_at > COALESCE((
+             SELECT MAX(created_at) FROM session_events
+             WHERE lane_key = $lane AND kind = 'compaction' AND json_extract(meta_json, '$.fresh') = 1
+               AND (thread_id = $thread OR json_extract(meta_json, '$.threadId') IS NULL)
+           ), -1)
          ORDER BY ended_at DESC, rowid DESC LIMIT 1`,
       )
-      .get({ lane: laneKey, before, exclude: excludeTurnId ?? "" });
+      .get({ lane: laneKey, before, exclude: excludeTurnId ?? "", thread: normalizeThreadId(caller?.threadId), anyCaller: caller ? 0 : 1, caller: caller?.callerId ?? null });
     return row ? toOutcome(row) : null;
   }
 
@@ -210,8 +223,10 @@ export class OutcomesRepo {
    */
   setFeedback(turnId: string, feedback: -1 | 0 | 1, source: FeedbackSource | null): boolean {
     return this.db
-      .query("UPDATE turn_outcomes SET feedback = ?, feedback_source = ? WHERE turn_id = ? AND feedback <> ?")
-      .run(feedback, feedback === 0 ? null : source, turnId, feedback).changes > 0;
+      .query(`UPDATE turn_outcomes SET feedback = $feedback, feedback_source = $source WHERE turn_id = $id
+              AND NOT ($feedback = 0 AND feedback_source = 'message' AND $reaction)
+              AND (feedback <> $feedback OR ($source = 'message' AND feedback_source = 'reaction'))`)
+      .run({ feedback, reaction: source === "reaction" ? 1 : 0, source: feedback === 0 ? null : source, id: turnId }).changes > 0;
   }
 
   /**

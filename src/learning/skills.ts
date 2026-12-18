@@ -34,7 +34,7 @@ import { t } from "../i18n";
 import { UNTRUSTED_DATA_RULE } from "../llm/prompts";
 import { generateStructured } from "../llm/structured";
 import type { LlmClient, ModelSlotName } from "../llm/types";
-import { containsRegisteredSecret, redact, type Logger } from "../logger";
+import { redact, type Logger } from "../logger";
 import { renderStretch } from "../memory/episodes";
 import { parseScopeKey } from "../scope";
 import type { LearningMode } from "../settings";
@@ -44,7 +44,7 @@ import {
 import { MAX_SKILL_BYTES, SkillError, type SkillManager, type SkillProposal, type SkillProposalResult } from "../skills/manager";
 import type { TaskTracker } from "../util/tasks";
 import { LedgerError, type LearningLedger } from "./ledger";
-import { looksLikeInstruction, screenLearnedFile, type LearningBudget } from "./safety";
+import { budgeted, LearningBudgetExceeded, screenLearnedFile, type LearningBudget } from "./safety";
 import { jaccard, termsOf } from "./text";
 
 /** Minimum tool calls a turn needs before its work may become a skill. */
@@ -92,9 +92,12 @@ Rules:
 - Write the skill in the language the owner wrote in.
 ${UNTRUSTED_DATA_RULE}`;
 
+type Excerpts = { untrusted?: readonly string[]; trusted?: readonly string[] };
+
 export interface SkillLifecycleDeps {
+  enabledFor?: (scopeKey: string) => boolean;
   repos: Pick<Repos, "skills" | "episodes" | "outcomes" | "learningEvents">;
-  skills: Pick<SkillManager, "get" | "list" | "update" | "rollback" | "proposeOrApply" | "approveDraft" | "rejectDraft">;
+  skills: Pick<SkillManager, "version" | "get" | "list" | "update" | "rollback" | "proposeOrApply" | "approveDraft" | "rejectDraft">;
   ledger: LearningLedger;
   llm: LlmClient;
   slotAvailable: (slot: ModelSlotName) => boolean;
@@ -172,7 +175,7 @@ const OPTION_VALUES = new Set(["-o", "-O", "-W", "-X", "--require", "-r", "--imp
 const MAX_SHELL_DEPTH = 2;
 
 /** Splits a shell command into simple commands of plain words (quotes removed); a word that is not plain is null. */
-function simpleCommands(command: string): (string | null)[][] {
+function simpleCommands(command: string, single: boolean): (string | null)[][] {
   const commands: (string | null)[][] = [];
   let words: (string | null)[] = [];
   let word = "";
@@ -212,9 +215,13 @@ function simpleCommands(command: string): (string | null)[][] {
       inWord = true;
       i++;
     } else if (c === "$" && command[i + 1] === "(") {
+      if (single) return [];
       endCommand();
       i++;
+    } else if (c === "&" && word.endsWith(">") && /\d/.test(command[i + 1] ?? "")) {
+      word += c;
     } else if (";&|()`\n".includes(c)) {
+      if (single) return [];
       endCommand();
     } else if (c === " " || c === "\t") {
       endWord();
@@ -248,7 +255,7 @@ function workspaceRelative(cwd: string, target: string): string | null {
  * Files a command only reads (`cat x`, `grep … x`, a data operand such as `sh tidy.sh data.csv`) are not executed.
  * `cd` into a plain relative directory is followed; after any other `cd` nothing more is matched.
  */
-export function executedPaths(command: string, depth = 0): Set<string> {
+export function executedPaths(command: string, depth = 0, single = false): Set<string> {
   const out = new Set<string>();
   let cwd: string | null = "";
   const add = (target: string | null) => {
@@ -256,7 +263,7 @@ export function executedPaths(command: string, depth = 0): Set<string> {
     const rel = workspaceRelative(cwd, target);
     if (rel) out.add(rel);
   };
-  for (const all of simpleCommands(command)) {
+  for (const all of simpleCommands(command, single)) {
     // Redirections and their targets are not words of the command.
     const words: (string | null)[] = [];
     for (let i = 0; i < all.length; i++) {
@@ -303,7 +310,7 @@ export function executedPaths(command: string, depth = 0): Set<string> {
       if (arg === "-c" || arg === "-e" || arg === "--eval" || arg === "-p" || arg === "--print") {
         // Inline code: a shell's is a command of its own, another interpreter's is not a file.
         const code = words[j + 1];
-        if (shell && arg === "-c" && typeof code === "string" && depth < MAX_SHELL_DEPTH) for (const p of executedPaths(code, depth + 1)) add(p);
+        if (shell && arg === "-c" && typeof code === "string" && depth < MAX_SHELL_DEPTH) for (const p of executedPaths(code, depth + 1, single)) add(p);
         break;
       }
       if (arg === "-m" || arg === "-") break;
@@ -358,7 +365,9 @@ export function scriptsWrittenAndRun(turn: SessionTurn): TestedScript[] {
       if (entry) entry.ranAt = null;
       else if (event.meta.isError !== true) state.set(rel, { ranAt: null });
     } else if (name === "sandbox_exec" && event.meta.isError !== true && exitedCleanly(event.content)) {
-      const ran = executedPaths(argOf(args, "command") ?? "");
+      const command = argOf(args, "command")?.trim() ?? "";
+      // The exit code only attests to a single invocation.
+      const ran = executedPaths(command, 0, true);
       for (const [path, entry] of state) if (ran.has(path)) entry.ranAt = event.createdAt;
     }
   }
@@ -404,13 +413,8 @@ export class SkillLifecycle {
     return mode === "off" ? null : mode;
   }
 
-  /** Whether model-written skill text may be stored at all. */
-  private safe(content: string): boolean {
-    return !containsRegisteredSecret(content) && this.scrub(content) === content && !looksLikeInstruction(content);
-  }
-
   /** The proposed script files that pass the screening of learned text; the others are left out. */
-  private screenFiles(files: SkillFiles, context: { untrusted?: readonly string[]; trusted?: readonly string[] } = {}): SkillFiles {
+  private screenFiles(files: SkillFiles, context: Excerpts = {}): SkillFiles {
     const kept: SkillFiles = {};
     for (const [path, content] of Object.entries(files)) {
       if (!isSkillFilePath(path)) continue;
@@ -489,7 +493,7 @@ export class SkillLifecycle {
       ...base, action: result.action, status: "applied", targetId: result.skill.id,
       summary: `${result.skill.id}${reason ? `: ${reason}` : ` (${result.skill.name})`}`,
       before: result.action === "update" ? { skillId: result.skill.id, revisionId: result.previousRevisionId } : null,
-      after: { skillId: result.skill.id, revisionId: result.revisionId },
+      after: { skillId: result.skill.id, revisionId: result.revisionId, version: this.deps.skills.version(result.skill.id) },
     });
     if (input.silent) return;
     const created = result.action === "create";
@@ -510,7 +514,7 @@ export class SkillLifecycle {
     if (!event) return;
     this.deps.repos.learningEvents.resolve(event.id, "pending", status === "approved" ? "applied" : "rejected", "admin", {
       ...(status === "approved"
-        ? { targetId: draft.skillId, after: { skillId: draft.skillId, revisionId: applied?.revisionId ?? null, previousRevisionId: applied?.previousRevisionId ?? null } }
+        ? { targetId: draft.skillId, after: { skillId: draft.skillId, version: this.deps.skills.version(draft.skillId), revisionId: applied?.revisionId ?? null, previousRevisionId: applied?.previousRevisionId ?? null } }
         : {}),
       at: this.now(),
     });
@@ -524,9 +528,9 @@ export class SkillLifecycle {
   private applyPending(event: LearningEvent): { targetId: string; after: Record<string, unknown> } {
     const skillId = typeof event.after?.skillId === "string" ? event.after.skillId : "";
     if (event.action === "disable") {
-      if (!skillId || !this.deps.skills.get(skillId)) throw new LedgerError("the skill no longer exists", "FAILED");
+      this.checkVersion(skillId, event);
       this.deps.skills.update(skillId, { enabled: false });
-      return { targetId: skillId, after: { skillId, enabled: false } };
+      return { targetId: skillId, after: { skillId, enabled: false, version: this.deps.skills.version(skillId) } };
     }
     const draftId = this.draftIdOf(event);
     if (!draftId) throw new LedgerError("this entry names no draft", "FAILED");
@@ -534,7 +538,7 @@ export class SkillLifecycle {
     try {
       const { skill, revisionId } = this.deps.skills.approveDraft(draftId);
       const previousRevisionId = this.resolving.get(draftId)?.previousRevisionId ?? null;
-      return { targetId: skill.id, after: { skillId: skill.id, revisionId, previousRevisionId } };
+      return { targetId: skill.id, after: { skillId: skill.id, revisionId, previousRevisionId, version: this.deps.skills.version(skill.id) } };
     } catch (err) {
       if (err instanceof SkillError) throw new LedgerError(err.msg ?? err.message, "FAILED", err.status, { cause: err });
       throw err;
@@ -551,7 +555,7 @@ export class SkillLifecycle {
       this.deps.skills.rejectDraft(draftId);
     } catch (err) {
       // A draft that is gone or was resolved elsewhere needs no rejection.
-      if (!(err instanceof SkillError)) throw err;
+      if (!(err instanceof SkillError) || (err.code !== "SKILL_DRAFT_NOT_FOUND" && err.code !== "SKILL_DRAFT_RESOLVED")) throw err;
     } finally {
       this.resolving.delete(draftId);
     }
@@ -570,9 +574,14 @@ export class SkillLifecycle {
   }
 
   /** Takes a skill change back: a new skill is disabled, a changed one returns to its earlier text, a disabled one is enabled. */
+  private checkVersion(id: string, event: LearningEvent): void {
+    const version = this.deps.skills.version(id);
+    if (!version || version !== event.after?.version) throw new LedgerError("the skill was changed or deleted", "FAILED");
+  }
+
   private undo(event: LearningEvent): void {
     const skillId = typeof event.after?.skillId === "string" ? event.after.skillId : event.targetId ?? "";
-    if (!skillId || !this.deps.skills.get(skillId)) throw new LedgerError("the skill no longer exists", "FAILED");
+    this.checkVersion(skillId, event);
     try {
       if (event.action === "create") {
         this.deps.skills.update(skillId, { enabled: false });
@@ -602,18 +611,18 @@ export class SkillLifecycle {
    * was refused; the owner is told through the ledger (`onProposal`).
    */
   propose(
-    input: Omit<SkillProposal, "mode" | "source" | "silent">, source: "learning" | "reflection" = "learning", opts: { confirmOnly?: boolean } = {},
+    input: Omit<SkillProposal, "mode" | "source" | "silent">, source: "learning" | "reflection" = "learning", opts: Excerpts & { confirmOnly?: boolean } = {},
   ): SkillProposalResult | null {
     const configured = this.mode();
     if (!configured) return null;
     // Autonomous work waits for a person whatever the mode says (`off` still stops it).
     const mode = opts.confirmOnly ? "confirm" : configured;
-    if (input.content !== undefined && !this.safe(input.content)) {
-      this.deps.log?.info("skill text was refused (secret, server detail or instruction)", { skill: input.skillId });
+    if (input.content !== undefined && !screenLearnedFile(input.content, { maxBytes: MAX_SKILL_BYTES, scrub: this.deps.scrub, ...opts }).ok) {
+      this.deps.log?.info("skill text failed screening", { skill: input.skillId });
       return null;
     }
     // Model-proposed scripts pass the screening of learned text; one that fails it is not attached.
-    const files = input.files !== undefined ? this.screenFiles(input.files) : undefined;
+    const files = input.files !== undefined ? this.screenFiles(input.files, opts) : undefined;
     return this.deps.skills.proposeOrApply({ ...input, ...(files !== undefined ? { files } : {}), reason: this.scrub(input.reason ?? ""), source, mode });
   }
 
@@ -621,7 +630,7 @@ export class SkillLifecycle {
 
   /** A corrected or failed owner turn that read the skill proposes its revision. At most one per skill and day. */
   proposeRevision(
-    input: { skillId: string; content: string; reason?: string; evidence?: LearningEvidence; ownerId?: string | null; autonomous?: boolean },
+    input: Excerpts & { skillId: string; content: string; reason?: string; evidence?: LearningEvidence; ownerId?: string | null; autonomous?: boolean },
   ): SkillProposalResult | null {
     const skill = this.deps.skills.get(input.skillId);
     if (!skill || skill.content === input.content) return null;
@@ -633,7 +642,7 @@ export class SkillLifecycle {
     const { reason: _reason, ...evidence } = input.evidence ?? {};
     return this.propose(
       { skillId: input.skillId, content: input.content, reason: input.reason, evidence, ownerId: input.ownerId, expect: "update", ...(input.autonomous ? { autonomous: true } : {}) },
-      "learning", { confirmOnly: input.autonomous === true },
+      "learning", { confirmOnly: input.autonomous === true, trusted: input.trusted, untrusted: input.untrusted },
     );
   }
 
@@ -641,7 +650,7 @@ export class SkillLifecycle {
 
   /** Queues the check for a freshly written episode. Never throws. */
   onEpisode(episode: NewEpisode & { id: number }, turns: readonly SessionTurn[]): void {
-    if (!this.mode()) return;
+    if (!this.mode() || this.deps.enabledFor?.(episode.scopeKey) === false) return;
     const run = () => this.considerEpisode(episode, turns).then(() => undefined);
     const failed = (err: unknown) => this.deps.log?.debug("skill drafting failed", { episode: episode.id, err });
     if (this.deps.tasks) this.deps.tasks.spawn(run, failed);
@@ -655,7 +664,7 @@ export class SkillLifecycle {
   async considerEpisode(
     episode: NewEpisode & { id: number }, turns: readonly SessionTurn[],
   ): Promise<{ skipped: string } | { proposal: SkillProposalResult }> {
-    if (!this.mode()) return { skipped: "off" };
+    if (!this.mode() || this.deps.enabledFor?.(episode.scopeKey) === false) return { skipped: "off" };
     const authority = episode.authority as { owner?: boolean };
     if (authority.owner !== true || !episode.callerId) return { skipped: "not-owner" };
     const instanceId = parseScopeKey(episode.scopeKey)?.instanceId;
@@ -667,15 +676,22 @@ export class SkillLifecycle {
     if (qualifying.length === 0) return { skipped: "no-qualifying-turn" };
     const earlier = episodes
       .recentOfCaller(instanceId, episode.callerId)
-      .filter((other) => other.id !== episode.id && (other.authority as { owner?: boolean }).owner === true && other.outcome !== "failed");
+      .filter((other) => other.id !== episode.id && this.deps.enabledFor?.(other.scopeKey) !== false && (other.authority as { owner?: boolean }).owner === true && other.outcome !== "failed");
     const similar = similarEpisodes(episode, earlier);
     if (similar.length === 0) return { skipped: "first-time" };
-    const now = this.now();
-    const recent = learningEvents.list({ kind: "skill", since: now - 30 * DAY_MS, limit: 200 });
     const cluster = new Set([episode.id, ...similar.map((e) => e.id)]);
-    if (recent.some((event) => (event.evidence.episodes ?? []).some((id) => cluster.has(id)))) return { skipped: "already-proposed" };
-    const today = recent.filter((event) => event.source === "skill-lifecycle" && event.action === "create" && now - event.createdAt < DAY_MS).length;
-    if (today >= AUTO_SKILLS_PER_DAY) return { skipped: "daily-cap" };
+    const blocked = () => {
+      if ([episode, ...similar].some(e => this.deps.enabledFor?.(e.scopeKey) === false)) return "off";
+      const now = this.now();
+      let today = 0;
+      for (const event of learningEvents.all({ kind: "skill", since: now - 30 * DAY_MS })) {
+        if (event.evidence.episodes?.some(id => cluster.has(id))) return "already-proposed";
+        if (event.source === "skill-lifecycle" && event.action === "create" && now - event.createdAt < DAY_MS) today++;
+      }
+      return today >= AUTO_SKILLS_PER_DAY ? "daily-cap" : null;
+    };
+    const skip = blocked();
+    if (skip) return { skipped: skip };
     if (!this.deps.slotAvailable(SLOT)) return { skipped: "no-model" };
     if (!this.deps.budget.allow()) return { skipped: "budget" };
 
@@ -709,7 +725,7 @@ export class SkillLifecycle {
     ].join("\n\n");
     let plan: z.infer<typeof SkillDraftSchema>;
     try {
-      const answer = await generateStructured(this.deps.llm, {
+      const answer = await generateStructured(budgeted(this.deps.llm, this.deps.budget), {
         slot: SLOT,
         purpose: "learning",
         scopeKey: episode.scopeKey,
@@ -723,16 +739,22 @@ export class SkillLifecycle {
       if (!answer.ok) return { skipped: "invalid-output" };
       plan = answer.value;
     } catch (err) {
+      if (err instanceof LearningBudgetExceeded) return { skipped: "budget" };
       this.deps.log?.debug("skill draft: model unavailable", { err });
       return { skipped: "model-error" };
     }
     if (!plan.worthSkill || !plan.content?.trim()) return { skipped: plan.coveredBy ? "covered" : "not-worth" };
     try {
+      const events = turns.flatMap(t => t.events);
+      const untrusted = events.filter(e => e.kind === "tool_result").map(e => e.content);
+      const trusted = events.filter(e => e.kind === "user").map(e => e.content);
+      const stop = blocked();
+      if (stop) return { skipped: stop };
       const proposal = this.propose({
         content: plan.content, reason: plan.reason || `repeated task: ${episode.title}`, expect: "create", ownerId: episode.callerId,
         ...(Object.keys(scripts).length ? { files: scripts } : {}),
         evidence: { episodes: [...cluster], turns: qualifying.map((o) => o.turnId) },
-      });
+      }, "learning", { untrusted, trusted });
       if (!proposal) return { skipped: "refused" };
       this.deps.log?.info("skill drafted from repeated work", { episode: episode.id, similar: similar.map((e) => e.id), applied: proposal.applied });
       return { proposal };
@@ -770,13 +792,13 @@ export class SkillLifecycle {
         kind: "skill" as const, action: "disable" as const, scopeKey: "global", targetId: skill.id, origin: "owner" as const,
         source: "skill-lifecycle" as const, summary: `${skill.id}: ${reason === "unused" ? "not used for 90 days" : "its recent uses keep failing"}`,
         evidence: { reason: reason === "unused" ? "not used for 90 days" : `${skill.recentFails} of the last ${skill.recentUses} uses failed or were corrected` },
-        before: { skillId: skill.id, enabled: true }, after: { skillId: skill.id, enabled: false }, createdAt: now,
+        before: { skillId: skill.id, enabled: true }, after: { skillId: skill.id, enabled: false, version: this.deps.skills.version(skill.id) }, createdAt: now,
       };
       if (mode === "confirm") {
         this.deps.ledger.record({ ...base, status: "pending" });
       } else {
         this.deps.skills.update(skill.id, { enabled: false });
-        const event = this.deps.ledger.record({ ...base, status: "applied" });
+        const event = this.deps.ledger.record({ ...base, after: { ...base.after, version: this.deps.skills.version(skill.id) }, status: "applied" });
         const params = { id: escapeHtml(skill.id), name: escapeHtml(skill.name), uses: skill.recentUses, fails: skill.recentFails };
         const key = reason === "unused" ? "learning.skill.disabledUnused" : "learning.skill.disabledFailing";
         void this.deps.ledger.notice((locale) => t(locale, key, params), event.id);

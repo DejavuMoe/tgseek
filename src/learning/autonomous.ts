@@ -42,7 +42,7 @@ import type { TaskTracker } from "../util/tasks";
 import { MAX_LESSON_CHARS } from "../db/repo/lessons";
 import type { LessonCandidate, LessonStore, ProposeResult } from "./lessons";
 import { LEARN_MIN_TOOLS, LearningPassSchema, MAX_LESSONS_PER_PASS, recoveredInTurn, type LearningPassPlan } from "./pipeline";
-import { verifyAutonomousAuthor, type CreatorCheck, type LearningBudget } from "./safety";
+import { budgeted, LearningBudgetExceeded, verifyAutonomousAuthor, type CreatorCheck, type LearningBudget } from "./safety";
 import type { SkillLifecycle } from "./skills";
 import { relevance, termsOf } from "./text";
 
@@ -188,19 +188,21 @@ export class AutonomousLearning {
     const { outcomes, skills } = this.deps.repos;
     if (outcomes.get(run.turnId)) return false;
     const toolErrors = run.toolRuns.filter((tool) => tool.isError).length;
+    const skillGenerations = skills.finishReads(run.turnId, run.skillIds);
     outcomes.record({
       turnId: run.turnId, scopeKey: run.scopeKey, threadId: run.threadId, laneKey: run.laneKey, callerId: run.creatorUserId,
       // An event run stays `untrusted`: it is recorded, never learned from.
       origin: run.trigger === "event" ? "untrusted" : "autonomous",
       runKind: run.runKind, creatorUserId: run.creatorUserId, creatorOrigin: run.creatorOrigin,
       triggerMessageId: null, status: run.status, toolCalls: run.toolRuns.length, toolErrors,
-      hitLimit: false, guardFired: false, lessons: [], skills: [...run.skillIds],
+      hitLimit: false, guardFired: false, lessons: [], skills: [...run.skillIds], skillGenerations,
       startedAt: run.startedAt, endedAt: run.endedAt,
     });
-    if (run.skillIds.length) {
-      skills.markUsed(run.skillIds, run.endedAt);
+    if (run.skillIds.length && this.deps.learningEnabled(run.scopeKey)) {
+      const current = skills.currentReads(run.skillIds, skillGenerations);
+      skills.markUsed(current, run.endedAt);
       // What members' text started must not wear a skill's track record down.
-      if (run.status !== "ok" && run.trigger === "creator") skills.markFailed(run.skillIds);
+      if (run.status !== "ok" && run.trigger === "creator") skills.markFailed(current);
     }
     return true;
   }
@@ -269,7 +271,7 @@ export class AutonomousLearning {
 
     let plan: LearningPassPlan;
     try {
-      const answer = await generateStructured(this.deps.llm, {
+      const answer = await generateStructured(budgeted(this.deps.llm, this.deps.budget), {
         slot: SLOT,
         purpose: "learning",
         scopeKey: run.scopeKey,
@@ -286,6 +288,7 @@ export class AutonomousLearning {
       }
       plan = answer.value;
     } catch (err) {
+      if (err instanceof LearningBudgetExceeded) return skip("budget");
       this.deps.log?.debug("autonomous learning pass: model unavailable", { laneKey: run.laneKey, err });
       return skip("model-error");
     }
@@ -303,6 +306,11 @@ export class AutonomousLearning {
 
     // Counted again, with nothing between here and the last proposal that could wait: runs may overlap while a model works,
     // and every proposal below takes one of the places left, so the cap holds however many proposals a pass makes.
+    const current = await verifyAutonomousAuthor(run, this.deps.creator);
+    if (!current || current.origin !== verified.origin) return skip("no-author");
+    const live = this.deps.settings();
+    if (!live.autonomousLearningEnabled || !this.deps.learningEnabled(run.scopeKey)) return skip("disabled");
+    if (live.lessonLearningMode === "off") return skip("off");
     let room = AUTONOMOUS_PENDING_CAP - this.pendingCount();
     if (room <= 0) return skip("pending-cap");
     const turnEvents = sessionEvents.turn(run.turnId);
@@ -335,7 +343,7 @@ export class AutonomousLearning {
     if (revision && room > 0 && verified.origin === "owner" && skillIds.includes(revision.skillId) && this.deps.skills) {
       try {
         const proposed = this.deps.skills.proposeRevision({
-          skillId: revision.skillId, content: revision.content, reason: revision.reason, evidence, ownerId: verified.userId, autonomous: true,
+          skillId: revision.skillId, content: revision.content, reason: revision.reason, evidence, untrusted, trusted, ownerId: verified.userId, autonomous: true,
         });
         report.skillProposed = proposed !== null;
       } catch (err) {

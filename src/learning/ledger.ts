@@ -144,6 +144,10 @@ export class LearningLedger {
 
   /** Puts a pending entry into effect. `by` is `admin` or `owner:<userId>`. */
   approve(id: number, by: string): LearningEvent {
+    return this.deps.repos.learningEvents.transaction(() => this.approveEntry(id, by));
+  }
+
+  private approveEntry(id: number, by: string): LearningEvent {
     const event = this.mustGet(id);
     if (event.status !== "pending") throw new LedgerError("this entry is not waiting for approval", "WRONG_STATUS");
     const handler = this.handler(event);
@@ -171,19 +175,29 @@ export class LearningLedger {
    */
   lapse(olderThanMs: number, now = this.now()): number {
     let lapsed = 0;
-    for (const event of this.deps.repos.learningEvents.list({ status: "pending", until: now - olderThanMs, limit: 500 })) {
+    const { learningEvents } = this.deps.repos;
+    for (const event of learningEvents.all({ status: "pending", until: now - olderThanMs })) {
       try {
-        this.handlers.get(event.kind)?.reject?.(event);
+        learningEvents.transaction(() => {
+          this.handlers.get(event.kind)?.reject?.(event);
+          if (!learningEvents.resolve(event.id, "pending", "rejected", "expired", { at: now })) {
+            throw new LedgerError("this entry was resolved meanwhile", "WRONG_STATUS");
+          }
+        });
+        lapsed++;
       } catch (err) {
         this.deps.log?.debug("closing a lapsed learning entry failed", { event: event.id, err });
       }
-      if (this.deps.repos.learningEvents.resolve(event.id, "pending", "rejected", "expired", { at: now })) lapsed++;
     }
     return lapsed;
   }
 
   /** Takes an applied entry back (the item is retired, restored or rolled back; never deleted). */
   undo(id: number, by: string): LearningEvent {
+    return this.deps.repos.learningEvents.transaction(() => this.undoEntry(id, by));
+  }
+
+  private undoEntry(id: number, by: string): LearningEvent {
     const event = this.mustGet(id);
     if (event.status !== "applied") throw new LedgerError("only an entry that is in effect can be undone", "WRONG_STATUS");
     this.handler(event).undo(event);
@@ -281,18 +295,24 @@ export class LearningLedger {
     if (now - last < WEEK_MS) return false;
     settings.set(WEEKLY_SUMMARY_KEY, String(now));
     // What nightly care put away is counted on its own line, never listed or counted as something learned (DU-97 f).
-    const applied = learningEvents.list({ status: "applied", notSource: "housekeeping", since: last, until: now, limit: 500 });
-    const tidied = learningEvents.list({ status: "applied", source: "housekeeping", since: last, until: now, limit: 500 }).length;
-    const pending = learningEvents.countPending();
-    const undone = learningEvents.list({ status: "undone", notSource: "housekeeping", since: last, until: now, limit: 500 }).length;
-    if (applied.length === 0 && pending === 0 && tidied === 0) return false;
+    let pending = 0, undone = 0, tidied = 0, learned = 0;
     const counts = new Map<LearningKind, number>();
-    for (const event of applied) counts.set(event.kind, (counts.get(event.kind) ?? 0) + 1);
+    for (const { status, source, kind, n } of learningEvents.weeklyTotals(last, now)) {
+      if (status === "pending") pending += n;
+      else if (status === "undone") undone += n;
+      else if (source === "housekeeping") tidied += n;
+      else {
+        learned += n;
+        counts.set(kind, (counts.get(kind) ?? 0) + n);
+      }
+    }
+    if (!learned && !pending && !tidied && !undone) return false;
+    const applied = learningEvents.list({ status: "applied", notSource: "housekeeping", since: last, until: now, byResolution: true, limit: 500 });
     // What changes how the agent works comes first; a member's own items are counted, not shown.
     const order: Record<LearningKind, number> = { preference: 0, skill: 1, lesson: 2, fact: 3, profile: 4 };
-    const visible = applied.filter(shownToOwner).sort((a, b) => order[a.kind] - order[b.kind] || b.id - a.id);
+    const visible = applied.filter(shownToOwner).sort((a, b) => order[a.kind] - order[b.kind]);
     const listed = visible.slice(0, WEEKLY_SUMMARY_ITEMS);
-    const rest = applied.length - listed.length;
+    const rest = learned - listed.length;
     const summary = (locale: Locale) => {
       const totals = [...counts].map(([kind, n]) => `${kindLabel(locale, kind)} ${n}`).join(" · ") || t(locale, "learning.weekly.none");
       const lines = listed.map((event, i) => `${i + 1}. [${kindLabel(locale, event.kind)}] ${escapeHtml(event.summary)}`);
@@ -320,7 +340,7 @@ export class LearningLedger {
       for (let i = 0; i < row.length; i += 4) rows.push(row.slice(i, i + 4));
       return { html: summary(locale), buttons: rows };
     });
-    this.deps.log?.info("weekly learning summary sent", { owners: sent, learned: applied.length, pending });
+    this.deps.log?.info("weekly learning summary sent", { owners: sent, learned, pending });
     return sent > 0;
   }
 

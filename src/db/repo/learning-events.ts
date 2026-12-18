@@ -139,11 +139,16 @@ export interface LearningEventQuery {
   until?: number;
   limit?: number;
   beforeId?: number;
+  byResolution?: boolean;
 }
 
 /** `learning_events`: the ledger of everything the agent learned, with what is needed to take each entry back. */
 export class LearningEventsRepo {
   constructor(private readonly db: Db) {}
+
+  transaction<T>(write: () => T): T {
+    return this.db.transaction(write).immediate();
+  }
 
   record(e: NewLearningEvent): LearningEvent {
     const now = e.createdAt ?? Date.now();
@@ -206,6 +211,16 @@ export class LearningEventsRepo {
   }
 
   /** Newest first. */
+  *all(q: LearningEventQuery): Generator<LearningEvent> {
+    let beforeId = q.beforeId;
+    for (;;) {
+      const page = this.list({ ...q, beforeId, limit: 200 });
+      yield* page;
+      if (page.length < 200) return;
+      beforeId = page.at(-1)!.id;
+    }
+  }
+
   list(q: LearningEventQuery = {}): LearningEvent[] {
     const where: string[] = [];
     const params: Record<string, string | number> = { n: Math.max(1, Math.min(q.limit ?? 50, MAX_LIST)) };
@@ -219,12 +234,13 @@ export class LearningEventsRepo {
     add("source = $source", "source", q.source);
     add("source <> $notSource", "notSource", q.notSource);
     add("scope_key = $scope", "scope", q.scopeKey);
-    add("created_at >= $since", "since", q.since);
-    add("created_at < $until", "until", q.until);
+    const time = q.byResolution ? "resolved_at" : "created_at";
+    add(`${time} >= $since`, "since", q.since);
+    add(`${time} < $until`, "until", q.until);
     add("id < $before", "before", q.beforeId);
     return this.db
       .query<Row, Record<string, string | number>>(
-        `SELECT * FROM learning_events ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY id DESC LIMIT $n`,
+        `SELECT * FROM learning_events ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY ${q.byResolution ? "resolved_at DESC, " : ""}id DESC LIMIT $n`,
       )
       .all(params)
       .map(toEvent);
@@ -239,6 +255,16 @@ export class LearningEventsRepo {
       )
       .get({ kind, target: targetId, ...(status ? { status } : {}) });
     return row ? toEvent(row) : null;
+  }
+
+  weeklyTotals(since: number, until: number) {
+    return this.db.query<{ kind: LearningKind; status: LearningStatus; source: string; n: number }, [number, number]>(
+      `SELECT kind, status, source, COUNT(*) AS n FROM learning_events
+       WHERE status IN ('pending','applied','undone')
+         AND (CASE WHEN status = 'pending' THEN created_at ELSE resolved_at END) >= ?1
+         AND (CASE WHEN status = 'pending' THEN created_at ELSE resolved_at END) < ?2
+       GROUP BY kind, status, source`,
+    ).all(since, until);
   }
 
   countPending(): number {
@@ -261,15 +287,17 @@ export class LearningEventsRepo {
       }));
   }
 
-  /** Lapses stale pending entries and deletes old resolved ones; returns `{ lapsed, deleted }`. */
-  prune(now = Date.now()): { lapsed: number; deleted: number } {
-    const lapsed = this.db
-      .query("UPDATE learning_events SET status = 'rejected', resolved_by = 'expired', resolved_at = ? WHERE status = 'pending' AND created_at < ?")
-      .run(now, now - LEDGER_PENDING_MS).changes;
-    const deleted = this.db
-      .query("DELETE FROM learning_events WHERE status <> 'pending' AND created_at < ?")
+  // Repair drafts left open by older versions that expired only the ledger row.
+  reconcileExpiredDrafts(): void {
+    this.db.query(`UPDATE skill_drafts SET status = 'rejected', resolved_at = ?
+      WHERE status = 'pending' AND 'draft:' || id IN
+        (SELECT target_id FROM learning_events WHERE kind = 'skill' AND status = 'rejected' AND resolved_by = 'expired')`).run(Date.now());
+  }
+
+  /** Expiration belongs to the ledger so kind-specific cleanup always runs. */
+  prune(now = Date.now()): number {
+    return this.db.query("DELETE FROM learning_events WHERE status <> 'pending' AND resolved_at < ?")
       .run(now - LEDGER_RETENTION_MS).changes;
-    return { lapsed, deleted };
   }
 
   deleteScope(scopeKey: string): number {

@@ -6,7 +6,7 @@ import { OUTCOME_RETENTION_MS, REPLY_RETENTION_MS } from "../src/db/repo/outcome
 import { MAX_TRACE_SUMMARY_CHARS } from "../src/db/repo/traces";
 import { WEEKLY_SUMMARY_KEY } from "../src/learning/ledger";
 import { GROUP_ID, GROUP_SCOPE, groupScope, INSTANCE, OWNER_DM, OWNER_ID, PLATFORM } from "./helpers";
-import { closeAll, DAY, learningWorld, MIN, newRepos, outcome, storeEpisode, T0 } from "./learning-helpers";
+import { closeAll, DAY, learningWorld, ledgerSetup, MIN, newRepos, outcome, storeEpisode, T0 } from "./learning-helpers";
 
 afterEach(closeAll);
 
@@ -38,9 +38,11 @@ describe("OutcomesRepo", () => {
     const repos = newRepos();
     repos.outcomes.record(outcome({ turnId: "t1" }));
     expect(repos.outcomes.setFeedback("t1", -1, "reaction")).toBe(true);
+    expect(repos.outcomes.setFeedback("t1", -1, "message")).toBe(true);
     expect(repos.outcomes.setFeedback("t1", -1, "message")).toBe(false);
-    expect(repos.outcomes.get("t1")).toMatchObject({ feedback: -1, feedbackSource: "reaction" });
-    expect(repos.outcomes.setFeedback("t1", 0, "reaction")).toBe(true);
+    expect(repos.outcomes.get("t1")).toMatchObject({ feedback: -1, feedbackSource: "message" });
+    expect(repos.outcomes.setFeedback("t1", 0, "reaction")).toBe(false);
+    expect(repos.outcomes.setFeedback("t1", 0, "message")).toBe(true);
     expect(repos.outcomes.get("t1")).toMatchObject({ feedback: 0, feedbackSource: null });
     expect(repos.outcomes.markRetried("t1")).toBe(true);
     expect(repos.outcomes.markRetried("t1")).toBe(false);
@@ -291,7 +293,9 @@ describe("LearningEventsRepo", () => {
     const waiting = repos.learningEvents.record({ ...base, status: "pending", createdAt: T0 - DAY });
     const old = repos.learningEvents.record({ ...base, status: "applied", createdAt: T0 - LEDGER_RETENTION_MS - 1 });
     const recent = repos.learningEvents.record({ ...base, status: "rejected", createdAt: T0 - DAY });
-    expect(repos.learningEvents.prune(T0)).toEqual({ lapsed: 1, deleted: 1 });
+    expect(repos.learningEvents.prune(T0)).toBe(1);
+    expect(repos.learningEvents.get(stale.id)?.status).toBe("pending");
+    expect(ledgerSetup({ repos }).ledger.lapse(LEDGER_PENDING_MS, T0)).toBe(1);
     expect(repos.learningEvents.get(stale.id)).toMatchObject({ status: "rejected", resolvedBy: "expired", resolvedAt: T0 });
     expect(repos.learningEvents.get(waiting.id)?.status).toBe("pending");
     expect(repos.learningEvents.get(old.id)).toBeNull();
