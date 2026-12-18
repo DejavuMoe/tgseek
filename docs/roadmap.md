@@ -2,7 +2,7 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `v0.6.14` released on `master`, schema `v14` (`tgseek.sqlite`; `v14` adds scheduled-run integrity, DU-108 to DU-114). `@tgseek/sdk` and `create-tgseek-plugin` advance to `2.5.0` (§4.1). The official plugins live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins); its `marketplace.json` lists their versions.
+> **Current baseline**: `v0.6.15` released on `master`, schema `v14` (`tgseek.sqlite`; `v14` adds scheduled-run integrity, DU-108 to DU-114). `@tgseek/sdk` and `create-tgseek-plugin` stay at `2.5.0` (§4.1). The official plugins live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins); its `marketplace.json` lists their versions.
 >
 > **Checks every release passes**: `pnpm run build:ui` · `pnpm run typecheck` · `pnpm test` · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run release:check` · in `plugins/`: `bun test` and `build-plugins.ts --check`.
 >

@@ -2,7 +2,7 @@
 
 [English](../roadmap.md) | 简体中文
 
-> **当前基线**：`master` 已发布 **`v0.6.14`**，数据库结构 `v14`（`tgseek.sqlite`；`v14` 加入定时运行的完整性，DU-108 至 DU-114）。`@tgseek/sdk` 和 `create-tgseek-plugin` 升级至 `2.5.0`（§4.1）。官方插件在 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)，各插件的版本见那里的 `marketplace.json`。
+> **当前基线**：`master` 已发布 **`v0.6.15`**，数据库结构 `v14`（`tgseek.sqlite`；`v14` 加入定时运行的完整性，DU-108 至 DU-114）。`@tgseek/sdk` 和 `create-tgseek-plugin` 保持 `2.5.0`（§4.1）。官方插件在 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)，各插件的版本见那里的 `marketplace.json`。
 >
 > **每次发版都要通过的检查**：`pnpm run build:ui` · `pnpm run typecheck` · `pnpm test` · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run release:check` · `plugins/` 下的 `bun test` 与 `build-plugins.ts --check`。
 >

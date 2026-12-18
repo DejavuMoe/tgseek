@@ -6,6 +6,39 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.6.15] - 2026-12-19
+
+### Fixed
+
+- **Turns, replies and recovery** (AL-01 to AL-07):
+  - An answer delivered just before `/new` no longer reaches the prompts after the cut (AL-01).
+  - A context-overflow retry keeps the messages accepted with `whileBusy: "steer"` exactly once, without dropping or repeating them (AL-02).
+  - A direct-chat draft no longer loses text that arrived while an earlier frame was still being sent (AL-03).
+  - A group placeholder that cannot be deleted gets a localized notice when the answer is empty or discarded by a budget stop, instead of staying on "Thinking" (AL-04).
+  - When a reply is only partly delivered, the failed turn keeps the ids of every message that arrived, including the edited placeholder, so reactions still count (AL-05).
+  - A finished background task saves its result before sending it. If the service stops in between, the result is posted after the restart without running the task again, and no **Run again** button is offered for finished work. The message may arrive twice (AL-06).
+  - A **Run again** press saves an attempt marker before it starts anything; on start, a press that provably launched nothing is released, so the button works again (AL-07).
+- **Learning safety** (AL-08 to AL-27):
+  - Retries and feedback in a direct chat stay with their own topic and never cross a `/new` cut (AL-08).
+  - With learning switched off for a conversation, no skill is drafted, no episode is used as evidence of a similar task, and reactions and corrections no longer change lessons or skills (AL-09).
+  - A written correction replaces a reaction that says the same thing instead of counting twice (AL-10); a late reaction only scores the skill revision the answer actually read (AL-11).
+  - A member's learning pass sees only what that member wrote, never tool arguments or results (AL-12). Every learned skill body (drafts, revisions, reflection and autonomous proposals) is screened as a whole for text copied from tool results (AL-13).
+  - Autonomous authorship is checked again after the search by meaning (AL-14); reflection no longer drops the seventh and later groups across passes (AL-15); the daily learning budget is checked before every learning model call, JSON repair retries included (AL-16).
+  - Approving or undoing a lesson that changed since fails with a clear message instead of overwriting a newer edit; feedback since then is kept, and older ledger entries can still be undone (AL-17). Filling the lesson cap never retires a lesson the operator wrote (AL-18). The `LESSONS.md` mirror records its hash only after the write succeeds (AL-19).
+  - Tool lessons carry the tool's schema version and are refused when it changed (AL-20); duplicate checks look at every pending proposal, not only the first 200 (AL-21); expiring pending entries processes every page and leaves no skill draft behind (AL-22).
+  - A `create` skill draft needs a free id, and an `update` draft is refused with a localized message when the skill changed or was deleted after drafting (AL-23). Pending update drafts from before this release are refused the same way; draft them again. Undoing a skill change is bound to the version it changed (AL-24).
+  - Two concurrent skill drafts respect the daily cap of two and the similarity check (AL-25); a script counts as run only when the command ran it unconditionally (AL-26); the weekly summary counts entries by when they were applied or undone (AL-27).
+
+### Configuration Changes
+
+- `compose.yaml` has no changes. Schema stays at `v14`, `@tgseek/sdk` stays at `2.5.0` and the `plugins/` revision stays `f63f1e9`. No new runtime setting.
+- `.env.example` pins the new image. For pinned deployments update `TGSEEK_VERSION` in `.env` before pulling the image and recreating the container.
+
+```diff
+-TGSEEK_VERSION=v0.6.14
++TGSEEK_VERSION=v0.6.15
+```
+
 ## [v0.6.14] - 2026-12-19
 
 ### Added
