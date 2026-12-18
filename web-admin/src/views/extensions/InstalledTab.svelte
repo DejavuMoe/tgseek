@@ -8,10 +8,14 @@
   import Stats, { type StatItem } from "../../components/Stats.svelte";
   import Switch from "../../components/Switch.svelte";
   import { api, ApiError, enc, errorText } from "../../lib/api";
-  import { datetime, relative } from "../../lib/format";
+  import { dataOf, errorOf, fail, idle, loading, settle, type AsyncState } from "../../lib/async-state";
+  import { datetime, joinList, relative } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
+  import { closeIf, none, type Overlay } from "../../lib/overlay";
+  import { createPoller, type PollTicket } from "../../lib/poller";
   import type { Job, MarketplaceItem, MarketplaceResponse, PluginState, PluginView } from "../../lib/types";
   import { confirmAction, navigate, toast } from "../../lib/ui.svelte";
+  import { latest } from "../../lib/request-guard";
   import InstallConfirmDrawer from "./InstallConfirmDrawer.svelte";
   import { deprecationText, pluginDesc, pluginName, retirementText } from "../labels";
   import DevModePanel from "./DevModePanel.svelte";
@@ -23,48 +27,114 @@
   /** `onchanged`: the list was reloaded (the page header counts the retired items). */
   let { refreshKey = 0, onchanged }: { refreshKey?: number; onchanged?: () => void } = $props();
 
-  let plugins = $state<PluginView[] | null>(null);
+  type Upgrade = { item: MarketplaceItem; sourceName: string };
+  /** What is on top of the list: one drawer or the uninstall question, never two. */
+  type OverMap = {
+    configure: { plugin: PluginView };
+    inspect: { plugin: PluginView };
+    uninstall: { id: string; name: string; /** Jobs built from its templates; null when the job list could not be read. */ jobs: number | null };
+    upgrade: Upgrade;
+  };
+  type Over = Overlay<OverMap>;
+  /** What the service is doing to one plugin on the operator's request. */
+  type PluginOp = "checking" | "enabling" | "disabling" | "reloading";
+
+  /** Every answer carries the next number, so an older one (a poll that was on the way) never replaces a newer. */
+  let counter = 0;
+  let list = $state<AsyncState<PluginView[]>>(idle);
+  let jobs = $state<AsyncState<Job[]>>(idle);
   /** The service has no plugin engine in this mode (the route is missing or not enabled). */
   let unsupported = $state(false);
-  let jobs = $state<Job[]>([]);
   let templateCount = $state(0);
-  let loaded = $state(false);
-  let error = $state("");
-  let pending = $state<Record<string, boolean>>({});
-  let reloading = $state<Record<string, boolean>>({});
-  let configuring = $state<PluginView | null>(null);
-  let inspecting = $state<PluginView | null>(null);
-  let removing = $state<{ id: string; name: string; jobs: number } | null>(null);
+  let ops = $state<Record<string, PluginOp>>({});
+  let overlay = $state<Over>(none);
   /** Newer versions the enabled marketplace sources offer, by plugin id. */
-  let upgrades = $state<Record<string, { item: MarketplaceItem; sourceName: string }>>({});
-  let upgrading = $state<{ item: MarketplaceItem; sourceName: string } | null>(null);
+  let upgrades = $state<Record<string, Upgrade>>({});
+  const upgradesGuard = latest({ abortPrevious: false });
 
-  async function load() {
+  const plugins = $derived(dataOf(list));
+  const firstLoad = $derived(list.status === "idle" || (list.status === "loading" && list.previous === null));
+  const error = $derived(errorOf(list));
+  const jobList = $derived(dataOf(jobs) ?? []);
+
+  const lifecycle = (p: PluginView): PluginState => (p.state && isPluginState(p.state) ? p.state : p.active ? "active" : p.error ? "error" : p.enabled ? "mounting" : "disabled");
+  const inTransit = $derived((plugins ?? []).some((p) => stateMeta(lifecycle(p)).busy));
+
+  /** The plugin list alone: what the transit poll refreshes while a plugin settles. */
+  async function refreshPlugins(ticket: PollTicket) {
+    const gen = ++counter;
+    list = loading(list, gen);
     try {
-      // Jobs and templates only add detail; the plugin list itself must load.
-      const [pl, j, tpl] = await Promise.all([
-        api<{ plugins: PluginView[] }>("plugins"),
-        api<{ jobs: Job[] }>("jobs").catch(() => ({ jobs: [] as Job[] })),
-        api<{ playbooks?: unknown[]; templates?: unknown[] }>("playbooks").catch(() => ({ playbooks: [] })),
-      ]);
-      plugins = pl.plugins;
-      jobs = j.jobs;
-      templateCount = (tpl.templates ?? tpl.playbooks ?? []).length;
-      error = "";
-      unsupported = false;
-    } catch (err) {
-      if (err instanceof ApiError && (err.status === 404 || err.status === 503)) unsupported = true;
-      else error = errorText(err);
-    } finally {
-      loaded = true;
+      const next = (await api<{ plugins: PluginView[] }>("plugins", "GET", undefined, ticket.signal)).plugins;
+      if (ticket.current()) list = settle(list, gen, next, Date.now());
+    } catch {
+      // The next tick retries: the list on screen stays and no error is shown for a poll.
+      const keep = dataOf(list);
+      if (ticket.current() && keep) list = settle(list, gen, keep, Date.now());
     }
   }
+
+  /** The plugin list, the jobs and the template count. Jobs and templates only add detail; the list must load. */
+  async function loadAll(ticket: PollTicket) {
+    const gen = ++counter;
+    const jobsGen = ++counter;
+    list = loading(list, gen);
+    jobs = loading(jobs, jobsGen);
+    const [pl, j, tpl] = await Promise.allSettled([
+      api<{ plugins: PluginView[] }>("plugins", "GET", undefined, ticket.signal),
+      api<{ jobs: Job[] }>("jobs", "GET", undefined, ticket.signal),
+      api<{ playbooks?: unknown[]; templates?: unknown[] }>("playbooks", "GET", undefined, ticket.signal),
+    ]);
+    if (!ticket.current()) return;
+    const at = Date.now();
+    if (pl.status === "fulfilled") {
+      list = settle(list, gen, pl.value.plugins, at);
+      unsupported = false;
+    } else {
+      const err: unknown = pl.reason;
+      if (err instanceof ApiError && (err.status === 404 || err.status === 503)) unsupported = true;
+      list = fail(list, gen, errorText(err));
+    }
+    // A jobs list that failed is kept as a failure: a confirmation never claims that no job uses a plugin it could not check.
+    jobs = j.status === "fulfilled" ? settle(jobs, jobsGen, j.value.jobs, at) : fail(jobs, jobsGen, errorText(j.reason));
+    if (tpl.status === "fulfilled") templateCount = (tpl.value.templates ?? tpl.value.playbooks ?? []).length;
+  }
+
+  /** What the next run does: everything (a load was asked for), or only the list while a plugin is in transit. */
+  let fullPending = false;
+  const poller = createPoller({
+    every: 1500,
+    immediate: false,
+    visible: () => !document.hidden,
+    onVisibility: (listener) => {
+      document.addEventListener("visibilitychange", listener);
+      return () => document.removeEventListener("visibilitychange", listener);
+    },
+    async run(ticket) {
+      const full = fullPending;
+      fullPending = false;
+      if (full) await loadAll(ticket);
+      else if (inTransit) await refreshPlugins(ticket);
+    },
+  });
+  /** A load now, or right after the run on the way (one at a time, never dropped). */
+  function load(): Promise<void> {
+    fullPending = true;
+    return poller.poke({ force: true });
+  }
+  // A plugin in transit settles on its own: the poller keeps the list fresh until it does.
+  $effect(() => {
+    poller.start();
+    return () => poller.stop();
+  });
   $effect(() => { void refreshKey; void load(); void loadUpgrades(); });
 
   /** Reads the cached marketplace index; without it the rows simply show no upgrade button. */
   async function loadUpgrades() {
+    const ticket = upgradesGuard.begin();
     try {
       const store = await api<MarketplaceResponse>("marketplace");
+      if (!ticket.current()) return;
       const next: typeof upgrades = {};
       for (const item of store.items) {
         if (item.kind === "skill" || !item.updateAvailable || !item.installable || !item.compatible) continue;
@@ -74,12 +144,12 @@
       }
       upgrades = next;
     } catch {
-      upgrades = {};
+      if (ticket.current()) upgrades = {};
     }
   }
 
   function upgraded() {
-    upgrading = null;
+    overlay = closeIf<OverMap>(overlay, "upgrade");
     void load();
     void loadUpgrades();
   }
@@ -87,59 +157,73 @@
   /** Templates a plugin provides: registered ones while it runs, declared ones while it is off. */
   const templatesOf = (p: PluginView) => [...new Set([...(p.contributes?.playbooks ?? []), ...(p.templateIds ?? [])])];
 
-  const lifecycle = (p: PluginView): PluginState => (p.state && isPluginState(p.state) ? p.state : p.active ? "active" : p.error ? "error" : p.enabled ? "mounting" : "disabled");
-  const inTransit = $derived((plugins ?? []).some((p) => stateMeta(lifecycle(p)).busy));
-  // A plugin in transit settles on its own: keep the list fresh until it does.
-  $effect(() => {
-    if (!inTransit) return;
-    const timer = setInterval(async () => {
-      try { plugins = (await api<{ plugins: PluginView[] }>("plugins")).plugins; } catch { /* next tick retries */ }
-    }, 1500);
-    return () => clearInterval(timer);
-  });
-
   const corePlugins = $derived((plugins ?? []).filter((p) => p.kind !== "extension"));
   const extensions = $derived((plugins ?? []).filter((p) => p.kind === "extension"));
-  const jobsUsing = (templateIds: string[]) => jobs.filter((j) => j.playbookId !== null && templateIds.includes(j.playbookId));
+  const jobsUsing = (templateIds: string[]) => jobList.filter((j) => j.playbookId !== null && templateIds.includes(j.playbookId));
+
+  /** The jobs as they are now, read again for a confirmation; null when they could not be read. */
+  async function freshJobs(): Promise<Job[] | null> {
+    const gen = ++counter;
+    jobs = loading(jobs, gen);
+    try {
+      const next = (await api<{ jobs: Job[] }>("jobs")).jobs;
+      jobs = settle(jobs, gen, next, Date.now());
+      return next;
+    } catch (err) {
+      jobs = fail(jobs, gen, errorText(err));
+      return null;
+    }
+  }
+  const usingTemplates = (all: Job[], templateIds: string[]) => all.filter((j) => j.playbookId !== null && templateIds.includes(j.playbookId));
 
   const stats = $derived.by((): StatItem[] => {
-    const list = plugins ?? [];
-    const active = list.filter((p) => p.active).length;
-    const failed = list.filter((p) => lifecycle(p) === "error").length;
-    const tools = list.reduce((n, p) => n + (p.active ? (p.contributes?.tools.length ?? 0) : 0), 0);
-    const loops = list.reduce((n, p) => n + (p.active ? (p.contributes?.intervals ?? 0) : 0), 0);
+    const all = plugins ?? [];
+    const active = all.filter((p) => p.active).length;
+    const failed = all.filter((p) => lifecycle(p) === "error").length;
+    const tools = all.reduce((n, p) => n + (p.active ? (p.contributes?.tools.length ?? 0) : 0), 0);
+    const loops = all.reduce((n, p) => n + (p.active ? (p.contributes?.intervals ?? 0) : 0), 0);
     return [
-      { label: t("ext.stat.running"), value: String(active), unit: "/ " + list.length, dot: failed ? "danger" : active ? "ok" : "off", sub: failed ? t("ext.stat.failed", { n: failed }) : t("ext.stat.runningSub") },
+      { label: t("ext.stat.running"), value: String(active), unit: "/ " + all.length, dot: failed ? "danger" : active ? "ok" : "off", sub: failed ? t("ext.stat.failed", { n: failed }) : t("ext.stat.runningSub") },
       { label: t("ext.stat.templates"), value: String(templateCount), sub: t("ext.stat.templatesSub") },
       { label: t("ext.stat.tools"), value: String(tools), sub: t("ext.stat.toolsSub") },
       { label: t("ext.stat.loops"), value: String(loops), sub: t("ext.stat.loopsSub") },
     ];
   });
 
+  /** A plugin the service just answered for: newer than any list request that was on the way. */
   function replacePlugin(next: PluginView) {
-    if (plugins) plugins = plugins.map((p) => (p.id === next.id ? next : p));
+    const current = dataOf(list);
+    if (current) list = settle(list, ++counter, current.map((p) => (p.id === next.id ? next : p)), Date.now());
   }
 
+  const clearOp = (id: string) => { delete ops[id]; };
+
   async function toggle(p: PluginView, enabled: boolean) {
+    if (ops[p.id]) return;
     if (!enabled) {
-      const affected = jobsUsing(templatesOf(p)).filter((j) => j.enabled);
-      const body = affected.length ? t("inst.disableBlocked", { n: affected.length }) : t("inst.disableBody");
+      ops[p.id] = "checking";
+      const read = await freshJobs();
+      clearOp(p.id);
+      const affected = read ? usingTemplates(read, templatesOf(p)).filter((j) => j.enabled) : null;
+      // Never "no job uses it" when the jobs could not be read.
+      const body = affected === null ? t("inst.jobsUnchecked") + " " + t("inst.disableBody") : affected.length ? t("inst.disableBlocked", { n: affected.length }) : t("inst.disableBody");
       if (!(await confirmAction({ title: t("inst.disableTitle", { name: pluginName(p) }), body, confirmLabel: t("common.disable") }))) return;
     }
-    pending[p.id] = true;
+    ops[p.id] = enabled ? "enabling" : "disabling";
     try {
       replacePlugin((await api<{ plugin: PluginView }>("plugins/" + enc(p.id) + (enabled ? "/enable" : "/disable"), "POST")).plugin);
       toast(t(enabled ? "inst.enabledToast" : "inst.disabledToast", { name: pluginName(p) }));
     } catch (err) {
       toast(errorText(err), "danger");
     } finally {
-      pending[p.id] = false;
+      clearOp(p.id);
     }
     void load();
   }
 
   async function reload(p: PluginView) {
-    reloading[p.id] = true;
+    if (ops[p.id]) return;
+    ops[p.id] = "reloading";
     try {
       const next = (await api<{ plugin: PluginView }>("plugins/" + enc(p.id) + "/reload", "POST")).plugin;
       replacePlugin(next);
@@ -147,18 +231,27 @@
     } catch (err) {
       toast(err instanceof ApiError && err.data.code === "PLUGIN_DISABLED" ? t("inst.reloadNeedsEnable", { name: pluginName(p) }) : errorText(err), "danger");
     } finally {
-      reloading[p.id] = false;
+      clearOp(p.id);
     }
     void load();
+  }
+
+  /** Reads the jobs again, then asks: the question never says no job uses the plugin when that could not be checked. */
+  async function askUninstall(p: PluginView) {
+    if (ops[p.id]) return;
+    ops[p.id] = "checking";
+    const read = await freshJobs();
+    clearOp(p.id);
+    overlay = { kind: "uninstall", id: p.id, name: pluginName(p), jobs: read ? usingTemplates(read, templatesOf(p)).length : null };
   }
 </script>
 
 {#if error && plugins}<Notice tone="danger">{t("common.loadFailedWith", { error })}</Notice>{/if}
 
-{#if !loaded}
-  <div class="card card-body"><div class="skeleton"><span></span><span></span><span></span></div></div>
-{:else if unsupported}
+{#if unsupported}
   <div class="card"><Empty icon="plug" title={t("ext.noEngine")} /></div>
+{:else if firstLoad}
+  <div class="card card-body"><div class="skeleton"><span></span><span></span><span></span></div></div>
 {:else if !plugins}
   <div class="card">
     <Empty icon="alert" title={t("common.loadFailed")} hint={error}>
@@ -203,13 +296,13 @@
   {@const unusable = state === "error" && !p.enabled && p.lastError?.code === "bundle_unusable"}
   <Setting title={pluginName(p)} description={pluginDesc(p)}>
     {#snippet heading()}
-      <span class="dot {st.dot}" class:live={state === "active"}></span><span class="break-anywhere">{pluginName(p)}</span><Badge mono>{p.id}</Badge>
+      <span class="dot {st.dot}"></span><span class="break-anywhere">{pluginName(p)}</span><Badge mono>{p.id}</Badge>
       {#if p.version}<Badge mono outline>v{p.version}</Badge>{/if}
       {#if src}<Badge tone={src.tone} title={src.title}>{src.label}</Badge>{/if}
       {#if risk}<Badge tone={risk.tone} title={risk.title}><Icon name="shield" size={12} />{risk.label}</Badge>{/if}
       {#if p.retired}<Badge tone="warn" title={retirementText(p.retired)}>{t("retired.badge")}</Badge>
       {:else if p.deprecated}<Badge tone="warn" title={deprecationText(p.deprecated)}>{t("deprecated.badge")}</Badge>{/if}
-      <Badge tone={st.tone} title={st.title + (p.stateSince ? t("inst.stateSince", { when: datetime(p.stateSince) }) : "") + (p.generation ? " · " + t("inst.mountGen", { n: p.generation }) : "")}>
+      <Badge tone={st.tone} title={joinList([st.title + (p.stateSince ? t("inst.stateSince", { when: datetime(p.stateSince) }) : ""), p.generation ? t("inst.mountGen", { n: p.generation }) : false])}>
         {#if st.busy}<span class="spin"><Icon name="loader" size={12} /></span>{/if}{st.label}
       </Badge>
     {/snippet}
@@ -232,15 +325,15 @@
       {#if p.lastError}
         <span class="plugin-note {state === 'error' ? 'danger' : 'warn'}">
           <Icon name="alert" size={14} />
-          <span>{state === "error" ? t("inst.mountFailed") : t("inst.lastError")}: {p.lastError.message}<span class="plugin-note-meta"><span class="mono">{p.lastError.code}</span> · {datetime(p.lastError.at)}</span></span>
+          <span>{state === "error" ? t("inst.mountFailed") : t("inst.lastError")}: {p.lastError.message}<span class="plugin-note-meta meta"><span class="mono">{p.lastError.code}</span><span class="tnum">{datetime(p.lastError.at)}</span></span></span>
         </span>
       {:else if p.error}
         <span class="plugin-note danger"><Icon name="alert" size={14} /><span>{p.error}</span></span>
       {/if}
       {#if p.lastMountedAt || p.lastStoppedAt}
         <span class="setting-desc plugin-times">
-          {#if p.lastMountedAt}<span title={datetime(p.lastMountedAt)}>{t("inst.lastMounted", { when: relative(p.lastMountedAt) })}</span>{/if}
-          {#if p.lastStoppedAt}<span title={datetime(p.lastStoppedAt)}>{t("inst.lastStopped", { when: relative(p.lastStoppedAt) })}</span>{/if}
+          {#if p.lastMountedAt}<span class="tnum" title={datetime(p.lastMountedAt)}>{t("inst.lastMounted", { when: relative(p.lastMountedAt) })}</span>{/if}
+          {#if p.lastStoppedAt}<span class="tnum" title={datetime(p.lastStoppedAt)}>{t("inst.lastStopped", { when: relative(p.lastStoppedAt) })}</span>{/if}
         </span>
       {/if}
       {#if p.permissions && PERMISSION_DOMAINS.some((domain) => p.permissions?.[domain].length)}
@@ -269,37 +362,37 @@
       {/if}
     {/snippet}
     {#if state === "active"}
-      <button class="btn sm" type="button" disabled={reloading[p.id] || pending[p.id]} onclick={() => reload(p)} title={t("inst.reloadTip")}>
-        <span class:spin={reloading[p.id]}><Icon name="refresh" size={14} /></span>{t("inst.reload")}
+      <button class="btn sm" type="button" disabled={ops[p.id] !== undefined} onclick={() => reload(p)} title={t("inst.reloadTip")}>
+        <span class:spin={ops[p.id] === "reloading"}><Icon name="refresh" size={14} /></span>{t("inst.reload")}
       </button>
     {/if}
     {#if upgrade}
-      <button class="btn sm primary" type="button" disabled={pending[p.id]} onclick={() => (upgrading = upgrade)} title={t("inst.upgradeTip", { source: upgrade.sourceName, v: upgrade.item.version })}>
+      <button class="btn sm primary" type="button" disabled={ops[p.id] !== undefined} onclick={() => (overlay = { kind: "upgrade", ...upgrade })} title={t("inst.upgradeTip", { source: upgrade.sourceName, v: upgrade.item.version })}>
         <Icon name="download" size={14} />{t("market.upgradeTo", { v: upgrade.item.version })}
       </button>
     {/if}
-    <button class="btn sm" type="button" onclick={() => (inspecting = p)} title={t("inst.detailsTip")}>{t("inst.details")}</button>
+    <button class="btn sm" type="button" onclick={() => (overlay = { kind: "inspect", plugin: p })} title={t("inst.detailsTip")}>{t("inst.details")}</button>
     {#if p.kind === "extension" && configurable}
-      <button class="btn sm" type="button" onclick={() => (configuring = p)} title={p.enabled ? t("inst.configTipOn") : t("inst.configTipOff")}>{t("inst.config")}</button>
+      <button class="btn sm" type="button" onclick={() => (overlay = { kind: "configure", plugin: p })} title={p.enabled ? t("inst.configTipOn") : t("inst.configTipOff")}>{t("inst.config")}</button>
     {/if}
     {#if p.removable}
-      <button class="btn sm danger-fg" type="button" disabled={pending[p.id]} onclick={() => (removing = { id: p.id, name: pluginName(p), jobs: jobsUsing(templatesOf(p)).length })} title={t("inst.uninstallTip")}>
+      <button class="btn sm danger" type="button" disabled={ops[p.id] !== undefined} onclick={() => void askUninstall(p)} title={t("inst.uninstallTip")}>
         <Icon name="trash" size={14} />{t("inst.uninstall")}
       </button>
     {/if}
     <span class="inline-switch" title={unusable ? t("inst.unusableTip") : undefined}>
-      <Switch checked={p.enabled} disabled={pending[p.id] || reloading[p.id] || unusable} label={t("inst.enableLabel", { name: pluginName(p) })} onchange={(v) => toggle(p, v)} />
+      <Switch checked={p.enabled} disabled={ops[p.id] !== undefined || unusable} label={t("inst.enableLabel", { name: pluginName(p) })} onchange={(v) => toggle(p, v)} />
     </span>
   </Setting>
 {/snippet}
 
-{#if inspecting}<PluginDetailDrawer plugin={inspecting} onclose={() => (inspecting = null)} />{/if}
-{#if configuring}<PluginConfigDrawer plugin={configuring} onclose={() => (configuring = null)} onsaved={(next) => { configuring = null; replacePlugin(next); void load(); }} />{/if}
-{#if removing}<UninstallModal id={removing.id} name={removing.name} jobsUsing={removing.jobs} onclose={() => (removing = null)} ondone={() => { removing = null; void load(); void loadUpgrades(); onchanged?.(); }} />{/if}
+{#if overlay.kind === "inspect"}<PluginDetailDrawer plugin={overlay.plugin} onclose={() => (overlay = closeIf<OverMap>(overlay, "inspect"))} />{/if}
+{#if overlay.kind === "configure"}<PluginConfigDrawer plugin={overlay.plugin} onclose={() => (overlay = closeIf<OverMap>(overlay, "configure"))} onsaved={(next) => { overlay = closeIf<OverMap>(overlay, "configure"); replacePlugin(next); void load(); }} />{/if}
+{#if overlay.kind === "uninstall"}<UninstallModal id={overlay.id} name={overlay.name} jobsUsing={overlay.jobs} onclose={() => (overlay = closeIf<OverMap>(overlay, "uninstall"))} ondone={() => { overlay = closeIf<OverMap>(overlay, "uninstall"); void load(); void loadUpgrades(); onchanged?.(); }} />{/if}
+{#if overlay.kind === "upgrade"}<InstallConfirmDrawer item={overlay.item} sourceName={overlay.sourceName} onclose={() => (overlay = closeIf<OverMap>(overlay, "upgrade"))} oninstalled={upgraded} />{/if}
 
 <style>
   .retired-note, .deprecated-note { align-items: center; flex-wrap: wrap; }
   .retired-note > span, .deprecated-note > span { flex: 1 1 220px; }
   .deprecated-note > .btn { flex-shrink: 0; }
 </style>
-{#if upgrading}<InstallConfirmDrawer item={upgrading.item} sourceName={upgrading.sourceName} onclose={() => (upgrading = null)} oninstalled={upgraded} />{/if}

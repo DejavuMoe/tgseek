@@ -49,7 +49,7 @@
       <div class="picker-item">
         <Icon name={meta.icon} size={14} />
         <span class="grow stack">
-          <span title={meta.hint}>{meta.label} <span class="mono fg-3">{domain}</span></span>
+          <span title={meta.hint}>{meta.label} <span class="mono fg-2">{domain}</span></span>
           {#if entries.length || removed.length}
             <span class="chips">
               {#each entries as entry (entry)}
