@@ -6,8 +6,8 @@
 
   let { id, name, jobsUsing = 0, onclose, ondone }: {
     id: string; name: string;
-    /** Scheduled jobs built from this plugin's templates. */
-    jobsUsing?: number;
+    /** Scheduled jobs built from this plugin's templates; null when the job list could not be read. */
+    jobsUsing?: number | null;
     onclose: () => void; ondone: () => void;
   } = $props();
 
@@ -17,8 +17,15 @@
   let cancelButton = $state<HTMLButtonElement>();
   $effect(() => { cancelButton?.focus(); });
 
+  /**
+   * Runs in the capture phase and swallows the key: the menu of `App` and the other window handlers never see
+   * this Escape (`stopPropagation` does nothing between two listeners of the same target).
+   */
   function onkeydown(event: KeyboardEvent) {
-    if (event.key === "Escape" && !busy) { event.stopPropagation(); onclose(); }
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (!busy) onclose();
   }
 
   async function confirm() {
@@ -36,12 +43,12 @@
   }
 </script>
 
-<svelte:window {onkeydown} />
+<svelte:window onkeydowncapture={onkeydown} />
 <div class="backdrop top" role="presentation" onclick={() => { if (!busy) onclose(); }}></div>
 <div class="dialog" role="alertdialog" aria-modal="true" aria-label={t("un.title", { name })}>
   <div class="dialog-body">
     <h2>{t("un.title", { name })}</h2>
-    <p>{t("un.body")}{#if jobsUsing} {t("un.jobs", { n: jobsUsing })}{/if}</p>
+    <p>{t("un.body")}{#if jobsUsing === null} {t("un.jobsUnchecked")}{:else if jobsUsing > 0} {t("un.jobs", { n: jobsUsing })}{/if}</p>
     <Checkbox bind:checked={purgeData} label={t("un.purge")} description={t("un.purgeHint")} />
     {#if error}<p class="form-error" role="alert">{error}</p>{/if}
   </div>

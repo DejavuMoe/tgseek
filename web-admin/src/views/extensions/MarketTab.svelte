@@ -7,8 +7,10 @@
   import Section from "../../components/Section.svelte";
   import { untrack } from "svelte";
   import { api, errorText } from "../../lib/api";
-  import { list } from "../../lib/format";
+  import { dataOf, errorOf, fail, idle, loading as loadingState, settle, type AsyncState } from "../../lib/async-state";
+  import { joinList, list } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
+  import { closeIf, none, type Overlay } from "../../lib/overlay";
   import type { MarketplaceItem, MarketplaceResponse, MarketplaceSkillItem, PluginView } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
   import InstallConfirmDrawer from "./InstallConfirmDrawer.svelte";
@@ -19,29 +21,35 @@
   /** `refreshKey` changes when the page header asks for a fresh fetch. */
   let { refreshKey = 0, onloading, oninstalled }: { refreshKey?: number; onloading?: (loading: boolean) => void; oninstalled: () => void } = $props();
 
-  let store = $state<MarketplaceResponse | null>(null);
-  let loading = $state(false);
-  let error = $state("");
+  /** What is on top of the store: the install review or the sources, never both. */
+  type OverMap = { install: { item: MarketplaceItem }; sources: object };
+  type Over = Overlay<OverMap>;
+
+  /** Every request carries the next number: an older answer never replaces a newer one (a refresh over a load). */
+  let counter = 0;
+  let storeState = $state<AsyncState<MarketplaceResponse>>(idle);
+  const store = $derived(dataOf(storeState));
+  const loading = $derived(storeState.status === "loading");
+  const error = $derived(errorOf(storeState));
   let query = $state("");
   let category = $state<Category>("all");
-  let installing = $state<MarketplaceItem | null>(null);
+  let overlay = $state<Over>(none);
   let busySkill = $state("");
-  let managing = $state(false);
   // The key the page header had when this tab mounted: only a later click refreshes the sources.
   let seenKey = untrack(() => refreshKey);
 
   async function load(refresh = false) {
-    loading = true;
+    const mine = ++counter;
+    storeState = loadingState(storeState, mine);
     onloading?.(true);
     try {
-      store = await api<MarketplaceResponse>("marketplace" + (refresh ? "?refresh=1" : ""));
-      error = "";
-      if (refresh) toast(t("market.refreshed"));
+      const next = await api<MarketplaceResponse>("marketplace" + (refresh ? "?refresh=1" : ""));
+      storeState = settle(storeState, mine, next, Date.now());
+      if (refresh && mine === counter) toast(t("market.refreshed"));
     } catch (err) {
-      error = errorText(err);
+      storeState = fail(storeState, mine, errorText(err));
     } finally {
-      loading = false;
-      onloading?.(false);
+      onloading?.(storeState.status === "loading");
     }
   }
   void load();
@@ -80,14 +88,14 @@
   }
 
   function installed(_plugin: PluginView) {
-    installing = null;
+    overlay = closeIf<OverMap>(overlay, "install");
     oninstalled();
     void load();
   }
 </script>
 
 <Section title={t("market.title")} description={t("market.desc")}>
-  {#snippet actions()}<button class="btn sm" type="button" disabled={!store} onclick={() => (managing = true)}><Icon name="settings" size={14} />{t("market.sources")}</button>{/snippet}
+  {#snippet actions()}<button class="btn sm" type="button" disabled={!store} onclick={() => (overlay = { kind: "sources" })}><Icon name="settings" size={14} />{t("market.sources")}</button>{/snippet}
 
   {#if error && store}<Notice tone="danger">{t("common.loadFailedWith", { error })}</Notice>{/if}
   {#each failed as source (source.id)}
@@ -112,7 +120,7 @@
   {:else if store && !store.sources.some((s) => s.enabled)}
     <div class="card">
       <Empty icon="store" title={t("market.allOff")} hint={t("market.allOffHint")}>
-        {#snippet action()}<button class="btn" type="button" onclick={() => (managing = true)}>{t("market.sources")}</button>{/snippet}
+        {#snippet action()}<button class="btn" type="button" onclick={() => (overlay = { kind: "sources" })}>{t("market.sources")}</button>{/snippet}
       </Empty>
     </div>
   {:else if store && items.length}
@@ -123,7 +131,7 @@
         <article class="store-card">
           <header class="store-card-head">
             <span class="store-card-icon"><Icon name={item.kind === "plugin" ? "plug" : item.kind === "skill" ? "book" : "layers"} size={16} /></span>
-            <span class="grow stack"><span class="store-card-title truncate" title={pluginName(item)}>{pluginName(item)}</span><span class="mono fg-3 truncate" title={item.id}>{item.id}</span></span>
+            <span class="grow stack"><span class="store-card-title truncate" title={pluginName(item)}>{pluginName(item)}</span><span class="mono fg-2 truncate" title={item.id}>{item.id}</span></span>
           </header>
           <div class="row wrap">
             <Badge tone="accent">{kindLabel(item.kind)}</Badge>
@@ -143,7 +151,7 @@
             </span>
           {/if}
           <footer class="store-card-foot">
-            <span class="fg-3 truncate" title={(item.author ? item.author + " · " : "") + sourceName(item.sourceId)}>{item.author ? item.author + " · " : ""}{sourceName(item.sourceId)}</span>
+            <span class="meta fg-2" title={joinList([item.author, sourceName(item.sourceId)])}>{#if item.author}<span>{item.author}</span>{/if}<span>{sourceName(item.sourceId)}</span></span>
             {#if item.kind === "skill" && item.compatible && (!upToDate)}
               {@const skillUpdate = item.installedVersion !== null}
               {@const working = busySkill === item.sourceId + "/" + item.id}
@@ -157,9 +165,9 @@
             {:else if !item.installable}
               <button class="btn sm" type="button" disabled title={t("market.unsupportedTip")}>{t("market.unsupported")}</button>
             {:else if item.updateAvailable}
-              <button class="btn sm primary" type="button" onclick={() => (installing = item)} title={t("market.upgradeTip", { v: item.installedVersion ?? "" })}><Icon name="download" size={14} />{t("market.upgradeTo", { v: item.version })}</button>
+              <button class="btn sm primary" type="button" onclick={() => (overlay = { kind: "install", item })} title={t("market.upgradeTip", { v: item.installedVersion ?? "" })}><Icon name="download" size={14} />{t("market.upgradeTo", { v: item.version })}</button>
             {:else}
-              <button class="btn sm primary" type="button" onclick={() => (installing = item)}><Icon name="download" size={14} />{t("common.install")}</button>
+              <button class="btn sm primary" type="button" onclick={() => (overlay = { kind: "install", item })}><Icon name="download" size={14} />{t("common.install")}</button>
             {/if}
           </footer>
         </article>
@@ -176,5 +184,5 @@
   {/if}
 </Section>
 
-{#if installing}<InstallConfirmDrawer item={installing} sourceName={sourceName(installing.sourceId)} onclose={() => (installing = null)} oninstalled={installed} />{/if}
-{#if managing && store}<SourcesDrawer sources={store.sources} onclose={() => (managing = false)} onchange={(sources) => { if (store) store = { ...store, sources }; void load(); }} />{/if}
+{#if overlay.kind === "install"}<InstallConfirmDrawer item={overlay.item} sourceName={sourceName(overlay.item.sourceId)} onclose={() => (overlay = closeIf<OverMap>(overlay, "install"))} oninstalled={installed} />{/if}
+{#if overlay.kind === "sources" && store}<SourcesDrawer sources={store.sources} onclose={() => (overlay = closeIf<OverMap>(overlay, "sources"))} onchange={(sources) => { if (store) storeState = settle(storeState, ++counter, { ...store, sources }, Date.now()); void load(); }} />{/if}

@@ -16,32 +16,44 @@
    * the development token, without a new approval, as long as it asks for exactly the approved permissions.
    * The token is shown once, right after it is made; the service keeps only its hash.
    */
-  let status = $state<PluginDevStatus | null>(null);
-  /** The service has no development mode (an older build). */
-  let unavailable = $state(false);
-  let loadError = $state("");
-  let busy = $state(false);
-  /** The token just made: shown until the panel goes away. */
-  let token = $state("");
+  type DevOp = "idle" | "toggling" | "creating" | "revoking";
+  type View =
+    | { s: "loading" }
+    /** The service has no development mode (an older build). */
+    | { s: "unavailable" }
+    | { s: "error"; message: string }
+    /** `token`: the one just made, shown until the panel goes away. */
+    | { s: "ready"; status: PluginDevStatus; token: string | null; op: DevOp };
+
+  let view = $state<View>({ s: "loading" });
+  /** Only the newest status request may apply its answer. */
+  let counter = 0;
 
   async function load() {
-    loadError = "";
+    const mine = ++counter;
     try {
-      status = await pluginRuntimeApi.dev();
+      const status = await pluginRuntimeApi.dev();
+      if (mine !== counter) return;
       devMode.on = status.enabled;
+      // The token and the operation on the way belong to the panel, not to the answer.
+      view = { s: "ready", status, token: view.s === "ready" ? view.token : null, op: view.s === "ready" ? view.op : "idle" };
     } catch (err) {
-      if (err instanceof ApiError && (err.status === 404 || err.status === 503)) unavailable = true;
-      else loadError = errorText(err);
+      if (mine !== counter) return;
+      // A refresh that failed leaves the panel as it was.
+      if (view.s === "ready") toast(errorText(err), "danger");
+      else if (err instanceof ApiError && (err.status === 404 || err.status === 503)) view = { s: "unavailable" };
+      else view = { s: "error", message: errorText(err) };
     }
   }
   void load();
 
-  const uploadUrl = $derived(status ? location.origin + status.uploadPath : "");
+  const uploadUrl = $derived(view.s === "ready" ? location.origin + view.status.uploadPath : "");
+  const setOp = (op: DevOp) => { if (view.s === "ready") view = { ...view, op }; };
 
   async function toggle(next: boolean) {
-    if (busy || !status) return;
+    if (view.s !== "ready" || view.op !== "idle") return;
     if (next && !(await confirmAction({ title: t("pdev.confirmTitle"), body: t("pdev.confirmBody"), confirmLabel: t("pdev.confirmOn"), danger: true }))) return;
-    busy = true;
+    setOp("toggling");
     try {
       const saved = await api<{ settings: RuntimeSettingsValues }>("settings", "PUT", { pluginDevMode: next });
       devMode.on = saved.settings.pluginDevMode === true;
@@ -50,54 +62,58 @@
     } catch (err) {
       toast(errorText(err), "danger");
     } finally {
-      busy = false;
+      setOp("idle");
     }
   }
 
   async function createToken() {
-    if (busy || !status) return;
-    if (status.tokenSet && !(await confirmAction({ title: t("pdev.replaceTitle"), body: t("pdev.replaceBody"), confirmLabel: t("pdev.replace") }))) return;
-    busy = true;
+    if (view.s !== "ready" || view.op !== "idle") return;
+    if (view.status.tokenSet && !(await confirmAction({ title: t("pdev.replaceTitle"), body: t("pdev.replaceBody"), confirmLabel: t("pdev.replace") }))) return;
+    setOp("creating");
     try {
       const created = await pluginRuntimeApi.createToken();
-      token = created.token;
-      status = { enabled: created.enabled, tokenSet: created.tokenSet, tokenCreatedAt: created.tokenCreatedAt, uploadPath: created.uploadPath };
+      if (view.s === "ready") {
+        view = { ...view, token: created.token, status: { enabled: created.enabled, tokenSet: created.tokenSet, tokenCreatedAt: created.tokenCreatedAt, uploadPath: created.uploadPath } };
+      }
       toast(t("pdev.tokenDone"));
     } catch (err) {
       toast(errorText(err), "danger");
     } finally {
-      busy = false;
+      setOp("idle");
     }
   }
 
   async function revokeToken() {
-    if (busy || !status) return;
+    if (view.s !== "ready" || view.op !== "idle") return;
     if (!(await confirmAction({ title: t("pdev.revokeTitle"), body: t("pdev.revokeBody"), confirmLabel: t("pdev.revoke"), danger: true }))) return;
-    busy = true;
+    setOp("revoking");
     try {
-      status = await pluginRuntimeApi.revokeToken();
-      token = "";
+      const status = await pluginRuntimeApi.revokeToken();
+      if (view.s === "ready") view = { ...view, status, token: null };
       toast(t("pdev.revokeDone"));
     } catch (err) {
       toast(errorText(err), "danger");
     } finally {
-      busy = false;
+      setOp("idle");
     }
   }
 </script>
 
-{#if !unavailable}
+{#if view.s !== "unavailable"}
   <Section title={t("pdev.title")} description={t("pdev.desc")}>
-    {#if loadError}
+    {#if view.s === "error"}
       <Notice tone="danger">
         <div class="notice-row">
-          <span class="grow">{t("common.loadFailedWith", { error: loadError })}</span>
-          <button class="btn sm" type="button" onclick={load}>{t("common.retry")}</button>
+          <span class="grow">{t("common.loadFailedWith", { error: view.message })}</span>
+          <button class="btn sm" type="button" onclick={() => { view = { s: "loading" }; void load(); }}>{t("common.retry")}</button>
         </div>
       </Notice>
-    {:else if !status}
+    {:else if view.s === "loading"}
       <div class="card card-body"><div class="skeleton"><span></span></div></div>
-    {:else}
+    {:else if view.s === "ready"}
+      {@const status = view.status}
+      {@const busy = view.op !== "idle"}
+      {@const token = view.token}
       <div class="card dev-mode">
         <div class="settings">
           <Setting title={t("pdev.switch")} description={t("pdev.switchDesc")}>
@@ -127,7 +143,7 @@
                 {/if}
               </span>
               {#if status.tokenSet}
-                <button class="btn sm danger-fg" type="button" disabled={busy} onclick={revokeToken}><Icon name="trash" size={14} />{t("pdev.revoke")}</button>
+                <button class="btn sm danger" type="button" disabled={busy} onclick={revokeToken}><Icon name="trash" size={14} />{t("pdev.revoke")}</button>
               {/if}
               <button class="btn sm primary" type="button" disabled={busy || !status.enabled} onclick={createToken} title={status.enabled ? undefined : t("pdev.needsOn")}>
                 <Icon name="key" size={14} />{status.tokenSet ? t("pdev.replace") : t("pdev.create")}
@@ -142,11 +158,11 @@
 {/if}
 
 <style>
-  .dev-body { border-top: 1px solid var(--border); gap: 14px; }
+  .dev-body { border-top: var(--hairline) solid var(--border); gap: 14px; }
   .dev-body .hash-box { flex-wrap: wrap; align-items: center; }
   .dev-body .hash-box > .row { flex: 1 1 220px; min-width: 0; }
   .dev-token > .field-hint { flex-basis: 100%; }
-  .dev-token-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; font-size: 13px; color: var(--fg-2); }
+  .dev-token-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; font-size: var(--text-sm); color: var(--fg-2); }
   .dev-token-row > .grow { flex: 1 1 200px; overflow-wrap: anywhere; }
   .dev-token-row > .btn { flex-shrink: 0; }
 </style>
