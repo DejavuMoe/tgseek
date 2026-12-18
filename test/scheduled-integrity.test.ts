@@ -783,7 +783,10 @@ describe("job_manage places and records (review fixes)", () => {
     const repos = freshRepos();
     const now = Date.now();
     const row = (turnId: string, scopeKey: string, createdAt: number) =>
-      repos.toolAudits.save({ turnId, scopeKey, laneKey: "l", runKind: "live", jobId: null, createdAt, audit: { v: 1 } });
+      new ToolAuditRecorder({
+        turnId, executionScope: scopeKey, laneKey: "l", runKind: "live", initiator: "dm", slot: "chat",
+        identity: { callerId: OWNER_ID, role: "owner" }, availability: { offered: [], deferred: [], excluded: {}, missing: [] },
+      }, createdAt).save(repos.toolAudits);
     row("old", OWNER_DM, now - TOOL_AUDIT_RETENTION_MS - 1);
     row("new", OWNER_DM, now);
     row("group", GROUP_SCOPE, now);
