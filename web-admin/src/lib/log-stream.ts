@@ -117,3 +117,62 @@ export function mergeBySeq(entries: readonly LogEntry[], incoming: readonly LogE
   }
   return next.length > max ? next.slice(next.length - max) : next;
 }
+
+/**
+ * Where the console's sequence numbers stand against the service's. The service numbers its lines from 1 again
+ * after a restart; the console keeps one rising sequence by adding `base` to every number of the current service
+ * run. `high` is the newest line seen (in the console's numbers), kept when the operator clears the panel; it is
+ * forgotten with the lines on a level change (lines of another level say nothing about this one).
+ */
+export interface SeqMark { base: number; high: { seq: number; ts: string } | null }
+
+export const initialMark: SeqMark = { base: 0, high: null };
+
+/** The mark after a level change: the numbering of the service run is kept, the newest line is not. */
+export const forgetHigh = (mark: SeqMark): SeqMark => ({ base: mark.base, high: null });
+
+/**
+ * Brings `incoming` lines (service numbers) into the console's numbering and says whether the service restarted.
+ * A restart shows as a line numbered at or below the newest one seen that is not one already held: another line
+ * under a number that is held, or a line newer than the newest one seen. A back-fill (`backfill`, the service's
+ * recent lines) whose newest number is below the newest one seen means the same, even when every line in it is
+ * older than what the panel held. After a restart the numbers continue above the newest line seen, so no line of
+ * the new run hides behind an old number or a cleared range.
+ */
+export function alignSeq(
+  mark: SeqMark, held: readonly LogEntry[], incoming: readonly LogEntry[], options: { backfill?: boolean } = {},
+): { mark: SeqMark; entries: LogEntry[]; restarted: boolean } {
+  if (!incoming.length) return { mark, entries: [], restarted: false };
+  let base = mark.base;
+  const high = mark.high;
+  let restarted = false;
+  if (high) {
+    const bySeq = new Map<number, LogEntry>();
+    for (const entry of held) bySeq.set(entry.seq, entry);
+    // A line already seen: the same number (under the current base) and the same time.
+    const known = (entry: LogEntry) => {
+      const seq = entry.seq + mark.base;
+      return bySeq.get(seq)?.ts === entry.ts || (seq === high.seq && entry.ts === high.ts);
+    };
+    const maxSeq = incoming.reduce((max, entry) => Math.max(max, entry.seq), -Infinity);
+    restarted = incoming.some((entry) => {
+      const seq = entry.seq + base;
+      if (seq > high.seq || known(entry)) return false;
+      const holder = bySeq.get(seq);
+      return holder ? holder.ts !== entry.ts : seq === high.seq || entry.ts > high.ts;
+    }) || (options.backfill === true && maxSeq + base < high.seq);
+    if (restarted) {
+      // Lines of the run before that came in the same batch keep their numbers; the new run continues above.
+      base = high.seq;
+      const aligned = incoming.map((entry) => ({ ...entry, seq: entry.seq + (known(entry) ? mark.base : base) }));
+      return finish(mark, base, aligned, true);
+    }
+  }
+  return finish(mark, base, base ? incoming.map((entry) => ({ ...entry, seq: entry.seq + base })) : [...incoming], restarted);
+}
+
+function finish(mark: SeqMark, base: number, entries: LogEntry[], restarted: boolean) {
+  let high = mark.high;
+  for (const entry of entries) if (!high || entry.seq > high.seq) high = { seq: entry.seq, ts: entry.ts };
+  return { mark: { base, high }, entries, restarted };
+}
