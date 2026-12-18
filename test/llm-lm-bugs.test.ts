@@ -4,7 +4,7 @@ import { pdfToMarkdown } from "../src/kb/pdf";
 import { generateStructured } from "../src/llm/structured";
 import type { Provider } from "../src/db/repo/providers";
 import { sseEvents } from "../src/llm/adapters/sse";
-import { BudgetService } from "../src/llm/budget";
+import { BudgetExhaustedError, BudgetService } from "../src/llm/budget";
 import { FallbackManager, type ModelInfo } from "../src/llm/fallback";
 import { looksLikeMemberActionClaim, looksLikeOwnActionClaim, looksLikeUnperformedActionClaim } from "../src/llm/guards";
 import { Playground, PLAYGROUND_MAX_ROUNDS } from "../src/llm/playground";
@@ -15,7 +15,7 @@ import { turnModelsSeeImages } from "../src/llm/vision";
 import { runtimeSettingsSchema } from "../src/settings";
 import { freshRepos, silentLog } from "./helpers";
 
-type Body = { model: string; tools?: unknown[]; response_format?: { type: string } };
+type Body = { model: string; tools?: unknown[]; tool_choice?: string; response_format?: { type: string } };
 const seen: Body[] = [];
 const ok = () => Response.json({ choices: [{ message: { content: "ok" } }] });
 let answer: (body: Body) => Response = ok;
@@ -78,6 +78,32 @@ test("LM-01 a transient probe cannot hide newly reported training", async () => 
   await manager.refresh();
 });
 
+for (const partial of [false, true]) {
+  test(`LM-01 budget stop preserves the last completed discovery (partial success: ${partial})`, async () => {
+    const { repos } = setup();
+    using db = repos.db;
+    const notices: string[] = [];
+    let listing = [free];
+    const manager = new FallbackManager({ repos, log: silentLog, notifyOwner: async text => { notices.push(text); }, llm: {
+      listModelInfo: async () => listing,
+      async probe(providerId, modelId) {
+        if (modelId === "blocked") throw new BudgetExhaustedError({
+          kind: "global", subject: null, limit: { tokens: 1, usd: 0 }, spent: { tokens: 1, costMicroUsd: 0 },
+        });
+        return probe(providerId, modelId);
+      },
+    } });
+    await manager.refresh();
+    const before = manager.status();
+    listing = [{ ...free, free: partial }, { ...free, id: "blocked" }];
+    if (partial) listing.unshift({ ...free, id: "new" });
+    const after = await manager.refresh();
+    expect(notices).toEqual([]);
+    expect(after).toEqual(partial ? before : { ...before, backups: [], providerId: null, modelId: null, training: null, selectedAt: null });
+    expect(manager.status()).toEqual(after);
+  });
+}
+
 test("LM-05 disabled while probing", async () => {
   const { repos } = setup();
   using db = repos.db;
@@ -124,6 +150,26 @@ test("LM-08 negative tool capability can be reprobed", async () => {
   answer = b => b.tools ? call() : ok();
   expect((await llm.probe("p", "m")).ok).toBe(true);
   expect(repos.providers.getModel("p", "m")?.supportsTools).toBe(true);
+});
+
+test("LM-09 Gemini gateways can return a JSON array instead of SSE", async () => {
+  const { repos, llm } = setup("gemini");
+  using db = repos.db;
+  answer = () => Response.json([
+    { candidates: [{ content: { parts: [{ text: "hello " }] } }] },
+    { candidates: [{ content: { parts: [{ text: "world" }] }, finishReason: "STOP" }] },
+  ]);
+  expect((await llm.generate(stream)).text).toBe("hello world");
+  expect(seen).toHaveLength(1);
+});
+
+test("LM-09 invalid stream envelopes stay typed provider failures", async () => {
+  const { repos, llm } = setup("gemini");
+  using db = repos.db;
+  for (const body of [null, true, "invalid", [], [null], [{ candidates: [{}] }, false]]) {
+    answer = () => Response.json(body);
+    await expect(llm.generate(stream)).rejects.toBeInstanceOf(LlmError);
+  }
 });
 
 test("LM-09 malformed success envelope falls back", async () => {
@@ -305,8 +351,21 @@ test("LM-28 a model ignoring the final tool restriction fails explicitly", async
 test("LM-28 final round reserves a text answer", async () => {
   const { repos, llm } = setup();
   using db = repos.db;
-  answer = b => b.tools ? call() : ok();
+  answer = b => b.tool_choice === "auto" ? call() : ok();
   const result = await new Playground({ repos, llm }).run({ message: "go", tools: [{ name: "ping_probe" }] });
+  expect(seen.at(-1)?.tools).toEqual(seen[0]?.tools);
+  expect(seen.at(-1)?.tool_choice).toBe("none");
   expect(result.toolCalls).toHaveLength(PLAYGROUND_MAX_ROUNDS - 1);
   expect(result.text).toBe("ok");
+});
+
+test("LM-28 Anthropic retains the tool definitions for earlier tool_use blocks", async () => {
+  const { repos, llm } = setup("anthropic");
+  using db = repos.db;
+  answer = () => Response.json({ content: seen.length === PLAYGROUND_MAX_ROUNDS
+    ? [{ type: "text", text: "ok" }]
+    : [{ type: "tool_use", id: `call-${seen.length}`, name: "ping_probe", input: {} }] });
+  const result = await new Playground({ repos, llm }).run({ message: "go", tools: [{ name: "ping_probe" }] });
+  expect(result.text).toBe("ok");
+  expect(seen.at(-1)).toMatchObject({ tools: [{ name: "ping_probe" }], tool_choice: { type: "none" } });
 });
