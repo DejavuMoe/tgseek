@@ -28,7 +28,7 @@ import { createHash } from "node:crypto";
 import type { Repos } from "../db/repo";
 import type { LearningEvent, LearningEvidence, LearningEventSource } from "../db/repo/learning-events";
 import {
-  cleanLessonText, LESSON_KINDS, MAX_LESSON_CHARS, validReach,
+  cleanLessonText, LessonCapacityError, LESSON_KINDS, MAX_LESSON_CHARS, validReach,
   type Lesson, type LessonKind, type LessonReach, type LessonSource,
 } from "../db/repo/lessons";
 import { normalizeFact } from "../db/repo/memories";
@@ -115,7 +115,7 @@ export type ProposeResult =
   /** `folded`: the same proposal was already waiting; `event` is that entry and nothing new was recorded or announced. */
   | { status: "added" | "updated" | "pending"; lesson?: Lesson; event: LearningEvent; folded?: true }
   | { status: "reinforced"; lesson: Lesson }
-  | { status: "refused"; reason: ScreenRefusal | "off" | "no-reach" | "unknown-subject" | "duplicate" | "source-reading" | "contradicts" };
+  | { status: "refused"; reason: ScreenRefusal | "off" | "no-reach" | "unknown-subject" | "capacity" | "duplicate" | "source-reading" | "contradicts" };
 
 export interface TurnLessonQuery {
   scopeKey: string;
@@ -180,6 +180,7 @@ export interface TurnLessons {
 }
 
 export interface LessonStoreDeps {
+  enabledFor?: (scopeKey: string) => boolean;
   repos: Pick<Repos, "lessons" | "settings" | "learningEvents"> & Partial<Pick<Repos, "memories">>;
   ledger: LearningLedger;
   /** The `lessonLearningMode` runtime setting. */
@@ -209,7 +210,8 @@ function hashOf(text: string): string {
 function lessonState(lesson: Lesson): Record<string, unknown> {
   return {
     lessonId: lesson.id, kind: lesson.kind, scopeKey: lesson.scopeKey, subject: lesson.subject, text: lesson.text,
-    confidence: lesson.confidence, origin: lesson.origin, source: lesson.source,
+    confidence: lesson.confidence, origin: lesson.origin, source: lesson.source, subjectVersion: lesson.subjectVersion,
+    retiredAt: lesson.retiredAt, retiredReason: lesson.retiredReason, mergedInto: lesson.supersededBy,
   };
 }
 
@@ -252,11 +254,19 @@ export function parseLessonsFile(markdown: string): Array<{ kind: "global" | "to
 
 export class LessonStore {
   /** Tool lessons whose tool was missing at a nightly pass, and since when (kept for this process only). */
+  private writingHash: string | null = null;
   private readonly toolMissing = new Map<number, number>();
 
   constructor(private readonly deps: LessonStoreDeps) {
     deps.ledger.registerKind("lesson", {
-      apply: (event) => this.applyPending(event),
+      apply: (event) => {
+        try {
+          return this.applyPending(event);
+        } catch (err) {
+          if (err instanceof LessonCapacityError) throw new LedgerError(err.message, "FAILED");
+          throw err;
+        }
+      },
       undo: (event) => this.undo(event),
     });
   }
@@ -315,7 +325,9 @@ export class LessonStore {
       return { status: "reinforced", lesson: lesson ?? same };
     }
 
-    const proposed = { kind: reach.kind, scopeKey: reach.scopeKey, subject: reach.subject ?? "", text, confidence, origin: ctx.author.origin, source: ctx.source };
+    const subjectVersion = reach.kind === "tool" ? this.deps.toolVersion?.(reach.subject ?? "", reach.scopeKey) ?? "" : "";
+    if (reach.kind === "tool" && this.deps.toolVersion && !subjectVersion) return { status: "refused", reason: "unknown-subject" };
+    const proposed = { subjectVersion, kind: reach.kind, scopeKey: reach.scopeKey, subject: reach.subject ?? "", text, confidence, origin: ctx.author.origin, source: ctx.source };
     if (mode === "confirm") {
       // Asked once: the same proposal from the same author on the same road joins the one that is waiting.
       const waiting = this.waitingProposal(base, rewrites ? "update" : "add", rewrites ? String(rewrites.id) : null, proposed);
@@ -328,7 +340,6 @@ export class LessonStore {
       }, { silent: ctx.confirm === "console" });
       return { status: "pending", event };
     }
-    const subjectVersion = reach.kind === "tool" ? this.deps.toolVersion?.(reach.subject ?? "", reach.scopeKey) ?? "" : "";
     if (rewrites) {
       const updated = lessons.update(rewrites.id, {
         text, confidence: Math.max(rewrites.confidence, confidence), updatedAt: now, ...(subjectVersion ? { subjectVersion } : {}),
@@ -341,9 +352,16 @@ export class LessonStore {
       this.changed(updated);
       return { status: "updated", lesson: updated, event };
     }
-    const { lesson, evicted } = lessons.add({
-      ...reach, text, origin: ctx.author.origin, source: ctx.source, evidence: ctx.evidence, confidence, subjectVersion, createdAt: now,
-    });
+    let inserted;
+    try {
+      inserted = lessons.add({
+        ...reach, text, origin: ctx.author.origin, source: ctx.source, evidence: ctx.evidence, confidence, subjectVersion, createdAt: now,
+      });
+    } catch (err) {
+      if (err instanceof LessonCapacityError) return { status: "refused", reason: "capacity" };
+      throw err;
+    }
+    const { lesson, evicted } = inserted;
     const event = this.deps.ledger.record({
       ...base, action: "add", status: "applied", summary: text, targetId: String(lesson.id), after: lessonState(lesson),
     });
@@ -359,16 +377,16 @@ export class LessonStore {
    */
   private waitingProposal(
     base: { scopeKey: string; origin: LearningOrigin; originUserId: string | null; source: LearningEventSource },
-    action: "add" | "update", targetId: string | null, proposed: { kind: string; subject: string; text: string },
+    action: "add" | "update", targetId: string | null, proposed: { kind: string; subject: string; text: string; subjectVersion: string },
   ): LearningEvent | null {
     // The same words only (case, spacing and punctuation aside): a reworded proposal may be a correction
     // ("do not …", another value), and a correction must be asked about, not dropped.
     const wanted = normalizeFact(proposed.text);
-    for (const event of this.deps.repos.learningEvents.list({ status: "pending", kind: "lesson", scopeKey: base.scopeKey, limit: 200 })) {
+    for (const event of this.deps.repos.learningEvents.all({ status: "pending", kind: "lesson", scopeKey: base.scopeKey })) {
       if (event.action !== action || (event.targetId ?? null) !== targetId) continue;
       if (event.origin !== base.origin || (event.originUserId ?? null) !== (base.originUserId ?? null) || event.source !== base.source) continue;
       const after = event.after;
-      if (!after || after.kind !== proposed.kind || (after.subject ?? "") !== proposed.subject || typeof after.text !== "string") continue;
+      if (!after || (after.subjectVersion ?? "") !== proposed.subjectVersion || after.kind !== proposed.kind || (after.subject ?? "") !== proposed.subject || typeof after.text !== "string") continue;
       if (normalizeFact(after.text) === wanted) return event;
     }
     return null;
@@ -433,7 +451,7 @@ export class LessonStore {
       retired++;
       this.deps.ledger.record({
         kind: "lesson", action: "retire", status: "applied", scopeKey: lesson.scopeKey, targetId: String(lesson.id),
-        summary: lesson.text, before: lessonState(lesson), after: { ...lessonState(lesson), retiredReason: reason },
+        summary: lesson.text, before: lessonState(lesson), after: lessonState(lessons.getAny(lesson.id)!),
         origin: lesson.origin, source: "housekeeping", evidence: { reason }, createdAt: now,
       });
       this.changed(lesson);
@@ -566,7 +584,7 @@ export class LessonStore {
       return "pending";
     }
     if (!lessons.retire(id, reason, { by: merged ? ctx.mergedInto : null, at: now })) return "refused";
-    this.deps.ledger.record({ ...base, status: "applied" });
+    this.deps.ledger.record({ ...base, status: "applied", after: lessonState(lessons.getAny(id)!) });
     this.changed(lesson);
     return "retired";
   }
@@ -594,6 +612,19 @@ export class LessonStore {
 
   // ---- ledger ----------------------------------------------------------------
 
+  private requireState(id: number, expected: LearningEvent["before"]): Lesson {
+    const current = this.deps.repos.lessons.getAny(id);
+    if (!current || !expected || current.id !== expected.lessonId || current.text !== expected.text
+      || current.kind !== expected.kind || current.scopeKey !== expected.scopeKey || current.subject !== expected.subject
+      || (Object.hasOwn(expected, "subjectVersion") && current.subjectVersion !== expected.subjectVersion)
+      || (Object.hasOwn(expected, "retiredAt") && current.retiredAt !== expected.retiredAt)
+      || (Object.hasOwn(expected, "retiredReason") && current.retiredReason !== expected.retiredReason)
+      || (Object.hasOwn(expected, "mergedInto") && current.supersededBy !== expected.mergedInto)) {
+      throw new LedgerError("the lesson has changed since this entry", "WRONG_STATUS");
+    }
+    return current;
+  }
+
   private applyPending(event: LearningEvent): { targetId: string; after: Record<string, unknown> } {
     const after = event.after ?? {};
     const kind = (LESSON_KINDS as readonly string[]).includes(String(after.kind)) ? (after.kind as LessonKind) : null;
@@ -604,26 +635,36 @@ export class LessonStore {
     // Approval does not widen the reach: the origin recorded with the proposal still bounds it.
     if (!mayReach(event.origin, kind, scopeKey)) throw new LedgerError("this origin may not write a lesson of that reach", "FAILED", 403);
     const { lessons } = this.deps.repos;
+    const current = event.action === "add" ? null : this.requireState(Number(event.targetId), event.before);
+    if (current && (current.retiredAt !== null || current.kind !== kind || current.scopeKey !== scopeKey || current.subject !== subject)) {
+      throw new LedgerError("the lesson is no longer active in this reach", "WRONG_STATUS");
+    }
     if (event.action === "retire" || event.action === "merge") {
       const id = Number(event.targetId);
-      const lesson = lessons.get(id);
       const by = typeof after.mergedInto === "number" ? after.mergedInto : null;
-      if (!lesson || !lessons.retire(id, event.action === "merge" ? "merged" : "replaced", { by })) throw new LedgerError("the lesson is already retired", "FAILED");
-      this.changed(lesson);
-      return { targetId: String(id), after: { ...lessonState(lesson), retiredReason: event.action === "merge" ? "merged" : "replaced", mergedInto: by } };
+      if (!current || !lessons.retire(id, event.action === "merge" ? "merged" : "replaced", { by })) throw new LedgerError("the lesson is already retired", "FAILED");
+      this.changed(current);
+      return { targetId: String(id), after: lessonState(lessons.getAny(id)!) };
+    }
+    const liveVersion = kind === "tool" ? this.deps.toolVersion?.(subject, scopeKey) : null;
+    const subjectVersion = Object.hasOwn(after, "subjectVersion") ? after.subjectVersion : current?.subjectVersion || liveVersion || "";
+    if (typeof subjectVersion !== "string" || (kind === "tool" && (this.deps.toolExists?.(subject) === false
+      || !subjectVersion || liveVersion !== subjectVersion))) {
+      throw new LedgerError("the tool schema has changed since this proposal", "WRONG_STATUS");
     }
     const confidence = typeof after.confidence === "number" ? after.confidence : LESSON_CONFIDENCE.correction;
-    if (event.action === "update" && event.targetId) {
-      const updated = lessons.update(Number(event.targetId), { text, confidence });
+    if (event.action === "update" && current) {
+      const feedback = typeof event.before?.confidence === "number" ? current.confidence - event.before.confidence : 0;
+      const updated = lessons.update(current.id, { text, confidence: confidence + feedback, subjectVersion });
       if (!updated) throw new LedgerError("the lesson this proposal rewrites no longer exists", "FAILED");
       this.changed(updated);
-      return { targetId: String(updated.id), after: lessonState(updated) };
+      return { targetId: String(updated.id), after: { ...lessonState(updated), previousConfidence: current.confidence } };
     }
     const duplicate = lessons.findDuplicate({ kind, scopeKey, subject }, text);
     // The lesson was there before this proposal: the entry names none, so undoing it cannot retire that lesson.
     if (duplicate) return { targetId: "", after: { ...lessonState(duplicate), duplicate: true } };
     const { lesson, evicted } = lessons.add({
-      kind, scopeKey, subject, text, origin: event.origin, source: after.source === "reflection" ? "reflection" : "turn",
+      kind, scopeKey, subject, text, subjectVersion, origin: event.origin, source: after.source === "reflection" ? "reflection" : "turn",
       evidence: { turns: event.evidence.turns ?? (event.evidence.turnId ? [event.evidence.turnId] : undefined), traces: event.evidence.traces },
       confidence,
     });
@@ -636,11 +677,22 @@ export class LessonStore {
     const id = Number(event.targetId);
     const { lessons } = this.deps.repos;
     if (!Number.isSafeInteger(id) || id <= 0) throw new LedgerError("this entry names no lesson", "FAILED");
+    const applied = this.requireState(id, event.after);
+    if ((event.action === "add" || event.action === "update") && applied.retiredAt !== null) {
+      throw new LedgerError("the lesson is already retired", "WRONG_STATUS");
+    }
     if (event.action === "add") {
       lessons.retire(id, "undone");
     } else if (event.action === "update") {
       const before = typeof event.before?.text === "string" ? event.before.text : null;
-      if (before === null || !lessons.update(id, { text: before })) throw new LedgerError("the lesson no longer exists", "FAILED");
+      const previousConfidence = event.after?.previousConfidence ?? event.before?.confidence;
+      if (before === null || typeof previousConfidence !== "number" || typeof event.after?.confidence !== "number") {
+        throw new LedgerError("incomplete lesson history", "FAILED");
+      }
+      // Reverse only this rewrite's confidence change, keeping subsequent feedback.
+      const confidence = previousConfidence + (applied.confidence - event.after.confidence);
+      const subjectVersion = typeof event.before?.subjectVersion === "string" ? event.before.subjectVersion : applied.subjectVersion;
+      if (!lessons.update(id, { text: before, confidence, subjectVersion })) throw new LedgerError("the lesson no longer exists", "FAILED");
     } else if (event.action === "retire" || event.action === "merge") {
       if (!lessons.restore(id)) throw new LedgerError("the lesson is in use again or was deleted", "FAILED");
       // Put back by a person after nightly care retired it: it starts afresh, or the next night would retire it again.
@@ -665,9 +717,14 @@ export class LessonStore {
     if ([...clean].length < 4) throw new LedgerError("the lesson is empty", "FAILED", 400);
     const duplicate = this.deps.repos.lessons.findDuplicate(reach, clean);
     if (duplicate) return duplicate;
-    const { lesson } = this.deps.repos.lessons.add({ ...reach, text: clean, origin: "owner", source: "admin", confidence: LESSON_CONFIDENCE.written });
-    this.changed(lesson);
-    return lesson;
+    try {
+      const { lesson } = this.deps.repos.lessons.add({ ...reach, text: clean, origin: "owner", source: "admin", confidence: LESSON_CONFIDENCE.written });
+      this.changed(lesson);
+      return lesson;
+    } catch (err) {
+      if (err instanceof LessonCapacityError) throw new LedgerError(err.message, "FAILED");
+      throw err;
+    }
   }
 
   adminEdit(id: number, text: string): Lesson | null {
@@ -719,7 +776,7 @@ export class LessonStore {
       taken.push(lesson);
     }
     if (taken.length === 0) return { ids: [], section: null };
-    this.deps.repos.lessons.markUsed(taken.map((l) => l.id), q.now ?? this.now());
+    if (this.deps.enabledFor?.(q.scopeKey) !== false) this.deps.repos.lessons.markUsed(taken.map((l) => l.id), q.now ?? this.now());
     const group = (kind: LessonKind, title: string, line: (l: Lesson) => string) => {
       const list = taken.filter((l) => l.kind === kind);
       return list.length ? [title, ...list.map(line)] : [];
@@ -744,7 +801,7 @@ export class LessonStore {
   /** Lines returned with a skill when it is read in a conversation. */
   forSkill(skillId: string, scopeKey: string, now = this.now()): string[] {
     const lessons = this.deps.repos.lessons.forSkill(skillId, scopeKey);
-    if (lessons.length) this.deps.repos.lessons.markUsed(lessons.map((l) => l.id), now);
+    if (lessons.length && this.deps.enabledFor?.(scopeKey) !== false) this.deps.repos.lessons.markUsed(lessons.map((l) => l.id), now);
     return lessons.map((l) => l.text);
   }
 
@@ -769,10 +826,23 @@ export class LessonStore {
     try {
       const text = renderLessonsFile(this.globalLessons());
       const hash = hashOf(text);
-      if (this.deps.repos.settings.get(LESSONS_MIRROR_KEY) === hash) return;
-      // The stamp is set first: the write comes back through `onFileChanged` and must be recognized as ours.
-      this.deps.repos.settings.set(LESSONS_MIRROR_KEY, hash);
-      kb.write(GLOBAL_SCOPE_KEY, LESSONS_FILE, text);
+      const last = this.deps.repos.settings.get(LESSONS_MIRROR_KEY);
+      if (this.writingHash || last === hash) return;
+      if (last) {
+        try {
+          const disk = hashOf(kb.read(GLOBAL_SCOPE_KEY, LESSONS_FILE));
+          if (disk !== last && disk !== hash) return;
+        } catch (err) {
+          if (!(err instanceof KnowledgeBaseError && err.status === 404)) throw err;
+        }
+      }
+      this.writingHash = hash;
+      try {
+        kb.write(GLOBAL_SCOPE_KEY, LESSONS_FILE, text);
+        this.deps.repos.settings.set(LESSONS_MIRROR_KEY, hash);
+      } finally {
+        this.writingHash = null;
+      }
     } catch (err) {
       this.deps.log?.warn("LESSONS.md was not written", { err });
     }
@@ -788,7 +858,7 @@ export class LessonStore {
     const text = content ?? "";
     const hash = hashOf(text);
     const { settings, lessons } = this.deps.repos;
-    if (settings.get(LESSONS_MIRROR_KEY) === hash) return result;
+    if (this.writingHash === hash || settings.get(LESSONS_MIRROR_KEY) === hash) return result;
     const inFile = parseLessonsFile(text);
     const key = (l: { kind: string; subject: string; text: string }) => `${l.kind}\n${l.subject}\n${normalizeFact(l.text)}`;
     const wanted = new Map(inFile.map((l) => [key(l), l]));
@@ -824,8 +894,10 @@ export class LessonStore {
         return;
       }
     }
-    if (content !== null && content.trim()) this.onFileChanged(content);
-    else if (this.globalLessons().length > 0) this.writeMirror();
+    if (content !== null && content.trim()) {
+      if (hashOf(content) === this.deps.repos.settings.get(LESSONS_MIRROR_KEY)) this.writeMirror();
+      else this.onFileChanged(content);
+    } else if (this.globalLessons().length > 0) this.writeMirror();
   }
 }
 

@@ -44,7 +44,7 @@ export const GROUP_EXCERPT_CHARS = 5_000;
 export const GROUP_EPISODE_CHARS = 2_000;
 const TURN_TEXT_CHARS = 280;
 const TOOL_ERROR_CHARS = 160;
-const TOOL_ERROR_UNTRUSTED_CHARS = 400;
+const TOOL_UNTRUSTED_CHARS = 4_000;
 const EPISODE_FIELD_CHARS = { title: 80, request: 160, actions: 120, result: 160 } as const;
 const EPISODE_TURN_LIMIT = 60;
 
@@ -99,9 +99,9 @@ function renderTurn(turn: SessionTurn, now: number, records: readonly number[], 
     } else if (e.kind === "tool_result") {
       const name = e.toolName ?? lastCall ?? "tool";
       lastCall = null;
+      const text = scrub(e.content);
+      untrusted.push(clip(text, TOOL_UNTRUSTED_CHARS));
       if (e.meta.isError === true) {
-        const text = scrub(e.content);
-        untrusted.push(clip(text, TOOL_ERROR_UNTRUSTED_CHARS));
         lines.push(`tool ${name} failed: ${clip(text, TOOL_ERROR_CHARS)}`);
       } else {
         lines.push(`tool ${name} ok`);
