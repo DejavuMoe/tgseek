@@ -180,12 +180,14 @@ export class PluginEngine {
 
   /** Mounts every plugin whose stored switch is on. One failing plugin never stops the others. */
   async startEnabled(): Promise<void> {
-    const saved = new Map(this.repos.plugins.list().map((row) => [row.id, row]));
-    for (const def of this.manager.definitions()) {
-      const row = saved.get(def.id);
-      if (!(row ? row.enabled : def.defaultEnabled)) continue;
-      await this.manager.enable(def.id, row?.config ?? {}).catch((err) => {
-        this.log?.error("plugin did not start", { plugin: def.id, err });
+    for (const { id } of this.manager.definitions()) {
+      await this.change(id, async () => {
+        const def = this.manager.definitions().find((candidate) => candidate.id === id);
+        const row = this.repos.plugins.get(id);
+        if (!def || !(row ? row.enabled : def.defaultEnabled)) return;
+        await this.manager.enable(id, row?.config ?? {});
+      }).catch((err) => {
+        this.log?.error("plugin did not start", { plugin: id, err });
       });
     }
   }
@@ -319,7 +321,7 @@ export class PluginEngine {
       const config = asRecord(previousDef ? this.manager.configOf(id) ?? row?.config : row?.config);
       let status: PluginStatus;
       try {
-        if (previousDef) status = await this.manager.replace(id, def);
+        if (previousDef) status = await this.manager.replace(id, def, config);
         else {
           this.manager.define(def);
           status = row?.enabled ? await this.manager.enable(id, config) : this.statusOf(id);
@@ -345,17 +347,25 @@ export class PluginEngine {
         });
         this.store.saveManifest(id, manifest);
       } catch (err) {
-        // The record did not change: put the previous code back so the next start agrees with this run.
-        if (previousDef) await this.manager.replace(id, previousDef).catch(() => undefined);
-        else await this.manager.undefine(id).catch(() => undefined);
+        // Keep the candidate on disk until both the running definition and its record are restored.
         try {
+          if (previousDef) {
+            const restored = await this.manager.replace(id, previousDef, config);
+            if (restored.enabled !== status.enabled || !this.manager.definitions().includes(previousDef)) {
+              throw new Error("The previous plugin was not restored.");
+            }
+          } else await this.manager.undefine(id);
           if (row) this.repos.plugins.upsert(id, row.enabled, row.config, {
             version: row.version, kind: row.kind, risk: row.risk, sourceId: row.sourceId, sha256: row.sha256, bundlePath: row.bundlePath,
             manifest: row.manifest, permissions: row.permissions,
           });
           else this.repos.plugins.delete(id);
         } catch (restore) {
-          this.log?.error("plugin record could not be restored", { plugin: id, err: restore });
+          if (this.manager.definitions().includes(def)) this.manifests.set(id, manifest);
+          this.log?.error("plugin rollback failed", { plugin: id, err: restore });
+          throw new PluginOperationError(409, "PLUGIN_ROLLBACK_FAILED", "The plugin could not be saved and rollback failed. The new bundle was retained.", {
+            cause: new AggregateError([err, restore]),
+          });
         }
         discard();
         throw err;
@@ -412,7 +422,7 @@ export class PluginEngine {
 
   /** Saves new settings; a running plugin is re-mounted with them, and keeps running with the old ones when they are refused. */
   configure(id: string, config: Record<string, unknown>): Promise<PluginView> {
-    return this.switch(id, () => this.manager.reload(id, config));
+    return this.switch(id, () => this.manager.reload(id, config), true);
   }
 
   /** Re-mounts a running plugin with its current settings. */
@@ -428,7 +438,7 @@ export class PluginEngine {
     });
   }
 
-  private switch(id: string, apply: (config: Record<string, unknown>) => Promise<PluginStatus>): Promise<PluginView> {
+  private switch(id: string, apply: (config: Record<string, unknown>) => Promise<PluginStatus>, settingsOnly = false): Promise<PluginView> {
     return this.change(id, async () => {
       const before = this.statusOf(id);
       const row = this.repos.plugins.get(id);
@@ -440,7 +450,9 @@ export class PluginEngine {
         throw this.startError(id, err);
       }
       try {
-        this.repos.plugins.upsert(id, status.enabled, asRecord(this.manager.configOf(id) ?? current));
+        // A settings edit during startup must not turn off a plugin still waiting for its first mount.
+        const enabled = settingsOnly ? row?.enabled ?? status.enabled : status.enabled;
+        this.repos.plugins.upsert(id, enabled, asRecord(this.manager.configOf(id) ?? current));
       } catch (err) {
         // Not saved: run what the record says, so a restart does not change behaviour.
         try {

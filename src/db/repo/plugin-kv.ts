@@ -37,10 +37,10 @@ export class PluginKvRepo {
   /** Keys in one namespace, sorted; `prefix` is matched literally. */
   keys(pluginId: string, scopeKey: string, prefix = ""): string[] {
     return this.db
-      .query<{ key: string }, [string, string, number, string]>(
-        "SELECT key FROM plugin_kv WHERE plugin_id = ? AND scope_key = ? AND substr(key, 1, ?) = ? ORDER BY key",
+      .query<{ key: string }, [string, string, string]>(
+        "SELECT key FROM plugin_kv WHERE plugin_id = ? AND scope_key = ? AND instr(key, ?) = 1 ORDER BY key",
       )
-      .all(pluginId, scopeKey, prefix.length, prefix)
+      .all(pluginId, scopeKey, prefix)
       .map((r) => r.key);
   }
 

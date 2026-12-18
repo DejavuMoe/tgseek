@@ -83,6 +83,8 @@ export interface HookStats {
   failed: number;
   timedOut: number;
   dropped: number;
+  /** Unsettled handlers from earlier mounts, omitted when there are none. */
+  retiredPending?: number;
 }
 
 interface Queue {
@@ -91,8 +93,8 @@ interface Queue {
   stats: HookStats;
   /** When the last "falling behind" warning was logged. */
   warnedAt: number;
-  /** Handlers that ran out of time and have not settled since. */
-  stuck: number;
+  /** Running handlers, including those that ignored their deadline. */
+  pending: number;
 }
 
 export interface PluginHooksOptions {
@@ -109,6 +111,7 @@ export class PluginHooks {
     reaction: new Map(),
   };
   private readonly commands = new Map<string, PluginCommandEntry>();
+  private readonly diagnostics = new Map<string, HookStats>();
   private readonly queues = new Map<string, Queue>();
   private readonly commandListeners = new Set<() => void>();
   private readonly timeoutMs: number;
@@ -130,8 +133,15 @@ export class PluginHooks {
     const subscriber: Subscriber<K> = { deliver, ...(ready ? { ready } : {}) };
     set.add(subscriber);
     return () => {
-      set.delete(subscriber);
+      if (!set.delete(subscriber)) return;
       if (set.size === 0 && byPlugin.get(pluginId) === set) byPlugin.delete(pluginId);
+      if (Object.values(this.subscribers).some((listeners) => listeners.has(pluginId))) return;
+      const queue = this.queues.get(pluginId);
+      if (!queue) return;
+      this.queues.delete(pluginId);
+      queue.stats.dropped += queue.items.length;
+      queue.items.length = 0;
+      if (queue.pending) queue.stats.retiredPending = (queue.stats.retiredPending ?? 0) + queue.pending;
     };
   }
 
@@ -153,7 +163,12 @@ export class PluginHooks {
 
   private enqueue(pluginId: string, kind: HookKind, scopeKey: string, work: (signal: AbortSignal) => unknown, ready?: HookReady): void {
     let queue = this.queues.get(pluginId);
-    if (!queue) this.queues.set(pluginId, (queue = { items: [], running: false, stats: { delivered: 0, failed: 0, timedOut: 0, dropped: 0 }, warnedAt: 0, stuck: 0 }));
+    if (!queue) {
+      const stats = this.diagnostics.get(pluginId) ?? { delivered: 0, failed: 0, timedOut: 0, dropped: 0 };
+      this.diagnostics.set(pluginId, stats);
+      queue = { items: [], running: false, stats, warnedAt: 0, pending: 0 };
+      this.queues.set(pluginId, queue);
+    }
     const q = queue;
     if (q.items.length >= this.queueLimit) {
       q.items.shift();
@@ -169,16 +184,15 @@ export class PluginHooks {
       // ready check is asked about its mount first: a mount that failed or stopped also withdraws its scopes, and an
       // event it never takes is counted as dropped, not skipped as if only the conversation were off.
       if (!ready && !this.options.scopes.isEnabled(pluginId, scopeKey)) return;
-      // Handlers that ignore their abort signal keep running after their time is up. While several of them
-      // are still at it, the plugin gets nothing new, so the work it holds on to stays bounded.
-      if (q.stuck >= HOOK_STUCK_LIMIT) {
+      // Allow one fresh mount after a full stall, but never accumulate unlimited work across replacements.
+      if (q.pending >= HOOK_STUCK_LIMIT || q.pending + (q.stats.retiredPending ?? 0) >= 2 * HOOK_STUCK_LIMIT) {
         q.stats.dropped++;
         return;
       }
       // One deadline for the whole delivery: waiting for a plugin that is still starting, then its handler.
       const deadline = Date.now() + this.timeoutMs;
       // A plugin that cannot take the event in time (or ever) loses it, counted.
-      if (ready && !(await this.whenReady(ready, deadline))) {
+      if ((ready && !(await this.whenReady(ready, deadline))) || this.queues.get(pluginId) !== q) {
         q.stats.dropped++;
         return;
       }
@@ -198,13 +212,19 @@ export class PluginHooks {
         }, remaining);
       });
       try {
-        const running = Promise.resolve().then(() => work(controller.signal))
-          .then((result) => (result === HOOK_DROPPED ? "dropped" as const : result === HOOK_SKIPPED ? "skipped" as const : "done" as const));
+        q.pending++;
+        const running = Promise.resolve().then(() => this.queues.get(pluginId) === q ? work(controller.signal) : HOOK_DROPPED)
+          .then((result) => (result === HOOK_DROPPED ? "dropped" as const : result === HOOK_SKIPPED ? "skipped" as const : "done" as const))
+          .finally(() => {
+            q.pending--;
+            if (this.queues.get(pluginId) !== q && q.stats.retiredPending) {
+              q.stats.retiredPending--;
+              if (!q.stats.retiredPending) delete q.stats.retiredPending;
+            }
+          });
         const outcome = await Promise.race([running, timeout]);
         if (outcome === "timeout") {
           q.stats.timedOut++;
-          q.stuck++;
-          void running.catch(() => undefined).finally(() => { q.stuck--; });
           this.options.log.warn("plugin handler ran out of time", { plugin: pluginId, event: kind, timeoutMs: this.timeoutMs });
         } else if (outcome === "dropped") {
           q.stats.dropped++;
@@ -262,7 +282,7 @@ export class PluginHooks {
   }
 
   stats(pluginId: string): HookStats {
-    return { ...(this.queues.get(pluginId)?.stats ?? { delivered: 0, failed: 0, timedOut: 0, dropped: 0 }) };
+    return { ...(this.diagnostics.get(pluginId) ?? { delivered: 0, failed: 0, timedOut: 0, dropped: 0 }) };
   }
 
   // ---------------------------------------------------------------- commands

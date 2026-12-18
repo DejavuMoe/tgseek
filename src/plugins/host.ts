@@ -89,10 +89,17 @@ export class PluginLlmGateway {
 
   constructor(private readonly deps: PluginLlmGatewayDeps) {}
 
+  private day(): number {
+    return startOfLocalDay((this.deps.now ?? Date.now)(), this.deps.timeZone);
+  }
+
   budget(pluginId: string): PluginLlmBudget {
+    return this.budgetForDay(pluginId, this.day());
+  }
+
+  private budgetForDay(pluginId: string, day: number): PluginLlmBudget {
     const stored = this.deps.plugins.get(pluginId)?.llmDailyTokens;
     const limit = stored === null || stored === undefined ? DEFAULT_PLUGIN_LLM_DAILY_TOKENS : Math.max(0, stored);
-    const day = startOfLocalDay((this.deps.now ?? Date.now)(), this.deps.timeZone);
     const extra = this.estimated.get(pluginId);
     const used = this.deps.usage.countPurpose(`plugin:${pluginId}`, day).tokens + (extra?.day === day ? extra.tokens : 0);
     return { limit, used, remaining: Math.max(0, limit - used) };
@@ -137,7 +144,8 @@ export class PluginLlmGateway {
       chars += message.content.length;
     }
     if (chars > PLUGIN_LLM_MAX_INPUT_CHARS) throw new PluginToolError(`llm.generate: the input is longer than ${PLUGIN_LLM_MAX_INPUT_CHARS} characters`);
-    const before = this.budget(pluginId);
+    const startedDay = this.day();
+    const before = this.budgetForDay(pluginId, startedDay);
     // What is left must at least cover what the call sends.
     const inputEstimate = Math.ceil(chars / CHARS_PER_TOKEN);
     if (before.remaining <= 0 || before.remaining < inputEstimate) throw new PluginBudgetError(pluginId, before.limit, before.used);
@@ -160,8 +168,8 @@ export class PluginLlmGateway {
       throw new PluginToolError(typeof status === "number" ? `The model call failed (HTTP ${status}).` : "The model call failed.");
     }
     // A call the usage log holds nothing for is charged by estimate, so it cannot be free.
-    if (this.budget(pluginId).used <= before.used) {
-      const day = startOfLocalDay((this.deps.now ?? Date.now)(), this.deps.timeZone);
+    const day = this.day();
+    if (this.budgetForDay(pluginId, day).used <= (day === startedDay ? before.used : 0)) {
       const extra = this.estimated.get(pluginId);
       const tokens = inputEstimate + Math.ceil(result.text.length / CHARS_PER_TOKEN);
       this.estimated.set(pluginId, { day, tokens: (extra?.day === day ? extra.tokens : 0) + tokens });
