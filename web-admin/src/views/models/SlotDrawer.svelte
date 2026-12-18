@@ -6,14 +6,19 @@
   import Notice from "../../components/Notice.svelte";
   import Select from "../../components/Select.svelte";
   import { api, enc, errorText } from "../../lib/api";
+  import { dataOf, errorOf, fail, idle as voiceIdle, loading as voiceLoading, settle, type AsyncState } from "../../lib/async-state";
   import { t } from "../../lib/i18n.svelte";
+  import { latest } from "../../lib/request-guard";
+  import { doneOf, editing as idle, isSaving, runSteps, type SaveState, type SaveStep } from "../../lib/save-pipeline";
   import type { ModelRef, Provider, ReasoningEffort, Slot, SlotName } from "../../lib/types";
   import { confirmAction, toast } from "../../lib/ui.svelte";
   import { list } from "../../lib/format";
   import { isMultimodalSlot, modelKindLabel, OPTIONAL_TEXT_SLOTS, fitsSlot, protocolLabel, SLOT_STAND_INS, slotLabel, slotModelKind } from "../labels";
 
-  let { slot, current, providers, onclose, onsaved }: {
+  let { slot, current, providers, onclose, onsaved, onchanged }: {
     slot: SlotName; current: Slot | null; providers: Provider[]; onclose: () => void; onsaved: () => void;
+    /** Part of the save went through (the slot) while a later step failed: the list behind the drawer refreshes. */
+    onchanged?: () => void;
   } = $props();
 
   const CUSTOM = "__custom__";
@@ -94,7 +99,11 @@
     backups = next;
   }
 
-  let busy = $state(false);
+  /** SM-25: the save is two steps, the slot and then the voice of the speech slot; a failure says how far it got. */
+  type Step = "slot" | "voice";
+  let saveState = $state<SaveState<Step>>(idle);
+  let clearing = $state(false);
+  const busy = $derived(isSaving(saveState) || clearing);
   let submitted = $state(false);
   let error = $state("");
 
@@ -123,15 +132,35 @@
 
   // The voice of the speech slot is a runtime setting (`ttsVoice`): it is loaded and saved with the slot.
   let voice = $state("");
-  let voiceLoaded = $state("");
+  /** The operator typed in the field: a slow answer to the first read never overwrites it. */
+  let voiceEdited = $state(false);
+  let voiceState = $state<AsyncState<string>>(voiceIdle);
+  const voiceLoaded = $derived(dataOf(voiceState) ?? "");
+  const voiceLoadError = $derived(errorOf(voiceState));
+  const voiceGuard = latest();
   const voiceError = $derived(/^[\x21-\x7e]{0,80}$/.test(voice.trim()) ? "" : t("sdrawer.voiceInvalid"));
-  if (slot === "tts") {
-    api<{ settings: { ttsVoice?: string } }>("settings").then((data) => { voice = voiceLoaded = data.settings.ttsVoice ?? ""; }).catch(() => {});
+  async function loadVoice() {
+    const ticket = voiceGuard.begin();
+    voiceState = voiceLoading(voiceState, ticket.gen);
+    try {
+      const data = await api<{ settings: { ttsVoice?: string } }>("settings", "GET", undefined, ticket.signal);
+      if (!ticket.current()) return;
+      const stored = data.settings.ttsVoice ?? "";
+      voiceState = settle(voiceState, ticket.gen, stored, Date.now());
+      if (!voiceEdited) voice = stored;
+    } catch (err) {
+      if (ticket.current()) voiceState = fail(voiceState, ticket.gen, errorText(err));
+    }
   }
+  if (slot === "tts") void loadVoice();
+  $effect(() => () => voiceGuard.cancel());
 
   const snapshot = () => JSON.stringify([providerId, modelId, tempValue, maxTokensValue, timeoutValue, reasoning, backups.map(refKey)]);
-  const baseline = snapshot();
-  const dirty = $derived(snapshot() !== baseline || voice !== voiceLoaded);
+  /** Moves forward once the slot itself is stored, so only what is still unsaved keeps the drawer dirty. */
+  let baseline = $state(snapshot());
+  const dirty = $derived(snapshot() !== baseline || (voiceEdited && voice.trim() !== voiceLoaded));
+  const shownError = $derived(error || (saveState.s === "partial"
+    ? (saveState.failedAt === "voice" ? t("sdrawer.voicePartly", { error: saveState.message }) : saveState.message) : ""));
 
   function changeProvider(id: string) {
     providerId = id;
@@ -145,23 +174,26 @@
     submitted = true;
     // A missing model or a bad number is shown on its field; only a missing provider needs the form message.
     if (!providerId || !modelId || invalid || voiceError) { error = providerId ? "" : t("sdrawer.required"); return; }
-    busy = true;
     error = "";
-    try {
-      await api("llm/slots/" + enc(slot), "PUT", {
-        providerId, modelId, timeoutMs: timeoutValue * 1000,
-        ...(generation ? { temperature: tempValue, maxTokens: maxTokensValue } : {}),
-        ...(multimodal ? {} : { reasoningEffort: reasoning || null }),
-        fallbacks: backups,
-      });
-      if (slot === "tts" && voice.trim() !== voiceLoaded) await api("settings", "PUT", { ttsVoice: voice.trim() });
-      toast(t("slots.switched", { slot: slotLabel(slot), model: modelId }));
-      onsaved();
-    } catch (err) {
-      error = errorText(err);
-    } finally {
-      busy = false;
-    }
+    const body = {
+      providerId, modelId, timeoutMs: timeoutValue * 1000,
+      ...(generation ? { temperature: tempValue, maxTokens: maxTokensValue } : {}),
+      ...(multimodal ? {} : { reasoningEffort: reasoning || null }),
+      fallbacks: backups,
+    };
+    // The voice is written only when the operator changed it (or the stored one could not be read and they typed one).
+    const writeVoice = slot === "tts" && voiceEdited && voice.trim() !== voiceLoaded;
+    const steps: Array<SaveStep<Step>> = [
+      { id: "slot", key: JSON.stringify(body), run: () => api("llm/slots/" + enc(slot), "PUT", body).then(() => undefined) },
+      ...(writeVoice ? [{ id: "voice" as const, key: voice.trim(), run: () => api("settings", "PUT", { ttsVoice: voice.trim() }).then(() => undefined) }] : []),
+    ];
+    const result = await runSteps(steps, saveState, (state) => {
+      saveState = state;
+      if (state.s === "partial" && doneOf(state).includes("slot")) { baseline = snapshot(); onchanged?.(); }
+    }, errorText);
+    if (result.s !== "saved") return;
+    toast(t("slots.switched", { slot: slotLabel(slot), model: modelId }));
+    onsaved();
   }
 
   /** What happens once the slot is empty: a feature stops, a stand-in answers, or join verification uses its built-in questions. */
@@ -175,7 +207,7 @@
   async function clear() {
     if (busy || !current || slot === "chat") return;
     if (!(await confirmAction({ title: t("sdrawer.clearTitle", { slot: slotLabel(slot) }), body: clearBody(), confirmLabel: t("slots.clear"), danger: true }))) return;
-    busy = true;
+    clearing = true;
     error = "";
     try {
       await api("llm/slots/" + enc(slot), "DELETE");
@@ -184,7 +216,7 @@
     } catch (err) {
       error = errorText(err);
     } finally {
-      busy = false;
+      clearing = false;
     }
   }
 </script>
@@ -234,8 +266,14 @@
     </div>
     {#if slot === "tts"}
       <Field label={t("sdrawer.voice")} hint={t("sdrawer.voiceHint")} error={voiceError}>
-        <input class="input mono" bind:value={voice} placeholder="alloy" maxlength="80" autocomplete="off" spellcheck="false" aria-invalid={Boolean(voiceError)} />
+        <input class="input mono" bind:value={voice} oninput={() => (voiceEdited = true)} placeholder="alloy" maxlength="80" autocomplete="off" spellcheck="false" aria-invalid={Boolean(voiceError)} />
       </Field>
+      {#if voiceLoadError}
+        <div class="row">
+          <span class="field-error" role="alert">{t("sdrawer.voiceLoadFailed", { error: voiceLoadError })}</span>
+          <button class="btn sm" type="button" onclick={loadVoice} disabled={voiceState.status === "loading"}>{t("common.retry")}</button>
+        </div>
+      {/if}
     {/if}
     {#if !multimodal}
       <Field label={t("sdrawer.effort")} hint={effortNote}>
@@ -288,11 +326,11 @@
         </div>
       {/if}
     </div>
-    {#if error}<p class="form-error" role="alert">{error}</p>{/if}
+    {#if shownError}<p class="form-error" role="alert">{shownError}</p>{/if}
   </form>
   {#snippet footer()}
     {#if slot !== "chat" && current}
-      <button class="btn start danger-fg" type="button" onclick={clear} disabled={busy}>{t("slots.clear")}</button>
+      <button class="btn start danger" type="button" onclick={clear} disabled={busy}>{t("slots.clear")}</button>
     {/if}
     <button class="btn" type="button" onclick={onclose} disabled={busy}>{t("common.cancel")}</button>
     <button class="btn primary" type="submit" form="slot-form" disabled={busy || invalid}>{busy ? t("common.saving") : t("common.save")}</button>

@@ -8,12 +8,16 @@
   import PageHeader from "../components/PageHeader.svelte";
   import Section from "../components/Section.svelte";
   import Switch from "../components/Switch.svelte";
+  import { untrack } from "svelte";
   import { api, enc, errorText, peek } from "../lib/api";
   import { compact, datetimeFull, list, ms, relative, splitModelKey, tokensShort } from "../lib/format";
   import { t } from "../lib/i18n.svelte";
+  import { none, open as openOverlay, type Overlay } from "../lib/overlay";
+  import { createPoller } from "../lib/poller";
+  import { latest } from "../lib/request-guard";
   import type { Overview, Preset, Protocol, Provider, ProviderModel, ProvidersResponse, ProxyRouting, Slot, SlotName, TextSlotName } from "../lib/types";
   import { confirmAction, toast } from "../lib/ui.svelte";
-  import { fitsSlot, isMultimodalSlot, modelKindLabel, MULTIMODAL_SLOT_ORDER, protocolLabel, proxyModeLabel, slotHint, slotLabel, slotModelKind, SLOT_ORDER } from "./labels";
+  import { fitsSlot, isMultimodalSlot, modelKindLabel, MULTIMODAL_SLOT_ORDER, OPTIONAL_TEXT_SLOTS, protocolLabel, proxyModeLabel, slotHint, slotLabel, slotModelKind, SLOT_ORDER } from "./labels";
   import ModelDrawer from "./models/ModelDrawer.svelte";
   import ProviderDrawer from "./models/ProviderDrawer.svelte";
   import FallbackDrawer from "./models/FallbackDrawer.svelte";
@@ -33,23 +37,39 @@
   let error = $state("");
   /** The fallback card and the usage table come from the overview; they say so when it failed. */
   let overviewError = $state("");
-  let refreshing = $state(false);
+  /** Refreshes on their way: a request that a newer one superseded still ends here, so the button never sticks. */
+  let inflight = $state(0);
+  const refreshing = $derived(inflight > 0);
   let loadedAt = $state(0);
   let now = $state(Date.now());
   /** Provider whose enable switch is being saved. */
   let toggling = $state("");
-  /** Only the answer to the newest refresh is applied (a drawer's save can overlap the button). */
-  let seq = 0;
+  /**
+   * Every answer the page applies (the refresh, the discovery poll) goes through this guard (SM-24): only the
+   * newest request applies its answer, so an older refresh can never put a finished probe back to "running".
+   */
+  const guard = latest();
 
   type ProbeStep = { name: string; ok: boolean; latencyMs: number; detail?: string };
-  type TestState = { busy: boolean; ok?: boolean; latency?: number; steps?: ProbeStep[]; detail?: string };
-  let tests = $state<Record<string, TestState>>({});
+  /** `gen` ties a running probe to the request that started it: saving a slot drops the probe of the old model. */
+  type ProbeState =
+    | { s: "running"; gen: number }
+    | { s: "passed"; latency: number; steps?: ProbeStep[] }
+    | { s: "failed"; detail: string };
+  let probes = $state<Record<string, ProbeState>>({});
+  let probeGen = 0;
+  const running = (key: string) => probes[key]?.s === "running";
 
-  let slotEdit = $state<SlotName | null>(null);
-  let providerEdit = $state<{ provider: Provider | null } | null>(null);
-  let modelEdit = $state<{ provider: Provider; model: ProviderModel | null } | null>(null);
-  let picker = $state<Provider | null>(null);
-  let fallbackEdit = $state(false);
+  /** What the page shows on top of itself: one value, so two drawers are never open together. */
+  type Overlays = {
+    slot: { slot: SlotName };
+    provider: { provider: Provider | null };
+    model: { provider: Provider; model: ProviderModel | null };
+    upstream: { provider: Provider };
+    fallback: { readonly _?: never };
+  };
+  let overlay = $state<Overlay<Overlays>>(none);
+  const closeOverlay = () => { overlay = none; };
 
   // Stale-while-revalidate: the last answers show at once (a revisit, a prefetch), the first refresh replaces them.
   {
@@ -68,16 +88,16 @@
   }
 
   async function load() {
-    const mine = ++seq;
-    refreshing = true;
+    const ticket = guard.begin();
+    inflight++;
     try {
       const [p, pre, s, o] = await Promise.allSettled([
-        api<ProvidersResponse>("providers"),
-        presets.length ? Promise.resolve(null) : api<{ presets: Preset[]; opencodeGoBaseUrls: Record<Protocol, string> }>("presets"),
-        api<{ settings: { proxyRouting: ProxyRouting } }>("settings"),
-        api<Overview>("overview"),
+        api<ProvidersResponse>("providers", "GET", undefined, ticket.signal),
+        presets.length ? Promise.resolve(null) : api<{ presets: Preset[]; opencodeGoBaseUrls: Record<Protocol, string> }>("presets", "GET", undefined, ticket.signal),
+        api<{ settings: { proxyRouting: ProxyRouting } }>("settings", "GET", undefined, ticket.signal),
+        api<Overview>("overview", "GET", undefined, ticket.signal),
       ]);
-      if (mine !== seq) return;
+      if (!ticket.current()) return;
       if (p.status === "rejected") {
         error = errorText(p.reason);
         return;
@@ -93,12 +113,15 @@
       loaded = true;
       loadedAt = now = Date.now();
     } finally {
-      if (mine === seq) refreshing = false;
+      inflight--;
     }
   }
   void load();
+  $effect(() => () => { poller.stop(); guard.cancel(); });
 
   const slotRows = $derived([...SLOT_ORDER, ...MULTIMODAL_SLOT_ORDER].map((name) => ({ name, slot: slots.find((s) => s.slot === name) ?? null })));
+  /** A slot that may stay empty: the row says so with a marker instead of a prefix in its hint. */
+  const optionalSlot = (name: SlotName) => isMultimodalSlot(name) || OPTIONAL_TEXT_SLOTS.includes(name);
   /**
    * The slot answering for `name` when that is another slot (a stand-in); null when it answers itself, nothing
    * answers, or the service did not say. `undefined` in `serving` means "not reported", `null` "nobody".
@@ -134,42 +157,55 @@
   });
 
   // Discovery probes the candidates one by one in the background (it can take minutes): poll the overview
-  // while it runs, whoever started it (the button, or switching to auto-discovery in the drawer).
+  // while it runs, whoever started it (the button, or switching to auto-discovery in the drawer). The poll asks
+  // through `guard` like every refresh: an older refresh that lands later is dropped, so `probing` never goes back
+  // to true after the poll saw it end, and the "done" toast comes once.
+  const poller = createPoller({
+    every: 3_000, immediate: false,
+    visible: () => !document.hidden,
+    onVisibility: (listener) => {
+      document.addEventListener("visibilitychange", listener);
+      return () => document.removeEventListener("visibilitychange", listener);
+    },
+    async run() {
+      const ticket = guard.begin();
+      const next = await api<Overview>("overview", "GET", undefined, ticket.signal);
+      if (!ticket.current()) return;
+      const wasProbing = Boolean(overview?.fallback?.refreshing);
+      overview = next;
+      overviewError = "";
+      if (wasProbing && !next.fallback?.refreshing) toast(t("fb.refreshDone"));
+    },
+    // The next tick tries again; leaving the page aborts the request.
+    onError: () => {},
+  });
   $effect(() => {
     if (!probing) return;
-    const controller = new AbortController();
-    let inFlight = false;
-    const timer = setInterval(async () => {
-      if (inFlight || document.hidden) return;
-      inFlight = true;
-      try {
-        const next = await api<Overview>("overview", "GET", undefined, controller.signal);
-        overview = next;
-        overviewError = "";
-        if (!next.fallback?.refreshing) toast(t("fb.refreshDone"));
-      } catch {
-        // The next tick tries again; leaving the page aborts the request.
-      } finally {
-        inFlight = false;
-      }
-    }, 3000);
-    return () => { clearInterval(timer); controller.abort(); };
+    untrack(() => poller.start());
+    return () => poller.stop();
   });
 
   /** Two-step probe: basic inference, then tool calling. */
   async function runTest(key: string, providerId: string, modelId: string, slot?: SlotName) {
-    tests[key] = { busy: true };
+    const gen = ++probeGen;
+    probes[key] = { s: "running", gen };
+    // The probe still counts when its own state is still the running one of this request (a slot save drops it).
+    const mine = () => { const state = probes[key]; return state?.s === "running" && state.gen === gen; };
     try {
       if (slot && isMultimodalSlot(slot)) {
         const result = await api<{ ok: boolean; latencyMs: number }>("llm/slots/" + enc(slot) + "/test", "POST");
-        tests[key] = { busy: false, ok: result.ok, latency: result.latencyMs };
+        if (!mine()) return;
+        probes[key] = result.ok ? { s: "passed", latency: result.latencyMs } : { s: "failed", detail: "" };
         return;
       }
       const report = await api<{ ok: boolean; steps: ProbeStep[] }>("providers/" + enc(providerId) + "/test", "POST", { modelId });
+      if (!mine()) return;
       const failed = report.steps.find((s) => !s.ok);
-      tests[key] = { busy: false, ok: report.ok, steps: report.steps, latency: report.steps.reduce((sum, s) => sum + (s.latencyMs || 0), 0), detail: failed ? (failed.detail ?? stepName(failed.name)) : undefined };
+      probes[key] = report.ok
+        ? { s: "passed", latency: report.steps.reduce((sum, s) => sum + (s.latencyMs || 0), 0), steps: report.steps }
+        : { s: "failed", detail: failed ? (failed.detail ?? stepName(failed.name)) : "" };
     } catch (err) {
-      tests[key] = { busy: false, ok: false, detail: errorText(err) };
+      if (mine()) probes[key] = { s: "failed", detail: errorText(err) };
     }
   }
 
@@ -181,7 +217,8 @@
     toggling = provider.id;
     try {
       await api("providers", "POST", { id: provider.id, protocol: provider.protocol, baseUrl: provider.baseUrl, enabled });
-      provider.enabled = enabled;
+      // A refresh may have replaced the list while the request ran: update whatever object stands for it now.
+      providers = providers.map((item) => (item.id === provider.id ? { ...item, enabled } : item));
       toast(t(enabled ? "providers.enabledToast" : "providers.disabledToast", { id: provider.id }));
     } catch (err) {
       toast(errorText(err), "danger");
@@ -216,11 +253,13 @@
     }
   }
 
-  /** Discovery probes models one by one: the request returns at once and the effect above polls until it ends. */
+  /** Discovery probes models one by one: the request returns at once and the poll above runs until it ends. */
   async function refreshFallback() {
     try {
       const { fallback } = await api<{ fallback: NonNullable<Overview["fallback"]> }>("llm/fallback/refresh", "POST", {});
-      if (overview) overview.fallback = fallback;
+      // The answer is newer than any refresh on its way: those are dropped, so they cannot undo it.
+      guard.begin();
+      if (overview) overview = { ...overview, fallback };
       toast(t("fb.refreshStarted"), "info");
     } catch (err) {
       toast(errorText(err), "danger");
@@ -237,31 +276,31 @@
     }
   }
 
-  const closeAndReload = (close: () => void) => () => { close(); void load(); };
+  const closeAndReload = () => { closeOverlay(); void load(); };
 </script>
 
 {#snippet testResult(key: string)}
-  {@const r = tests[key]}
-  {#if r?.busy}
+  {@const r = probes[key]}
+  {#if r?.s === "running"}
     <Badge><span class="spin"><Icon name="loader" size={12} /></span>{t("probe.running")}</Badge>
-  {:else if r?.ok}
-    <Badge tone="ok" dot title={(r.steps ?? []).map((s) => t("probe.stepLine", { name: stepName(s.name), state: t("probe.ok") })).join(" · ")}>{t("probe.pass", { ms: ms(r.latency) })}</Badge>
-  {:else if r}
+  {:else if r?.s === "passed"}
+    <Badge tone="ok" dot title={(r.steps ?? []).map((s) => t("probe.stepLine", { name: stepName(s.name), state: t("probe.ok") })).join("\n")}>{t("probe.pass", { ms: ms(r.latency) })}</Badge>
+  {:else if r?.s === "failed"}
     <Badge tone="danger" dot title={r.detail}>{t("probe.fail")}</Badge>
   {/if}
 {/snippet}
 
 {#snippet testError(key: string)}
-  {@const r = tests[key]}
-  {#if r && !r.busy && !r.ok && r.detail}<span class="cell-error clamp-3" title={r.detail}>{r.detail}</span>{/if}
+  {@const r = probes[key]}
+  {#if r?.s === "failed" && r.detail}<span class="cell-error clamp-3" title={r.detail}>{r.detail}</span>{/if}
 {/snippet}
 
-<PageHeader title={t("models.title")} description={t("models.desc")}>
+<PageHeader title={t("models.title")}>
   {#snippet actions()}
     <button class="btn icon" type="button" onclick={load} disabled={refreshing} title={loadedAt ? t("common.updatedAt", { when: datetimeFull(loadedAt) }) : t("common.refresh")} aria-label={t("common.refresh")}>
-      <span class:spin={refreshing}><Icon name="refresh" size={15} /></span>
+      <span class:spin={refreshing}><Icon name="refresh" size={16} /></span>
     </button>
-    <button class="btn primary" type="button" onclick={() => (providerEdit = { provider: null })}><Icon name="plus" size={15} />{t("models.addProvider")}</button>
+    <button class="btn primary" type="button" onclick={() => (overlay = openOverlay("provider", { provider: null }))}><Icon name="plus" size={16} />{t("models.addProvider")}</button>
   {/snippet}
 </PageHeader>
 
@@ -290,7 +329,7 @@
             {@const s = row.slot}
             {@const multimodal = isMultimodalSlot(row.name)}
             <tr>
-              <td class="cell-nowrap"><div class="cell"><span class="cell-title">{slotLabel(row.name)}</span><span class="cell-sub">{slotHint(row.name)}</span></div></td>
+              <td class="cell-nowrap"><div class="cell"><span class="cell-title">{slotLabel(row.name)}{#if optionalSlot(row.name)}<Badge outline>{t("common.optional")}</Badge>{/if}</span><span class="cell-sub">{slotHint(row.name)}</span></div></td>
               {#if s}
                 <td class="cell-primary">
                   <div class="cell">
@@ -320,8 +359,8 @@
                 <td class="cell-actions">
                   <div class="row-actions">
                     {@render testResult("slot:" + row.name)}
-                    <button class="btn ghost" type="button" disabled={tests["slot:" + row.name]?.busy} aria-label={t("probe.testNamed", { name: slotLabel(row.name) })} onclick={() => runTest("slot:" + row.name, s.providerId, s.modelId, row.name)}>{t("probe.test")}</button>
-                    <button class="btn ghost" type="button" disabled={tests["slot:" + row.name]?.busy} onclick={() => (slotEdit = row.name)}>{t("slots.change")}</button>
+                    <button class="btn ghost" type="button" disabled={running("slot:" + row.name)} aria-label={t("probe.testNamed", { name: slotLabel(row.name) })} onclick={() => runTest("slot:" + row.name, s.providerId, s.modelId, row.name)}>{t("probe.test")}</button>
+                    <button class="btn ghost" type="button" disabled={running("slot:" + row.name)} onclick={() => (overlay = openOverlay("slot", { slot: row.name }))}>{t("slots.change")}</button>
                   </div>
                 </td>
               {:else}
@@ -333,14 +372,14 @@
                       <span class="fg-2">{t("slots.servedBy", { slot: slotLabel(by) })}</span>
                       {#if model}<span class="cell-sub"><ModelName provider={model.providerId} model={model.modelId} /></span>{/if}
                     {:else if unserved(row.name)}
-                      <span class="fg-3">{t("slots.notSet")}</span>
+                      <span class="fg-2">{t("slots.notSet")}</span>
                     {:else}
-                      <span class="fg-3">{t("slots.unassigned")}</span>
+                      <span class="fg-2">{t("slots.unassigned")}</span>
                     {/if}
                     {#if row.name === "chat"}<span><Badge tone="warn" dot>{t("slots.chatRequired")}</Badge></span>{/if}
                   </div>
                 </td>
-                <td class="cell-actions"><div class="row-actions"><button class="btn ghost" type="button" onclick={() => (slotEdit = row.name)}>{t("slots.assign")}</button></div></td>
+                <td class="cell-actions"><div class="row-actions"><button class="btn ghost" type="button" onclick={() => (overlay = openOverlay("slot", { slot: row.name }))}>{t("slots.assign")}</button></div></td>
               {/if}
             </tr>
           {/each}
@@ -357,11 +396,11 @@
       {#if cooling.length > 0}<button class="btn sm" type="button" onclick={clearCooldowns}>{t("fb.clearCooldown")}</button>{/if}
       {#if overview?.fallback?.mode === "auto"}
         <button class="btn sm" type="button" disabled={probing} onclick={refreshFallback}>
-          <span class:spin={probing}><Icon name={probing ? "loader" : "refresh"} size={13} /></span>{probing ? t("fb.probing") : t("fb.refresh")}
+          <span class:spin={probing}><Icon name={probing ? "loader" : "refresh"} size={14} /></span>{probing ? t("fb.probing") : t("fb.refresh")}
         </button>
       {/if}
       <!-- The drawer starts from the current setting: without the overview it would show defaults as if they were saved. -->
-      <button class="btn sm" type="button" disabled={!overview} onclick={() => (fallbackEdit = true)}>{t("fb.configure")}</button>
+      <button class="btn sm" type="button" disabled={!overview} onclick={() => (overlay = openOverlay("fallback", {}))}>{t("fb.configure")}</button>
     {/snippet}
     <div class="card">
       {#if overview}
@@ -369,7 +408,7 @@
           <dt>{t("fb.mode")}</dt>
           <dd>{#if overview.fallback}<Badge tone={overview.fallback.mode === "off" ? "neutral" : "accent"}>{t(overview.fallback.mode === "auto" ? "fb.auto" : overview.fallback.mode === "manual" ? "fb.manual" : "fb.off")}</Badge>{:else}<Badge>{t("fb.disabled")}</Badge>{/if}</dd>
           <dt>{t("fb.current")}</dt>
-          <dd>{#if overview.fallback?.modelId}<span class="dot ok"></span><ModelName provider={overview.fallback.providerId ?? ""} model={overview.fallback.modelId} />{:else}<span class="fg-3">{t("fb.none")}</span>{/if}</dd>
+          <dd>{#if overview.fallback?.modelId}<span class="dot ok"></span><ModelName provider={overview.fallback.providerId ?? ""} model={overview.fallback.modelId} />{:else}<span class="fg-2">{t("fb.none")}</span>{/if}</dd>
           <dt>{t("fb.backups")}</dt>
           <dd>
             {#if overview.fallback?.backups.length}
@@ -379,14 +418,14 @@
                   <li><span class="chain-index">{index + 1}</span><ModelName provider={backup.providerId} model={backup.modelId} /></li>
                 {/each}
               </ol>
-            {:else}<span class="fg-3">{t("fb.none")}</span>{/if}
+            {:else}<span class="fg-2">{t("fb.none")}</span>{/if}
           </dd>
           <dt>{t("fb.cooldowns")}</dt>
           <dd>
             {#each cooling as item (item.target)}
               {@const target = splitModelKey(item.target)}
               <span class="row" title={datetimeFull(item.until)}><ModelName provider={target.provider} model={target.model} /><Badge tone="warn">{t("fb.cooldownEnds", { when: relative(item.until, now) })}</Badge></span>
-            {:else}<span class="fg-3">{t("fb.noCooldowns")}</span>{/each}
+            {:else}<span class="fg-2">{t("fb.noCooldowns")}</span>{/each}
           </dd>
           {#if restingKeys.length}
             <dt>{t("keys.resting")}</dt>
@@ -397,30 +436,31 @@
             </dd>
           {/if}
         </dl>
-        {#if overview.fallback?.checkedAt}<div class="card-footer fg-3" title={datetimeFull(overview.fallback.checkedAt)}>{t("fb.checkedAt", { when: relative(overview.fallback.checkedAt, now) })}</div>{/if}
+        {#if overview.fallback?.checkedAt}<div class="card-footer fg-2" title={datetimeFull(overview.fallback.checkedAt)}>{t("fb.checkedAt", { when: relative(overview.fallback.checkedAt, now) })}</div>{/if}
       {:else}
         <Empty icon="alert" title={t("common.loadFailed")} />
       {/if}
     </div>
   </Section>
 
-  <Section title={t("usage.title")} description={t("usage.desc")}>
+  <Section title={t("usage.title")}>
     <div class="card table-scroll">
       {#if overview}
         <table class="table">
-          <thead><tr><th>{t("usage.col.model")}</th><th class="num">{t("usage.col.calls")}</th><th class="num">{t("usage.col.fail")}</th><th class="num">{t("usage.col.in")} / {t("usage.col.out")}</th><th class="num">{t("usage.col.latency")}</th></tr></thead>
+          <thead><tr><th>{t("usage.col.model")}</th><th class="num">{t("usage.col.calls")}</th><th class="num">{t("usage.col.fail")}</th><th class="num">{t("usage.col.in")}</th><th class="num">{t("usage.col.out")}</th><th class="num">{t("usage.col.latency")}</th></tr></thead>
           <tbody>
             {#each byModel as row (row.providerId + "/" + row.modelId)}
               <tr>
                 <td><ModelName provider={row.providerId} model={row.modelId} strong /></td>
-                <td class="num">{compact(row.calls)}</td>
-                <td class="num" class:danger-fg={row.failures > 0}>{row.failures ? compact(row.failures) : "—"}</td>
-                <td class="num">{compact(row.inputTokens)} / {compact(row.outputTokens)}</td>
+                <td class="num tnum">{compact(row.calls)}</td>
+                <td class="num tnum" class:danger-fg={row.failures > 0}>{row.failures ? compact(row.failures) : "—"}</td>
+                <td class="num tnum">{compact(row.inputTokens)}</td>
+                <td class="num tnum">{compact(row.outputTokens)}</td>
                 <!-- The service already averages the latency per model. -->
-                <td class="num">{ms(row.latencyMs)}</td>
+                <td class="num tnum">{ms(row.latencyMs)}</td>
               </tr>
             {:else}
-              <tr><td class="empty-cell" colspan="5"><Empty icon="chart" title={t("usage.empty")} /></td></tr>
+              <tr><td class="empty-cell" colspan="6"><Empty icon="chart" title={t("usage.empty")} /></td></tr>
             {/each}
           </tbody>
         </table>
@@ -445,21 +485,21 @@
             </span>
             <span class="cell-sub">
               <span class="mono truncate" title={provider.baseUrl}>{provider.baseUrl}</span>
-              <span class="nowrap">{t("providers.key")} <span class="mono">{provider.apiKey}</span>{#if provider.apiKeys.length}<span class="fg-3"> {t("providers.moreKeys", { n: provider.apiKeys.length })}</span>{/if}</span>
+              <span class="nowrap">{t("providers.key")} <span class="mono">{provider.apiKey}</span>{#if provider.apiKeys.length}<span class="fg-2"> {t("providers.moreKeys", { n: provider.apiKeys.length })}</span>{/if}</span>
               {#if provider.headerNames.length}<span class="nowrap">{t("providers.extraHeaders", { n: provider.headerNames.length })}</span>{/if}
             </span>
           </div>
           <div class="row-actions">
             <Switch checked={provider.enabled} disabled={toggling === provider.id} label={t("providers.enableLabel", { id: provider.id })} onchange={(v) => toggleProvider(provider, v)} />
-            <button class="btn ghost" type="button" aria-label={t("common.editNamed", { name: provider.id })} onclick={() => (providerEdit = { provider })}>{t("common.edit")}</button>
-            <button class="btn ghost danger-fg" type="button" aria-label={t("common.deleteNamed", { name: provider.id })} onclick={() => deleteProvider(provider)}>{t("common.delete")}</button>
+            <button class="btn ghost" type="button" aria-label={t("common.editNamed", { name: provider.id })} onclick={() => (overlay = openOverlay("provider", { provider }))}>{t("common.edit")}</button>
+            <button class="btn ghost danger" type="button" aria-label={t("common.deleteNamed", { name: provider.id })} onclick={() => deleteProvider(provider)}>{t("common.delete")}</button>
           </div>
         </div>
         <div class="card-band">
           <span>{t("catalog.title")} <span class="tnum">{provider.models.length}</span></span>
           <div class="row-actions">
-            <button class="btn ghost" type="button" onclick={() => (picker = provider)}><Icon name="download" size={14} />{t("catalog.fetch")}</button>
-            <button class="btn ghost" type="button" onclick={() => (modelEdit = { provider, model: null })}><Icon name="plus" size={14} />{t("catalog.custom")}</button>
+            <button class="btn ghost" type="button" onclick={() => (overlay = openOverlay("upstream", { provider }))}><Icon name="download" size={14} />{t("catalog.fetch")}</button>
+            <button class="btn ghost" type="button" onclick={() => (overlay = openOverlay("model", { provider, model: null }))}><Icon name="plus" size={14} />{t("catalog.custom")}</button>
           </div>
         </div>
         {#if provider.models.length}
@@ -482,7 +522,7 @@
                         <!-- A speech, image or embedding model says what it is for; vision and the window concern chat models. -->
                         <span>{model.effective.kind !== "chat" ? modelKindLabel(model.effective.kind) : model.effectiveVision ? t("slots.vision") : t("slots.textOnly")}</span>
                         {#if model.effective.kind === "chat" || model.contextWindow !== null}
-                          <span class="cell-sub">{model.contextWindow !== null ? t("catalog.window", { n: tokensShort(model.contextWindow) }) : t("catalog.windowDefault")}{#if model.maxOutputTokens !== null} · {t("catalog.maxOut", { n: tokensShort(model.maxOutputTokens) })}{/if}</span>
+                          <span class="cell-sub"><span class="meta"><span>{model.contextWindow !== null ? t("catalog.window", { n: tokensShort(model.contextWindow) }) : t("catalog.windowDefault")}</span>{#if model.maxOutputTokens !== null}<span>{t("catalog.maxOut", { n: tokensShort(model.maxOutputTokens) })}</span>{/if}</span></span>
                         {/if}
                         {#if model.tokenRatio !== null}<span class="cell-sub" title={t("catalog.ratioHint")}>{t("catalog.ratio", { ratio: model.tokenRatio.toFixed(2) })}</span>{/if}
                       </div>
@@ -490,9 +530,9 @@
                     <td class="cell-actions">
                       <div class="row-actions">
                         {@render testResult(key)}
-                        <button class="btn ghost" type="button" disabled={tests[key]?.busy} aria-label={t("probe.testNamed", { name: model.modelId })} onclick={() => runTest(key, provider.id, model.modelId)}>{t("probe.test")}</button>
-                        <button class="btn ghost" type="button" aria-label={t("common.editNamed", { name: model.modelId })} onclick={() => (modelEdit = { provider, model })}>{t("common.edit")}</button>
-                        <button class="btn ghost danger-fg" type="button" aria-label={t("common.deleteNamed", { name: model.modelId })} onclick={() => deleteModel(provider, model)}>{t("common.delete")}</button>
+                        <button class="btn ghost" type="button" disabled={running(key)} aria-label={t("probe.testNamed", { name: model.modelId })} onclick={() => runTest(key, provider.id, model.modelId)}>{t("probe.test")}</button>
+                        <button class="btn ghost" type="button" aria-label={t("common.editNamed", { name: model.modelId })} onclick={() => (overlay = openOverlay("model", { provider, model }))}>{t("common.edit")}</button>
+                        <button class="btn ghost danger" type="button" aria-label={t("common.deleteNamed", { name: model.modelId })} onclick={() => deleteModel(provider, model)}>{t("common.delete")}</button>
                       </div>
                     </td>
                   </tr>
@@ -507,28 +547,26 @@
     {:else}
       <div class="card">
         <Empty icon="cpu" title={t("providers.empty")} hint={t("providers.emptyHint")}>
-          {#snippet action()}<button class="btn" type="button" onclick={() => (providerEdit = { provider: null })}><Icon name="plus" size={15} />{t("models.addProvider")}</button>{/snippet}
+          {#snippet action()}<button class="btn" type="button" onclick={() => (overlay = openOverlay("provider", { provider: null }))}><Icon name="plus" size={16} />{t("models.addProvider")}</button>{/snippet}
         </Empty>
       </div>
     {/each}
   </Section>
 {/if}
 
-{#if fallbackEdit}
-  <FallbackDrawer current={overview?.fallback ?? null} {providers} onclose={() => (fallbackEdit = false)} onsaved={closeAndReload(() => (fallbackEdit = false))} />
-{/if}
-{#if slotEdit}
-  <SlotDrawer slot={slotEdit} current={slots.find((s) => s.slot === slotEdit) ?? null} {providers} onclose={() => (slotEdit = null)} onsaved={closeAndReload(() => {
-    delete tests["slot:" + slotEdit];
-    slotEdit = null;
-  })} />
-{/if}
-{#if providerEdit}
-  <ProviderDrawer provider={providerEdit.provider} existing={providers.map((p) => p.id)} {presets} {routing} onclose={() => (providerEdit = null)} onsaved={closeAndReload(() => (providerEdit = null))} />
-{/if}
-{#if modelEdit}
-  <ModelDrawer provider={modelEdit.provider} model={modelEdit.model} {goUrls} onclose={() => (modelEdit = null)} onsaved={closeAndReload(() => (modelEdit = null))} />
-{/if}
-{#if picker}
-  <UpstreamPicker provider={picker} onclose={() => { picker = null; void load(); }} />
+{#if overlay.kind === "fallback"}
+  <FallbackDrawer current={overview?.fallback ?? null} {providers} onclose={closeOverlay} onsaved={closeAndReload} />
+{:else if overlay.kind === "slot"}
+  {@const slotName = overlay.slot}
+  <SlotDrawer slot={slotName} current={slots.find((s) => s.slot === slotName) ?? null} {providers} onclose={closeOverlay} onchanged={() => void load()} onsaved={() => {
+    // A probe still running for the model the slot held is dropped: its answer is about the old model.
+    delete probes["slot:" + slotName];
+    closeAndReload();
+  }} />
+{:else if overlay.kind === "provider"}
+  <ProviderDrawer provider={overlay.provider} existing={providers.map((p) => p.id)} {presets} {routing} onclose={closeOverlay} onsaved={closeAndReload} />
+{:else if overlay.kind === "model"}
+  <ModelDrawer provider={overlay.provider} model={overlay.model} {goUrls} onclose={closeOverlay} onsaved={closeAndReload} />
+{:else if overlay.kind === "upstream"}
+  <UpstreamPicker provider={overlay.provider} onclose={closeAndReload} />
 {/if}

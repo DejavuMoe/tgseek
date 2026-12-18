@@ -179,7 +179,7 @@
         <input class="input tnum" type="number" min="1" step="1" inputmode="numeric" bind:value={outputText} placeholder="8192" aria-invalid={Boolean(outputError)} />
       </Field>
       {#if model && model.tokenRatio !== null}
-        <p class="fg-3 span">{t("mdrawer.ratio", { ratio: model.tokenRatio.toFixed(2) })}</p>
+        <p class="fg-2 span">{t("mdrawer.ratio", { ratio: model.tokenRatio.toFixed(2) })}</p>
       {/if}
       <Field label={t("mdrawer.baseUrl")} optional span hint={t("mdrawer.baseUrlHint", { url: inherited }) + (goHint ? t("mdrawer.goHint") : "")} error={baseUrlError}>
         <input class="input mono" type="url" bind:value={baseUrl} placeholder={inherited} spellcheck="false" aria-invalid={Boolean(baseUrlError)} />
@@ -220,7 +220,7 @@
           </Field>
         </div>
       {/if}
-      {#if hasMeta}<p class="fg-3">{t("mdrawer.metaSource", { src: metaSourceLabel })}</p>{/if}
+      {#if hasMeta}<p class="fg-2">{t("mdrawer.metaSource", { src: metaSourceLabel })}</p>{/if}
     </div>
     {#if error}<p class="form-error" role="alert">{error}</p>{/if}
   </form>
