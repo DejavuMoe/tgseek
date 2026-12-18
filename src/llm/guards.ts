@@ -54,7 +54,7 @@ const EN: ClaimPatterns = {
     // "… has been banned", "… have been deleted", "… is now pinned"
     // Not after a condition or a question ("once it has been deleted", "whether it has been saved").
     new RegExp(`(?<!\\b(?:whether|if|once|until|when|after|unless)\\b[^.?!]{0,60})\\b(?:has|have) (?:now |already |successfully )?been (?:${EN_VERBS})\\b`, "i"),
-    new RegExp(`\\b(?:is|are) now (?:${EN_VERBS})\\b`, "i"),
+    new RegExp(`\\b(?:is|are) now (?:${EN_VERBS})\\b(?<!\\b(?:microphone|mic|audio|sound|speakers?|device|volume) (?:is|are) now muted)`, "i"),
   ],
   own: [EN_FIRST_PERSON],
 };

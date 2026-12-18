@@ -227,15 +227,15 @@ export class DurableTasksRepo {
       sets.push("status = $status");
       params.status = patch.status;
     }
-    if (patch.payload !== undefined) {
-      sets.push("payload_json = $payload");
-      params.payload = JSON.stringify(patch.payload);
-    }
+    const payload = patch.payload === undefined ? "payload_json" : "$payload";
+    if (patch.payload !== undefined) params.payload = JSON.stringify(patch.payload);
     if (patch.pendingDelivery === null) {
-      sets.push("payload_json = json_remove(payload_json, '$.pendingDelivery')");
+      sets.push(`payload_json = json_remove(${payload}, '$.pendingDelivery')`);
     } else if (patch.pendingDelivery !== undefined) {
-      sets.push("payload_json = json_set(payload_json, '$.pendingDelivery', $delivery)");
+      sets.push(`payload_json = json_set(${payload}, '$.pendingDelivery', $delivery)`);
       params.delivery = patch.pendingDelivery;
+    } else if (patch.payload !== undefined) {
+      sets.push("payload_json = $payload");
     }
     if (patch.steps !== undefined) {
       sets.push("steps_json = $steps");
