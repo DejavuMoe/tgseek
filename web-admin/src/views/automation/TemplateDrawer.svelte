@@ -5,8 +5,9 @@
   import GithubPatGuide from "../../components/GithubPatGuide.svelte";
   import Notice from "../../components/Notice.svelte";
   import Select, { type SelectOption } from "../../components/Select.svelte";
+  import { dataOf, fail, idle, loading, settle, type AsyncState } from "../../lib/async-state";
   import { api, enc, errorText } from "../../lib/api";
-  import { chatKind, cronText } from "../../lib/format";
+  import { joinList, chatKind, cronText } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import type { Chat, Job, Playbook, SecretConsumers, TemplateField, TemplateSecret } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
@@ -67,18 +68,25 @@
   const cronHint = $derived.by(() => {
     const human = cronText(cron);
     const rule = timeZone ? t("tpl.cronHintZone", { zone: timeZone, cron: template.defaultCron }) : t("tpl.cronHint", { cron: template.defaultCron });
-    return human ? human + " · " + rule : rule;
+    return human ? t("common.paren", { a: human, b: rule }) : rule;
   });
 
   const target = $derived(job ? chats.find((c) => c.scopeKey === job.scopeKey) : undefined);
   const targetOptions = $derived(targets.map((c): SelectOption<string> => ({
-    value: c.scopeKey, label: c.title || c.chatId, hint: chatKind(c.chatType) + (c.username ? " · @" + c.username : "") + " · " + c.scopeKey,
+    value: c.scopeKey, label: c.title || c.chatId, hint: joinList([chatKind(c.chatType), c.username ? "@" + c.username : false, c.scopeKey]),
   })));
   const booleanOptions = () => [{ value: "", label: t("tpl.boolDefault") }, { value: "true", label: t("tpl.boolYes") }, { value: "false", label: t("tpl.boolNo") }];
 
   // Who must be authorized on a secret for this template to read it, plus the GitHub token guide.
-  let catalog = $state<SecretConsumers | null>(null);
-  if (template.secrets.length) api<SecretConsumers>("secrets/consumers").then((data) => (catalog = data)).catch(() => {});
+  let consumers = $state<AsyncState<SecretConsumers>>(idle);
+  const catalog = $derived(dataOf(consumers));
+  if (template.secrets.length) {
+    consumers = loading(consumers, 1);
+    api<SecretConsumers>("secrets/consumers").then(
+      (data) => (consumers = settle(consumers, 1, data, Date.now())),
+      (err) => (consumers = fail(consumers, 1, errorText(err))),
+    );
+  }
   const consumerId = $derived(
     !catalog ? "" : catalog.consumers.some((c) => c.id === "template:" + template.id) ? "template:" + template.id : "plugin:" + template.pluginId,
   );
@@ -159,6 +167,9 @@
   {onclose}
 >
   <form id="template-form" class="form" onsubmit={save}>
+    {#if consumers.status === "error"}
+      <Notice tone="warn">{t("tpl.consumersFailed", { error: consumers.message })}</Notice>
+    {/if}
     {#if !template.ready && !editing}
       <Notice tone="warn">
         {#each template.missing as m (m)}<span>{m}</span>{/each}
@@ -168,14 +179,14 @@
     {#if job}
       <dl class="kv plain">
         <dt>{t("tpl.job")}</dt><dd>{job.title}</dd>
-        <dt>{t("tpl.template")}</dt><dd>{template.title}<span class="mono fg-3">{template.id}</span></dd>
+        <dt>{t("tpl.template")}</dt><dd>{template.title}<span class="mono fg-2">{template.id}</span></dd>
         <dt>{t("tpl.schedule")}</dt>
         <dd>
           {#if job.cronExpr}
             {@const human = cronText(job.cronExpr)}
             {#if human}<span>{human}</span>{/if}
-            <span class="mono" class:fg-3={Boolean(human)}>{job.cronExpr}</span>
-            {#if timeZone}<span class="fg-3">· {timeZone}</span>{/if}
+            <span class="mono" class:fg-2={Boolean(human)}>{job.cronExpr}</span>
+            {#if timeZone}<span class="fg-2">{timeZone}</span>{/if}
           {:else}—{/if}
         </dd>
         <dt>{t("tpl.sendTo")}</dt><dd>{target?.title || job.scopeKey}</dd>
@@ -200,7 +211,7 @@
           {#each template.fields as f (f.key)}
             {@const secret = f.type === "secret" ? secretOf(f.key) : undefined}
             {#if f.choices?.length}
-              <Field label={f.label} optional={isOptional(f)} group hint={(f.hint ?? "") + (f.hint ? " · " : "") + t("tpl.choicesEmpty")}>
+              <Field label={f.label} optional={isOptional(f)} group hint={joinList([f.hint, t("tpl.choicesEmpty")])}>
                 <div class="check-list">
                   {#each f.choices as choice (choice)}
                     <Checkbox checked={(picked[f.key] ?? []).includes(choice)} onchange={(on) => toggleChoice(f.key, choice, on)}

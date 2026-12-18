@@ -20,15 +20,15 @@
   /** Earlier steps are done; the last one is in progress, or carries how the task ended. */
   function stepDot(index: number): string {
     if (index < task.steps.length - 1) return "ok";
-    if (live) return "accent live";
+    if (live) return "accent";
     return task.status === "failed" ? "danger" : task.status === "cancelled" ? "warn" : "ok";
   }
 </script>
 
 <Drawer title={task.title} subtitle={task.id} wide busy={cancelling} {onclose}>
   <dl class="kv plain">
-    <dt>{t("bg.col.status")}</dt><dd><Badge {tone} dot>{statusLabel(task.status)}</Badge><span class="tnum fg-3">{elapsed}</span></dd>
-    <dt>{t("bg.col.scope")}</dt><dd><span>{chatTitle}</span>{#if chatTitle !== task.scopeKey}<span class="mono fg-3">{task.scopeKey}</span>{/if}</dd>
+    <dt>{t("bg.col.status")}</dt><dd><Badge {tone} dot>{statusLabel(task.status)}</Badge><span class="tnum fg-2">{elapsed}</span></dd>
+    <dt>{t("bg.col.scope")}</dt><dd><span>{chatTitle}</span>{#if chatTitle !== task.scopeKey}<span class="mono fg-2">{task.scopeKey}</span>{/if}</dd>
     <dt>{t("bg.startedAt")}</dt><dd class="tnum">{datetime(task.startedAt)}</dd>
     <dt>{t("bg.finishedAt")}</dt><dd class="tnum">{datetime(task.finishedAt)}</dd>
     <dt>{t("bg.taskId")}</dt><dd class="mono">{task.id}</dd>
@@ -46,10 +46,10 @@
   {#if task.resultSummary}
     <div class="text-block">{task.resultSummary}</div>
   {:else}
-    <p class="fg-3">{t("bg.noResult")}</p>
+    <p class="fg-2">{t("bg.noResult")}</p>
   {/if}
 
-  <div class="block-title">{t("bg.progress")} <span class="fg-3 tnum">({task.steps.length})</span></div>
+  <div class="block-title">{t("bg.progress")} <span class="fg-2 tnum">({task.steps.length})</span></div>
   {#if task.steps.length}
     <div class="timeline">
       {#each task.steps as step, index (index)}
@@ -60,7 +60,7 @@
       {/each}
     </div>
   {:else}
-    <p class="fg-3">{t("bg.noSteps")}</p>
+    <p class="fg-2">{t("bg.noSteps")}</p>
   {/if}
 
   {#snippet footer()}

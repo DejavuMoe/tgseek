@@ -4,6 +4,7 @@
   import Drawer from "../../components/Drawer.svelte";
   import Icon from "../../components/Icon.svelte";
   import Notice from "../../components/Notice.svelte";
+  import { isLoading, errorOf, dataOf, fail, idle, loading, settle, type AsyncState } from "../../lib/async-state";
   import { api, ApiError, enc, errorText } from "../../lib/api";
   import { t } from "../../lib/i18n.svelte";
   import type { Job } from "../../lib/types";
@@ -11,9 +12,11 @@
   let { job, onclose }: { job: Job; onclose: () => void } = $props();
 
   interface Preview { status: string; summary: string; coverageGaps: Array<{ area?: string; reason?: string }>; markdown?: string }
-  let result = $state<Preview | null>(null);
-  let error = $state("");
-  let busy = $state(false);
+  let preview = $state<AsyncState<Preview>>(idle);
+  const result = $derived(dataOf(preview));
+  const error = $derived(errorOf(preview));
+  const busy = $derived(isLoading(preview));
+  let generation = 0;
   /** The trial run in flight; closing the drawer aborts it, and the service stops collecting. */
   let controller: AbortController | null = null;
 
@@ -21,16 +24,16 @@
     controller?.abort();
     const own = new AbortController();
     controller = own;
-    busy = true;
-    error = "";
+    const gen = ++generation;
+    preview = loading(preview, gen);
     try {
-      result = await api<Preview>("jobs/" + enc(job.id) + "/run", "POST", { dryRun: true }, own.signal);
+      const data = await api<Preview>("jobs/" + enc(job.id) + "/run", "POST", { dryRun: true }, own.signal);
+      if (controller === own && !own.signal.aborted) preview = settle(preview, gen, data, Date.now());
     } catch (err) {
       if (own.signal.aborted) return;
       // 409 on a trial run: the plugin providing this template was switched off.
-      error = err instanceof ApiError && err.status === 409 ? errorText(err) + " " + t("prev.blockedHint") : errorText(err);
-    } finally {
-      if (controller === own) busy = false;
+      const message = err instanceof ApiError && err.status === 409 ? errorText(err) + " " + t("prev.blockedHint") : errorText(err);
+      preview = fail(preview, gen, message);
     }
   }
   run();
@@ -54,12 +57,12 @@
       <div class="block-title">{t("prev.gaps")}</div>
       <div class="picker">
         {#each result.coverageGaps as gap, i (i)}
-          <div class="picker-item"><span class="mono">{gap.area ?? ""}</span><span class="fg-3 grow break-anywhere">{gap.reason ?? ""}</span></div>
+          <div class="picker-item"><span class="mono">{gap.area ?? ""}</span><span class="fg-2 grow break-anywhere">{gap.reason ?? ""}</span></div>
         {/each}
       </div>
     {/if}
     <div class="block-title">{t("prev.report")}</div>
-    {#if result.markdown}<pre class="pre">{result.markdown}</pre>{:else}<p class="fg-3">{t("prev.noReport")}</p>{/if}
+    {#if result.markdown}<pre class="pre">{result.markdown}</pre>{:else}<p class="fg-2">{t("prev.noReport")}</p>{/if}
   {/if}
   {#snippet footer()}
     <button class="btn start" type="button" disabled={busy} onclick={run}><Icon name="refresh" size={14} />{t("prev.again")}</button>

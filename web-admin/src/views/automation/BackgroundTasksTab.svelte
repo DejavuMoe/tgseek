@@ -10,12 +10,12 @@
   import { t } from "../../lib/i18n.svelte";
   import type { BackgroundTask, BackgroundTaskStatus, Chat } from "../../lib/types";
   import { confirmAction, toast } from "../../lib/ui.svelte";
-  import { whileVisible } from "./poll";
+  import type { RequestTicket } from "../../lib/request-guard";
+  import { pollList, tick } from "./refresh";
 
   const TONE: Record<BackgroundTaskStatus, "ok" | "neutral" | "warn" | "danger" | "accent"> = {
     queued: "neutral", running: "accent", done: "ok", failed: "danger", cancelled: "warn", interrupted: "warn",
   };
-  const REFRESH_MS = 3000;
 
   let tasks = $state<BackgroundTask[]>([]);
   let chats = $state<Chat[]>([]);
@@ -30,30 +30,26 @@
   // The drawer follows the polled list, so a running task's steps and result update while it is open.
   const detail = $derived(detailId ? tasks.find((task) => task.id === detailId) ?? null : null);
 
-  async function load() {
+  async function load(ticket: RequestTicket) {
     try {
       const [data, c] = await Promise.all([
-        api<{ tasks: BackgroundTask[] }>("background-tasks"),
-        chats.length ? Promise.resolve({ chats }) : api<{ chats: Chat[] }>("chats").catch(() => ({ chats: [] as Chat[] })),
+        api<{ tasks: BackgroundTask[] }>("background-tasks", "GET", undefined, ticket.signal),
+        chats.length ? Promise.resolve({ chats }) : api<{ chats: Chat[] }>("chats", "GET", undefined, ticket.signal)
+          .catch((err) => ({ chats: [] as Chat[], error: errorText(err) })),
       ]);
+      if (!ticket.current()) return;
       tasks = data.tasks;
       chats = c.chats;
-      error = "";
+      error = "error" in c ? t("auto.chatsFailed", { error: String(c.error) }) : "";
     } catch (err) {
-      error = errorText(err);
+      if (ticket.current()) error = errorText(err);
     } finally {
-      loaded = true;
+      if (ticket.current()) loaded = true;
     }
   }
-  load();
-
-  // Poll only while something is queued or running and the page is visible; the clock ticks every second
-  // for the elapsed column. Both stop once the last task finishes.
+  const refresh = pollList(load, () => liveCount > 0, 3000);
   $effect(() => {
-    if (liveCount === 0) return;
-    const stopPoll = whileVisible(() => void load(), REFRESH_MS);
-    const stopTick = whileVisible(() => (now = Date.now()), 1000);
-    return () => { stopPoll(); stopTick(); };
+    if (liveCount) return tick(1000, (time) => (now = time));
   });
 
   const chatTitle = (scopeKey: string) => chats.find((c) => c.scopeKey === scopeKey)?.title || scopeKey;
@@ -79,9 +75,9 @@
     } catch (err) {
       toast(errorText(err), "danger");
     } finally {
+      await refresh();
       cancelling[task.id] = false;
     }
-    load();
   }
 </script>
 
@@ -89,19 +85,26 @@
 
 <div class="tab-panel">
   <div class="tab-toolbar">
-    <span class="fg-3">{t("bg.hint")}</span>
+    <span class="fg-2">{t("bg.hint")}</span>
     {#if liveCount}<Badge tone="accent" dot>{t("bg.live", { n: liveCount })}</Badge>{/if}
-    <button class="btn sm" type="button" onclick={() => void load()}><Icon name="refresh" size={14} />{t("common.refresh")}</button>
+    <button class="btn sm" type="button" onclick={() => void refresh()}><Icon name="refresh" size={14} />{t("common.refresh")}</button>
   </div>
   {#if !loaded}
     <div class="card card-body"><div class="skeleton"><span></span><span></span><span></span></div></div>
   {:else}
     <div class="card table-scroll">
-      <table class="table">
+      <table class="table automation-table tasks">
+        <colgroup>
+          <col class="col-name" /><col class="col-target" /><col class="col-elapsed" /><col class="col-result" /><col class="col-status" /><col class="col-actions" />
+        </colgroup>
         <thead>
           <tr>
-            <th>{t("bg.col.task")}</th><th class="cell-nowrap">{t("bg.col.status")}</th><th>{t("bg.col.scope")}</th>
-            <th class="cell-nowrap">{t("bg.col.elapsed")}</th><th>{t("bg.col.result")}</th><th class="cell-actions">{t("bg.col.actions")}</th>
+            <th>{t("bg.col.task")}</th>
+            <th>{t("bg.col.scope")}</th>
+            <th>{t("bg.col.elapsed")}</th>
+            <th>{t("bg.col.result")}</th>
+            <th>{t("bg.col.status")}</th>
+            <th class="cell-actions">{t("bg.col.actions")}</th>
           </tr>
         </thead>
         <tbody>
@@ -114,17 +117,17 @@
                   <span class="cell-sub"><IdText text={task.id} /></span>
                 </div>
               </td>
-              <td class="cell-nowrap"><Badge tone={TONE[task.status]} dot>{statusLabel(task.status)}</Badge></td>
               <td><span class="truncate job-target" title={task.scopeKey}>{chatTitle(task.scopeKey)}</span></td>
-              <td class="cell-nowrap tnum" title={task.startedAt ? datetime(task.startedAt) : ""}>{elapsed(task)}</td>
+              <td class="tnum" title={task.startedAt ? datetime(task.startedAt) : ""}>{elapsed(task)}</td>
               <td>
                 <div class="cell-text">
                   {#if task.error}<span class="danger-fg clamp-2">{task.error}</span>
                   {:else if task.resultSummary}<span class="clamp-2">{task.resultSummary}</span>
-                  {:else if latest}<span class="fg-3 clamp-2">{latest}</span>
-                  {:else}<span class="fg-3">—</span>{/if}
+                  {:else if latest}<span class="fg-2 clamp-2">{latest}</span>
+                  {:else}<span class="fg-2">—</span>{/if}
                 </div>
               </td>
+              <td class="tnum"><Badge tone={TONE[task.status]} dot>{statusLabel(task.status)}</Badge></td>
               <td class="cell-actions">
                 <div class="row-actions">
                   <button class="btn ghost" type="button" title={t("bg.detailsTip")} onclick={() => (detailId = task.id)}>{t("bg.details")}</button>

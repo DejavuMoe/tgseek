@@ -1477,18 +1477,25 @@ a.tile:hover { border-color: var(--border-hover); }
 
 /* ---------- View: automation ---------- */
 .tab-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-bottom: 12px; font-size: var(--text-sm); line-height: var(--lh-sm); }
-.tab-toolbar > :is(.fg-2, .fg-3) { margin-right: auto; }
-.job-target { display: inline-block; max-width: 220px; vertical-align: middle; }
-/* Column widths of the job and goal tables (`<colgroup>`): a floor for each short column, so its width does not
-   follow whichever rows the filter shows. */
-.table col.col-status { width: 104px; }
-.table col.col-target { width: 160px; }
-.table col.col-time { width: 168px; }
-.table col.col-wake { width: 152px; }
-.table col.col-next { width: 120px; }
-.table col.col-spend { width: 96px; }
-.table col.col-switch { width: 72px; }
-.table col.col-latest { width: 168px; }
+.tab-toolbar > .fg-2 { margin-right: auto; }
+/* Keep column boundaries independent of the current filter, even for an empty result. */
+.automation-table { table-layout: fixed; }
+.automation-table.jobs { min-width: 1232px; }
+.automation-table.goals { min-width: 1136px; }
+.automation-table.tasks { min-width: 960px; }
+.automation-table .col-actions { width: 196px; }
+.automation-table .col-target { width: 152px; }
+.automation-table .col-time { width: 164px; }
+.automation-table .col-next { width: 120px; }
+.automation-table .col-latest { width: 148px; }
+.automation-table .col-spend { width: 96px; }
+.automation-table .col-elapsed { width: 108px; }
+.automation-table .col-status { width: 132px; }
+.automation-table.tasks .col-actions { width: 164px; }
+.automation-table .job-target { display: block; max-width: 100%; }
+.automation-table .row-actions { flex-wrap: wrap; }
+.automation-table .hold-wrap { flex-shrink: 0; }
+.automation-table td.cell-primary .cell-text { min-width: 0; }
 
 /* ---------- View: channels and models ---------- */
 /* Provider and model id (components/ModelName.svelte): one line in every row, never split after the slash. */

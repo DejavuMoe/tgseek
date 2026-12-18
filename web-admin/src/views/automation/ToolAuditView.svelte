@@ -35,18 +35,24 @@
 
 <details class="disclosure audit">
   <summary>
+    {#if audit.verdict}
+      <span class="meta break-anywhere">
+        <strong><span class="sr-only">{t("aud.verdict")}</span>{outcomeLabel(audit.verdict.outcome)}</strong>
+        {#if audit.verdict.basis.length}<span class="fg-2">{t("aud.verdictBasis", { basis: audit.verdict.basis.join(t("common.sep")) })}</span>{/if}
+      </span>
+    {/if}
     <span>{t("aud.title")}</span>
-    <span class="fg-3">{t("aud.summary", { offered, called, errors })}{audit.correction ? t("aud.corrected") : ""}</span>
+    <span class="fg-2">{t("aud.summary", { offered, called, errors })}{audit.correction ? t("aud.corrected") : ""}</span>
     {#if errors}<Badge tone="danger">{t("aud.call.error")} {errors}</Badge>{/if}
   </summary>
   <div class="audit-body">
-    <p class="fg-3">{t("aud.run", { kind: t(KINDS[audit.runKind] ?? "aud.kind.live"), initiator: initiatorLabel(audit.initiator), role: t(ROLES[audit.identity.role] ?? "aud.role.none") })}</p>
+    <p class="fg-2">{t("aud.run", { kind: t(KINDS[audit.runKind] ?? "aud.kind.live"), initiator: initiatorLabel(audit.initiator), role: t(ROLES[audit.identity.role] ?? "aud.role.none") })}</p>
     <dl class="kv compact">
       <dt>{t("aud.offered")}</dt>
-      <dd>{#if offered}<span class="chips">{#each audit.availability.offered as name (name)}<Badge mono>{name}</Badge>{/each}</span>{:else}<span class="fg-3">{t("aud.none")}</span>{/if}</dd>
+      <dd>{#if offered}<span class="chips">{#each audit.availability.offered as name (name)}<Badge mono>{name}</Badge>{/each}</span>{:else}<span class="fg-2">{t("aud.none")}</span>{/if}</dd>
       {#each excluded as [reason, names] (reason)}
         <dt>{t("aud.excluded")}</dt>
-        <dd><span class="stack"><span class="fg-3">{excludedLabel(reason)}</span><span class="chips">{#each names as name (name)}<Badge mono outline>{name}</Badge>{/each}</span></span></dd>
+        <dd><span class="stack"><span class="fg-2">{excludedLabel(reason)}</span><span class="chips">{#each names as name (name)}<Badge mono outline>{name}</Badge>{/each}</span></span></dd>
       {/each}
       {#if audit.availability.missing.length}
         <dt>{t("aud.missing")}</dt>
@@ -54,7 +60,7 @@
       {/if}
       {#if audit.availability.deferred.length}
         <dt>{t("aud.deferred")}</dt>
-        <dd><span class="stack">{#each audit.availability.deferred as g (g.group)}<span><span class="mono">{g.group}</span> <span class="fg-3">({g.tools.join(", ")})</span></span>{/each}</span></dd>
+        <dd><span class="stack">{#each audit.availability.deferred as g (g.group)}<span><span class="mono">{g.group}</span> <span class="fg-2">({g.tools.join(", ")})</span></span>{/each}</span></dd>
       {/if}
       {#if audit.warmed?.length}<dt>{t("aud.warmed")}</dt><dd><span class="chips">{#each audit.warmed as g (g)}<Badge mono>{g}</Badge>{/each}</span></dd>{/if}
       {#if audit.loaded.length}<dt>{t("aud.loaded")}</dt><dd><span class="chips">{#each audit.loaded as g (g)}<Badge mono>{g}</Badge>{/each}</span></dd>{/if}
@@ -70,7 +76,7 @@
                 {#if !r.ok}<Badge tone="danger">{t("aud.failed")}</Badge>{/if}
               </span>
             {/each}
-            {#if audit.moreRequests}<span class="fg-3">{t("aud.more", { n: audit.moreRequests })}</span>{/if}
+            {#if audit.moreRequests}<span class="fg-2">{t("aud.more", { n: audit.moreRequests })}</span>{/if}
           </span>
         </dd>
       {/if}
@@ -82,19 +88,10 @@
               <span class="row wrap">
                 <span class="mono break-anywhere">{c.name}</span>
                 <Badge tone={c.status === "ok" ? "ok" : c.status === "error" ? "danger" : "neutral"}>{t(CALL[c.status] ?? "aud.call.ok")}</Badge>
-                {#if c.ms !== undefined}<span class="fg-3 tnum">{ms(c.ms)}</span>{/if}
+                {#if c.ms !== undefined}<span class="fg-2 tnum">{ms(c.ms)}</span>{/if}
               </span>
             {/each}
-            {#if audit.moreCalls}<span class="fg-3">{t("aud.more", { n: audit.moreCalls })}</span>{/if}
-          </span>
-        </dd>
-      {/if}
-      {#if audit.verdict}
-        <dt>{t("aud.verdict")}</dt>
-        <dd>
-          <span class="stack">
-            <span>{outcomeLabel(audit.verdict.outcome)}</span>
-            {#if audit.verdict.basis.length}<span class="fg-3">{t("aud.verdictBasis", { basis: audit.verdict.basis.join(", ") })}</span>{/if}
+            {#if audit.moreCalls}<span class="fg-2">{t("aud.more", { n: audit.moreCalls })}</span>{/if}
           </span>
         </dd>
       {/if}

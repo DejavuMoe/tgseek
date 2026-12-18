@@ -18,7 +18,7 @@
   const agent = job.jobKind === "agent";
   let title = $state(job.title);
   let instruction = $state(job.instructionPrompt);
-  /** "" is the default of each choice: where the job runs for delivery, the creator's private chat for failure notices. */
+  /** "" is the default of each choice: where the job runs for delivery, the creator's direct chat for failure notices. */
   const SAME = "";
   const OFF = "off";
   let delivery = $state(job.deliveryScopeKey ?? SAME);

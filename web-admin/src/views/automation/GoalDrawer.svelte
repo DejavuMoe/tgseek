@@ -5,8 +5,9 @@
   import Empty from "../../components/Empty.svelte";
   import Field from "../../components/Field.svelte";
   import Select, { type SelectOption } from "../../components/Select.svelte";
+  import { dataOf, fail, idle, loading, settle, type AsyncState } from "../../lib/async-state";
   import { api, enc, errorText } from "../../lib/api";
-  import { chatKind, datetime, minutes, ms } from "../../lib/format";
+  import { joinList, chatKind, datetime, minutes, ms } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import type { Chat, Goal, GoalRun, GoalStatus } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
@@ -24,7 +25,7 @@
   const editing = goal !== null;
   const targets = $derived(chats.filter((c) => c.isMember || c.chatType === "private"));
   const targetOptions = $derived(targets.map((c): SelectOption<string> => ({
-    value: c.scopeKey, label: c.title || c.chatId, hint: chatKind(c.chatType) + (c.username ? " · @" + c.username : "") + " · " + c.scopeKey,
+    value: c.scopeKey, label: c.title || c.chatId, hint: joinList([chatKind(c.chatType), c.username ? "@" + c.username : false, c.scopeKey]),
   })));
   const statusOptions = (): Array<SelectOption<GoalStatus>> => [
     { value: "active", label: t("goal.status.active") },
@@ -60,18 +61,16 @@
     return Number.isInteger(value) && value >= 5 && value <= 43_200 ? t("goal.cadenceEvery", { every: minutes(value) }) + " " + t("goal.cadenceHint") : t("goal.cadenceHint");
   });
 
-  let runs = $state<GoalRun[]>([]);
-  let runsLoaded = $state(false);
-  let runsError = $state("");
+  let history = $state<AsyncState<GoalRun[]>>(idle);
+  const runs = $derived(dataOf(history) ?? []);
   async function loadRuns() {
     if (!goal) return;
+    history = loading(history, 1);
     try {
-      runs = (await api<{ runs: GoalRun[] }>("goals/" + enc(goal.id) + "/runs?limit=50")).runs;
-      runsError = "";
+      const data = await api<{ runs: GoalRun[] }>("goals/" + enc(goal.id) + "/runs?limit=50");
+      history = settle(history, 1, data.runs, Date.now());
     } catch (err) {
-      runsError = errorText(err);
-    } finally {
-      runsLoaded = true;
+      history = fail(history, 1, errorText(err));
     }
   }
   loadRuns();
@@ -204,9 +203,9 @@
 
   {#if goal}
     <div class="block-title">{t("goal.history")}</div>
-    {#if runsError}
-      <p class="form-error" role="alert">{t("common.loadFailedWith", { error: runsError })}</p>
-    {:else if runsLoaded && runs.length === 0}
+    {#if history.status === "error"}
+      <p class="form-error" role="alert">{t("common.loadFailedWith", { error: history.message })}</p>
+    {:else if history.status === "ready" && runs.length === 0}
       <div class="card"><Empty title={t("goal.historyEmpty")} hint={t("goal.historyEmptyHint")} /></div>
     {:else}
       <div class="timeline">
@@ -216,7 +215,7 @@
             <div class="stack">
               <div class="list-meta">
                 <Badge tone={goalRunTone(run.status)}>{goalRunLabel(run.status)}</Badge>
-                <span class="fg-3">{goalTriggerLabel(run.trigger)}</span>
+                <span class="fg-2">{goalTriggerLabel(run.trigger)}</span>
                 <span class="tnum">{datetime(run.startedAt)}</span>
                 <span class="tnum">{t("goal.took", { time: ms(run.finishedAt - run.startedAt) })}</span>
               </div>

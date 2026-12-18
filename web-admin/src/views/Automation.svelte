@@ -14,7 +14,7 @@
   import { cronText, datetime, relative, tokensShort } from "../lib/format";
   import { t } from "../lib/i18n.svelte";
   import type { Chat, Job, JobReview, JobStatus, Playbook } from "../lib/types";
-  import { confirmAction, navigate, route, toast } from "../lib/ui.svelte";
+  import { confirmAction, navigateSafely, route, toast } from "../lib/ui.svelte";
   import BackgroundTasksTab from "./automation/BackgroundTasksTab.svelte";
   import GoalsTab from "./automation/GoalsTab.svelte";
   import HistoryDrawer from "./automation/HistoryDrawer.svelte";
@@ -22,7 +22,11 @@
   import JobReviewDrawer from "./automation/JobReviewDrawer.svelte";
   import { runStatusLabel, runStatusTone, scopeLabel } from "./automation/jobLabels";
   import { spendCost } from "./automation/spend";
-  import { whileVisible } from "./automation/poll";
+  import { onDestroy } from "svelte";
+  import { dataOf, fail, idle, loading, settle, type AsyncState } from "../lib/async-state";
+  import { none, type Overlay } from "../lib/overlay";
+  import { latest } from "../lib/request-guard";
+  import { tick } from "./automation/refresh";
   import PreviewDrawer from "./automation/PreviewDrawer.svelte";
   import TemplateDrawer from "./automation/TemplateDrawer.svelte";
   import { jobKindLabel, jobStatusLabel } from "./labels";
@@ -37,49 +41,59 @@
   const statusTip = (s: JobStatus) => t(`job.status.${s}.tip` as const);
 
   let jobs = $state<Job[]>([]);
-  let chats = $state<Chat[]>([]);
-  let templates = $state<Playbook[]>([]);
+  let chatState = $state<AsyncState<Chat[]>>(idle);
+  let templateState = $state<AsyncState<Playbook[]>>(idle);
+  const chats = $derived(dataOf(chatState) ?? []);
+  const templates = $derived(dataOf(templateState) ?? []);
   let loaded = $state(false);
   let error = $state("");
   let filter = $state<Filter>("all");
-  let running = $state<Record<string, boolean>>({});
-  let toggling = $state<Record<string, boolean>>({});
-  let preview = $state<Job | null>(null);
-  let historyJob = $state<Job | null>(null);
-  let editingJob = $state<Job | null>(null);
-  let reviewJob = $state<Job | null>(null);
+  let pending = $state<Record<string, "running" | "toggling" | undefined>>({});
+  type JobsOverlay = Overlay<{
+    pick: {};
+    create: { template: Playbook };
+    params: { job: Job; template: Playbook };
+    edit: { job: Job };
+    review: { job: Job };
+    history: { job: Job };
+    preview: { job: Job };
+  }>;
+  let overlay = $state<JobsOverlay>(none);
+  const close = () => { overlay = none; };
+  const saved = () => { close(); void load(); };
   /** The jobs a "Check all" found something to do about. */
   let attention = $state<JobReview[] | null>(null);
   let checkingAll = $state(false);
-  let editing = $state<{ job: Job; template: Playbook } | null>(null);
-  let creating = $state<Playbook | null>(null);
-  let picking = $state(false);
   /** The zone cron expressions run in, when the service reports it. */
   let timeZone = $state<string | null>(null);
 
   // "In 5 min" goes stale: re-render relative times every 30 s while the page is visible.
   let now = $state(Date.now());
-  $effect(() => whileVisible(() => (now = Date.now()), 30_000));
+  $effect(() => tick(30_000, (time) => (now = time)));
 
+  const guard = latest();
+  onDestroy(() => guard.cancel());
   async function load() {
-    try {
-      const [j, c, p] = await Promise.all([
-        api<{ jobs: Job[]; timeZone?: string }>("jobs"),
-        api<{ chats: Chat[] }>("chats").catch(() => ({ chats: [] })),
-        loadTemplates<Playbook>().catch(() => [] as Playbook[]),
-      ]);
-      jobs = j.jobs;
-      timeZone = j.timeZone ?? null;
-      chats = c.chats;
-      templates = p;
+    const ticket = guard.begin();
+    const { gen, signal } = ticket;
+    chatState = loading(chatState, gen);
+    templateState = loading(templateState, gen);
+    const [j, c, p] = await Promise.allSettled([
+      api<{ jobs: Job[]; timeZone?: string }>("jobs", "GET", undefined, signal),
+      api<{ chats: Chat[] }>("chats", "GET", undefined, signal),
+      loadTemplates<Playbook>(),
+    ]);
+    if (!ticket.current()) return;
+    chatState = c.status === "fulfilled" ? settle(chatState, gen, c.value.chats, Date.now()) : fail(chatState, gen, errorText(c.reason));
+    templateState = p.status === "fulfilled" ? settle(templateState, gen, p.value, Date.now()) : fail(templateState, gen, errorText(p.reason));
+    if (j.status === "fulfilled") {
+      jobs = j.value.jobs;
+      timeZone = j.value.timeZone ?? null;
       error = "";
-    } catch (err) {
-      error = errorText(err);
-    } finally {
-      loaded = true;
-    }
+    } else error = errorText(j.reason);
+    loaded = true;
   }
-  load();
+  void load();
 
   const chatOf = (scopeKey: string) => chats.find((c) => c.scopeKey === scopeKey);
   const templateOf = (job: Job) => (job.playbookId ? templates.find((tpl) => tpl.id === job.playbookId) : undefined);
@@ -102,7 +116,8 @@
   );
 
   async function toggleJob(job: Job, enabled: boolean) {
-    toggling[job.id] = true;
+    if (pending[job.id]) return;
+    pending[job.id] = "toggling";
     try {
       await api("jobs/" + enc(job.id) + "/toggle", "POST", { enabled });
       toast(t(enabled ? "auto.enabledToast" : "auto.pausedToast", { title: job.title }));
@@ -110,19 +125,19 @@
       toast(errorText(err), "danger");
     }
     await load();
-    toggling[job.id] = false;
+    delete pending[job.id];
   }
 
   async function runJob(job: Job, confirm = false) {
-    running[job.id] = true;
+    if (pending[job.id] && !confirm) return;
+    pending[job.id] = "running";
     try {
       await api("jobs/" + enc(job.id) + "/run", "POST", confirm ? { confirm: true } : undefined);
       toast(t("auto.started", { title: job.title }));
-      void load();
+      await load();
     } catch (err) {
       if (err instanceof ApiError && err.status === 409 && err.data.code === "RUN_UNCERTAIN" && !confirm) {
         // The last result may already have been posted: run again only when the person says so.
-        running[job.id] = false;
         const ok = await confirmAction({ title: t("jobx.uncertainTitle"), body: t("jobx.uncertainBody"), confirmLabel: t("jobx.uncertainConfirm"), danger: true });
         if (ok) await runJob(job, true);
         return;
@@ -135,7 +150,7 @@
         toast(unavailable ? errorText(err) + " " + t("auto.blockedHint") : errorText(err), "danger");
       } else toast(errorText(err), "danger");
     } finally {
-      running[job.id] = false;
+      delete pending[job.id];
     }
   }
 
@@ -156,23 +171,22 @@
 
   function editParams(job: Job) {
     const template = templateOf(job);
-    if (template) editing = { job, template };
+    if (template) overlay = { kind: "params", job, template };
   }
 
   function startFromTemplate(template: Playbook) {
-    picking = false;
-    creating = template;
+    overlay = { kind: "create", template };
   }
 </script>
 
-<PageHeader title={t("auto.title")} description={t("auto.desc")}>
+<PageHeader title={t("auto.title")}>
   {#snippet actions()}
     {#if section === "jobs" && jobs.length}<button class="btn" type="button" disabled={checkingAll} title={t("jobx.checkAllTip")} onclick={checkAll}>{t("jobx.checkAll")}</button>{/if}
-    {#if section === "jobs"}<button class="btn primary" type="button" disabled={!templates.length} onclick={() => (templates.length === 1 ? startFromTemplate(templates[0]!) : (picking = true))}><Icon name="plus" size={15} />{t("auto.create")}</button>{/if}
+    {#if section === "jobs"}<button class="btn primary" type="button" disabled={!templates.length} onclick={() => (templates.length === 1 ? startFromTemplate(templates[0]!) : (overlay = { kind: "pick" }))}><Icon name="plus" size={16} />{t("auto.create")}</button>{/if}
   {/snippet}
 </PageHeader>
 
-<Tabs label={t("auto.sections")} value={section} onchange={(next) => navigate("automation", next)} options={[
+<Tabs label={t("auto.sections")} value={section} onchange={(next) => navigateSafely("automation", next)} options={[
   { value: "jobs", label: t("auto.section.jobs"), count: loaded ? counts.all : undefined },
   { value: "goals", label: t("auto.section.goals") },
   { value: "tasks", label: t("auto.section.tasks") },
@@ -190,6 +204,15 @@
   </Notice>
 {/if}
 
+{#each [templateState, chatState] as state, i (i)}
+  {#if state.status === "error"}
+    <Notice tone="danger">
+      <span>{t(i === 0 ? "auto.templatesFailed" : "auto.chatsFailed", { error: state.message })}</span>
+      <button class="btn sm" type="button" onclick={() => void load()}>{t("common.retry")}</button>
+    </Notice>
+  {/if}
+{/each}
+
 {#if counts.blocked}
   <Notice tone="warn">
     <span><strong>{t("auto.blockedTitle", { n: counts.blocked })}</strong>{t("auto.blockedHint")}</span>
@@ -204,7 +227,7 @@
       <span class="row wrap">
         {#each attention as review (review.jobId)}
           {@const job = jobs.find((j) => j.id === review.jobId)}
-          {#if job}<button class="btn sm" type="button" onclick={() => (reviewJob = job)}>{review.title}</button>{/if}
+          {#if job}<button class="btn sm" type="button" onclick={() => (overlay = { kind: "review", job })}>{review.title}</button>{/if}
         {/each}
       </span>
     </span>
@@ -226,15 +249,20 @@
     <div class="card card-body"><div class="skeleton"><span></span><span></span><span></span></div></div>
   {:else}
     <div class="card table-scroll">
-      <table class="table">
-        <!-- Fixed widths for the short columns, so switching the filter or holding a button never moves the columns. -->
+      <table class="table automation-table jobs">
         <colgroup>
-          <col /><col class="col-status" /><col class="col-target" /><col class="col-time" /><col class="col-next" /><col class="col-spend" /><col class="col-switch" /><col />
+          <col class="col-name" /><col class="col-target" /><col class="col-time" /><col class="col-next" /><col class="col-latest" /><col class="col-spend" /><col class="col-status" /><col class="col-actions" />
         </colgroup>
         <thead>
           <tr>
-            <th>{t("auto.col.task")}</th><th class="cell-nowrap">{t("auto.col.status")}</th><th>{t("auto.col.target")}</th><th class="cell-nowrap" title={timeZone ? t("auto.zoneTip", { zone: timeZone }) : undefined}>{timeZone ? t("auto.col.timeZone", { zone: timeZone }) : t("auto.col.time")}</th>
-            <th class="cell-nowrap">{t("auto.col.next")}</th><th class="cell-nowrap num" title={t("auto.col.spendTip")}>{t("auto.col.spend")}</th><th class="cell-nowrap">{t("auto.col.enabled")}</th><th class="cell-actions">{t("auto.col.actions")}</th>
+            <th>{t("auto.col.task")}</th>
+            <th>{t("auto.col.target")}</th>
+            <th title={timeZone ? t("auto.zoneTip", { zone: timeZone }) : undefined}>{timeZone ? t("auto.col.timeZone", { zone: timeZone }) : t("auto.col.time")}</th>
+            <th>{t("auto.col.next")}</th>
+            <th>{t("hist.lastRun")}</th>
+            <th class="cell-nowrap num" title={t("auto.col.spendTip")}>{t("auto.col.spend")}</th>
+            <th>{t("auto.col.status")}</th>
+            <th class="cell-actions">{t("auto.col.actions")}</th>
           </tr>
         </thead>
         <tbody>
@@ -245,22 +273,13 @@
             <tr class:row-muted={job.effectiveStatus !== "scheduled"}>
               <td class="cell-primary">
                 <div class="cell">
-                  <span class="cell-title"><span class="clamp-2" title={job.title}>{job.title}</span>{#if job.lastError}<Badge tone="danger" dot title={job.lastError}>{t("auto.lastFailed")}</Badge>{/if}</span>
-                  <span class="cell-sub">
-                    {jobKindLabel(job.jobKind)}
+                  <span class="cell-title"><span class="clamp-2" title={job.title}>{job.title}</span></span>
+                  <span class="cell-sub meta">
+                    <span>{jobKindLabel(job.jobKind)}</span>
                     {#if job.playbookId}<IdText text={job.playbookId} />{/if}
-                    {#if template}<span class="truncate" title={t("auto.providedBy", { name: template.plugin })}>· {template.plugin}</span>{/if}
+                    {#if template}<span class="truncate" title={t("auto.providedBy", { name: template.plugin })}>{template.plugin}</span>{/if}
                   </span>
                 </div>
-              </td>
-              <td class="cell-nowrap">
-                <span class="cell">
-                  <Badge tone={STATUS_TONE[status]} dot title={statusTip(status)}>{statusLabel(status)}</Badge>
-                  <!-- A failed run already carries the badge beside the title; an unconfirmed one needs its own word. -->
-                  {#if job.lastRun?.status === "uncertain"}
-                    <Badge tone={runStatusTone(job.lastRun.status)} title={datetime(job.lastRun.at)}>{t("jobx.last", { status: runStatusLabel(job.lastRun.status) })}</Badge>
-                  {/if}
-                </span>
               </td>
               <td>
                 {#if job.jobKind === "agent" && job.deliveryScopeKey && job.deliveryScopeKey !== job.scopeKey}
@@ -272,37 +291,52 @@
                   <span class="truncate job-target" title={job.scopeKey}>{target?.title || job.scopeKey}</span>
                 {/if}
               </td>
-              <td class="cell-nowrap">
+              <td class="tnum">
                 {#if job.cronExpr}
                   {@const human = cronText(job.cronExpr)}
-                  {#if human}<span class="cell"><span>{human}</span><span class="mono fg-3">{job.cronExpr}</span></span>{:else}<span class="mono">{job.cronExpr}</span>{/if}
-                {:else if job.runAt}<span class="tnum">{t("auto.once", { when: datetime(job.runAt) })}</span>{:else}<span class="fg-3">—</span>{/if}
+                  {#if human}<span class="cell"><span>{human}</span><span class="mono fg-2">{job.cronExpr}</span></span>{:else}<span class="mono">{job.cronExpr}</span>{/if}
+                {:else if job.runAt}<span class="tnum">{t("auto.once", { when: datetime(job.runAt) })}</span>{:else}<span class="fg-2">—</span>{/if}
               </td>
-              <td class="cell-nowrap tnum">
-                {#if job.endedAt !== null}<span class="fg-3" title={datetime(job.endedAt)}>{t("auto.endedAt", { when: relative(job.endedAt, now) })}</span>
+              <td class="tnum">
+                {#if job.endedAt !== null}<span class="fg-2" title={datetime(job.endedAt)}>{t("auto.endedAt", { when: relative(job.endedAt, now) })}</span>
                 {:else if job.effectiveStatus === "blocked"}<span class="warn-fg" title={t("auto.blockedHint")}>{t("auto.resumesOnEnable")}</span>
-                {:else if job.effectiveStatus === "disabled"}<span class="fg-3">{t("auto.pausedShort")}</span>
+                {:else if job.effectiveStatus === "disabled"}<span class="fg-2">{t("auto.pausedShort")}</span>
                 {:else if job.nextRunAt}<span title={datetime(job.nextRunAt)}>{relative(job.nextRunAt, now)}</span>
-                {:else}<span class="fg-3">—</span>{/if}
+                {:else}<span class="fg-2">—</span>{/if}
+              </td>
+              <td class="tnum">
+                {#if job.lastRun}
+                  <div class="cell">
+                    <div><Badge tone={runStatusTone(job.lastRun.status)} title={job.lastError ?? undefined}>{runStatusLabel(job.lastRun.status)}</Badge></div>
+                    <span class="cell-sub" title={datetime(job.lastRun.at)}>{relative(job.lastRun.at, now)}</span>
+                  </div>
+                {:else if job.lastError}<Badge tone="danger" title={job.lastError}>{t("auto.lastFailed")}</Badge>
+                {:else if job.lastRunAt}<span title={datetime(job.lastRunAt)}>{relative(job.lastRunAt, now)}</span>
+                {:else}<span class="fg-2">—</span>{/if}
               </td>
               <td class="cell-nowrap num tnum">
-                {#if job.spend7d.calls}<span class="cell"><span>{tokensShort(job.spend7d.tokens)}</span><span class="fg-3">{spendCost(job.spend7d)}</span></span>{:else}<span class="fg-3">—</span>{/if}
+                {#if job.spend7d.calls}<span class="cell"><span>{tokensShort(job.spend7d.tokens)}</span><span class="fg-2">{spendCost(job.spend7d)}</span></span>{:else}<span class="fg-2">—</span>{/if}
               </td>
-              <td class="cell-nowrap">{#if job.endedAt === null}<Switch checked={job.enabled} disabled={toggling[job.id]} label={t("auto.enableLabel", { title: job.title })} onchange={(v) => toggleJob(job, v)} />{/if}</td>
+              <td>
+                <div class="cell">
+                  <div><Badge tone={STATUS_TONE[status]} dot title={statusTip(status)}>{statusLabel(status)}</Badge></div>
+                  {#if job.endedAt === null}<Switch checked={job.enabled} disabled={!!pending[job.id]} label={t("auto.enableLabel", { title: job.title })} onchange={(v) => toggleJob(job, v)} />{/if}
+                </div>
+              </td>
               <td class="cell-actions">
                 <div class="row-actions">
-                  <button class="btn ghost" type="button" disabled={!job.enabled || blocked(job) || running[job.id]}
+                  <button class="btn ghost" type="button" disabled={!job.enabled || blocked(job) || !!pending[job.id]}
                     title={blocked(job) ? t("auto.blockedHint") : !job.enabled ? t("auto.runNeedsEnable") : t("auto.runTip")} onclick={() => runJob(job)}>{t("auto.run")}</button>
                   {#if job.playbookId}
-                    <button class="btn ghost" type="button" disabled={blocked(job)} title={blocked(job) ? t("auto.blockedHint") : t("auto.dryRunTip")} onclick={() => (preview = job)}>{t("auto.dryRun")}</button>
-                    <button class="btn ghost" type="button" disabled={!template} title={template ? t("auto.editParamsTip") : t("auto.blockedHint")} onclick={() => editParams(job)}>{t("auto.editParams")}</button>
+                    <button class="btn ghost" type="button" disabled={blocked(job)} title={blocked(job) ? t("auto.blockedHint") : t("auto.dryRunTip")} onclick={() => (overlay = { kind: "preview", job })}>{t("auto.dryRun")}</button>
+                    <button class="btn ghost" type="button" disabled={!template} title={template ? t("auto.editParamsTip") : templateState.status === "error" ? templateState.message : t("auto.blockedHint")} onclick={() => editParams(job)}>{t("auto.editParams")}</button>
                   {/if}
                   {#if !job.playbookId && job.jobKind !== "mod_curfew"}
-                    <button class="btn ghost" type="button" onclick={() => (editingJob = job)}>{t("auto.edit")}</button>
+                    <button class="btn ghost" type="button" onclick={() => (overlay = { kind: "edit", job })}>{t("auto.edit")}</button>
                   {/if}
-                  {#if job.jobKind === "agent"}<button class="btn ghost" type="button" title={t("jobx.checkTip")} onclick={() => (reviewJob = job)}>{t("jobx.check")}</button>{/if}
-                  <button class="btn ghost" type="button" onclick={() => (historyJob = job)}>{t("auto.history")}</button>
-                  <HoldButton label={t("common.delete")} name={t("common.deleteNamed", { name: job.title })} hint={t("auto.deleteHint")}
+                  {#if job.jobKind === "agent"}<button class="btn ghost" type="button" title={t("jobx.checkTip")} onclick={() => (overlay = { kind: "review", job })}>{t("jobx.check")}</button>{/if}
+                  <button class="btn ghost" type="button" onclick={() => (overlay = { kind: "history", job })}>{t("auto.history")}</button>
+                  <HoldButton class="btn ghost sm danger" label={t("common.delete")} name={t("common.deleteNamed", { name: job.title })} hint={t("auto.deleteHint")}
                     action={() => api("jobs/" + enc(job.id), "DELETE")} ondone={load} />
                 </div>
               </td>
@@ -329,11 +363,11 @@
             <article class="store-card">
               <header class="store-card-head">
                 <span class="store-card-icon"><Icon name="layers" size={16} /></span>
-                <span class="grow stack"><span class="store-card-title truncate">{template.title}</span><span class="mono fg-3 truncate">{template.id}</span></span>
+                <span class="grow stack"><span class="store-card-title truncate">{template.title}</span><span class="mono fg-2 truncate">{template.id}</span></span>
               </header>
               <p class="store-card-desc clamp-3" title={template.description}>{template.description}</p>
               <footer class="store-card-foot">
-                <span class="fg-3 truncate" title={template.defaultCron}>{template.plugin} · {t("auto.tpl.cron", { cron: cronText(template.defaultCron) || template.defaultCron })}</span>
+                <span class="fg-2 meta tnum" title={template.defaultCron}><span class="truncate">{template.plugin}</span><span>{t("auto.tpl.cron", { cron: cronText(template.defaultCron) || template.defaultCron })}</span></span>
                 {#if template.ready}
                   <button class="btn sm primary" type="button" onclick={() => startFromTemplate(template)}><Icon name="plus" size={14} />{t("auto.tpl.use")}</button>
                 {:else}
@@ -343,10 +377,10 @@
             </article>
           {/each}
         </div>
-      {:else}
+      {:else if templateState.status === "ready"}
         <div class="card">
           <Empty icon="plug" title={t("auto.tpl.empty")} hint={t("auto.tpl.emptyHint")}>
-            {#snippet action()}<button class="btn" type="button" onclick={() => navigate("extensions", "market")}>{t("auto.tpl.goExt")}</button>{/snippet}
+            {#snippet action()}<button class="btn" type="button" onclick={() => navigateSafely("extensions", "market")}>{t("auto.tpl.goExt")}</button>{/snippet}
           </Empty>
         </div>
       {/if}
@@ -356,25 +390,26 @@
 
 {/if}
 
-{#if picking}
-  <Drawer title={t("auto.pick.title")} subtitle={t("auto.pick.sub")} onclose={() => (picking = false)}>
+{#if overlay.kind === "pick"}
+  <Drawer title={t("auto.pick.title")} subtitle={t("auto.pick.sub")} onclose={close}>
     <div class="picker">
       {#each templates as template (template.id)}
         <button class="picker-item" type="button" onclick={() => startFromTemplate(template)}>
-          <span class="stack grow"><span>{template.title}</span><span class="fg-3 clamp-2" title={template.description}>{template.description}</span></span>
-          <span class="mono fg-3">{template.id}</span>
+          <span class="stack grow"><span>{template.title}</span><span class="fg-2 clamp-2" title={template.description}>{template.description}</span></span>
+          <span class="mono fg-2">{template.id}</span>
         </button>
       {/each}
     </div>
   </Drawer>
+{:else if overlay.kind === "preview"}
+  <PreviewDrawer job={overlay.job} onclose={close} />
+{:else if overlay.kind === "create" || overlay.kind === "params"}
+  <TemplateDrawer template={overlay.template} job={overlay.kind === "params" ? overlay.job : undefined}
+    {chats} {timeZone} onclose={close} onsaved={saved} />
+{:else if overlay.kind === "history"}
+  <HistoryDrawer job={overlay.job} {chats} onclose={close} />
+{:else if overlay.kind === "edit"}
+  <JobEditDrawer job={overlay.job} {chats} onclose={close} onsaved={saved} />
+{:else if overlay.kind === "review"}
+  <JobReviewDrawer job={overlay.job} {chats} onclose={close} onchanged={load} />
 {/if}
-{#if preview}<PreviewDrawer job={preview} onclose={() => (preview = null)} />{/if}
-{#if creating}
-  <TemplateDrawer template={creating} {chats} {timeZone} onclose={() => (creating = null)} onsaved={() => { creating = null; load(); }} />
-{/if}
-{#if editing}
-  <TemplateDrawer template={editing.template} job={editing.job} {chats} {timeZone} onclose={() => (editing = null)} onsaved={() => { editing = null; load(); }} />
-{/if}
-{#if historyJob}<HistoryDrawer job={historyJob} {chats} onclose={() => (historyJob = null)} />{/if}
-{#if editingJob}<JobEditDrawer job={editingJob} {chats} onclose={() => (editingJob = null)} onsaved={() => { editingJob = null; load(); }} />{/if}
-{#if reviewJob}<JobReviewDrawer job={reviewJob} {chats} onclose={() => (reviewJob = null)} onchanged={load} />{/if}
