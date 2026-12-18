@@ -9,13 +9,13 @@
   import Section from "../components/Section.svelte";
   import Switch from "../components/Switch.svelte";
   import { untrack } from "svelte";
-  import { api, enc, errorText, peek } from "../lib/api";
+  import { api, ApiError, enc, errorText, peek } from "../lib/api";
   import { compact, datetimeFull, list, ms, percent, relative, splitModelKey, tokensShort } from "../lib/format";
   import { t } from "../lib/i18n.svelte";
   import { none, open as openOverlay, type Overlay } from "../lib/overlay";
   import { createPoller } from "../lib/poller";
   import { latest } from "../lib/request-guard";
-  import type { Overview, Preset, Protocol, Provider, ProviderModel, ProvidersResponse, ProxyRouting, Slot, SlotName, TextSlotName } from "../lib/types";
+  import type { CatalogStatus, Overview, Preset, Protocol, Provider, ProviderModel, ProvidersResponse, ProxyRouting, Slot, SlotName, TextSlotName } from "../lib/types";
   import { confirmAction, toast } from "../lib/ui.svelte";
   import { fitsSlot, isMultimodalSlot, modelKindLabel, MULTIMODAL_SLOT_ORDER, OPTIONAL_TEXT_SLOTS, protocolLabel, proxyModeLabel, slotHint, slotLabel, slotModelKind, SLOT_ORDER, usageErrorClassLabel } from "./labels";
   import ModelDrawer from "./models/ModelDrawer.svelte";
@@ -87,7 +87,41 @@
     }
   }
 
+  // The optional catalog endpoint is independent of the discovery poll and provider list.
+  const catalogGuard = latest();
+  let catalog = $state<CatalogStatus | null>(null);
+  let catalogBusy = $state(false);
+
+  async function requestCatalog(method: "GET" | "POST" | "DELETE") {
+    if (catalogBusy) return;
+    catalogBusy = method !== "GET";
+    const ticket = catalogGuard.begin();
+    try {
+      if (method === "POST") {
+        const status = await api<CatalogStatus & { added: number; updated: number }>("models/catalog/refresh", method, undefined, ticket.signal);
+        if (!ticket.current()) return;
+        catalog = status;
+        toast(t("catalog.refreshed", { added: status.added, updated: status.updated }));
+      } else {
+        const status = await api<CatalogStatus>("models/catalog", method, undefined, ticket.signal);
+        if (!ticket.current()) return;
+        catalog = status;
+        if (method === "GET") return;
+        toast(t("catalog.restored"));
+      }
+      // Effective prices and capabilities on the provider rows may have changed.
+      void load();
+    } catch (err) {
+      if (!ticket.current()) return;
+      if (method === "GET" && err instanceof ApiError && err.status === 404) catalog = null;
+      else toast(errorText(err), "danger");
+    } finally {
+      if (ticket.current()) catalogBusy = false;
+    }
+  }
+
   async function load() {
+    void requestCatalog("GET");
     const ticket = guard.begin();
     inflight++;
     try {
@@ -117,7 +151,7 @@
     }
   }
   void load();
-  $effect(() => () => { poller.stop(); guard.cancel(); });
+  $effect(() => () => { poller.stop(); guard.cancel(); catalogGuard.cancel(); });
 
   const slotRows = $derived([...SLOT_ORDER, ...MULTIMODAL_SLOT_ORDER].map((name) => ({ name, slot: slots.find((s) => s.slot === name) ?? null })));
   /** A slot that may stay empty: the row says so with a marker instead of a prefix in its hint. */
@@ -140,8 +174,9 @@
   const probing = $derived(Boolean(overview?.fallback?.refreshing));
   const stepName = (name: string) => (name === "basic_inference" ? t("probe.step.basic_inference") : name === "tool_calling" ? t("probe.step.tool_calling") : isMultimodalSlot(name as SlotName) ? slotLabel(name as SlotName) : name);
   const routeOf = (provider: Provider) => routing?.providers[provider.id] ?? "inherit";
-  /** Slots whose model comes from this provider: disabling or deleting it breaks them. */
-  const slotsUsing = (providerId: string) => slots.filter((slot) => slot.providerId === providerId).map((slot) => slotLabel(slot.slot));
+  const slotsUsing = (providerId: string) => slots
+    .filter((slot) => slot.providerId === providerId || (slot.fallbacks ?? []).some((f) => f.providerId === providerId))
+    .map((slot) => slotLabel(slot.slot));
   const providerOff = (providerId: string) => providers.find((p) => p.id === providerId)?.enabled === false;
   /** DU-98: the kind of the model a slot holds when it is not the slot's own (a listed model only; an unlisted one is not judged here). */
   const slotKindProblem = (slot: string, providerId: string, modelId: string) => {
@@ -211,7 +246,7 @@
 
   async function toggleProvider(provider: Provider, enabled: boolean) {
     if (toggling) return;
-    // Slots that use a disabled provider fail on every call: say which ones before switching it off.
+    // Name affected slots before switching off a primary or fallback provider.
     const users = enabled ? [] : slotsUsing(provider.id);
     if (users.length && !(await confirmAction({ title: t("providers.disableTitle", { id: provider.id }), body: t("providers.disableBody", { slots: list(users) }), confirmLabel: t("providers.disableConfirm"), danger: true }))) return;
     toggling = provider.id;
@@ -481,6 +516,17 @@
   </Section>
 
   <Section title={t("providers.title")} description={t("providers.desc")}>
+    {#if catalog}
+      <div class="row wrap">
+        <span class="fg-2 tnum">{t("catalog.active", { date: catalog.overlayDate ?? catalog.bundledDate })}</span>
+        <button class="btn sm" type="button" disabled={catalogBusy} onclick={() => requestCatalog("POST")}>
+          <span class:spin={catalogBusy}><Icon name="refresh" size={14} /></span>{t("catalog.refresh")}
+        </button>
+        {#if catalog.overlayDate}
+          <button class="btn sm ghost" type="button" disabled={catalogBusy} onclick={() => requestCatalog("DELETE")}>{t("catalog.reset")}</button>
+        {/if}
+      </div>
+    {/if}
     {#each providers as provider (provider.id)}
       <div class="card">
         <div class="card-header">

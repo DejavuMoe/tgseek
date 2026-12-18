@@ -10,7 +10,7 @@ export type Session =
   | { phase: "boot"; epoch: number }
   | { phase: "login"; epoch: number; setupRequired: boolean; note: string }
   /** Signed in with the one-time token: only the account setup is reachable. */
-  | { phase: "setup"; epoch: number }
+  | { phase: "setup"; epoch: number; username?: string }
   | { phase: "app"; epoch: number; version: string | null };
 
 export type SessionEvent =
@@ -42,7 +42,7 @@ function enter(session: Session, state: AuthState): SessionStep {
   const epoch = session.epoch + 1;
   // A sign-in over a live session (setup finished, a second sign-in) still leaves nothing of the first behind.
   const effects = signedIn(session) ? [...END_EFFECTS] : [];
-  if (state.scope === "setup_only") return { next: { phase: "setup", epoch }, effects };
+  if (state.scope === "setup_only") return { next: { phase: "setup", epoch, username: state.username }, effects };
   return { next: { phase: "app", epoch, version: null }, effects };
 }
 

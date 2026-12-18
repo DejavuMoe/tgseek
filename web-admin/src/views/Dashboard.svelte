@@ -13,7 +13,7 @@
   import Stats, { type StatItem } from "../components/Stats.svelte";
   import { api, ApiError, enc, errorText, peek } from "../lib/api";
   import { type AsyncState, dataOf, errorOf, fail, idle, loading, settle } from "../lib/async-state";
-  import { compact, dayLabel, money, datetime, datetimeFull, duration, joinList, list, ms, percent, relative } from "../lib/format";
+  import { compact, dayLabel, money, datetime, datetimeFull, duration, joinList, list, ms, percent, relative, usageHours } from "../lib/format";
   import { t } from "../lib/i18n.svelte";
   import { createPoller, type PollTicket } from "../lib/poller";
   import type {
@@ -321,13 +321,11 @@
   }
 
   /** UTC hours from the service, labelled with the local time at which each one starts. */
-  function hourly(trend: TrendPoint[]) {
-    const byHour = new Map(trend.map((p) => [p.date, p]));
+  function hourly(data: Overview) {
+    const byHour = new Map((data.usageTrendHourly ?? []).map((p) => [p.date, p]));
     const out = [];
     const seen = new Set<string>();
-    const base = Math.floor(Date.now() / 3_600_000) * 3_600_000;
-    for (let i = 23; i >= 0; i--) {
-      const d = new Date(base - i * 3_600_000);
+    for (const d of usageHours(data)) {
       const key = utcDate(d) + " " + pad(d.getUTCHours()) + ":00";
       const label = pad(d.getHours()) + ":" + pad(d.getMinutes());
       // When the clocks go back, one local hour happens twice: the UTC offset tells them apart, which
@@ -343,7 +341,7 @@
   const rangeLabel = $derived(range === "24h" ? t("dash.usage.r24h") : t("dash.usage.r7d"));
   const points = $derived.by(() => {
     if (!overview) return [];
-    const buckets = range === "24h" ? hourly(overview.usageTrendHourly ?? []) : daily(overview.usageTrend, 7);
+    const buckets = range === "24h" ? hourly(overview) : daily(overview.usageTrend, 7);
     return buckets.map(({ label, full, p }) => ({
       label, full,
       value: metric === "tokens" ? Number(p?.tokens ?? 0) : metric === "calls" ? Number(p?.calls ?? 0) : Number(p?.costMicroUsd ?? 0),
