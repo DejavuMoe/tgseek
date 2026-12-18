@@ -15,6 +15,7 @@ import { PluginHooks } from "../src/plugins/hooks";
 import { PluginLlmGateway } from "../src/plugins/host";
 import { PluginScopes } from "../src/plugins/scopes";
 import { defineChannelDriver, definePlugin, PluginHttpError, PluginStorageError as HostStorageError, PluginToolError, type PluginApi, type ChannelInstanceContext } from "../src/sdk";
+import * as contract from "../src/sdk/contract";
 import { PluginStorageError } from "../src/sdk/contract/errors";
 import { playbookToolRunner } from "../src/sdk/contract/playbook";
 import { toPluginDefinition } from "../src/sdk/runtime";
@@ -23,7 +24,7 @@ import { SecretsVault } from "../src/secrets/vault";
 import { SkillManager } from "../src/skills/manager";
 import { ToolExecutor } from "../src/tools/executor";
 import { TaskTracker } from "../src/util/tasks";
-import { FakeLlm, freshRepos, makePort, silentLog, TEST_KEY } from "./helpers";
+import { FakeLlm, freshRepos, logLines, makePort, silentLog, TEST_KEY } from "./helpers";
 import { manifestOf, pluginPackage, sha256Of } from "./plugin-bundles";
 
 registerHostVirtualModules();
@@ -68,7 +69,7 @@ function world() {
   return { install, repos, instances, channels, manager, engine, skills, market, served, http, llm, fake };
 }
 
-function channelPlugin(wait = Promise.resolve()) {
+function channelPlugin(wait = Promise.resolve(), cleanup?: (ctx: ChannelInstanceContext) => Promise<void>) {
   const entered = Promise.withResolvers<AbortSignal>();
   const contexts: ChannelInstanceContext[] = [];
   const events: unknown[] = [];
@@ -88,7 +89,7 @@ function channelPlugin(wait = Promise.resolve()) {
           return {
             port: { identity: { platform: "echo", id: "bot", name: "Bot" }, async send() { return "1"; } },
             async start() { events.push(ctx.config); },
-            async stop() { events.push(ctx.signal.aborted); },
+            async stop() { events.push(ctx.signal.aborted); await cleanup?.(ctx); },
           };
         },
       }));
@@ -100,6 +101,129 @@ function channelPlugin(wait = Promise.resolve()) {
 const instance = { id: "echo1", name: "Echo", platform: "echo", config: { port: "42" }, enabled: true };
 
 const endpoint = "https://demo.example/data";
+
+test("the SDK entry exports the storage and button limits", () => {
+  expect(contract.BUTTONS_PER_ROW).toBe(8);
+  expect(contract.STORAGE_KEY_CHARS).toBe(200);
+});
+
+for (const mock of [false, true]) {
+  const label = mock ? "mock" : "runtime";
+  const StorageError = mock ? PluginStorageError : HostStorageError;
+  const HttpError = mock ? contract.PluginHttpError : PluginHttpError;
+  const ToolError = mock ? contract.PluginToolError : PluginToolError;
+
+  test(`${label} allows a final storage flush and logs only until async disposal finishes`, async () => {
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const flushed: unknown[] = [];
+    let api!: PluginApi;
+    const plugin = definePlugin({
+      ...meta, permissions: { storage: ["plugin"], network: ["demo.example"], automation: ["notify", "llm"] },
+      setup(current) {
+        api = current;
+        api.onDispose(async () => {
+          entered.resolve();
+          await release.promise;
+          api.storage.set("final", "saved");
+          flushed.push(api.storage.get("final"));
+          api.log.warn("du80 final plugin log");
+        });
+      },
+    });
+    const w = world();
+    const host = mock ? await createTestHost(plugin, { http: () => "ok", llm: () => "ok" }) : undefined;
+    if (!host) {
+      w.manager.define(toPluginDefinition(plugin));
+      await w.manager.enable("demo");
+    }
+    const start = logLines.length;
+    const stopping = host ? host.stop() : w.manager.disable("demo");
+    await entered.promise;
+    try {
+      await expect(api.http.getText(endpoint)).rejects.toBeInstanceOf(HttpError);
+      await expect(api.llm.generate({ purpose: "test", messages: [{ role: "user", content: "hi" }] })).rejects.toBeInstanceOf(ToolError);
+      expect(await api.notify.sendMarkdown(TEST_CHAT, "hi")).toBe(false);
+      expect(() => api.onDispose(() => {})).toThrow(ToolError);
+    } finally {
+      release.resolve();
+      await stopping;
+    }
+    expect(flushed).toEqual(["saved"]);
+    expect(host ? host.storage().get("final") : JSON.parse(w.repos.pluginKv.get("demo", "", "final")!)).toBe("saved");
+    api.log.warn("du80 late plugin log");
+    const logs = host ? host.logs.map((entry) => entry.message) : logLines.slice(start).map((line) => JSON.parse(line).msg);
+    expect(logs).toContain("du80 final plugin log");
+    expect(logs).not.toContain("du80 late plugin log");
+    const { set, get, keys, delete: remove } = api.storage;
+    for (const call of [() => set("final", 0), () => get("final"), () => keys(), () => remove("final")]) expect(call).toThrow(StorageError);
+    for (const call of [() => api.http.getText(endpoint), () => api.http.getJson(endpoint), () => api.http.head(endpoint), () => api.http.graphql(endpoint, "{ ok }")]) {
+      await expect(call()).rejects.toBeInstanceOf(HttpError);
+    }
+    if (host) {
+      expect(host.requests).toHaveLength(0);
+      expect(host.llmCalls).toHaveLength(0);
+    }
+  });
+
+  test(`${label} lets adapter.stop flush after abort and then closes its handles`, async () => {
+    const w = world();
+    const start = logLines.length;
+    const flushed: unknown[] = [];
+    const { plugin, contexts } = channelPlugin(Promise.resolve(), async (ctx) => {
+      await Promise.resolve();
+      flushed.push(ctx.signal.aborted);
+      ctx.storage.set("last", "done");
+      flushed.push(ctx.storage.get("last"));
+      ctx.log.warn("du80 final channel log");
+    });
+    const host = mock ? await createTestHost(plugin) : undefined;
+    if (host) {
+      const channel = await host.channel({ config: instance.config });
+      await channel.stop();
+    } else {
+      await w.channels.startAll(() => undefined);
+      w.manager.define(toPluginDefinition(plugin));
+      await w.manager.enable("demo");
+      await w.instances.create(instance);
+      await w.manager.disable("demo");
+    }
+    expect(flushed).toEqual([true, "done"]);
+    const ctx = contexts[0]!;
+    ctx.log.warn("du80 late channel log");
+    const logs = host ? host.logs.map((entry) => entry.message) : logLines.slice(start).map((line) => JSON.parse(line).msg);
+    expect(logs).toContain("du80 final channel log");
+    expect(logs).not.toContain("du80 late channel log");
+    expect(() => ctx.storage.get("last")).toThrow(StorageError);
+    expect(() => ctx.storage.set("last", "late")).toThrow(StorageError);
+    await expect(ctx.http.fetch(endpoint)).rejects.toBeInstanceOf(HttpError);
+    await host?.stop();
+  });
+}
+
+test("mock closes handles even when one cleanup fails and drops a late HTTP result", async () => {
+  let api!: PluginApi;
+  const response = Promise.withResolvers<string>();
+  const entered = Promise.withResolvers<void>();
+  const host = await createTestHost(definePlugin({
+    ...meta, permissions: { storage: ["plugin"], network: ["demo.example"] },
+    setup(current) {
+      api = current;
+      api.onDispose(async () => {
+        await Promise.resolve();
+        api.storage.set("flushed", true);
+      });
+      api.onDispose(() => { throw Error("cleanup failed"); });
+    },
+  }), { http: () => { entered.resolve(); return response.promise; } });
+  const request = api.http.getJson(endpoint);
+  await entered.promise;
+  await expect(host.stop()).rejects.toThrow("cleanup failed");
+  response.resolve("{}");
+  await expect(request).rejects.toBeInstanceOf(contract.PluginHttpError);
+  expect(host.storage().get("flushed")).toBe(true);
+  expect(() => api.storage.keys()).toThrow(PluginStorageError);
+});
 
 async function mounted() {
   const w = world();

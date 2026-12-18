@@ -27,7 +27,7 @@ import {
   type PermissionDomain,
   type PluginPermissions,
 } from "../contract/manifest";
-import { ConnectorTooLargeError, PluginBudgetError, PluginPermissionError, PluginScopeError, PluginStorageError, PluginToolError, ReadOnlyViolationError } from "../contract/errors";
+import { ConnectorTooLargeError, PluginBudgetError, PluginHttpError, PluginPermissionError, PluginScopeError, PluginStorageError, PluginToolError, ReadOnlyViolationError } from "../contract/errors";
 import { BUTTONS_PER_ROW, STORAGE_KEY_CHARS } from "../contract/plugin";
 import type { CoverageGap } from "../contract/connectors";
 import type { InboundEvent } from "../contract/channel";
@@ -316,7 +316,14 @@ export async function createTestHost(plugin: AnyPlugin, options: TestHostOptions
   const now = options.now ?? Date.now;
   const config = plugin.configSchema ? (plugin.configSchema as z.ZodType).parse(options.config ?? {}) : (options.config ?? {});
   const lifetime = new AbortController();
+  const disposed = new AbortController();
   let active = true;
+  const requireActive = (signal = lifetime.signal) => {
+    if (signal.aborted) throw new PluginToolError("The plugin is not active.");
+  };
+  const requireHttp = (signal = lifetime.signal) => {
+    if (signal.aborted) throw new PluginHttpError("The plugin is not active.");
+  };
 
   const allow = (domain: PermissionDomain, entry: string) => {
     if (!permits(domain, permissions[domain], entry)) throw new PluginPermissionError(pluginId, domain, entry);
@@ -350,9 +357,12 @@ export async function createTestHost(plugin: AnyPlugin, options: TestHostOptions
     return store;
   };
   /** The same data behind the permission the plugin needs for it. */
-  const guarded = (scopeKey: string, scope: "plugin" | "chat"): PluginStorage => {
+  const guarded = (scopeKey: string, scope: "plugin" | "chat", closed = scope === "plugin" ? disposed.signal : lifetime.signal): PluginStorage => {
     const store = rawStore(scopeKey);
-    const guard = () => allow("storage", scope);
+    const guard = () => {
+      if (closed.aborted) throw new PluginStorageError("The plugin is not active.");
+      allow("storage", scope);
+    };
     return {
       get: (key) => (guard(), store.get(key)),
       set: (key, value) => (guard(), store.set(key, value)),
@@ -361,21 +371,24 @@ export async function createTestHost(plugin: AnyPlugin, options: TestHostOptions
     };
   };
   const logs: LogEntry[] = [];
-  const log: PluginLogger = {
-    debug: (message, fields) => void logs.push({ level: "debug", message, ...(fields ? { fields } : {}) }),
-    info: (message, fields) => void logs.push({ level: "info", message, ...(fields ? { fields } : {}) }),
-    warn: (message, fields) => void logs.push({ level: "warn", message, ...(fields ? { fields } : {}) }),
-    error: (message, fields) => void logs.push({ level: "error", message, ...(fields ? { fields } : {}) }),
+  const logger = (closed: AbortSignal): PluginLogger => {
+    const write = (level: LogEntry["level"]): PluginLogger["info"] => (message, fields) => {
+      if (!closed.aborted) logs.push({ level, message, ...(fields ? { fields } : {}) });
+    };
+    return { debug: write("debug"), info: write("info"), warn: write("warn"), error: write("error") };
   };
+  const log = logger(disposed.signal);
 
   // ---------------------------------------------------------------- HTTP
   const requests: TestHttpRequest[] = [];
   const secretKinds = new Map(Object.entries(options.secrets ?? {}));
   const hasSecret = (name: string) => {
+    requireActive();
     const kind = secretKinds.get(name);
     return kind !== undefined && permits("secrets", permissions.secrets, kind);
   };
   const answer = async (request: TestHttpRequest): Promise<Response> => {
+    requireHttp();
     let host: string;
     try {
       const url = new URL(request.url);
@@ -389,6 +402,7 @@ export async function createTestHost(plugin: AnyPlugin, options: TestHostOptions
     requests.push(request);
     if (!options.http) throw new Error(`createTestHost: no http handler for ${request.method} ${request.url}`);
     const reply = await options.http(request);
+    requireHttp();
     if (reply instanceof Response) return reply;
     if (typeof reply === "string") return new Response(reply);
     const headers = new Headers(reply.headers);
@@ -402,6 +416,7 @@ export async function createTestHost(plugin: AnyPlugin, options: TestHostOptions
     async getText(url, opts = {}) {
       const response = await answer({ method: "GET", url, headers: { ...opts.headers }, ...(opts.auth ? { auth: opts.auth } : {}) });
       const text = await response.text();
+      requireHttp();
       // As the host does: a successful answer over the cap is refused, not cut.
       const cap = typeof opts.maxBytes === "number" && Number.isFinite(opts.maxBytes) && opts.maxBytes >= 1 ? opts.maxBytes : 4 * 1024 * 1024;
       if (response.ok && new TextEncoder().encode(text).byteLength > cap) throw new ConnectorTooLargeError(`The answer of ${url} is larger than ${cap} bytes.`);
@@ -410,6 +425,7 @@ export async function createTestHost(plugin: AnyPlugin, options: TestHostOptions
     async getJson<T>(url: string, opts: { headers?: Record<string, string>; auth?: PluginHttpAuth } = {}) {
       const response = await answer({ method: "GET", url, headers: { ...opts.headers }, ...(opts.auth ? { auth: opts.auth } : {}) });
       const rawText = await response.text();
+      requireHttp();
       let data: T | null = null;
       try {
         data = rawText ? (JSON.parse(rawText) as T) : null;
@@ -423,9 +439,11 @@ export async function createTestHost(plugin: AnyPlugin, options: TestHostOptions
       return { status: response.status, ok: response.ok, url: response.url || url, headers: response.headers };
     },
     async graphql<T>(url: string, query: string, variables?: Record<string, unknown>, opts: { headers?: Record<string, string>; auth?: PluginHttpAuth } = {}) {
+      requireHttp();
       if (/^\s*(mutation|subscription)\b/i.test(query)) throw new ReadOnlyViolationError("Only GraphQL queries are allowed.");
       const response = await answer({ method: "POST", url, headers: { ...opts.headers }, ...(opts.auth ? { auth: opts.auth } : {}), graphql: { query, ...(variables ? { variables } : {}) } });
       const body = (await response.json()) as { data?: T; errors?: unknown };
+      requireHttp();
       if (body.errors) throw new Error(`GraphQL errors: ${JSON.stringify(body.errors).slice(0, 300)}`);
       return body.data as T;
     },
@@ -546,22 +564,27 @@ export async function createTestHost(plugin: AnyPlugin, options: TestHostOptions
     goals: {
       emitWebhook(tag, context) {
         allow("automation", "webhook");
-        goalEvents.push({ tag, context });
+        if (active) goalEvents.push({ tag, context });
         return 0;
       },
     },
     conversations: {
       isEnabled: (scopeKey) => parseScope(scopeKey) !== null && enabledIn(scopeKey),
-      list: () => [...new Set([...switches.keys(), ...history.keys(), ...titles.keys()])].filter((scopeKey) => parseScope(scopeKey) !== null && enabledIn(scopeKey)).sort(),
+      list() {
+        requireActive();
+        return [...new Set([...switches.keys(), ...history.keys(), ...titles.keys()])].filter((scopeKey) => parseScope(scopeKey) !== null && enabledIn(scopeKey)).sort();
+      },
     },
     llm: {
-      generate(request) {
+      async generate(request) {
         allow("automation", "llm");
+        requireActive();
         if (request?.scopeKey !== undefined) reachable(request.scopeKey);
         if (!/^[a-z][a-z0-9-]{0,31}$/.test(String(request?.purpose))) throw new PluginToolError("purpose must be a short lower-case label such as \"summary\".");
         if (!Array.isArray(request.messages) || request.messages.length === 0) throw new PluginToolError("messages must not be empty.");
         // As the host does: one call of a plugin at a time, so two cannot both slip under the limit.
         const run = llmLane.catch(() => undefined).then(async () => {
+          requireActive();
           if (state.llmUsed >= budgetLimit) throw new PluginBudgetError(pluginId, budgetLimit, state.llmUsed);
           llmCalls.push(request);
           if (!options.llm) throw new Error("createTestHost: no llm handler");
@@ -580,12 +603,14 @@ export async function createTestHost(plugin: AnyPlugin, options: TestHostOptions
       },
       budget() {
         allow("automation", "llm");
+        requireActive();
         return budget();
       },
     },
     history: {
       recent(scopeKey, limit = 20) {
         allow("storage", "chat-history");
+        requireActive();
         reachable(scopeKey);
         const count = Math.min(Math.max(Math.trunc(limit) || 20, 1), 50);
         return (history.get(scopeKey) ?? []).slice(-count);
@@ -594,6 +619,7 @@ export async function createTestHost(plugin: AnyPlugin, options: TestHostOptions
     memory: {
       async search(scopeKey, query, opts = {}) {
         allow("storage", "memory");
+        requireActive();
         reachable(scopeKey);
         const words = String(query).toLowerCase().split(/\s+/).filter(Boolean);
         return (memory.get(scopeKey) ?? [])
@@ -602,6 +628,7 @@ export async function createTestHost(plugin: AnyPlugin, options: TestHostOptions
       },
       async save(scopeKey, fact, opts = {}) {
         allow("storage", "memory");
+        if (!active) return { status: "refused", reason: "the plugin is not active" };
         reachable(scopeKey);
         const text = typeof fact === "string" ? fact.replace(/\s+/g, " ").trim() : "";
         if (!text || text.length > 500) return { status: "refused", reason: "a fact is 1 to 500 characters" };
@@ -628,25 +655,30 @@ export async function createTestHost(plugin: AnyPlugin, options: TestHostOptions
       },
     },
     tool(spec) {
+      requireActive();
       if (typeof spec?.name !== "string") throw new Error(`plugin ${pluginId}: a tool needs a name`);
       allow("tools", spec.name);
       if (tools.has(spec.name)) throw new Error(`plugin ${pluginId}: tool ${spec.name} is registered twice`);
       tools.set(spec.name, spec as unknown as PluginToolSpec);
     },
     playbook(def) {
+      requireActive();
       allow("automation", `playbook:${def.id}`);
       playbooks.set(def.id, def as unknown as PluginPlaybookDefinition);
     },
     channel(driver) {
+      requireActive();
       allow("channel", driver.platform);
       drivers.push(driver);
     },
     webhook(handler) {
+      requireActive();
       allow("automation", "webhook");
       if (webhook) throw new Error(`plugin ${pluginId}: webhook handler is already registered`);
       webhook = handler;
     },
     command(spec) {
+      requireActive();
       const name = typeof spec?.name === "string" ? spec.name : "";
       if (!COMMAND_NAME_RE.test(name) || RESERVED_COMMANDS.includes(name)) throw new Error(`plugin ${pluginId}: command /${name}: invalid or reserved name`);
       allow("automation", `command:${name}`);
@@ -657,6 +689,7 @@ export async function createTestHost(plugin: AnyPlugin, options: TestHostOptions
       commands.set(name, spec);
     },
     on(event: string, handler: (...args: never[]) => unknown) {
+      requireActive();
       if (typeof handler !== "function") throw new Error(`plugin ${pluginId}: on("${event}") needs a handler`);
       if (event === "message") allow("automation", "observe:message");
       else if (event === "member" || event === "reaction") allow("automation", `event:${event}`);
@@ -664,6 +697,7 @@ export async function createTestHost(plugin: AnyPlugin, options: TestHostOptions
       (handlers[event as keyof typeof handlers] as unknown[]).push(handler);
     },
     skill(spec) {
+      requireActive();
       allow("automation", "skills");
       if (!/^[a-z][a-z0-9-]{0,31}$/.test(String(spec?.id)) || !spec.name?.trim() || !spec.description?.trim() || !spec.content?.trim()) {
         throw new Error(`plugin ${pluginId}: skill ${String(spec?.id)}: id, name, description and content are required`);
@@ -671,6 +705,7 @@ export async function createTestHost(plugin: AnyPlugin, options: TestHostOptions
       skills.push(spec);
     },
     provide(kind: string, provider: unknown) {
+      requireActive();
       if (kind === "search") {
         allow("automation", "provider:search");
         if (searchProvider) throw new Error(`plugin ${pluginId}: a search provider is already registered`);
@@ -688,16 +723,32 @@ export async function createTestHost(plugin: AnyPlugin, options: TestHostOptions
       }
     },
     every(ms, fn) {
+      requireActive();
       allow("automation", "interval");
       if (!Number.isFinite(ms) || ms < 60_000) throw new Error(`plugin ${pluginId}: an interval is at least 60 000 ms`);
       timers.push(fn);
     },
     onDispose(fn) {
+      requireActive();
       disposers.push(fn);
     },
   };
 
-  await plugin.setup(api as never);
+  let stopping: Promise<void> | undefined;
+  const stopHost = () => stopping ??= (async () => {
+    active = false;
+    lifetime.abort(new Error("plugin stopped"));
+    const results = await Promise.allSettled(disposers.reverse().map(async (dispose) => dispose()));
+    disposed.abort();
+    const failure = results.find((result) => result.status === "rejected");
+    if (failure) throw failure.reason;
+  })();
+
+  try { await plugin.setup(api as never); }
+  catch (err) {
+    await stopHost().catch(() => undefined);
+    throw err;
+  }
 
   const callerOf = (input: Partial<PluginCaller> | undefined): PluginCaller => {
     const isOwner = input?.isOwner ?? false;
@@ -876,7 +927,7 @@ export async function createTestHost(plugin: AnyPlugin, options: TestHostOptions
           ...eventContext(chatOf(message.scopeKey), lifetime.signal, { free: true }),
           async edit(markdown, editOptions = {}) {
             const text = typeof markdown === "string" ? markdown.trim() : "";
-            if (!text) return false;
+            if (!text || !enabledIn(message.scopeKey)) return false;
             message.markdown = text;
             message.buttons = checkButtons(editOptions.buttons);
             message.edited = true;
@@ -888,25 +939,31 @@ export async function createTestHost(plugin: AnyPlugin, options: TestHostOptions
     },
 
     async search(query) {
+      requireActive();
       if (!searchProvider) throw new Error("createTestHost: the plugin registered no search provider");
       return searchProvider.search(typeof query === "string" ? { query, count: 5 } : query, { http, signal: lifetime.signal });
     },
     async fetchKb(importerId, source, previous = new Map()) {
+      requireActive();
       const importer = importers.get(importerId);
       if (!importer) throw new Error(`createTestHost: no knowledge-base importer named ${importerId}`);
       return importer.fetch(importer.sourceSchema.parse(source), { http, signal: lifetime.signal, storage: guarded("", "plugin"), previous, log });
     },
     async webhook(request) {
+      requireActive();
       if (!webhook) throw new Error("createTestHost: the plugin registered no webhook");
       return webhook(request);
     },
     async channel(opts = {}) {
+      requireActive();
       const driver = opts.platform === undefined ? drivers[0] : drivers.find((candidate) => candidate.platform === opts.platform);
       if (!driver) throw new Error(`createTestHost: the plugin registered no channel driver${opts.platform ? ` for ${opts.platform}` : ""}`);
       const instanceId = opts.instanceId ?? "test";
       if (!/^[a-z0-9][a-z0-9_-]{0,31}$/.test(instanceId)) throw new Error(`createTestHost: invalid instance id ${instanceId}`);
       const secrets = new Map(Object.entries(opts.secrets ?? {}));
       const stopper = new AbortController();
+      const finished = new AbortController();
+      const closed = AbortSignal.any([finished.signal, disposed.signal]);
       const signal = AbortSignal.any([stopper.signal, lifetime.signal]);
       const events: InboundEvent[] = [];
       const channelRequests: Request[] = [];
@@ -919,24 +976,19 @@ export async function createTestHost(plugin: AnyPlugin, options: TestHostOptions
         events.push(event);
       };
       const store = rawStore(`channel:${instanceId}`);
-      const guard = () => allow("storage", "plugin");
       const ctx: ChannelInstanceContext = {
         instanceId,
         platform: driver.platform,
         name: opts.name ?? instanceId,
         config: (driver.instanceConfigSchema as z.ZodType).parse(opts.config ?? {}),
         proxyMode: opts.proxyMode ?? "inherit",
-        log,
-        storage: {
-          get: (key) => (guard(), store.get(key)),
-          set: (key, value) => (guard(), store.set(key, value)),
-          delete: (key) => (guard(), store.delete(key)),
-          keys: (prefix) => (guard(), store.keys(prefix)),
-        },
+        log: logger(closed),
+        storage: guarded(`channel:${instanceId}`, "plugin", closed),
         secrets: {
           consumer: `channel:${instanceId}`,
-          has: (name) => secrets.has(name),
+          has(name) { requireActive(signal); return secrets.has(name); },
           resolve(name) {
+            requireActive(signal);
             const value = secrets.get(name);
             if (value === undefined) throw new PluginPermissionError(pluginId, "secrets", name);
             return value;
@@ -944,18 +996,22 @@ export async function createTestHost(plugin: AnyPlugin, options: TestHostOptions
         },
         http: {
           async fetch(input, init) {
-            const request = new Request(String(input), init);
+            requireHttp(signal);
+            const request = new Request(String(input), { ...init, signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal });
             const url = new URL(request.url);
             if (url.protocol !== "https:" && url.protocol !== "http:") throw new PluginToolError(`Invalid URL: ${request.url}`);
             if (!hostAllowed(permissions.network, url.hostname)) throw new PluginPermissionError(pluginId, "network", url.hostname);
             // `clone()` is typed by the fetch implementation, not as the global `Request`.
             channelRequests.push(request.clone() as unknown as Request);
             if (!opts.http) throw new Error(`createTestHost: no http handler for ${request.method} ${request.url}`);
-            return opts.http(request);
+            const response = await opts.http(request);
+            requireHttp(signal);
+            return response;
           },
         },
         ws: {
           connect() {
+            requireActive(signal);
             throw new Error("createTestHost: the mock host opens no WebSocket; test the driver's frame handling directly");
           },
         },
@@ -964,31 +1020,34 @@ export async function createTestHost(plugin: AnyPlugin, options: TestHostOptions
         wsPath: `/ws/channel/${instanceId}`,
         inbound: {
           async dispatch(event) {
-            if (!running) return false;
+            if (!running || signal.aborted) return false;
             accept(event);
             return true;
           },
         },
-        actions: { lookup: () => null },
-        verification: { isPending: () => false },
-        reportStatus: (status) => void statuses.push({ ...status }),
+        actions: { lookup() { requireActive(signal); return null; } },
+        verification: { isPending() { requireActive(signal); return false; } },
+        reportStatus(status) { if (!signal.aborted) statuses.push({ ...status }); },
       };
       const adapter = await driver.createInstance(ctx);
       for (const tool of adapter.tools ?? []) allow("tools", tool.name);
-      const stop = async () => {
-        if (!running) return;
+      let stopping: Promise<void> | undefined;
+      const stop = () => stopping ??= (async () => {
+        const started = running;
         running = false;
         stopper.abort(new Error("instance stopped"));
-        await adapter.stop();
-      };
+        try { if (started) await adapter.stop(); }
+        finally { finished.abort(); }
+      })();
       if (opts.start !== false) {
         await adapter.start(accept);
         running = true;
-        disposers.push(stop);
       }
+      disposers.push(stop);
       return { ctx, adapter, events, requests: channelRequests, statuses, logs, storage: store, stop };
     },
     async tick() {
+      requireActive();
       for (const fn of timers) await fn(lifetime.signal);
     },
     playbookContext<P>(params: P, overrides: Partial<PluginPlaybookContext<P>> = {}) {
@@ -1014,12 +1073,7 @@ export async function createTestHost(plugin: AnyPlugin, options: TestHostOptions
         gaps,
       };
     },
-    async stop() {
-      if (!active) return;
-      active = false;
-      lifetime.abort(new Error("plugin stopped"));
-      for (const dispose of disposers.reverse()) await dispose();
-    },
+    stop: stopHost,
   };
   return host;
 }
