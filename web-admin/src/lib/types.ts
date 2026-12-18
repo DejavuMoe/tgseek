@@ -37,7 +37,8 @@ export interface BudgetView {
   dayStart: number;
 }
 /** A provider whose API keys are resting after a refusal or a rate limit. */
-export interface KeyCooldown { providerId: string; resting: number; keys: number; until: number }
+export interface KeyCooldown { providerId: string; resting: number; keys: number; until: number; reasons?: Record<string, number> }
+export interface Cooldown { until: number; reason?: string }
 
 export interface Overview {
   version: string; revision: string;
@@ -55,7 +56,7 @@ export interface Overview {
     backups: Array<{ providerId: string; modelId: string }>;
     checkedAt: number | null; selectedAt: number | null; note: string;
   };
-  cooldowns: Array<{ target: string; until: number }>;
+  cooldowns: Array<Cooldown & { target: string }>;
   usageByChat?: ChatSpend[];
   usageFailures24h?: UsageFailure[];
   usageFailures7d?: UsageFailure[];
@@ -67,6 +68,8 @@ export interface Overview {
 }
 
 export interface ProviderModel {
+  cooldown: Cooldown | null;
+  usage7d: { calls: number; failures: number; inputTokens: number; cachedTokens: number; outputTokens: number; costMicroUsd: number; cacheRate: number | null } | null;
   providerId: string; modelId: string; displayName: string;
   protocol: Protocol | null; baseUrl: string | null; supportsVision: boolean | null; enabled: boolean;
   effectiveProtocol: Protocol; effectiveBaseUrl: string; effectiveVision: boolean;
@@ -315,6 +318,7 @@ export interface RuntimeSettingsValues {
   defaultLocale: Locale;
   /** Web search (v0.6.3); a change always sends the whole object. */
   search: SearchSettings;
+  nativeSearchProviders: Record<string, NativeSearchPolicy>;
   /** Plugin development mode (v0.6.4): another build of an installed plugin may be uploaded with the development token. */
   pluginDevMode: boolean;
   /** Host names the console answers to; empty answers to any (an IP address and localhost always pass). */
@@ -330,8 +334,10 @@ export type SearchMode = "off" | "auto" | "native" | "backend";
 export type SearchBackend = "searxng" | "brave" | "tavily" | "plugin";
 /** What answers a search: a configured service, the chat model's own search, or a plugin (`plugin:<id>`). */
 export type SearchProvider = Exclude<SearchBackend, "plugin"> | "native" | `plugin:${string}`;
+export type NativeSearchPolicy = "auto" | "on" | "off";
 /** Why search cannot run although it is switched on (`SEARCH_PROBLEMS` in src/web/search/index.ts). */
 export type SearchProblem =
+  | "provider_search_off"
   | "no_backend" | "no_address" | "no_key" | "no_vault" | "no_chat_model" | "no_native_search" | "native_unknown" | "nothing_available"
   | "no_plugin" | "plugin_unavailable";
 export interface SearchSettings {
@@ -349,7 +355,13 @@ export interface SearchSettings {
   maxResults: number;
   access: "all" | "owner";
 }
-export interface SearchStatus { mode: SearchMode; provider: SearchProvider | null; problem?: SearchProblem; /** One real search can find out whether the chat model searches by itself. */ detectable?: true }
+export interface SearchStatus {
+  mode: SearchMode; provider: SearchProvider | null; problem?: SearchProblem;
+  backendProblem?: SearchProblem;
+  fallbackReason?: "backend_unconfigured" | "backend_unavailable";
+  /** One real search can find out whether the chat model searches by itself. */
+  detectable?: true;
+}
 /** `POST /api/search/detect`: what one real search told about the chat model's own search. */
 export interface SearchDetection { result: "works" | "unsupported" | "unclear"; sources: number; answer?: string; httpStatus?: number; /** On an OpenAI-compatible API: the way of asking that returned sources. */ dialect?: string; status: SearchStatus }
 /** A search provider a running plugin offers (`GET /api/search/status`). */
@@ -385,7 +397,11 @@ export interface GroupRulesView {
   scopeKey: string;
   rules: GroupRules;
   /** What the channel can do for the rules; null moderation when it has no moderation actions (or is offline). */
-  channel: { moderation: { unpin: boolean; banSenderChat: boolean } | null };
+  channel: {
+    moderation: { unpin: boolean; banSenderChat: boolean } | null;
+    botStatus?: "admin" | "member" | "not_member" | "unknown";
+    recentFailures?: number;
+  };
 }
 
 /** One thing a group rule did. */
@@ -422,6 +438,7 @@ export interface ConversationView {
   selfRemind: boolean;
   /** The model this conversation answers with; null uses the chat slot's. */
   modelOverride: ModelRef | null;
+  reasoningEffort?: ReasoningEffort | null;
   defaultLocale: Locale;
 }
 /** Who may talk to the bot in one group: owners only, the group's admins, or every member. */
@@ -432,7 +449,9 @@ export interface OnboardingGroup {
   /** Somebody chose for this group (it is open to a role, or an owner said to keep it closed). */
   decided: boolean;
 }
-export type HealthHint =
+export type HealthHint = { id: string } & (
+  | { code: "low_prompt_cache"; providerId: string; modelId: string; calls: number; inputTokens: number; cachedTokens: number; rate: number }
+  | { code: "rules_failing"; scopeKey: string; title: string; failures: number; windowHours: number }
   | { code: "self_service_wanted"; scopeKey: string; title: string; kind: "self_mute" | "self_kick" | "self_delete" | "self_remind"; count: number }
   | { code: "access_closed"; groups: number }
   | { code: "digest_unset" }
@@ -440,10 +459,12 @@ export type HealthHint =
   | { code: "jobs_attention"; failed: number; uncertain: number }
   | { code: "search_off"; problem?: SearchProblem }
   /** `message` is English text from the channel plugin. */
-  | { code: "channel_problem"; instanceId: string; problem: string; message: string };
+  | { code: "channel_problem"; instanceId: string; problem: string; message: string }
+);
 export interface OnboardingView {
   access: OnboardingGroup[];
   hints: HealthHint[];
+  dismissedHints: { count: number; ids: string[] };
   testMessage: { sentAt: number | null; owners: number };
 }
 export interface TestMessageResult { sent: number; failed: Array<{ instanceId: string; error: string }>; sentAt: number | null }

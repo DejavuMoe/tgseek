@@ -68,7 +68,10 @@
     busy = true;
     error = "";
     try {
-      take(save ? await api<GroupRulesView>(path, "PUT", current) : await api<GroupRulesView>(path));
+      const next = save ? await api<GroupRulesView>(path, "PUT", current) : await api<GroupRulesView>(path);
+      // Only GET probes the bot's membership.
+      if (save && view?.channel.botStatus) next.channel.botStatus ??= view.channel.botStatus;
+      take(next);
       if (save) {
         toast(t("rules.saved"));
         void loadLog();
@@ -113,7 +116,17 @@
   </div>
   {#if error}<div class="card-body"><Notice tone="danger">{error} <button class="btn sm" type="button" onclick={() => sync()}>{t("common.retry")}</button></Notice></div>{/if}
   {#if view && draft}
-    {#if !view.channel.moderation}<div class="card-body"><Notice tone="warn">{t("rules.noModeration")}</Notice></div>{/if}
+    {#if !view.channel.moderation}
+      <div class="card-body"><Notice tone="warn">{t("rules.noModeration")}</Notice></div>
+    {:else}
+      {#if view.channel.botStatus === "member" || view.channel.botStatus === "not_member"}
+        <div class="card-body"><Notice tone="warn">{t("rules.needsAdmin")}</Notice></div>
+      {/if}
+      {@const failures = view.channel.recentFailures ?? 0}
+      {#if failures > 0}
+        <div class="card-body"><Notice tone="warn">{t("rules.failures", { n: failures })}</Notice></div>
+      {/if}
+    {/if}
     <div class="settings">
       <Setting title={t("rules.flood")} description={t("rules.floodHint")}>
         <Switch checked={draft.flood.enabled} disabled={busy} label={t("rules.flood")} onchange={(v) => (draft!.flood.enabled = v)} />

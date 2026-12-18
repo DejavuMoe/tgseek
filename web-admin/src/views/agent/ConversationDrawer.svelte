@@ -6,7 +6,7 @@
   import SelfServiceSettings from "./SelfServiceSettings.svelte";
   import { api, enc, errorText } from "../../lib/api";
   import { LANGS, t } from "../../lib/i18n.svelte";
-  import type { BusyMode, ConversationView, Engagement, Locale, ModelRef, ProvidersResponse, StreamingMode, VoiceReplyMode } from "../../lib/types";
+  import type { BusyMode, ConversationView, Engagement, Locale, ModelRef, ProvidersResponse, ReasoningEffort, StreamingMode, VoiceReplyMode } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
   import { fitsSlot } from "../labels";
 
@@ -37,6 +37,7 @@
   let selfRemind = $state(false);
   /** The model this conversation answers with: `provider/model` (the provider id never holds a slash), or FOLLOW_SLOT. */
   let modelChoice = $state<string>(FOLLOW_SLOT);
+  let effort = $state<ReasoningEffort | "">("");
   /** Models of the enabled providers, for the model choice. */
   let catalog = $state<ModelRef[]>([]);
   let loadError = $state("");
@@ -58,6 +59,7 @@
     selfKick = next.selfKick;
     selfDeleteMaxMin = next.selfDeleteMaxMin;
     selfRemind = next.selfRemind;
+    effort = next.reasoningEffort ?? "";
     modelChoice = next.modelOverride ? refValue(next.modelOverride) : FOLLOW_SLOT;
   }
   const refValue = (ref: ModelRef) => ref.providerId + "/" + ref.modelId;
@@ -79,7 +81,7 @@
   );
   /** Only what the operator changed; engagement fields only for a group. */
   const patch = $derived.by(() => {
-    const out: Partial<Pick<ConversationView, "engagement" | "followupWindowSec" | "locale" | "streaming" | "whileBusy" | "voiceReply" | "selfMuteMaxSec" | "selfKick" | "selfDeleteMaxMin" | "selfRemind" | "modelOverride">> = {};
+    const out: Partial<Pick<ConversationView, "engagement" | "followupWindowSec" | "locale" | "streaming" | "whileBusy" | "voiceReply" | "selfMuteMaxSec" | "selfKick" | "selfDeleteMaxMin" | "selfRemind" | "modelOverride" | "reasoningEffort">> = {};
     if (!view) return out;
     if (isGroup && engagement !== view.engagement) out.engagement = engagement;
     if (isGroup && windowSec !== view.followupWindowSec && !windowError) out.followupWindowSec = windowSec!;
@@ -92,6 +94,7 @@
     if (isGroup && selfKick !== view.selfKick) out.selfKick = selfKick;
     if (isGroup && selfDeleteMaxMin !== view.selfDeleteMaxMin) out.selfDeleteMaxMin = selfDeleteMaxMin;
     if (isGroup && selfRemind !== view.selfRemind) out.selfRemind = selfRemind;
+    if (view.reasoningEffort !== undefined && (effort || null) !== view.reasoningEffort) out.reasoningEffort = effort || null;
     if (modelChoice !== (view.modelOverride ? refValue(view.modelOverride) : FOLLOW_SLOT)) out.modelOverride = refOf(modelChoice);
     return out;
   });
@@ -192,6 +195,17 @@
       <Field label={t("conv.model")} hint={t("conv.modelHint")}>
         <Select label={t("conv.model")} bind:value={modelChoice} disabled={busy} options={modelOptions} />
       </Field>
+      {#if view.reasoningEffort !== undefined}
+        <Field label={t("conv.effort")}>
+          <Select label={t("conv.effort")} bind:value={effort} disabled={busy} options={[
+            { value: "", label: t("conv.effort.default") },
+            { value: "off", label: t("sdrawer.effort.off") },
+            { value: "low", label: t("sdrawer.effort.low") },
+            { value: "medium", label: t("sdrawer.effort.medium") },
+            { value: "high", label: t("sdrawer.effort.high") },
+          ]} />
+        </Field>
+      {/if}
       {#if isGroup}
         <SelfServiceSettings {view} {busy} bind:selfMuteMaxSec bind:selfKick bind:selfDeleteMaxMin bind:selfRemind />
       {/if}

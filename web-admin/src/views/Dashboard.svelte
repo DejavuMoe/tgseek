@@ -1,5 +1,6 @@
 <script lang="ts">
   import { untrack } from "svelte";
+  import { SvelteSet } from "svelte/reactivity";
   import Badge from "../components/Badge.svelte";
   import BarChart from "../components/BarChart.svelte";
   import Empty from "../components/Empty.svelte";
@@ -10,7 +11,7 @@
   import Section from "../components/Section.svelte";
   import Segmented from "../components/Segmented.svelte";
   import Stats, { type StatItem } from "../components/Stats.svelte";
-  import { api, ApiError, errorText, peek } from "../lib/api";
+  import { api, ApiError, enc, errorText, peek } from "../lib/api";
   import { type AsyncState, dataOf, errorOf, fail, idle, loading, settle } from "../lib/async-state";
   import { compact, dayLabel, money, datetime, datetimeFull, duration, joinList, list, ms, percent, relative } from "../lib/format";
   import { t } from "../lib/i18n.svelte";
@@ -231,10 +232,36 @@
   const instanceName = (id: string) => channels.find((channel) => channel.id === id)?.name || id;
 
   /** Something to look at, as a sentence plus where to fix it. */
-  interface Attention { text: string; cta: string; go: () => void }
+  interface Attention { id?: string; reason?: string; text: string; cta: string; go: () => void }
+
+  const dismissed = $derived(onboarding?.dismissedHints?.count ?? 0);
+  const changingHints = new SvelteSet<string | null>();
+  // null restores all hints, so it must not overlap an individual dismissal.
+  async function changeHints(id: string | null) {
+    if (changingHints.has(null) || changingHints.has(id) || (id === null && changingHints.size)) return;
+    changingHints.add(id);
+    try {
+      await api(id === null ? "health-hints/restore" : "health-hints/" + enc(id) + "/dismiss", "POST");
+      await poller.poke();
+    } catch (err) {
+      toast(errorText(err), "danger");
+    } finally {
+      changingHints.delete(id);
+    }
+  }
 
   function hintView(hint: HealthHint): Attention {
     switch (hint.code) {
+      case "low_prompt_cache":
+        return {
+          text: t("dash.hint.cache", { model: hint.providerId + "/" + hint.modelId, rate: percent(hint.rate, 1) }),
+          cta: t("dash.hint.cooldownCta"), go: () => navigate("models"),
+        };
+      case "rules_failing":
+        return {
+          text: t("dash.hint.rules", { title: hint.title || hint.scopeKey, n: hint.failures, hours: hint.windowHours }),
+          cta: t("dash.hint.review"), go: () => navigate("agent", "rbac?scope=" + enc(hint.scopeKey)),
+        };
       case "self_service_wanted": {
         const label = { self_mute: "conv.selfMute", self_kick: "conv.selfKick", self_delete: "conv.selfDelete", self_remind: "conv.selfRemind" } as const;
         return { text: t("dash.hint.wanted", { title: hint.title, action: t(label[hint.kind]), n: hint.count }), cta: t("dash.hint.review"), go: () => navigate("agent", "rbac") };
@@ -266,8 +293,12 @@
   const cooling = $derived((overview?.cooldowns ?? []).filter((c) => c.until > now));
   /** The service's health hints, then every model that is cooling down (the fallback chain itself lives under Models). */
   const attention = $derived<Attention[]>([
-    ...(onboarding?.hints ?? []).map(hintView),
-    ...cooling.map((c) => ({ text: t("dash.hint.cooldown", { model: c.target, when: relative(c.until, now) }), cta: t("dash.hint.cooldownCta"), go: () => navigate("models") })),
+    ...(onboarding?.hints ?? []).map((hint) => ({ ...hintView(hint), id: hint.id })),
+    ...cooling.map((c) => ({
+      reason: c.reason && usageErrorClassLabel(c.reason),
+      text: t("dash.hint.cooldown", { model: c.target, when: relative(c.until, now) }),
+      cta: t("dash.hint.cooldownCta"), go: () => navigate("models"),
+    })),
   ]);
 
   // ---- Usage ----
@@ -503,18 +534,27 @@
   {#if errors.onboarding}{@render retry(have.onboarding ? "warn" : "danger", t("common.loadFailedWith", { error: errors.onboarding }))}{/if}
 
   <!-- 2. What needs a look: set-up gaps that make the bot seem broken although nothing failed, and models that are cooling down. -->
-  {#if attention.length > 0}
+  {#if attention.length > 0 || dismissed > 0}
     <section class="card hints-card" aria-label={t("dash.hints.title")}>
       <div class="card-header">
         <Icon name="alert" size={16} />
         <h3 class="card-title grow">{t("dash.hints.title")}</h3>
-        <Badge tone="warn">{attention.length}</Badge>
+        {#if attention.length}<Badge tone="warn">{attention.length}</Badge>{/if}
+        {#if dismissed}
+          <button class="btn ghost sm" type="button" disabled={changingHints.size > 0} onclick={() => changeHints(null)}>{t("dash.hint.restore", { n: dismissed })}</button>
+        {/if}
       </div>
       <div class="list">
         {#each attention as item, index (index)}
           <div class="list-item">
-            <div class="list-body"><span class="list-text">{item.text}</span></div>
-            <div class="row-actions"><button class="btn sm" type="button" onclick={item.go}>{item.cta}<Icon name="arrow-right" size={14} /></button></div>
+            <div class="list-body"><span class="list-text tnum">{item.text}</span>{#if item.reason}<Badge tone="warn">{item.reason}</Badge>{/if}</div>
+            <div class="row-actions">
+              {#if item.id}
+                {@const id = item.id}
+                <button class="btn ghost sm" type="button" disabled={changingHints.has(null) || changingHints.has(id)} onclick={() => changeHints(id)}>{t("dash.hint.dismiss")}</button>
+              {/if}
+              <button class="btn sm" type="button" onclick={item.go}>{item.cta}<Icon name="arrow-right" size={14} /></button>
+            </div>
           </div>
         {/each}
       </div>

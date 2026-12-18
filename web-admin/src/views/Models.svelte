@@ -10,14 +10,14 @@
   import Switch from "../components/Switch.svelte";
   import { untrack } from "svelte";
   import { api, enc, errorText, peek } from "../lib/api";
-  import { compact, datetimeFull, list, ms, relative, splitModelKey, tokensShort } from "../lib/format";
+  import { compact, datetimeFull, list, ms, percent, relative, splitModelKey, tokensShort } from "../lib/format";
   import { t } from "../lib/i18n.svelte";
   import { none, open as openOverlay, type Overlay } from "../lib/overlay";
   import { createPoller } from "../lib/poller";
   import { latest } from "../lib/request-guard";
   import type { Overview, Preset, Protocol, Provider, ProviderModel, ProvidersResponse, ProxyRouting, Slot, SlotName, TextSlotName } from "../lib/types";
   import { confirmAction, toast } from "../lib/ui.svelte";
-  import { fitsSlot, isMultimodalSlot, modelKindLabel, MULTIMODAL_SLOT_ORDER, OPTIONAL_TEXT_SLOTS, protocolLabel, proxyModeLabel, slotHint, slotLabel, slotModelKind, SLOT_ORDER } from "./labels";
+  import { fitsSlot, isMultimodalSlot, modelKindLabel, MULTIMODAL_SLOT_ORDER, OPTIONAL_TEXT_SLOTS, protocolLabel, proxyModeLabel, slotHint, slotLabel, slotModelKind, SLOT_ORDER, usageErrorClassLabel } from "./labels";
   import ModelDrawer from "./models/ModelDrawer.svelte";
   import ProviderDrawer from "./models/ProviderDrawer.svelte";
   import FallbackDrawer from "./models/FallbackDrawer.svelte";
@@ -424,14 +424,24 @@
           <dd>
             {#each cooling as item (item.target)}
               {@const target = splitModelKey(item.target)}
-              <span class="row" title={datetimeFull(item.until)}><ModelName provider={target.provider} model={target.model} /><Badge tone="warn">{t("fb.cooldownEnds", { when: relative(item.until, now) })}</Badge></span>
+              <span class="row" title={datetimeFull(item.until)}>
+                <ModelName provider={target.provider} model={target.model} />
+                {#if item.reason}<span>{usageErrorClassLabel(item.reason)}</span>{/if}
+                <Badge tone="warn">{t("fb.cooldownEnds", { when: relative(item.until, now) })}</Badge>
+              </span>
             {:else}<span class="fg-2">{t("fb.noCooldowns")}</span>{/each}
           </dd>
           {#if restingKeys.length}
             <dt>{t("keys.resting")}</dt>
             <dd>
               {#each restingKeys as item (item.providerId)}
-                <span class="row" title={datetimeFull(item.until)}><span class="mono">{item.providerId}</span><Badge tone="warn">{t("keys.restingOf", { n: item.resting, total: item.keys, when: relative(item.until, now) })}</Badge></span>
+                <span class="row" title={datetimeFull(item.until)}>
+                  <span class="mono">{item.providerId}</span>
+                  {#each Object.entries(item.reasons ?? {}) as [reason, count]}
+                    <span class="tnum">{usageErrorClassLabel(reason)} ({count})</span>
+                  {/each}
+                  <Badge tone="warn">{t("keys.restingOf", { n: item.resting, total: item.keys, when: relative(item.until, now) })}</Badge>
+                </span>
               {/each}
             </dd>
           {/if}
@@ -505,7 +515,7 @@
         {#if provider.models.length}
           <div class="table-scroll">
             <table class="table">
-              <thead><tr><th>{t("catalog.col.model")}</th><th class="cell-nowrap">{t("catalog.col.protocol")}</th><th class="cell-nowrap">{t("catalog.col.cap")}</th><th class="cell-actions">{t("common.actions")}</th></tr></thead>
+              <thead><tr><th>{t("catalog.col.model")}</th><th class="cell-nowrap">{t("catalog.col.protocol")}</th><th class="cell-nowrap">{t("catalog.col.cap")}</th><th class="num">{t("catalog.col.cache")}</th><th class="cell-actions">{t("common.actions")}</th></tr></thead>
               <tbody>
                 {#each provider.models as model (model.modelId)}
                   {@const key = "m:" + provider.id + "/" + model.modelId}
@@ -527,6 +537,7 @@
                         {#if model.tokenRatio !== null}<span class="cell-sub" title={t("catalog.ratioHint")}>{t("catalog.ratio", { ratio: model.tokenRatio.toFixed(2) })}</span>{/if}
                       </div>
                     </td>
+                    <td class="num tnum">{model.usage7d?.calls && model.usage7d.cacheRate != null ? percent(model.usage7d.cacheRate, 1) : "—"}</td>
                     <td class="cell-actions">
                       <div class="row-actions">
                         {@render testResult(key)}

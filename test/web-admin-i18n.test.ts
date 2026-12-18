@@ -6,6 +6,7 @@
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
+import { SEARCH_PROBLEMS } from "../src/web/search";
 import { EN, ZH } from "../web-admin/src/lib/i18n";
 
 const SRC = resolve(import.meta.dir, "../web-admin/src");
@@ -79,6 +80,11 @@ describe("web admin i18n", () => {
     const en = Object.keys(EN).sort();
     expect(en.filter((key) => !(key in ZH))).toEqual([]);
     expect(zh.filter((key) => !(key in EN))).toEqual([]);
+  });
+
+  test("every search problem from the service has a console label", () => {
+    const labels = keysIn(readFileSync(join(SRC, "views/labels.ts"), "utf8"));
+    for (const code of Object.keys(SEARCH_PROBLEMS)) expect(labels).toContain("srch.problem." + code);
   });
 
   test("every literal t() key used in the sources exists", () => {
