@@ -95,6 +95,7 @@ function syncError(err: KbSyncError): PluginRouteError {
       case "KB_SOURCE_LIMIT": return msg("api.kbSources.limit", { max: KB_SYNC_MAX_SOURCES });
       case "KB_SOURCE_FOLDER_TAKEN": return msg("api.kbSources.folderTaken");
       case "KB_SOURCE_NOT_FOUND": return msg("api.kbSources.notFound");
+      case "KB_SOURCE_REMOVING": return msg("api.kbSources.removing");
       case "KB_SOURCE_TIMEOUT": return msg("api.kbSources.timeout");
       case "KB_SOURCE_RESULT": return msg("api.kbSources.result");
       default: return msg("api.kbSources.failed");

@@ -22,6 +22,7 @@ export type AuditCallStatus = "ok" | "error" | "refused" | "skipped";
  */
 export interface ToolAudit {
   v: 1;
+  truncated?: boolean;
   runKind: AuditRunKind;
   /** Who or what started it: a message, the job's schedule, a person pressing "run now", a goal's heartbeat, an event. */
   initiator: string;
@@ -152,7 +153,7 @@ export class ToolAuditRecorder {
     try {
       repo.save({
         turnId: this.base.turnId, scopeKey: this.base.executionScope, laneKey: this.base.laneKey, runKind: this.base.runKind,
-        jobId: this.base.jobId ?? null, createdAt: this.createdAt, audit: this.audit as unknown as Record<string, unknown>,
+        jobId: this.base.jobId ?? null, createdAt: this.createdAt, audit: this.audit,
       });
     } catch (err) {
       log?.warn("the tool record of a turn could not be stored", { turnId: this.base.turnId, err });

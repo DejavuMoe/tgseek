@@ -101,6 +101,21 @@ test("large chat details keep the newest complete messages and still parse when 
   }
 });
 
+test("inspection compacts a 40 KiB config before dropping recent messages", async () => {
+  const { repos, inspect } = inspection();
+  const ids = ["1", "2", "3", "4", "5"];
+  for (const messageId of ids) {
+    recordInbound(repos, inbound({ ...group, messageId, text: "hello", timestampMs: Number(messageId) }));
+  }
+  repos.settings.updateChatConfig(GROUP_SCOPE, { personaOverride: { rules: "r".repeat(40 * 1024) } });
+  const result = await inspect({ chat: GROUP_SCOPE, messages: 5 });
+  expect(result.content.length).toBeLessThan(32_000);
+  const detail = JSON.parse(result.content);
+  expect(detail.truncated).toBe(true);
+  expect(detail.config).toEqual({ chatId: GROUP_ID, chatType: "group" });
+  expect(detail.recentMessages.map((m: { msgId: string }) => m.msgId)).toEqual(ids);
+});
+
 const availability = { offered: [], deferred: [], excluded: {}, missing: [] };
 test("audit keeps the first 40 requests and 80 calls, counts overflow and survives a failed save", () => {
   const repos = freshRepos();
@@ -113,12 +128,12 @@ test("audit keeps the first 40 requests and 80 calls, counts overflow and surviv
     recorder.call({ id: String(i), name: "tool_load", argumentsJson: i ? '{"group":42}' : "{" }, { content: "", isError: false }, i);
   }
   recorder.save(repos.toolAudits);
-  const audit = repos.toolAudits.get("turn")!.audit;
+  const audit = repos.toolAudits.get("turn")!.audit!;
   expect(audit).toMatchObject({ moreRequests: 1, moreCalls: 1, loaded: [], offeredSets: [["tool_load"]] });
   expect(audit.requests).toHaveLength(40);
   expect(audit.calls).toHaveLength(80);
-  expect((audit.requests as object[]).at(-1)).toMatchObject({ model: "39" });
-  expect((audit.calls as object[]).at(-1)).toMatchObject({ ms: 79 });
+  expect(audit.requests.at(-1)).toMatchObject({ model: "39" });
+  expect(audit.calls.at(-1)).toMatchObject({ ms: 79 });
   repos.db.run("DROP TABLE tool_audits");
   const warnings: unknown[] = [];
   const log = silentLog.child({});
@@ -174,8 +189,17 @@ test("both audit readers repair legacy truncated rows without rewriting them", (
     });
     expect(repos.db.query("SELECT audit_json FROM tool_audits").get()).toEqual({ audit_json: raw });
   }
-  repos.db.run("UPDATE tool_audits SET audit_json = '{'");
-  expect(repos.toolAudits.get(auditRow.turnId)).toEqual({ ...auditRow, audit: {} });
+});
+
+test("both audit readers preserve row metadata but return null for corrupt audits", () => {
+  const repos = freshRepos();
+  repos.toolAudits.save({ ...auditRow, audit: sampleAudit });
+  for (const raw of ["{", "null", "[]", "42", "false", '"text"']) {
+    repos.db.query("UPDATE tool_audits SET audit_json = ?").run(raw);
+    const expected = { ...auditRow, audit: null };
+    expect(repos.toolAudits.get(auditRow.turnId)).toEqual(expected);
+    expect(repos.toolAudits.forTurns([auditRow.turnId]).get(auditRow.turnId)).toEqual(expected);
+  }
 });
 
 const group = { instanceId: INSTANCE, platform: PLATFORM, chatId: GROUP_ID, chatType: "group" } as const;
@@ -435,5 +459,5 @@ test("a failed handoff reports the timeout and never promises a background resul
   expect(h.shown().join("\n")).toContain("这次处理超时，已经停止");
   expect(h.repos.durableTasks.list()).toEqual([]);
   const [turn] = h.repos.sessionEvents.laneTurns(OWNER_DM);
-  expect(h.repos.toolAudits.get(turn!.turnId)?.audit.verdict).toMatchObject({ status: "timeout" });
+  expect(h.repos.toolAudits.get(turn!.turnId)?.audit?.verdict).toMatchObject({ status: "timeout" });
 });

@@ -57,6 +57,7 @@ const CORE_FORMATS = {
 export const KB_CORE_OWNER = "core";
 
 const SOURCE_FAILED = "KB_SOURCE_FAILED";
+const SOURCE_REMOVING = "KB_SOURCE_REMOVING";
 
 export class KbSyncError extends Error {
   constructor(
@@ -336,7 +337,7 @@ export class KbSyncService {
     const { kbSources } = this.deps.repos;
     const source = kbSources.get(id);
     if (!source) throw new KbSyncError("KB_SOURCE_NOT_FOUND", "This source does not exist.", 404);
-    if (this.removing.has(id)) throw new KbSyncError(SOURCE_FAILED, "This source is being removed.", 409);
+    if (this.removing.has(id)) throw new KbSyncError(SOURCE_REMOVING, "This source is being removed.", 409);
     this.removing.add(id);
     try {
       await this.running.get(id)?.catch(() => undefined);
@@ -373,7 +374,7 @@ export class KbSyncService {
 
   /** Pulls one source now. A pull that is already under way is joined, not started twice. */
   run(id: number): Promise<KbSourceStats> {
-    if (this.removing.has(id)) return Promise.reject(new KbSyncError(SOURCE_FAILED, "This source is being removed.", 409));
+    if (this.removing.has(id)) return Promise.reject(new KbSyncError(SOURCE_REMOVING, "This source is being removed.", 409));
     const active = this.running.get(id);
     if (active) return active;
     const run = this.pull(id).finally(() => {
