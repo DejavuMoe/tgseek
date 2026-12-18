@@ -1,4 +1,5 @@
 import { SLOT_DEFAULTS } from "../config";
+import type { NativeSearchPolicy } from "../settings";
 import type { Repos } from "../db/repo";
 import type { ModelRef, ModelSlotName, Protocol, Provider } from "../db/repo/providers";
 import { redact, registerSecret, type Logger } from "../logger";
@@ -12,7 +13,7 @@ import { backupAllowed, type FallbackEvent, loadFallbackState, type ModelInfo, p
 import { BudgetExhaustedError, type BudgetService } from "./budget";
 import { MAX_RETRY_HINT_MS } from "./retry-hint";
 import { modelCapabilities, usageCostMicroUsd, type ModelCapabilities } from "./model-catalog";
-import { usageErrorClass, type UsageErrorClass } from "./error-class";
+import { USAGE_ERROR_CLASSES, usageErrorClass, type UsageErrorClass } from "./error-class";
 import { OPENCODE_GO_BASE_URLS } from "./presets";
 import { isContextOverflowError } from "./tokens";
 import {
@@ -89,7 +90,11 @@ export const STREAM_REFUSALS_KEY = "llm_stream_refusals";
 const SCHEMA_REFUSAL_PREFIX = "json:";
 /** A refusal is remembered this long, then streaming is tried again (the provider may have caught up). */
 export const STREAM_REFUSAL_TTL_MS = 7 * 24 * 3_600_000;
-/** `kv_settings` key: `{ "<kind>:<target>": <until epoch ms> }` of the models and API keys that are passed over for now. */
+/**
+ * `kv_settings` key: `{ "<kind>:<target>": <until epoch ms> | { until, reason } }` of the models and API keys that are
+ * passed over for now. `reason` is the class of the failure (`usageErrorClass`, DU-33), never a provider's text; a
+ * bare number is a rest written before reasons were kept.
+ */
 export const COOLDOWNS_KEY = "llm_cooldowns";
 /** Statuses that are about the key and not the model: the provider's next key is tried at once. */
 const KEY_STATUSES = new Set([401, 429]);
@@ -108,26 +113,47 @@ export function keyFingerprint(apiKey: string): string {
   return new Bun.CryptoHasher("sha256").update(apiKey).digest("hex").slice(0, 12);
 }
 
+/** Why a model or a key rests (DU-33): the class of the failure that sent it to rest. */
+export type CooldownReason = UsageErrorClass;
+const COOLDOWN_REASONS: ReadonlySet<string> = new Set(USAGE_ERROR_CLASSES);
+
+/** One rest: until when, and why when that is known. */
+interface Rest {
+  until: number;
+  reason?: CooldownReason;
+}
+
+/** A model passed over for now (`LlmRegistry.cooldowns`). `reason` is absent for a rest written before reasons were kept. */
+export interface ModelCooldown {
+  target: string;
+  until: number;
+  reason?: CooldownReason;
+}
+
 /**
  * The models and API keys that are passed over for a while. Kept in
  * `kv_settings`, so a restart does not send the next request straight back to
- * a provider that just refused. Only fingerprints of keys are stored.
+ * a provider that just refused. Only fingerprints of keys are stored, and only
+ * the class of a failure, never its text.
  */
 class CooldownBook {
-  private map: Map<string, number> | null = null;
+  private map: Map<string, Rest> | null = null;
 
   constructor(
     private readonly repos: Repos,
     private readonly now: () => number,
   ) {}
 
-  private entries(): Map<string, number> {
+  private entries(): Map<string, Rest> {
     if (this.map) return this.map;
-    const map = new Map<string, number>();
+    const map = new Map<string, Rest>();
     try {
       const stored: unknown = JSON.parse(this.repos.settings.get(COOLDOWNS_KEY) ?? "{}");
       if (stored && typeof stored === "object" && !Array.isArray(stored)) {
-        for (const [key, until] of Object.entries(stored)) if (typeof until === "number" && until > this.now()) map.set(key, until);
+        for (const [key, value] of Object.entries(stored)) {
+          const rest = readRest(value);
+          if (rest && rest.until > this.now()) map.set(key, rest);
+        }
       }
     } catch {
       // A damaged record only costs one more refused request.
@@ -138,32 +164,42 @@ class CooldownBook {
 
   private save(): void {
     try {
-      this.repos.settings.set(COOLDOWNS_KEY, JSON.stringify(Object.fromEntries(this.entries())));
+      const out: Record<string, number | Rest> = {};
+      for (const [key, rest] of this.entries()) out[key] = rest.reason ? { until: rest.until, reason: rest.reason } : rest.until;
+      this.repos.settings.set(COOLDOWNS_KEY, JSON.stringify(out));
     } catch {
       // The memory still holds for this process.
     }
   }
 
-  until(key: string): number {
+  private rest(key: string): Rest | undefined {
     const map = this.entries();
-    const until = map.get(key) ?? 0;
-    if (until !== 0 && until <= this.now()) {
+    const rest = map.get(key);
+    if (rest && rest.until <= this.now()) {
       map.delete(key);
       this.save();
-      return 0;
+      return undefined;
     }
-    return until;
+    return rest;
+  }
+
+  until(key: string): number {
+    return this.rest(key)?.until ?? 0;
+  }
+
+  reason(key: string): CooldownReason | undefined {
+    return this.rest(key)?.reason;
   }
 
   active(key: string): boolean {
     return this.until(key) > this.now();
   }
 
-  set(key: string, until: number): void {
+  set(key: string, until: number, reason?: CooldownReason): void {
     const map = this.entries();
     const now = this.now();
-    for (const [known, end] of map) if (end <= now) map.delete(known);
-    map.set(key, until);
+    for (const [known, rest] of map) if (rest.until <= now) map.delete(known);
+    map.set(key, reason ? { until, reason } : { until });
     this.save();
   }
 
@@ -185,10 +221,21 @@ class CooldownBook {
     return cleared;
   }
 
-  list(kind: "m" | "k"): Array<{ target: string; until: number }> {
+  list(kind: "m" | "k"): ModelCooldown[] {
     const now = this.now();
-    return [...this.entries()].filter(([key, until]) => key.startsWith(`${kind}:`) && until > now).map(([key, until]) => ({ target: key.slice(2), until }));
+    return [...this.entries()]
+      .filter(([key, rest]) => key.startsWith(`${kind}:`) && rest.until > now)
+      .map(([key, rest]) => ({ target: key.slice(2), until: rest.until, ...(rest.reason ? { reason: rest.reason } : {}) }));
   }
+}
+
+/** One stored rest: a bare end time (before DU-33) or `{ until, reason }`; a reason that is not a known class is dropped. */
+function readRest(value: unknown): Rest | null {
+  if (typeof value === "number") return Number.isFinite(value) ? { until: value } : null;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const { until, reason } = value as Record<string, unknown>;
+  if (typeof until !== "number" || !Number.isFinite(until)) return null;
+  return typeof reason === "string" && COOLDOWN_REASONS.has(reason) ? { until, reason: reason as CooldownReason } : { until };
 }
 
 /** Aborts after `ms` without a `touch`: the longest silence a stream may have. */
@@ -269,6 +316,8 @@ export class LlmRegistry implements LlmClient {
   private readonly cooling: CooldownBook;
   /** Set at startup: told whenever a request fails over from its primary model. */
   onFallback: ((e: FallbackEvent) => void) | null = null;
+  /** Set at startup: the operator's switch of each provider's own web search (DU-36); absent: `auto` everywhere. */
+  nativeSearchPolicy: ((providerId: string) => NativeSearchPolicy) | null = null;
   /** Set at startup: the daily budgets every slot request is held to. */
   budget: Pick<BudgetService, "assert" | "active" | "limits" | "spent"> | null = null;
   /** Models that refused a streaming request, keyed `provider/model`, with the time the memory lapses. */
@@ -467,7 +516,7 @@ export class LlmRegistry implements LlmClient {
       } catch (err) {
         const status = err instanceof LlmError ? err.status : undefined;
         if (keys.length < 2 || status === undefined || !KEY_STATUSES.has(status)) throw err;
-        this.cooling.set(`k:${target.provider.id}#${keyFingerprint(apiKey)}`, this.now() + (status === 401 ? KEY_AUTH_COOLDOWN_MS : KEY_RATE_COOLDOWN_MS));
+        this.cooling.set(`k:${target.provider.id}#${keyFingerprint(apiKey)}`, this.now() + (status === 401 ? KEY_AUTH_COOLDOWN_MS : KEY_RATE_COOLDOWN_MS), status === 401 ? "auth" : "rate-limit");
         if (i >= keys.length - 1 || stopped()) throw err;
         this.log.warn("llm key refused; trying the provider's next key", { provider: target.provider.id, status, key: i + 1, keys: keys.length });
       }
@@ -486,7 +535,7 @@ export class LlmRegistry implements LlmClient {
       const caps = this.capabilities(target.provider, target.modelId);
       if (needs.documents && !caps.documents) return false;
       if (!needs.nativeSearch) return true;
-      if (caps.nativeSearch === false) return false;
+      if (caps.nativeSearch === false || this.nativeSearchPolicy?.(target.provider.id) === "off") return false;
       // A Chat Completions backup searches only when it is known how: an unknown one would answer from memory.
       return target === primary || target.provider.protocol !== "openai" || (caps.nativeSearch === true && this.searchDialect(target.provider, target.modelId) !== undefined);
     };
@@ -514,18 +563,38 @@ export class LlmRegistry implements LlmClient {
     return this.cooling.active(`m:${target.provider.id}/${target.modelId}`);
   }
 
-  /** Rests a model after a failed call outside `generate`: a minute, or the wait its provider named. */
-  restModel(target: ResolvedTarget, retryAfterMs?: number): void {
-    this.cooling.set(`m:${target.provider.id}/${target.modelId}`, this.now() + cooldownFor(new LlmError("rest", undefined, undefined, { retryAfterMs })));
+  /**
+   * Rests a model after a failed call outside `generate`: a minute, or the wait its provider named. Without a class
+   * of its own, a named wait reads as a rate limit (that is what a provider names one for) and anything else as `other`.
+   */
+  restModel(target: ResolvedTarget, retryAfterMs?: number, reason?: CooldownReason): void {
+    this.cooling.set(
+      `m:${target.provider.id}/${target.modelId}`,
+      this.now() + cooldownFor(new LlmError("rest", undefined, undefined, { retryAfterMs })),
+      reason ?? (retryAfterMs !== undefined ? "rate-limit" : "other"),
+    );
   }
 
-  /** How many of each provider's keys are resting, for the owner's status view. Never a key. */
-  keyCooldowns(): Array<{ providerId: string; resting: number; keys: number; until: number }> {
-    const out: Array<{ providerId: string; resting: number; keys: number; until: number }> = [];
+  /** Why a model rests right now (DU-33); undefined when it does not, or rests from before reasons were kept. */
+  cooldownReason(target: Pick<ResolvedTarget, "provider" | "modelId">): CooldownReason | undefined {
+    return this.cooling.reason(`m:${target.provider.id}/${target.modelId}`);
+  }
+
+  /**
+   * How many of each provider's keys are resting, for the owner's status view. Never a key. `reasons` counts the
+   * resting keys by the class of their failure (`auth`, `rate-limit`).
+   */
+  keyCooldowns(): Array<{ providerId: string; resting: number; keys: number; until: number; reasons: Partial<Record<CooldownReason, number>> }> {
+    const out: Array<{ providerId: string; resting: number; keys: number; until: number; reasons: Partial<Record<CooldownReason, number>> }> = [];
     for (const provider of this.repos.providers.list()) {
       const keys = [...new Set([provider.apiKey, ...provider.apiKeys])];
-      const untils = keys.map((key) => this.cooling.until(`k:${provider.id}#${keyFingerprint(key)}`)).filter((until) => until > this.now());
-      if (untils.length) out.push({ providerId: provider.id, resting: untils.length, keys: keys.length, until: Math.max(...untils) });
+      const rests = keys.map((key) => `k:${provider.id}#${keyFingerprint(key)}`)
+        .map((key) => ({ until: this.cooling.until(key), reason: this.cooling.reason(key) }))
+        .filter((rest) => rest.until > this.now());
+      if (!rests.length) continue;
+      const reasons: Partial<Record<CooldownReason, number>> = {};
+      for (const rest of rests) if (rest.reason) reasons[rest.reason] = (reasons[rest.reason] ?? 0) + 1;
+      out.push({ providerId: provider.id, resting: rests.length, keys: keys.length, until: Math.max(...rests.map((rest) => rest.until)), reasons });
     }
     return out;
   }
@@ -546,8 +615,11 @@ export class LlmRegistry implements LlmClient {
     }
   }
 
-  /** Primaries currently cooling down after a failure (for the owner's status view). */
-  cooldowns(): Array<{ target: string; until: number }> {
+  /**
+   * Models currently cooling down after a failure (for the owner's status view), with the class of the failure
+   * that sent each to rest (DU-33): never a provider's text.
+   */
+  cooldowns(): ModelCooldown[] {
     return this.cooling.list("m");
   }
 
@@ -647,7 +719,7 @@ export class LlmRegistry implements LlmClient {
         // A provider edited while the request ran is asked afresh next time.
         const unchanged = this.repos.providers.get(target.provider.id)?.updatedAt === target.provider.updatedAt;
         // A refused way of asking for search says nothing about the model's health.
-        if (unchanged && !probe && restsModel(err)) this.cooling.set(keyOf(target), this.now() + cooldownFor(err));
+        if (unchanged && !probe && restsModel(err)) this.cooling.set(keyOf(target), this.now() + cooldownFor(err), usageErrorClass(err));
         if (!next || (target === primary && !shouldFallBack(err))) throw err;
         if (dirty) params.onDelta?.({ type: "reset" });
         if (target === primary && unchanged) {
@@ -724,6 +796,9 @@ export class LlmRegistry implements LlmClient {
     const hasToolImages = params.messages.some((message) => message.role === "user" && message.toolImages);
     if (params.requireDocuments && !caps.documents) throw new LlmError("This model cannot read documents.", undefined, undefined, { kind: "unsuitable" });
     if (params.nativeSearch && caps.nativeSearch === false) throw new LlmError("Native search is disabled for this model.", undefined, undefined, { kind: "unsuitable" });
+    if (params.nativeSearch && this.nativeSearchPolicy?.(target.provider.id) === "off") {
+      throw new LlmError("Native search is switched off for this provider.", undefined, undefined, { kind: "unsuitable" });
+    }
     let failure: UsageErrorClass = "other";
     let partial: LlmUsage | undefined;
     const supportsVision = caps.vision;

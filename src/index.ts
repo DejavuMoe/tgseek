@@ -70,7 +70,7 @@ import { SandboxRunner } from "./sandbox/runner";
 import { SandboxJobManager } from "./sandbox/jobs";
 import { TaskRecovery } from "./agent/recovery";
 import { GLOBAL_SCOPE_KEY, instanceIdOfScope } from "./scope";
-import { RuntimeSettings } from "./settings";
+import { nativeSearchPolicy, RuntimeSettings } from "./settings";
 import { SkillManager } from "./skills/manager";
 import { createToolExecutor, registerSkillActions } from "./tools";
 import { createPluginScopeTool } from "./tools/plugins";
@@ -166,6 +166,8 @@ async function main(): Promise<void> {
   // Daily model budgets: the registry refuses a request once one is used up, and the entry points ask first.
   const budget = new BudgetService({ usage: repos.usage, settings: () => settings.values, timeZone: config.timeZone });
   llm.budget = budget;
+  // The operator's switch of each provider's own web search (DU-36), read per request.
+  llm.nativeSearchPolicy = (providerId) => nativeSearchPolicy(settings.values.nativeSearchProviders, providerId);
   const budgetGuard = new BudgetGuard({
     budget,
     repos,
@@ -411,6 +413,7 @@ async function main(): Promise<void> {
   // Web search: a configured backend, or the chat model's own search; follows the web proxy policy.
   const search = new SearchService({
     settings: () => settings.values.search,
+    nativeSearchPolicy: (providerId) => nativeSearchPolicy(settings.values.nativeSearchProviders, providerId),
     vault: secrets,
     llm,
     noteNativeSearch: (providerId, modelId, works) => repos.providers.noteNativeSearch(providerId, modelId, works),

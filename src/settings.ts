@@ -69,6 +69,22 @@ export const searchSettingsSchema = z.strictObject({
   access: z.enum(["all", "owner"]).default("all"),
 });
 export type SearchSettings = z.output<typeof searchSettingsSchema>;
+/**
+ * Whether one model provider's own web search may be used (DU-36): `auto` follows the model's capabilities
+ * and what a real search found, `on` trusts the provider like `native` mode does, `off` never asks it to search,
+ * not even as a backup.
+ */
+export const NATIVE_SEARCH_POLICIES = ["auto", "on", "off"] as const;
+export type NativeSearchPolicy = (typeof NATIVE_SEARCH_POLICIES)[number];
+/** Most providers one installation names a search policy for. */
+export const NATIVE_SEARCH_PROVIDERS_MAX = 64;
+export const nativeSearchProvidersSchema = z
+  .record(z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/), z.enum(NATIVE_SEARCH_POLICIES))
+  .refine((map) => Object.keys(map).length <= NATIVE_SEARCH_PROVIDERS_MAX, { message: `at most ${NATIVE_SEARCH_PROVIDERS_MAX} providers` });
+/** The search policy of one provider; a provider nobody named is `auto`. */
+export function nativeSearchPolicy(map: Readonly<Record<string, NativeSearchPolicy>>, providerId: string): NativeSearchPolicy {
+  return Object.hasOwn(map, providerId) ? map[providerId]! : "auto";
+}
 export const SANDBOX_MODES = ["off", "owner_dm", "owner_anywhere"] as const;
 export const EPISODE_MODES = ["summary", "outline", "off"] as const;
 export type EpisodeMode = (typeof EPISODE_MODES)[number];
@@ -242,6 +258,11 @@ export const runtimeSettingsSchema = z.strictObject({
   defaultLocale: z.enum(LOCALES).default(FALLBACK_LOCALE),
   /** Web search; see `searchSettingsSchema`. Off until the operator configures it. */
   search: searchSettingsSchema.default(() => searchSettingsSchema.parse({})),
+  /**
+   * Per-provider switch of the provider's own web search (provider id -> `auto` / `on` / `off`, DU-36). Kept beside
+   * `search` rather than inside it, so a client that saves the whole search object does not drop it.
+   */
+  nativeSearchProviders: nativeSearchProvidersSchema.default({}),
   /**
    * Plugin development mode: another build of an installed plugin may be
    * uploaded with the development token, without a new approval, while it asks
