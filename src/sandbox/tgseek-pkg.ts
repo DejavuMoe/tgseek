@@ -19,7 +19,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
-  chmodSync, closeSync, constants, copyFileSync, createWriteStream, existsSync, lstatSync, mkdirSync, openSync,
+  chmodSync, closeSync, constants, copyFileSync, createWriteStream, existsSync, lstatSync, mkdirSync, opendirSync, openSync,
   readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmdirSync, rmSync, statSync,
   symlinkSync, writeFileSync,
 } from "node:fs";
@@ -1440,6 +1440,56 @@ function putBack(toolbox: string, moved: readonly string[], backup: string): voi
   if (complete) rmSync(backup, { recursive: true, force: true });
 }
 
+/** Bound work on the command path. Ignore oversized listings instead of picking a filesystem-dependent subset. */
+function libraryEntries(dir: string, directories: boolean): string[] {
+  const names: string[] = [];
+  try {
+    const handle = opendirSync(dir);
+    try {
+      for (let n = 0; ; n++) {
+        const entry = handle.readSync();
+        if (!entry) break;
+        if (n >= 4096) return [];
+        if (directories) {
+          // Exclude loader separators and token expansion as well as hidden directories and links.
+          if (entry.isDirectory() && /^[a-zA-Z0-9_+][a-zA-Z0-9_.+-]*$/.test(entry.name)) names.push(entry.name);
+        } else if (entry.isFile() && /\.so(?:\..+)?$/.test(entry.name)) names.push(entry.name);
+      }
+    } finally {
+      handle.closeSync();
+    }
+  } catch { return []; } // Optional directories can disappear during removal.
+  return names;
+}
+
+/** Shared by the standalone installer and the runner. mapPath merges /lib into usr/lib. */
+export function toolboxLibraries(toolbox: string) {
+  const primary = [path.join(toolbox, "lib"), path.join(toolbox, "usr", "lib")];
+  const candidates: string[] = [];
+  for (const base of ["usr/lib", "lib", "sys/usr/lib", "sys/lib"]) {
+    archLoop: for (const arch of ["x86_64-linux-gnu", "aarch64-linux-gnu"]) {
+      const dir = path.join(toolbox, base, arch);
+      try {
+        // Do not traverse a link in any parent, including sys itself.
+        let current = toolbox;
+        for (const part of [...base.split("/"), arch]) {
+          current = path.join(current, part);
+          const st = lstatSync(current, { throwIfNoEntry: false });
+          if (!st) {
+            if (base === "usr/lib") primary.push(dir);
+            continue archLoop;
+          }
+          if (!st.isDirectory()) continue archLoop;
+        }
+        primary.push(dir);
+        for (const name of libraryEntries(dir, true)) candidates.push(path.join(dir, name));
+      } catch { /* unreadable optional directory */ }
+    }
+  }
+  const privateDirs = candidates.sort().slice(0, 64).filter((dir) => libraryEntries(dir, false).length);
+  return { primary, privateDirs };
+}
+
 /** Dependencies nothing needs any more (installed only for another package). */
 export function orphans(toolbox: string): string[] {
   const state = readDebState(toolbox);
@@ -1563,6 +1613,8 @@ export async function install(ctx: Ctx, names: readonly string[], opts: InstallO
     }
   }
   relinkAbsolute(ctx.toolbox, symlinks);
+  const { privateDirs } = toolboxLibraries(ctx.toolbox);
+  if (privateDirs.length) ctx.out(`Next sandbox commands automatically include these directories on LD_LIBRARY_PATH: ${privateDirs.join(", ")}.`);
   try {
     rmdirSync(staging);
   } catch { /* in use or not empty */ }
