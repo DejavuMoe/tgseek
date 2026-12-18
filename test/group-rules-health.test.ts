@@ -87,11 +87,13 @@ test("rule hint ids accept only a conversation or its digest", () => {
 });
 
 test("GET rules checks the bot itself and treats missing or unavailable membership separately", async () => {
-  const { fake, api } = fixture();
+  const { fake, api, record } = fixture();
+  fake.port.moderation!.unpin = async () => {};
+  const moderation = { unpin: true, banSenderChat: false };
   for (const status of ["admin", "owner", "member", "restricted", "left", "banned"] as const) {
     fake.memberStatus.set(BOT.id, status);
     const botStatus = ["admin", "owner"].includes(status) ? "admin" : ["left", "banned"].includes(status) ? "not_member" : "member";
-    expect((await api()).channel).toEqual({ moderation: true, botStatus, recentFailures: 0 });
+    expect((await api()).channel).toEqual({ moderation, botStatus, recentFailures: 0 });
   }
   expect(fake.calls[0]?.args).toEqual([GROUP_ID, BOT.id]);
   fake.handlers.getMember = () => ({ role: "admin" });
@@ -104,9 +106,10 @@ test("GET rules checks the bot itself and treats missing or unavailable membersh
   const calls = fake.calls.length;
   expect((await api()).channel).toMatchObject({ botStatus: "unknown" });
   fake.running = true;
-  await api(undefined, "PUT");
+  record();
+  expect((await api(undefined, "PUT")).channel).toEqual({ moderation, recentFailures: 1 });
   Object.assign(fake.port, { moderation: undefined });
-  expect((await api()).channel).toMatchObject({ moderation: false, botStatus: "unknown" });
+  expect((await api()).channel).toMatchObject({ moderation: null, botStatus: "unknown" });
   expect(fake.calls).toHaveLength(calls);
 });
 
@@ -114,11 +117,17 @@ test("GET rules tolerates missing optional dependencies", async () => {
   const { deps, api } = fixture();
   deps.repos = { ...deps.repos, moderation: undefined };
   deps.port = undefined;
-  expect((await api()).channel).toEqual({ moderation: false, botStatus: "unknown", recentFailures: 0 });
+  expect((await api()).channel).toEqual({ moderation: null, botStatus: "unknown", recentFailures: 0 });
 });
 
-test("GET rules times out even when a driver ignores cancellation", async () => {
+test("GET rules cancels only the slow lookup even when a driver ignores cancellation", async () => {
   const { fake, api } = fixture();
+  let fast: AbortSignal | undefined;
+  fake.port.directory!.getMember = async (_chat, _user, s) => {
+    fast = s;
+    return null;
+  };
+  expect((await api()).channel).toMatchObject({ botStatus: "not_member" });
   let signal: AbortSignal | undefined;
   fake.port.directory!.getMember = (_chat, _user, s) => {
     signal = s;
@@ -126,4 +135,5 @@ test("GET rules times out even when a driver ignores cancellation", async () => 
   };
   expect((await api()).channel).toMatchObject({ botStatus: "unknown" });
   expect(signal?.aborted).toBe(true);
+  expect(fast?.aborted).toBe(false);
 }, 4000);

@@ -1164,14 +1164,19 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       moderation = null;
     }
     const rules = readGroupRules(store?.rulesJson(chatKey));
-    if (method === "PUT") return json({ scopeKey: chatKey, rules, channel: { moderation } });
+    const now = Date.now();
+    const recentFailures = store?.failureSummary(chatKey, now - RULES_FAILING_WINDOW_MS, now).failures ?? 0;
+    if (method === "PUT") return json({ scopeKey: chatKey, rules, channel: { moderation, recentFailures } });
     let botStatus: "admin" | "member" | "not_member" | "unknown" = "unknown";
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       if (moderation && port && port.isAvailable?.(chatKey) !== false) {
         const directory = port.directory(parsed.instanceId);
         const id = port.identity(parsed.instanceId)?.id;
         if (directory?.getMember && id) {
-          const signal = AbortSignal.timeout(2000);
+          const controller = new AbortController();
+          const { signal } = controller;
+          timer = setTimeout(() => controller.abort(), 2000);
           // A driver may ignore cancellation. Bound the wait in the console too.
           const member = await Promise.race([
             directory.getMember(parsed.chatId, id, signal),
@@ -1185,10 +1190,10 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       }
     } catch {
       // A failed lookup says nothing about membership.
+    } finally {
+      clearTimeout(timer);
     }
-    const now = Date.now();
-    const recentFailures = store?.failureSummary(chatKey, now - RULES_FAILING_WINDOW_MS, now).failures ?? 0;
-    return json({ scopeKey: chatKey, rules, channel: { moderation: !!moderation, botStatus, recentFailures } });
+    return json({ scopeKey: chatKey, rules, channel: { moderation, botStatus, recentFailures } });
   }
 
   // What the group's rules did there, newest first (DU-92).
