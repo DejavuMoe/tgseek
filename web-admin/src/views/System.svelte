@@ -15,7 +15,7 @@
   const tab = $derived<Tab>((TABS as string[]).includes(route.sub) ? (route.sub as Tab) : "general");
 </script>
 
-<PageHeader title={t("sys.title")} description={t("sys.desc")} />
+<PageHeader title={t("sys.title")} />
 <!-- Each tab unmounts when another opens: unsaved edits on the current one are confirmed first. -->
 <Tabs label={t("sys.tabs")} value={tab} onchange={(next) => void navigateSafely("system", next)}
   options={[

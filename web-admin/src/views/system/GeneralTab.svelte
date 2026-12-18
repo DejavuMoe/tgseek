@@ -9,7 +9,9 @@
   import Setting from "../../components/Setting.svelte";
   import Switch from "../../components/Switch.svelte";
   import { api, errorText } from "../../lib/api";
+  import { dataOf, fail, idle, loading as pending, settle, type AsyncState } from "../../lib/async-state";
   import { LANGS, t } from "../../lib/i18n.svelte";
+  import { latest } from "../../lib/request-guard";
   import type { ContextBudget, Locale, LogLevel, RuntimeSettingsValues, SandboxEnvironment, SandboxMode } from "../../lib/types";
   import { confirmAction, hashParams, markUnsaved, toast } from "../../lib/ui.svelte";
   import { logLevelLabel } from "../labels";
@@ -20,7 +22,9 @@
   type Settings = RuntimeSettingsValues;
 
   /** What the service last answered. Each of the three forms below compares itself with it. */
-  let saved = $state<Settings | null>(null);
+  const requests = latest({ abortPrevious: false });
+  let settings = $state<{ gen: number; values: Settings } | null>(null);
+  const saved = $derived(settings?.values ?? null);
   let loadError = $state("");
   let loading = $state(false);
 
@@ -97,9 +101,9 @@
   const USD_KEYS = ["budgetDailyUsd", "budgetChatDailyUsd", "budgetMemberDailyUsd"] as const;
   const TOKEN_KEYS = ["budgetDailyTokens", "budgetChatDailyTokens", "budgetMemberDailyTokens"] as const;
   const BUDGET_ROWS = [
-    { usd: "budgetDailyUsd", tokens: "budgetDailyTokens", title: "bud.global", hint: "bud.globalHint" },
-    { usd: "budgetChatDailyUsd", tokens: "budgetChatDailyTokens", title: "bud.chat", hint: "bud.chatHint" },
-    { usd: "budgetMemberDailyUsd", tokens: "budgetMemberDailyTokens", title: "bud.member", hint: "bud.memberHint" },
+    { usd: "budgetDailyUsd", tokens: "budgetDailyTokens", title: "bud.global" },
+    { usd: "budgetChatDailyUsd", tokens: "budgetChatDailyTokens", title: "bud.chat" },
+    { usd: "budgetMemberDailyUsd", tokens: "budgetMemberDailyTokens", title: "bud.member" },
   ] as const;
   let budget = $state<BudgetForm | null>(null);
   let budgetBusy = $state(false);
@@ -109,7 +113,9 @@
   let sandboxBusy = $state(false);
   let sandboxError = $state("");
   /** What the kernel enforces (`GET /api/sandbox/status`); null until known or from an older service. */
-  let sandboxStatus = $state<SandboxEnvironment | null>(null);
+  const statusRequests = latest();
+  let environment = $state<AsyncState<SandboxEnvironment | null>>(idle);
+  const sandboxStatus = $derived(dataOf(environment));
 
   const modes = $derived<Array<{ value: SandboxMode; label: string; hint?: string }>>([
     { value: "off", label: t("sbx.mode.off"), hint: t("sbx.mode.offHint") },
@@ -244,11 +250,12 @@
    * Takes a new answer from the service. `own` is the form that was just saved (or `all` on load): it shows
    * the stored values; the other forms keep their unsaved edits and only follow the service when untouched.
    */
-  function rebase(values: Settings, own: "general" | "sandbox" | "budget" | "all") {
+  function rebase(gen: number, values: Settings, own: "general" | "sandbox" | "budget" | "all") {
+    if (settings && gen < settings.gen) return;
     const keepGeneral = own !== "general" && own !== "all" && dirty;
     const keepSandbox = own !== "sandbox" && own !== "all" && sandboxDirty;
     const keepBudget = own !== "budget" && own !== "all" && budgetDirty;
-    saved = values;
+    settings = { gen, values };
     if (!keepGeneral) { draft = generalOf(values); sensitive = values.sensitiveValues.join("\n"); }
     if (!keepSandbox) sandbox = sandboxOf(values);
     if (!keepBudget) budget = budgetOf(values);
@@ -258,7 +265,7 @@
     loading = true;
     loadError = "";
     try {
-      rebase((await api<{ settings: Settings }>("settings")).settings, "all");
+      rebase(requests.begin().gen, (await api<{ settings: Settings }>("settings")).settings, "all");
     } catch (err) {
       loadError = errorText(err);
     } finally {
@@ -270,10 +277,13 @@
   void load();
 
   async function loadSandboxStatus() {
+    const { gen, signal } = statusRequests.begin();
+    environment = pending(environment, gen);
     try {
-      sandboxStatus = (await api<{ sandbox: SandboxEnvironment | null }>("sandbox/status")).sandbox;
-    } catch {
-      sandboxStatus = null;
+      const data = await api<{ sandbox: SandboxEnvironment | null }>("sandbox/status", "GET", undefined, signal);
+      environment = settle(environment, gen, data.sandbox, Date.now());
+    } catch (err) {
+      environment = fail(environment, gen, errorText(err));
     }
   }
   void loadSandboxStatus();
@@ -293,8 +303,9 @@
     error = "";
     const restart = needsRestart;
     try {
+      const { gen } = requests.begin();
       const data = await api<{ settings: Settings }>("settings", "PUT", patch);
-      rebase(data.settings, "general");
+      rebase(gen, data.settings, "general");
       toast(restart ? t("gen.savedRestart") : t("gen.saved"));
     } catch (err) {
       error = errorText(err);
@@ -315,8 +326,9 @@
     sandboxBusy = true;
     sandboxError = "";
     try {
+      const { gen } = requests.begin();
       const data = await api<{ settings: Settings }>("settings", "PUT", patch);
-      rebase(data.settings, "sandbox");
+      rebase(gen, data.settings, "sandbox");
       toast(t("gen.saved"));
       void loadSandboxStatus();
     } catch (err) {
@@ -332,8 +344,9 @@
     budgetBusy = true;
     budgetError = "";
     try {
+      const { gen } = requests.begin();
       const data = await api<{ settings: Settings }>("settings", "PUT", { ...budgetPatch });
-      rebase(data.settings, "budget");
+      rebase(gen, data.settings, "budget");
       toast(t("gen.saved"));
     } catch (err) {
       budgetError = errorText(err);
@@ -369,7 +382,7 @@
 
 <!-- The three forms below share one load: while it runs or after it failed, one placeholder stands in for all of them. -->
 {#if !saved || !draft || !sandbox}
-  <Section title={t("gen.title")} description={t("gen.desc")}>
+  <Section title={t("gen.title")}>
     {#if loadError}
       <div class="card">
         <Empty icon="alert" title={t("common.loadFailed")} hint={loadError}>
@@ -381,29 +394,26 @@
     {/if}
   </Section>
 {:else}
-  <Section title={t("gen.title")} description={t("gen.desc")}>
+  <Section title={t("gen.title")}>
     {#if error}<Notice tone="danger">{error}</Notice>{/if}
-    <form class="card" onsubmit={save}>
+    <form class="card" class:changed={dirty} onsubmit={save}>
       <div class="card-body form">
         <span class="form-section-title">{t("gen.chatLang")}</span>
-        <span class="field-hint">{t("gen.chatLangDesc")}</span>
         <div class="form-grid">
-          <Field label={t("gen.defaultLocale")} hint={t("gen.defaultLocaleHint")}>
+          <Field label={t("gen.defaultLocale")}>
             <Select label={t("gen.defaultLocale")} options={LANGS.map((lang) => ({ value: lang.id, label: lang.label }))} bind:value={draft.defaultLocale} />
           </Field>
         </div>
         <span class="form-section-title">{t("gen.limits")}</span>
-        <span class="field-hint">{t("gen.limitsDesc")}</span>
         <div class="form-grid">
-          <Field label={t("gen.chatLimit")}>
+          <Field label={t("gen.chatLimit")} hint={t("gen.limitsDesc")}>
             <input class="input" type="number" min="0" max="10000" step="1" inputmode="numeric" bind:value={draft.rateLimitChatPerMin} required />
           </Field>
-          <Field label={t("gen.userLimit")}>
+          <Field label={t("gen.userLimit")} hint={t("gen.limitsDesc")}>
             <input class="input" type="number" min="0" max="10000" step="1" inputmode="numeric" bind:value={draft.rateLimitUserPerMin} required />
           </Field>
         </div>
         <span class="form-section-title">{t("gen.budgets")}</span>
-        <span class="field-hint">{t("gen.budgetsDesc")}</span>
         <div class="form-grid">
           <!-- `group`: the preset buttons may not sit inside the input's <label>; the input names itself. -->
           <Field label={t("gen.chatMaxIter")} hint={t("gen.chatMaxIterHint")} group>
@@ -444,14 +454,12 @@
           </Field>
         </div>
         <span class="form-section-title">{t("gen.log")}</span>
-        <span class="field-hint">{t("gen.logDesc")}</span>
         <div class="form-grid">
           <Field label={t("gen.logLevel")}>
             <Select label={t("gen.logLevel")} options={levels} bind:value={draft.logLevel} />
           </Field>
         </div>
         <span class="form-section-title">{t("gen.privacy")}</span>
-        <span class="field-hint">{t("gen.privacyDesc")}</span>
         <Field label={t("gen.sensitive")} optional hint={t("gen.sensitiveHint")}>
           <textarea class="textarea mono" rows="3" spellcheck="false" bind:value={sensitive}></textarea>
         </Field>
@@ -468,7 +476,7 @@
         {#if needsRestart}<span class="warn-fg">{t("gen.restartNote")}</span>{/if}
         <span class="grow"></span>
         <button class="btn" type="button" disabled={busy || !dirty} onclick={revertGeneral}>{t("common.revert")}</button>
-        <button class="btn primary" type="submit" disabled={busy || !dirty}>{busy ? t("common.saving") : t("common.save")}</button>
+        <button class="btn primary" type="submit" disabled={busy || !dirty}>{busy ? t("common.saving") : t("gen.save")}</button>
       </div>
     </form>
   </Section>
@@ -476,12 +484,11 @@
   {#if budget}
   <Section title={t("bud.title")} description={t("bud.desc")}>
     {#if budgetError}<Notice tone="danger">{budgetError}</Notice>{/if}
-    <form class="card" onsubmit={saveBudget} novalidate>
+    <form class="card" class:changed={budgetDirty} onsubmit={saveBudget} novalidate>
       <div class="card-body form">
         <span class="field-hint">{t("bud.zero")}</span>
         {#each BUDGET_ROWS as row (row.usd)}
           <span class="form-section-title">{t(row.title)}</span>
-          <span class="field-hint">{t(row.hint)}</span>
           <div class="form-grid">
             <Field label={t("bud.usd")} hint={t("bud.usdHint")} error={usdError(row.usd)}>
               <input class="input tnum" type="number" min="0" max={BUDGET_USD_MAX} step="any" inputmode="decimal" bind:value={budget[row.usd]} aria-invalid={Boolean(usdError(row.usd))} required />
@@ -500,7 +507,7 @@
       <div class="card-footer">
         <span class="grow"></span>
         <button class="btn" type="button" disabled={budgetBusy || !budgetDirty} onclick={() => { if (saved) budget = budgetOf(saved); }}>{t("common.revert")}</button>
-        <button class="btn primary" type="submit" disabled={budgetBusy || !budgetDirty || budgetInvalid}>{budgetBusy ? t("common.saving") : t("common.save")}</button>
+        <button class="btn primary" type="submit" disabled={budgetBusy || !budgetDirty || budgetInvalid}>{budgetBusy ? t("common.saving") : t("bud.save")}</button>
       </div>
     </form>
   </Section>
@@ -508,7 +515,9 @@
 
   <Section title={t("sbx.title")} description={t("sbx.desc")}>
     <Notice tone="warn"><span><strong>{t("sbx.warnTitle")}</strong> {t("sbx.warnBody")}</span></Notice>
-    {#if sandboxStatus?.available}
+    {#if environment.status === "error"}
+      <Notice tone="danger">{environment.message} <button class="btn sm" type="button" onclick={loadSandboxStatus}>{t("common.retry")}</button></Notice>
+    {:else if sandboxStatus?.available}
       <Notice tone="info">
         <span>
           {t("sbx.kernel", { abi: sandboxStatus.landlockAbi })}
@@ -519,10 +528,9 @@
       </Notice>
     {/if}
     {#if sandboxError}<Notice tone="danger">{sandboxError}</Notice>{/if}
-    <form class="card" onsubmit={saveSandbox}>
+    <form class="card" class:changed={sandboxDirty} onsubmit={saveSandbox}>
       <div class="card-body form">
         <span class="form-section-title">{t("sbx.ownerTitle")}</span>
-        <span class="field-hint">{t("sbx.modeDesc")}</span>
         <div class="form-grid">
           <Field label={t("sbx.mode")}>
             <Select label={t("sbx.mode")} options={modes} bind:value={sandbox.mode} />
@@ -532,7 +540,6 @@
           </Field>
         </div>
         <span class="form-section-title">{t("sbx.limitsTitle")}</span>
-        <span class="field-hint">{t("sbx.limitsDesc")}</span>
         <div class="form-grid">
           {#each OWNER_LIMITS as item (item.key)}
             <Field label={t(item.label)} hint={t("sbx.limitRange", { min: SBX_LIMITS[item.key].min, max: SBX_LIMITS[item.key].max })} error={limitError(item.key)}>
@@ -560,7 +567,6 @@
       </div>
       <div class="card-body form">
         <span class="form-section-title">{t("sbx.codeTitle")}</span>
-        <span class="field-hint">{t("sbx.codeDesc")}</span>
         <div class="form-grid">
           <Field label={t("sbx.codeTimeout")} hint={t("sbx.codeTimeoutHint")}>
             <input class="input" type="number" min="1" max="60" step="1" inputmode="numeric" bind:value={sandbox.codeTimeoutSec} required />
@@ -586,7 +592,7 @@
       <div class="card-footer">
         <span class="grow"></span>
         <button class="btn" type="button" disabled={sandboxBusy || !sandboxDirty} onclick={() => { if (saved) sandbox = sandboxOf(saved); }}>{t("common.revert")}</button>
-        <button class="btn primary" type="submit" disabled={sandboxBusy || !sandboxDirty || sandboxInvalid}>{sandboxBusy ? t("common.saving") : t("common.save")}</button>
+        <button class="btn primary" type="submit" disabled={sandboxBusy || !sandboxDirty || sandboxInvalid}>{sandboxBusy ? t("common.saving") : t("sbx.save")}</button>
       </div>
     </form>
   </Section>
@@ -595,3 +601,8 @@
   {#if saved}<SandboxFilesPanel />{/if}
   {#if saved && saved.sandboxMode !== "off"}<ToolboxPanel reloadKey={saved.sandboxToolboxMaxGiB ?? 0} />{/if}
 {/if}
+
+<style>
+  form.changed { overflow: clip; }
+  .changed .card-footer { position: sticky; bottom: 0; background: var(--bg); z-index: 1; }
+</style>

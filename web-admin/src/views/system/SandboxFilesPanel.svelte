@@ -6,6 +6,7 @@
   import { api, errorText } from "../../lib/api";
   import { datetime, relative, size } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
+  import { latest } from "../../lib/request-guard";
 
   /** Sandbox → Files (SB-9): a read-only look into the workspaces. Text is shown redacted; nothing here writes. */
   type Area = "owner" | "all";
@@ -35,37 +36,37 @@
   const downloadHref = (path: string) => `/api/sandbox/files/download?${query(path)}`;
 
   /** Only the answer to the latest request is shown: a slower, older one must not replace it. */
-  let asked = 0;
-  let askedPreview = 0;
+  const folders = latest();
+  const previews = latest();
 
   async function open(path: string) {
-    const mine = ++asked;
-    askedPreview++;
+    const mine = folders.begin();
+    previews.cancel();
     busy = true;
     error = "";
     preview = null;
     try {
-      const got = await api<Listing>(`sandbox/files?${query(path)}`);
-      if (mine !== asked) return;
+      const got = await api<Listing>(`sandbox/files?${query(path)}`, "GET", undefined, mine.signal);
+      if (!mine.current()) return;
       listing = got;
       dir = got.path;
     } catch (err) {
-      if (mine === asked) error = errorText(err);
+      if (mine.current()) error = errorText(err);
     } finally {
-      if (mine === asked) busy = false;
+      if (mine.current()) busy = false;
     }
   }
 
   async function show(name: string) {
     // While a folder is loading, the rows on screen belong to the old one.
     if (busy) return;
-    const mine = ++askedPreview;
+    const mine = previews.begin();
     error = "";
     try {
-      const got = await api<Preview>(`sandbox/files/preview?${query(join(name))}`);
-      if (mine === askedPreview) preview = got;
+      const got = await api<Preview>(`sandbox/files/preview?${query(join(name))}`, "GET", undefined, mine.signal);
+      if (mine.current()) preview = got;
     } catch (err) {
-      if (mine !== askedPreview) return;
+      if (!mine.current()) return;
       preview = null;
       error = errorText(err);
     }
@@ -77,6 +78,7 @@
     listing = null;
     dir = ".";
     void open(".");
+    return () => { folders.cancel(); previews.cancel(); };
   });
 </script>
 
@@ -121,7 +123,7 @@
                   {/if}
                 </td>
                 <td class="num tnum cell-nowrap">{entry.type === "file" ? size(entry.size) : "—"}</td>
-                <td class="cell-nowrap" title={datetime(entry.mtimeMs)}>{relative(entry.mtimeMs)}</td>
+                <td class="cell-nowrap tnum" title={datetime(entry.mtimeMs)}>{relative(entry.mtimeMs)}</td>
                 <td class="cell-nowrap">
                   {#if entry.type === "file" && !entry.masked && entry.size > MAX_DOWNLOAD}<span class="muted">{t("sfiles.tooLarge")}</span>{:else if entry.type === "file" && !entry.masked}<a class="btn sm" href={downloadHref(join(entry.name))} download={entry.name}>{t("sfiles.download")}</a>{/if}
                 </td>
@@ -136,7 +138,8 @@
     {/if}
     {#if preview}
       <div class="card-body form">
-        <span class="field-label mono">{preview.path} · {size(preview.size)}</span>
+        <span class="field-label mono">{preview.path}</span>
+        <span class="fg-2 tnum">{size(preview.size)}</span>
         {#if preview.binary}
           <span class="muted">{t("sfiles.binary")}</span>
         {:else}

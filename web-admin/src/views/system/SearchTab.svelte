@@ -10,6 +10,7 @@
   import Setting from "../../components/Setting.svelte";
   import Switch from "../../components/Switch.svelte";
   import { api, ApiError, errorText } from "../../lib/api";
+  import { dataOf, fail, idle, loading as pending, settle, type AsyncState } from "../../lib/async-state";
   import { ms } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import { createSecret, draftValid, releaseSecret, type SecretDraft } from "../../lib/secrets";
@@ -18,6 +19,7 @@
   } from "../../lib/types";
   import { markUnsaved, navigateSafely, toast } from "../../lib/ui.svelte";
   import { searchProblemLabel, searchProviderLabel } from "../labels";
+  import type { TestState } from "./test-state";
 
   /** The vault consumer a search API key is released to (`SEARCH_TOOL_NAME` in src/web/search/index.ts). */
   const CONSUMER = "tool:web_search";
@@ -36,9 +38,11 @@
   let saved = $state<SearchSettings | null>(null);
   let form = $state<Form | null>(null);
   let secretDraft = $state<SecretDraft | null>(null);
-  let secrets = $state<Secret[]>([]);
-  let secretsLoaded = $state(false);
-  let vaultReady = $state(true);
+  let previous = $state("");
+  let secretSeq = 0;
+  let vault = $state<AsyncState<{ configured: boolean; secrets: Secret[] }>>(idle);
+  const secrets = $derived(dataOf(vault)?.secrets ?? []);
+  const vaultReady = $derived(dataOf(vault)?.configured ?? false);
   let loadError = $state("");
   let loading = $state(false);
   let busy = $state(false);
@@ -55,11 +59,10 @@
   let checkSeq = 0;
 
   let query = $state("");
-  let testing = $state(false);
-  let result = $state<SearchTestResult | null>(null);
-  let testError = $state("");
-  /** The test was asked for while the form held unsaved edits: it says so instead of searching. */
-  let testBlocked = $state(false);
+  let generation = 0;
+  let test = $state<TestState<SearchTestResult>>({ s: "idle" });
+  const testing = $derived(test.s === "running");
+  const result = $derived(test.s === "done" ? test.result : null);
 
   const DEFAULTS: SearchSettings = { mode: "off", backend: null, baseUrl: null, allowPrivateNetwork: false, secret: null, plugin: null, maxResults: MAX_RESULTS.default, access: "all" };
 
@@ -73,6 +76,7 @@
   function apply(values: SearchSettings | undefined) {
     saved = { ...DEFAULTS, ...values };
     form = formOf(saved);
+    previous = "";
     secretDraft = null;
   }
 
@@ -88,7 +92,7 @@
       mode: f.mode, backend: f.backend || null,
       baseUrl: url === "" ? null : urlValid(url) || !saved ? url : saved.baseUrl,
       allowPrivateNetwork: f.allowPrivateNetwork,
-      secret: f.secret.trim() || null,
+      secret: (secretDraft ? previous : f.secret.trim()) || null,
       plugin: f.plugin || null,
       maxResults: f.maxResults ?? MAX_RESULTS.default,
       access: f.access,
@@ -111,23 +115,25 @@
   const pluginError = $derived(usesPlugin && form && !form.plugin ? t("srch.pluginRequired") : "");
   const secretError = $derived.by(() => {
     if (!form || !usesBackend || !form.backend || form.backend === "plugin") return "";
+    if (vault.status !== "ready") return "";
     if (secretDraft) return draftValid(secretDraft) ? "" : t("secret.draftIncomplete", { field: t("srch.secret") });
     const name = form.secret.trim();
     if (!name) return form.backend === "searxng" ? "" : t("srch.secretRequired", { service: searchProviderLabel(form.backend) });
-    return secretsLoaded && vaultReady && !secrets.some((secret) => secret.name === name) ? t("srch.secretMissing", { name }) : "";
+    return vaultReady && !secrets.some((secret) => secret.name === name) ? t("srch.secretMissing", { name }) : "";
   });
   const maxError = $derived.by(() => {
     const value = form?.maxResults;
     return typeof value === "number" && Number.isInteger(value) && value >= MAX_RESULTS.min && value <= MAX_RESULTS.max ? "" : t("srch.maxResultsInvalid");
   });
-  const blocked = $derived(Boolean(backendError || urlError || secretError || maxError || pluginError));
+  const needsVault = $derived(usesBackend && !!form?.backend && !usesPlugin && (form.backend !== "searxng" || !!form.secret || !!secretDraft));
+  const blocked = $derived((needsVault && (vault.status !== "ready" || !vaultReady)) || Boolean(backendError || urlError || secretError || maxError || pluginError));
 
   $effect(() => {
     markUnsaved("system-search", dirty);
     return () => markUnsaved("system-search", false);
   });
   // The notice goes once the edits are saved or reverted.
-  $effect(() => { if (!dirty) testBlocked = false; });
+  $effect(() => { if (!dirty && test.s === "blocked") test = { s: "idle" }; });
 
   const modeLabel = (mode: string) => t(mode === "auto" ? "srch.mode.auto" : mode === "native" ? "srch.mode.native" : mode === "backend" ? "srch.mode.backend" : "srch.mode.off");
   const modeOptions = $derived<Array<{ value: SearchMode; label: string; hint: string }>>([
@@ -156,14 +162,13 @@
   ]);
 
   async function loadSecrets() {
+    const gen = ++secretSeq;
+    vault = pending(vault, gen);
     try {
       const data = await api<{ configured: boolean; secrets: Secret[] }>("secrets");
-      secrets = data.secrets;
-      vaultReady = data.configured;
-    } catch {
-      vaultReady = false;
-    } finally {
-      secretsLoaded = true;
+      vault = settle(vault, gen, data, Date.now());
+    } catch (err) {
+      vault = fail(vault, gen, errorText(err));
     }
   }
 
@@ -208,6 +213,9 @@
     try {
       const found = await api<SearchDetection>("search/detect", "POST");
       ++checkSeq;
+      checking = false;
+      unavailable = false;
+      statusError = "";
       status = found.status;
       detection = found;
       if (found.result === "works") toast(found.dialect ? t("srch.detect.worksVia", { dialect: found.dialect }) : t("srch.detect.works"));
@@ -232,6 +240,7 @@
       else await createSecret(draft, CONSUMER);
       // Written: if the save below fails, saving again picks this secret instead of creating it twice.
       secretDraft = null;
+      previous = "";
       if (form) form.secret = draft.name;
       await loadSecrets();
       return;
@@ -243,16 +252,15 @@
   async function save(event: SubmitEvent) {
     event.preventDefault();
     if (!form || !next || busy || !dirty || blocked) return;
+    generation++;
+    test = { s: "idle" };
     busy = true;
     error = "";
     try {
       // The key matters only where a backend is used; elsewhere it is stored but nothing is released.
-      if (usesBackend && form.backend && form.backend !== "plugin") await grant(next.secret ?? secretDraft?.name ?? null);
+      if (usesBackend && form.backend && form.backend !== "plugin") await grant(next.secret);
       const data = await api<{ settings: RuntimeSettingsValues }>("settings", "PUT", { search: settingsOf(form) });
       apply(data.settings.search);
-      // A result found with the previous settings would describe a search that no longer runs that way.
-      result = null;
-      testError = "";
       toast(t("srch.saved"));
       void check();
       void loadSecrets();
@@ -267,24 +275,25 @@
   async function runTest(event: SubmitEvent) {
     event.preventDefault();
     const text = query.trim();
-    if (testing || !text) return;
-    testError = "";
-    testBlocked = dirty;
-    if (dirty) return;
-    testing = true;
+    if (testing || busy || !saved || !text || unavailable) return;
+    if (dirty) {
+      test = { s: "blocked" };
+      return;
+    }
+    const gen = generation;
+    test = { s: "running", gen };
     try {
-      result = await api<SearchTestResult>("search/test", "POST", { query: text.slice(0, QUERY_MAX) });
+      const result = await api<SearchTestResult>("search/test", "POST", { query: text.slice(0, QUERY_MAX) });
+      if (gen === generation) test = { s: "done", gen, result };
     } catch (err) {
-      result = null;
+      if (gen !== generation) return;
       if (err instanceof ApiError && (err.status === 503 || err.status === 404)) unavailable = true;
-      testError = errorText(err);
-    } finally {
-      testing = false;
+      test = { s: "failed", gen, message: errorText(err) };
     }
   }
 </script>
 
-<Section title={t("srch.status")} description={t("srch.statusDesc")}>
+<Section title={t("srch.status")}>
   {#snippet actions()}
     <button class="btn sm" type="button" disabled={checking} onclick={() => void check()}><span class:spin={checking}><Icon name="refresh" size={14} /></span>{t("common.refresh")}</button>
   {/snippet}
@@ -331,7 +340,7 @@
   {/if}
 </Section>
 
-<Section title={t("srch.title")} description={t("srch.desc")}>
+<Section title={t("srch.title")}>
   {#if error}<Notice tone="danger">{error}</Notice>{/if}
   {#if loadError && !form}
     <div class="card">
@@ -386,10 +395,16 @@
                 </Notice>
               {/if}
             {:else if form.backend}
-              <SecretBinder label={t("srch.secret")} hint={t("srch.secretHint")} bind:name={form.secret} bind:draft={secretDraft} {secrets}
-                consumer={CONSUMER} configured={vaultReady} suggestedKind="api_key" required={form.backend !== "searxng"} />
+              {#if vault.status === "error"}
+                <Notice tone="danger">{vault.message} <button class="btn sm" type="button" onclick={loadSecrets}>{t("common.retry")}</button></Notice>
+              {:else if vault.status !== "ready"}
+                <span class="fg-2">{t("common.loading")}</span>
+              {:else}
+                <SecretBinder label={t("srch.secret")} hint={t("srch.secretHint")} bind:name={form.secret} bind:draft={secretDraft} bind:previous {secrets}
+                  consumer={CONSUMER} configured={vaultReady} suggestedKind="api_key" required={form.backend !== "searxng"} />
+              {/if}
               {#if secretError}<p class="form-error" role="alert">{secretError}</p>{/if}
-              <div><button class="btn ghost sm" type="button" onclick={() => void navigateSafely("system", "vault")}><Icon name="lock" size={13} />{t("srch.vaultLink")}</button></div>
+              <div><button class="btn ghost sm" type="button" onclick={() => void navigateSafely("system", "vault")}><Icon name="lock" size={14} />{t("srch.vaultLink")}</button></div>
             {/if}
           </div>
         {/if}
@@ -417,14 +432,14 @@
     <Field label={t("srch.query")} group>
       <div class="search-row">
         <input class="input" type="search" bind:value={query} placeholder={t("srch.queryPlaceholder")} maxlength={QUERY_MAX} autocomplete="off" aria-label={t("srch.query")} />
-        <button class="btn primary" type="submit" disabled={testing || !query.trim() || unavailable}>
+        <button class="btn primary" type="submit" disabled={testing || busy || !saved ||  !query.trim() || unavailable}>
           <span class:spin={testing}><Icon name={testing ? "loader" : "search"} size={14} /></span>{testing ? t("srch.running") : t("srch.run")}
         </button>
       </div>
     </Field>
   </form>
-  {#if testBlocked}<Notice tone="warn">{t("srch.testUnsaved")}</Notice>{/if}
-  {#if testError}<Notice tone="danger"><span>{testError}</span></Notice>{/if}
+  {#if test.s === "blocked"}<Notice tone="warn">{t("srch.testUnsaved")}</Notice>{/if}
+  {#if test.s === "failed"}<Notice tone="danger"><span>{test.message}</span></Notice>{/if}
   {#if result}
     {#if result.ok}
       <div class="card search-result" aria-live="polite">
@@ -441,7 +456,7 @@
               <div class="list-item">
                 <div class="list-body">
                   <span class="cell-title"><span class="break-anywhere">{hit.title}</span></span>
-                  <span class="mono fg-3 break-anywhere">{hit.url}</span>
+                  <span class="mono fg-2 break-anywhere">{hit.url}</span>
                   {#if hit.snippet}<div class="list-text clamp-3" title={hit.snippet}>{hit.snippet}</div>{/if}
                   {#if hit.publishedAt}<div class="list-meta"><span>{t("srch.published", { when: hit.publishedAt })}</span></div>{/if}
                 </div>
