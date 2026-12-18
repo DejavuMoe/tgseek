@@ -6,12 +6,13 @@
   import Notice from "../../components/Notice.svelte";
   import SecretBinder from "../../components/SecretBinder.svelte";
   import Section from "../../components/Section.svelte";
+  import Segmented from "../../components/Segmented.svelte";
   import Select from "../../components/Select.svelte";
   import Setting from "../../components/Setting.svelte";
   import Switch from "../../components/Switch.svelte";
   import { api, ApiError, errorText } from "../../lib/api";
   import { dataOf, fail, idle, loading as pending, settle, type AsyncState } from "../../lib/async-state";
-  import { ms } from "../../lib/format";
+  import { ms, sentences } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import { latest } from "../../lib/request-guard";
   import { createSecret, draftValid, releaseSecret, type SecretDraft } from "../../lib/secrets";
@@ -347,8 +348,9 @@
         {#if status.provider}<dt>{t("srch.provider")}</dt><dd>{searchProviderLabel(status.provider)}</dd>{/if}
         {#if status.mode === "auto" && status.provider === "native" && (status.fallbackReason || status.backendProblem)}
           <dt>{t("srch.why")}</dt>
+          <!-- The row is labelled "Reason": why comes first, what the service did about it second. -->
           <dd class:warn-fg={status.fallbackReason === "backend_unavailable"}>
-            {t("srch.fallback")} {status.backendProblem ? searchProblemLabel(status.backendProblem) : status.fallbackReason === "backend_unconfigured" ? t("srch.problem.no_backend") : t("srch.backendUnavailable")}
+            {sentences(status.backendProblem ? searchProblemLabel(status.backendProblem) : status.fallbackReason === "backend_unconfigured" ? t("srch.problem.no_backend") : t("srch.backendUnavailable"), t("srch.fallback"))}
           </dd>
         {/if}
         {#if status.problem}<dt>{t("srch.why")}</dt><dd class="warn-fg">{status.problem === "nothing_available" && !status.detectable ? t("srch.problem.nothing_usable") : searchProblemLabel(status.problem)}</dd>{/if}
@@ -403,65 +405,79 @@
             </Field>
           {/if}
         </div>
-        {#if form.mode === "native" || form.mode === "auto"}
-          <div class="form-section">
-            <span class="setting-title">{t("srch.nativeProviders")}</span>
-            <span class="field-hint">{t("srch.nativeNote")}</span>
-            {#if providerError}
-              <Notice tone="danger">{providerError} <button class="btn sm" type="button" onclick={loadProviders}>{t("common.retry")}</button></Notice>
-            {/if}
-            <div class="form-grid">
-              {#each providers as id (id)}
-                <Field label={id}>
-                  <Select label={id} options={policyOptions} value={policyOf(policies, id)} disabled={busy} onchange={(value) => (policies[id] = value)} />
-                </Field>
-              {/each}
-            </div>
-          </div>
-        {/if}
-        {#if usesBackend}
-          <div class="form-section">
-            <div class="form-grid">
-              <Field label={t("srch.backend")} error={backendError}>
-                <Select label={t("srch.backend")} options={backendOptions} bind:value={form.backend} disabled={busy} />
-              </Field>
-              {#if form.backend === "searxng"}
-                <Field label={t("srch.baseUrl")} hint={t("srch.baseUrlHint")} error={urlError}>
-                  <input class="input mono" type="url" autocomplete="off" spellcheck="false" maxlength={BASE_URL_MAX} placeholder="https://search.example.org"
-                    readonly={busy} bind:value={form.baseUrl} aria-invalid={Boolean(urlError)} />
-                </Field>
-              {/if}
-            </div>
-            {#if form.backend === "plugin"}
-              {#if pluginOptions.length}
-                <div class="form-grid">
-                  <Field label={t("srch.plugin")} hint={t("srch.pluginHint")} error={pluginError}>
-                    <Select label={t("srch.plugin")} options={pluginOptions} bind:value={form.plugin} placeholder={t("srch.pluginPick")} disabled={busy} />
-                  </Field>
-                </div>
-              {:else}
-                <Notice>
-                  <div class="notice-row">
-                    <span class="grow">{t("srch.pluginNone")}</span>
-                    <button class="btn sm" type="button" onclick={() => void navigateSafely("extensions", "market")}><Icon name="store" size={14} />{t("srch.pluginBrowse")}</button>
-                  </div>
-                </Notice>
-              {/if}
-            {:else if form.backend}
-              {#if vault.status === "error"}
-                <Notice tone="danger">{vault.message} <button class="btn sm" type="button" onclick={loadSecrets}>{t("common.retry")}</button></Notice>
-              {:else if vault.status !== "ready"}
-                <span class="fg-2">{t("common.loading")}</span>
-              {:else}
-                <SecretBinder label={t("srch.secret")} hint={t("srch.secretHint")} bind:name={form.secret} bind:draft={secretDraft} bind:previous {secrets}
-                  consumer={CONSUMER} configured={vaultReady} suggestedKind="api_key" required={form.backend !== "searxng"} />
-              {/if}
-              {#if secretError}<p class="form-error" role="alert">{secretError}</p>{/if}
-              <div><button class="btn ghost sm" type="button" onclick={() => void navigateSafely("system", "vault")}><Icon name="lock" size={14} />{t("srch.vaultLink")}</button></div>
-            {/if}
-          </div>
-        {/if}
       </div>
+      {#if form.mode === "native" || form.mode === "auto"}
+        <!-- One row per provider: a three-way choice is read at a glance, a dropdown hides two of its three values. -->
+        <div class="card-body form-section">
+          <h3 class="form-section-title">{t("srch.nativeProviders")}</h3>
+          <span class="field-hint">{t("srch.nativeNote")}</span>
+          {#if providerError}
+            <Notice tone="danger">
+              <div class="notice-row">
+                <span class="grow">{providerError}</span>
+                <button class="btn sm" type="button" onclick={loadProviders}>{t("common.retry")}</button>
+              </div>
+            </Notice>
+          {/if}
+        </div>
+        {#if providers.length}
+          <div class="settings native-rows" aria-busy={busy}>
+            {#each providers as id (id)}
+              <Setting title={id}>
+                {#snippet heading()}<span class="break-anywhere">{id}</span>{/snippet}
+                <Segmented label={t("srch.nativeOf", { id })} options={policyOptions} value={policyOf(policies, id)} onchange={(value) => (policies[id] = value)} />
+              </Setting>
+            {/each}
+          </div>
+        {/if}
+      {/if}
+      {#if usesBackend}
+        <div class="card-body form-section">
+          <div class="form-grid">
+            <Field label={t("srch.backend")} error={backendError}>
+              <Select label={t("srch.backend")} options={backendOptions} bind:value={form.backend} disabled={busy} />
+            </Field>
+            {#if form.backend === "searxng"}
+              <Field label={t("srch.baseUrl")} hint={t("srch.baseUrlHint")} error={urlError}>
+                <input class="input mono" type="url" autocomplete="off" spellcheck="false" maxlength={BASE_URL_MAX} placeholder="https://search.example.org"
+                  readonly={busy} bind:value={form.baseUrl} aria-invalid={Boolean(urlError)} />
+              </Field>
+            {/if}
+          </div>
+          {#if form.backend === "plugin"}
+            {#if pluginOptions.length}
+              <div class="form-grid">
+                <Field label={t("srch.plugin")} hint={t("srch.pluginHint")} error={pluginError}>
+                  <Select label={t("srch.plugin")} options={pluginOptions} bind:value={form.plugin} placeholder={t("srch.pluginPick")} disabled={busy} />
+                </Field>
+              </div>
+            {:else}
+              <Notice>
+                <div class="notice-row">
+                  <span class="grow">{t("srch.pluginNone")}</span>
+                  <button class="btn sm" type="button" onclick={() => void navigateSafely("extensions", "market")}><Icon name="store" size={14} />{t("srch.pluginBrowse")}</button>
+                </div>
+              </Notice>
+            {/if}
+          {:else if form.backend}
+            {#if vault.status === "error"}
+              <Notice tone="danger">
+                <div class="notice-row">
+                  <span class="grow">{vault.message}</span>
+                  <button class="btn sm" type="button" onclick={loadSecrets}>{t("common.retry")}</button>
+                </div>
+              </Notice>
+            {:else if vault.status !== "ready"}
+              <span class="fg-2">{t("common.loading")}</span>
+            {:else}
+              <SecretBinder label={t("srch.secret")} hint={t("srch.secretHint")} bind:name={form.secret} bind:draft={secretDraft} bind:previous {secrets}
+                consumer={CONSUMER} configured={vaultReady} suggestedKind="api_key" required={form.backend !== "searxng"} />
+            {/if}
+            {#if secretError}<p class="form-error" role="alert">{secretError}</p>{/if}
+            <div><button class="btn ghost sm" type="button" onclick={() => void navigateSafely("system", "vault")}><Icon name="lock" size={14} />{t("srch.vaultLink")}</button></div>
+          {/if}
+        </div>
+      {/if}
       {#if usesBackend && form.backend === "searxng"}
         <div class="settings">
           <Setting title={t("srch.private")} description={t("srch.privateDesc")}>
@@ -534,7 +550,10 @@
   .search-row { display: flex; flex-wrap: wrap; gap: 8px; }
   .search-row > .input { flex: 1 1 240px; min-width: 0; }
   .search-row > .btn { flex-shrink: 0; }
-  .search-result .card-body + .list { border-top: 1px solid var(--border); }
+  .search-result .card-body + .list { border-top: var(--hairline) solid var(--border); }
+  /* Rows that name only a provider are lower than rows with a description. */
+  .native-rows :global(.setting) { min-height: 56px; padding-block: 12px; }
+  .native-rows[aria-busy="true"] { opacity: 0.7; pointer-events: none; }
   .detect { flex-wrap: nowrap; gap: 16px; color: var(--fg); }
   .detect > .btn { flex-shrink: 0; }
   .detect-answer { white-space: pre-wrap; overflow-wrap: anywhere; }

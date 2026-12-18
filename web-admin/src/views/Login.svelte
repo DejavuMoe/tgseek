@@ -108,7 +108,10 @@
           <p class="lead">{t("login.firstLead")}</p>
         </div>
         {#if note}<Notice>{note}</Notice>{/if}
-        <Field label={t("login.tokenLabel")} hint={t("login.tokenHint")}>
+        <!-- The command is one piece: a line never ends between its two hyphens. -->
+        {@const [hintLead, hintTail = ""] = t("login.tokenHint").split("{command}")}
+        <Field label={t("login.tokenLabel")}>
+          {#snippet hintContent()}{hintLead}<code class="nowrap">tgseek --reset-admin</code>{hintTail}{/snippet}
           <input class="input mono" type="password" name="token" autocomplete="off" bind:value={token} disabled={locked} required />
         </Field>
       {:else}

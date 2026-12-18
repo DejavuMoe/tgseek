@@ -51,6 +51,8 @@
   const stateLimit = 16_384;
   const stateBytes = $derived(new TextEncoder().encode(stateMd).length);
   const overLimit = $derived(stateBytes > stateLimit);
+  /** The last tenth before the cap: the counter warns while there is still room to save. */
+  const nearLimit = $derived(stateBytes >= stateLimit * 0.9);
   let busy = $state(false);
   let error = $state("");
   /** Field errors of the last save attempt, by field. */
@@ -198,9 +200,9 @@
     </div>
 
     {#if goal}
-      <Field label={t("goal.state")} hint={t("goal.stateHint")} error={overLimit ? t("goal.stateTooLong") : ""} optional>
+      <Field label={t("goal.state")} hint={t("goal.stateHint")} error={overLimit ? t("goal.stateTooLong", { limit: count(stateLimit) }) : ""} optional>
         <textarea class="textarea mono" rows="8" bind:value={stateMd} aria-invalid={overLimit} aria-describedby="goal-bytes"></textarea>
-        <span id="goal-bytes" class="tnum {overLimit ? 'field-error' : 'field-hint'}" aria-hidden="true">{count(stateBytes)} / {count(stateLimit)} B</span>
+        <span id="goal-bytes" class="tnum {overLimit ? 'field-error' : nearLimit ? 'field-hint warn-fg' : 'field-hint'}" aria-hidden="true">{count(stateBytes)} / {count(stateLimit)} B</span>
       </Field>
     {/if}
     {#if error}<p class="form-error" role="alert">{error}</p>{/if}

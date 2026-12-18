@@ -866,7 +866,7 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await createSnapshot.click();
   await confirmDialog.getByRole("button", { name: zh["snap.overwrite"], exact: true }).click();
   await snapshotRow.getByText(replacementNote, { exact: true }).waitFor();
-  await snapshotRow.getByRole("button", { name: zh["snap.restore"], exact: true }).click();
+  await snapshotRow.getByRole("button", { name: zh["snap.restoreNamed"].replace("{name}", snapshotName), exact: true }).click();
   await confirmDialog.getByText(zh["snap.warning"], { exact: true }).waitFor();
   await check("System / Confirm workspace restore");
   await confirmDialog.getByRole("button", { name: zh["snap.restore"], exact: true }).click();

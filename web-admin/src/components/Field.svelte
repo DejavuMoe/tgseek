@@ -7,9 +7,10 @@
    * an input with buttons beside it): a <label> may only contain one control. `error` replaces the hint
    * with a message in the danger color that is announced when it appears.
    * The hint and the error sit outside the <label>, so a control's accessible name is just `label`.
+   * `hintContent` is a hint with markup in it (a command that must stay on one line).
    */
-  let { label, hint = "", error = "", optional = false, span = false, group = false, children }: {
-    label: string; hint?: string; error?: string; optional?: boolean; span?: boolean; group?: boolean; children: Snippet;
+  let { label, hint = "", hintContent, error = "", optional = false, span = false, group = false, children }: {
+    label: string; hint?: string; hintContent?: Snippet; error?: string; optional?: boolean; span?: boolean; group?: boolean; children: Snippet;
   } = $props();
 </script>
 
@@ -33,5 +34,5 @@
 {/snippet}
 
 {#snippet note()}
-  {#if error}<span class="field-error" role="alert">{error}</span>{:else if hint}<span class="field-hint">{hint}</span>{/if}
+  {#if error}<span class="field-error" role="alert">{error}</span>{:else if hintContent}<span class="field-hint">{@render hintContent()}</span>{:else if hint}<span class="field-hint">{hint}</span>{/if}
 {/snippet}

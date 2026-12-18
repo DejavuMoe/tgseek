@@ -196,7 +196,7 @@
         <Select label={t("conv.model")} bind:value={modelChoice} disabled={busy} options={modelOptions} />
       </Field>
       {#if view.reasoningEffort !== undefined}
-        <Field label={t("conv.effort")}>
+        <Field label={t("conv.effort")} hint={t("conv.effortHint")}>
           <Select label={t("conv.effort")} bind:value={effort} disabled={busy} options={[
             { value: "", label: t("conv.effort.default") },
             { value: "off", label: t("sdrawer.effort.off") },

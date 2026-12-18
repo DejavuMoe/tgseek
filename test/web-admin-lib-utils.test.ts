@@ -199,10 +199,15 @@ describe("format", () => {
     expect(format.bytes(512 * 1024)).toBe("0.5 MB");
     expect(format.bytes(300 * 1024 ** 2)).toBe("300 MB");
     expect(format.bytes(2 * 1024 ** 3)).toBe("2.00 GB");
-    expect(format.size(800)).toBe("800 B");
-    expect(format.size(1536)).toBe("1.5 KiB");
-    expect(format.size(20 * 1024)).toBe("20 KiB");
-    expect(format.size(3 * 1024 ** 2)).toBe("3 MiB");
+    // A number and its unit stay on one line: the space between them is U+00A0.
+    expect(format.size(800)).toBe("800\u00a0B");
+    expect(format.size(1536)).toBe("1.5\u00a0KiB");
+    expect(format.size(20 * 1024)).toBe("20\u00a0KiB");
+    expect(format.size(3 * 1024 ** 2)).toBe("3\u00a0MiB");
+    expect(format.size(1849.8 * 1024 ** 2)).toBe("1.81\u00a0GiB");
+    expect(format.size(8 * 1024 ** 3)).toBe("8\u00a0GiB");
+    expect(format.size(10240 * 1024 ** 2)).toBe("10\u00a0GiB");
+    expect(format.size(12.5 * 1024 ** 3)).toBe("12.5\u00a0GiB");
     withLang("en", () => expect(format.count(16384)).toBe("16,384"));
     expect(format.money(0)).toBe("$0");
     expect(format.money(50)).toBe("<$0.0001");
@@ -238,8 +243,8 @@ describe("format", () => {
       expect(format.duration(3720)).toBe("1 小时 2 分");
       expect(format.duration(10)).toBe("1 分钟");
       expect(format.relative(0, 1)).toBe("—");
-      expect(format.relative(1_000_000 - 120_000, 1_000_000)).toBe("2 分钟前");
-      expect(format.relative(1_000_000 + 7_200_000, 1_000_000)).toBe("2 小时后");
+      expect(format.relative(1_000_000 - 120_000, 1_000_000)).toBe("2\u00a0分钟前");
+      expect(format.relative(1_000_000 + 7_200_000, 1_000_000)).toBe("2\u00a0小时后");
     });
     expect(format.stopwatch(65)).toBe("1:05");
     expect(format.stopwatch(3725)).toBe("1:02:05");
