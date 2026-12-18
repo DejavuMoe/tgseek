@@ -10,6 +10,7 @@
  */
 import { wanted } from "./self-service";
 import { SELF_SERVICE_KINDS, WITHHELD_LABELS, type SelfServiceKind } from "../tools/groups";
+import { parseScopeKey } from "../scope";
 import { chatAccess, closedChats } from "../auth/chat-access";
 import type { Repos } from "../db/repo";
 import { redact } from "../logger";
@@ -152,9 +153,12 @@ export const MAX_DISMISSED_HINTS = 64;
 const SAFE_ID_PART = /^[A-Za-z0-9_.:@+/-]{1,160}$/;
 /** The same without `:`, for a part followed by another one (a channel instance id never has one). */
 const SAFE_ID_SEGMENT = /^[A-Za-z0-9_.@+/-]{1,160}$/;
-const PART = "[A-Za-z0-9_.:@+/-]{1,160}";
 const SEGMENT = "[A-Za-z0-9_.@+/-]{1,160}";
 const SEARCH_OFF_PROBLEMS = ["off", ...Object.keys(SEARCH_PROBLEMS)];
+/** The digest `idPart` puts in place of a part that is not safe as it is. */
+const DIGEST_RE = /^h[0-9a-f]{16}$/;
+/** A provider id as the console and `sys_provider_upsert` accept it. */
+const PROVIDER_ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
 /**
  * The exact shape of each hint's id (DU-42): a hint without facts is its bare code, one with facts needs every part.
@@ -166,9 +170,28 @@ const HINT_ID_SHAPES: Readonly<Record<HealthHintCode, RegExp>> = {
   jobs_attention: /^jobs_attention$/,
   search_off: new RegExp(`^search_off:(?:${SEARCH_OFF_PROBLEMS.join("|")})$`),
   channel_problem: new RegExp(`^channel_problem:${SEGMENT}:[a-z][a-z0-9_]{0,63}$`),
-  self_service_wanted: new RegExp(`^self_service_wanted:${PART}:(?:${SELF_SERVICE_KINDS.join("|")})$`),
-  low_prompt_cache: new RegExp(`^low_prompt_cache:${PART}$`),
+  // The part is checked on its own below (`selfServicePart`, `modelPart`): its shape is more than a character set.
+  self_service_wanted: new RegExp(`^self_service_wanted:(.+):(?:${SELF_SERVICE_KINDS.join("|")})$`),
+  low_prompt_cache: /^low_prompt_cache:(.+)$/,
 };
+
+/** The conversation part of a `self_service_wanted` id: a scope key safe as it is, else its digest. */
+function selfServicePart(scopeKey: string): string {
+  return SAFE_ID_PART.test(scopeKey) && parseScopeKey(scopeKey) !== null ? scopeKey : digest(scopeKey);
+}
+
+/** The model part of a `low_prompt_cache` id: `<provider>/<model>` when both are safe as they are, else its digest. */
+function modelPart(providerId: string, modelId: string): string {
+  const plain = `${providerId}/${modelId}`;
+  return PROVIDER_ID_RE.test(providerId) && modelId.length > 0 && SAFE_ID_PART.test(plain) ? plain : digest(plain);
+}
+
+/** Whether `part` is one `modelPart` can return: a digest, or a valid provider id, `/`, and a non-empty model id. */
+function isModelPart(part: string): boolean {
+  if (DIGEST_RE.test(part)) return true;
+  const slash = part.indexOf("/");
+  return slash > 0 && slash < part.length - 1 && PROVIDER_ID_RE.test(part.slice(0, slash)) && SAFE_ID_PART.test(part);
+}
 
 function digest(value: string): string {
   return `h${new Bun.CryptoHasher("sha256").update(value).digest("hex").slice(0, 16)}`;
@@ -188,7 +211,7 @@ function idPart(value: string, segment = false): string {
 export function hintId(hint: HealthHint): string {
   switch (hint.code) {
     case "self_service_wanted":
-      return `self_service_wanted:${idPart(hint.scopeKey)}:${hint.kind}`;
+      return `self_service_wanted:${selfServicePart(hint.scopeKey)}:${hint.kind}`;
     case "access_closed":
     case "digest_unset":
     case "jobs_attention":
@@ -198,7 +221,7 @@ export function hintId(hint: HealthHint): string {
     case "channel_problem":
       return `channel_problem:${idPart(hint.instanceId, true)}:${hint.problem}`;
     case "low_prompt_cache":
-      return `low_prompt_cache:${idPart(`${hint.providerId}/${hint.modelId}`)}`;
+      return `low_prompt_cache:${modelPart(hint.providerId, hint.modelId)}`;
   }
 }
 
@@ -206,7 +229,13 @@ export function hintId(hint: HealthHint): string {
 export function isHintId(id: string): boolean {
   if (id.length > 240) return false;
   const code = id.split(":", 1)[0] as HealthHintCode;
-  return Object.hasOwn(HINT_ID_SHAPES, code) && HINT_ID_SHAPES[code].test(id);
+  if (!Object.hasOwn(HINT_ID_SHAPES, code)) return false;
+  const match = HINT_ID_SHAPES[code].exec(id);
+  if (!match) return false;
+  // Exactly what `hintId` can produce: a digest, or the readable part in the shape it has there.
+  if (code === "self_service_wanted") return DIGEST_RE.test(match[1]!) || (SAFE_ID_PART.test(match[1]!) && parseScopeKey(match[1]!) !== null);
+  if (code === "low_prompt_cache") return isModelPart(match[1]!);
+  return true;
 }
 
 type DismissStore = Pick<Repos["settings"], "get" | "set">;
