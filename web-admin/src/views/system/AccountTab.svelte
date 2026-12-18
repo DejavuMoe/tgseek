@@ -8,6 +8,7 @@
   import Qr from "../../components/Qr.svelte";
   import Section from "../../components/Section.svelte";
   import { api, errorText } from "../../lib/api";
+  import { authenticatorFor, authenticatorReducer, beginForm, formIdle, formSaving, type Authenticator, type AuthenticatorEvent, type FormStatus } from "../../lib/authenticator";
   import { t } from "../../lib/i18n.svelte";
   import type { AuthState, RuntimeSettingsValues } from "../../lib/types";
   import { downloadText, markUnsaved, toast } from "../../lib/ui.svelte";
@@ -26,20 +27,22 @@
 
   /** The admin account: password and the optional authenticator (TOTP). */
   let me = $state<AuthState | null>(null);
-  let error = $state("");
-  let busy = $state(false);
+  type FormName = "password" | "authenticator" | "recovery" | "hosts";
+  const forms = $state<Record<FormName, FormStatus>>({
+    password: formIdle, authenticator: formIdle, recovery: formIdle, hosts: formIdle,
+  });
+  let auth = $state<Authenticator>(authenticatorFor(false));
+  const authBusy = $derived(formSaving(forms.authenticator));
+
+  function dispatch(event: AuthenticatorEvent) {
+    auth = authenticatorReducer(auth, event);
+    if (!authBusy) forms.authenticator = formIdle;
+  }
 
   let currentPassword = $state("");
   let newPassword = $state("");
   let confirm = $state("");
   let confirmTouched = $state(false);
-
-  let pending = $state<{ secret: string; otpauthUri: string } | null>(null);
-  let code = $state("");
-  let recoveryCodes = $state<string[]>([]);
-  let codesSaved = $state(false);
-  let disabling = $state(false);
-  let disablePassword = $state("");
 
   /** Host names the console answers to (`adminHosts`): the saved list and the text being edited, one per line. */
   let savedHosts = $state<string[] | null>(null);
@@ -56,8 +59,8 @@
   const codesLeft = $derived(me?.recoveryCodesLeft ?? 0);
   // Typed passwords, a half-finished authenticator setup and recovery codes not yet confirmed as saved.
   const unsaved = $derived(
-    currentPassword !== "" || newPassword !== "" || confirm !== "" || pending !== null || recoveryCodes.length > 0 || hostsChanged ||
-    (disabling && (disablePassword !== "" || code !== "")),
+    currentPassword !== "" || newPassword !== "" || confirm !== "" || auth.s === "enrolling" || auth.s === "recovery" || hostsChanged ||
+    (auth.s === "disabling" && (auth.password !== "" || auth.code !== "")),
   );
 
   $effect(() => {
@@ -65,81 +68,67 @@
     return () => markUnsaved("system-account", false);
   });
 
-  async function load() {
-    try {
-      me = await api<AuthState>("auth/me");
-    } catch (err) {
-      error = errorText(err);
-    }
-  }
-  load();
+  void run("authenticator", async () => {
+    me = await api<AuthState>("auth/me");
+    auth = authenticatorFor(!!me.totpEnabled);
+  });
 
   function takeHosts(values: RuntimeSettingsValues) {
     savedHosts = values.adminHosts ?? [];
     hostsText = savedHosts.join("\n");
   }
 
-  async function loadHosts() {
-    try {
-      takeHosts((await api<{ settings: RuntimeSettingsValues }>("settings")).settings);
-    } catch (err) {
-      error = errorText(err);
-    }
-  }
-  loadHosts();
+  void run("hosts", async () => {
+    takeHosts((await api<{ settings: RuntimeSettingsValues }>("settings")).settings);
+  });
 
   const saveHosts = (event: SubmitEvent) => {
     event.preventDefault();
-    if (badHost || hostList.length > MAX_HOSTS) return;
-    return run(async () => {
+    if (!hostsChanged || badHost || hostList.length > MAX_HOSTS) return;
+    return run("hosts", async () => {
       takeHosts((await api<{ settings: RuntimeSettingsValues }>("settings", "PUT", { adminHosts: [...new Set(hostList)] })).settings);
       toast(t("acct.hosts.saved"));
     });
   };
 
-  async function run(action: () => Promise<void>) {
-    if (busy) return;
-    busy = true;
-    error = "";
+  async function run(name: FormName, action: () => Promise<void>) {
+    const next = beginForm(forms[name]);
+    if (!next) return;
+    forms[name] = next;
     try {
       await action();
+      forms[name] = formIdle;
     } catch (err) {
-      error = errorText(err);
-    } finally {
-      busy = false;
+      const message = errorText(err);
+      if (name === "authenticator") dispatch({ type: "failed", message });
+      forms[name] = { s: "error", message };
     }
   }
 
   const changePassword = (event: SubmitEvent) => {
     event.preventDefault();
     if (tooShort || confirm !== newPassword) return;
-    return run(async () => {
+    return run("password", async () => {
       await api("auth/password", "POST", { currentPassword, newPassword });
       currentPassword = ""; newPassword = ""; confirm = ""; confirmTouched = false;
       toast(t("acct.passwordChanged"));
     });
   };
 
-  const startTotp = () => run(async () => {
-    pending = await api<{ secret: string; otpauthUri: string }>("auth/totp/init", "POST", {});
-    code = "";
+  const startTotp = () => run("authenticator", async () => {
+    const { secret, otpauthUri } = await api<{ secret: string; otpauthUri: string }>("auth/totp/init", "POST", {});
+    dispatch({ type: "begin", secret, uri: otpauthUri });
   });
-
-  function cancelTotp() {
-    pending = null;
-    code = "";
-  }
 
   const enableTotp = (event?: SubmitEvent) => {
     event?.preventDefault();
-    if (code.length !== 6) return;
-    return run(async () => {
+    if (auth.s !== "enrolling" || auth.code.length !== 6) return;
+    const { code } = auth;
+    return run("authenticator", async () => {
+      dispatch({ type: "submit" });
       const data = await api<{ recoveryCodes: string[] }>("auth/totp/enable", "POST", { code });
-      recoveryCodes = data.recoveryCodes;
-      codesSaved = false;
-      pending = null;
-      code = "";
-      await load();
+      dispatch({ type: "enabled", codes: data.recoveryCodes });
+      if (me) me.recoveryCodesLeft = data.recoveryCodes.length;
     });
   };
 
@@ -147,108 +136,118 @@
   function typeCode(event: Event & { currentTarget: HTMLInputElement }) {
     const clean = event.currentTarget.value.replace(/\D/g, "").slice(0, 6);
     event.currentTarget.value = clean;
-    code = clean;
-    if (clean.length === 6 && !busy) void enableTotp();
+    dispatch({ type: "editCode", code: clean });
+    if (clean.length === 6) void enableTotp();
+  }
+
+  function downloadCodes() {
+    if (auth.s !== "recovery") return;
+    const { codes } = auth;
+    void run("recovery", async () => downloadText(RECOVERY_CODES_FILE, codes.join("\n") + "\n"));
   }
 
   function finishRecovery() {
-    recoveryCodes = [];
-    codesSaved = false;
+    if (auth.s !== "recovery" || !auth.saved || formSaving(forms.recovery)) return;
+    dispatch({ type: "finish" });
+    forms.recovery = formIdle;
     toast(t("acct.enabledToast"));
-  }
-
-  function cancelDisable() {
-    disabling = false;
-    disablePassword = "";
-    code = "";
   }
 
   const disableTotp = (event: SubmitEvent) => {
     event.preventDefault();
-    return run(async () => {
-      await api("auth/totp/disable", "POST", { password: disablePassword, code: code.trim() });
-      cancelDisable();
-      recoveryCodes = [];
+    if (auth.s !== "disabling" || !auth.password || !auth.code.trim()) return;
+    const { password, code } = auth;
+    return run("authenticator", async () => {
+      dispatch({ type: "submit" });
+      await api("auth/totp/disable", "POST", { password, code: code.trim() });
+      dispatch({ type: "disabled" });
       toast(t("acct.disabledToast"));
-      await load();
     });
   };
 </script>
 
+{#snippet failure(status: FormStatus)}
+  {#if status.s === "error"}<Notice tone="danger">{status.message}</Notice>{/if}
+{/snippet}
+
 <Section title={t("acct.title")} description={t("acct.desc")}>
-  {#if error}<Notice tone="danger">{error}</Notice>{/if}
-  {#if recoveryCodes.length}
+  {#if auth.s === "recovery"}
+    {@render failure(forms.recovery)}
     <!-- Shown once: it stays until the operator confirms the codes are stored (leaving first asks). -->
     <Notice tone="warn">
       <span><strong>{t("acct.recoveryTitle")}</strong> {t("acct.recoveryBody")}</span>
-      <ul class="recovery-codes mono">{#each recoveryCodes as item (item)}<li>{item}</li>{/each}</ul>
+      <ul class="recovery-codes mono">{#each auth.codes as item (item)}<li>{item}</li>{/each}</ul>
       <span class="row wrap">
-        <CopyButton value={recoveryCodes.join("\n")} label={t("setup.copyCodes")} text />
-        <button class="btn ghost sm" type="button" onclick={() => downloadText(RECOVERY_CODES_FILE, recoveryCodes.join("\n") + "\n")}>
+        <CopyButton value={auth.codes.join("\n")} label={t("setup.copyCodes")} text />
+        <button class="btn ghost sm" type="button" disabled={formSaving(forms.recovery)} onclick={downloadCodes}>
           <Icon name="download" size={14} />{t("setup.downloadCodes")}
         </button>
       </span>
-      <Checkbox bind:checked={codesSaved} label={t("setup.recoverySaved")} />
-      <span><button class="btn primary sm" type="button" disabled={!codesSaved} onclick={finishRecovery}>{t("acct.recoveryDone")}</button></span>
+      <Checkbox checked={auth.saved} onchange={(saved) => dispatch({ type: "codesSaved", saved })} label={t("setup.recoverySaved")} />
+      <span><button class="btn primary sm" type="button" disabled={!auth.saved || formSaving(forms.recovery)} onclick={finishRecovery}>{t("acct.recoveryDone")}</button></span>
     </Notice>
   {/if}
-  {#if me?.totpEnabled && codesLeft <= LOW_CODES && !recoveryCodes.length}<Notice tone="warn">{t("acct.codesLow")}</Notice>{/if}
+  {#if auth.s === "on" && codesLeft <= LOW_CODES}<Notice tone="warn">{t("acct.codesLow")}</Notice>{/if}
   <div class="card">
     <dl class="kv">
       <dt>{t("acct.username")}</dt><dd class="mono">{me?.username ?? "…"}</dd>
       <dt>{t("acct.totp")}</dt>
       <dd>
-        {#if me?.totpEnabled}
-          <Badge tone="ok" dot>{t("acct.totpOn")}</Badge><span class={codesLeft <= LOW_CODES ? "warn-fg" : "fg-3"}>{t("acct.codesLeft", { n: codesLeft })}</span>
-          {#if !disabling}<button class="btn sm" type="button" disabled={busy} onclick={() => { disabling = true; code = ""; }}>{t("acct.disable")}</button>{/if}
+        {#if !me}
+          <span class="fg-2">{authBusy ? t("common.loading") : "—"}</span>
+        {:else if auth.s === "on" || auth.s === "disabling" || auth.s === "recovery"}
+          <Badge tone="ok" dot>{t("acct.totpOn")}</Badge><span class={codesLeft <= LOW_CODES ? "warn-fg" : "fg-2"}>{t("acct.codesLeft", { n: codesLeft })}</span>
+          {#if auth.s === "on"}<button class="btn sm" type="button" disabled={authBusy} onclick={() => dispatch({ type: "startDisable" })}>{t("acct.disable")}</button>{/if}
         {:else}
           <Badge dot>{t("acct.totpOff")}</Badge>
-          {#if !pending}<button class="btn sm" type="button" disabled={busy || !me} onclick={startTotp}>{t("acct.enable")}</button>{/if}
+          {#if auth.s === "off"}<button class="btn sm" type="button" disabled={authBusy} onclick={startTotp}>{t("acct.enable")}</button>{/if}
         {/if}
       </dd>
     </dl>
-    {#if pending}
+    {@render failure(forms.authenticator)}
+    {#if auth.s === "enrolling"}
       <form class="card-body form" onsubmit={enableTotp}>
         <Notice><span><strong>{t("acct.scanTitle")}</strong> {t("acct.scanHint")}</span></Notice>
         <div class="totp-setup">
-          <div class="totp-qr"><Qr value={pending.otpauthUri} /></div>
+          <div class="totp-qr"><Qr value={auth.uri} /></div>
           <div class="form grow">
             <Field label={t("acct.secret")} group>
               <span class="row">
-                <input class="input mono grow" type="text" readonly aria-label={t("acct.secret")} value={groupedKey(pending.secret)} />
-                <CopyButton value={pending.secret} />
+                <input class="input mono grow" type="text" readonly aria-label={t("acct.secret")} value={groupedKey(auth.secret)} />
+                <CopyButton value={auth.secret} />
               </span>
             </Field>
             <Field label={t("acct.uri")} group>
               <span class="row">
-                <input class="input mono grow" type="text" readonly aria-label={t("acct.uri")} value={pending.otpauthUri} />
-                <CopyButton value={pending.otpauthUri} />
+                <input class="input mono grow" type="text" readonly aria-label={t("acct.uri")} value={auth.uri} />
+                <CopyButton value={auth.uri} />
               </span>
             </Field>
             <Field label={t("acct.code")}>
-              <input class="input mono" type="text" inputmode="numeric" autocomplete="one-time-code" value={code} oninput={typeCode} required />
+              <input class="input mono" type="text" inputmode="numeric" autocomplete="one-time-code" value={auth.code} disabled={authBusy} oninput={typeCode} required />
             </Field>
           </div>
         </div>
         <div class="row">
-          <button class="btn primary" type="submit" disabled={busy || code.length !== 6}>{t("acct.confirmEnable")}</button>
-          <button class="btn ghost" type="button" disabled={busy} onclick={cancelTotp}>{t("common.cancel")}</button>
+          <button class="btn primary" type="submit" disabled={authBusy || auth.code.length !== 6}>{t("acct.confirmEnable")}</button>
+          <button class="btn ghost" type="button" disabled={authBusy} onclick={() => dispatch({ type: "cancel" })}>{t("common.cancel")}</button>
         </div>
       </form>
     {/if}
-    {#if disabling}
+    {#if auth.s === "disabling"}
       <form class="card-body form" onsubmit={disableTotp}>
         <div class="form-grid">
-          <Field label={t("acct.currentPassword")}><input class="input" type="password" autocomplete="current-password" bind:value={disablePassword} required /></Field>
-          <Field label={t("acct.codeOrRecovery")}><input class="input mono" type="text" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" bind:value={code} required /></Field>
+          <Field label={t("acct.currentPassword")}><input class="input" type="password" autocomplete="current-password" value={auth.password} disabled={authBusy} oninput={(e) => dispatch({ type: "editPassword", password: e.currentTarget.value })} required /></Field>
+          <Field label={t("acct.codeOrRecovery")}><input class="input mono" type="text" autocomplete="one-time-code" autocapitalize="off" spellcheck="false" value={auth.code} disabled={authBusy} oninput={(e) => dispatch({ type: "editCode", code: e.currentTarget.value })} required /></Field>
         </div>
         <div class="row">
-          <button class="btn danger" type="submit" disabled={busy || !disablePassword || !code.trim()}>{t("acct.disableAction")}</button>
-          <button class="btn ghost" type="button" disabled={busy} onclick={cancelDisable}>{t("common.cancel")}</button>
+          <button class="btn danger" type="submit" disabled={authBusy || !auth.password || !auth.code.trim()}>{t("acct.disableAction")}</button>
+          <button class="btn ghost" type="button" disabled={authBusy} onclick={() => dispatch({ type: "cancel" })}>{t("common.cancel")}</button>
         </div>
       </form>
     {/if}
     <form onsubmit={changePassword}>
+      {@render failure(forms.password)}
       <!-- Lets password managers store the new password under this account. -->
       <input type="text" name="username" autocomplete="username" value={me?.username ?? ""} readonly hidden />
       <div class="card-body form">
@@ -266,23 +265,24 @@
       </div>
       <div class="card-footer">
         <span class="grow"></span>
-        <button class="btn primary" type="submit" disabled={busy || !currentPassword || tooShort || confirm !== newPassword}>{t("acct.changePassword")}</button>
+        <button class="btn primary" type="submit" disabled={formSaving(forms.password) || !currentPassword || tooShort || confirm !== newPassword}>{t("acct.changePassword")}</button>
       </div>
     </form>
   </div>
   <form class="card" onsubmit={saveHosts}>
+    {@render failure(forms.hosts)}
     <div class="card-body form">
       <span class="form-section-title">{t("acct.hosts.title")}</span>
       <span class="field-hint">{t("acct.hosts.desc")}</span>
       <Field label={t("acct.hosts.label")} optional hint={t("acct.hosts.hint", { n: MAX_HOSTS })}
         error={badHost ? t("acct.hosts.bad", { host: badHost }) : hostList.length > MAX_HOSTS ? t("acct.hosts.tooMany", { n: MAX_HOSTS }) : ""}>
-        <textarea class="textarea mono" rows="3" spellcheck="false" autocapitalize="off" placeholder="tgseek.example.com" bind:value={hostsText} disabled={savedHosts === null}></textarea>
+        <textarea class="textarea mono" rows="3" spellcheck="false" autocapitalize="off" placeholder="tgseek.example.com" bind:value={hostsText} disabled={savedHosts === null || formSaving(forms.hosts)}></textarea>
       </Field>
       {#if hostLeftOut}<Notice tone="warn">{t("acct.hosts.leftOut", { host: location.hostname })}</Notice>{/if}
     </div>
     <div class="card-footer">
       <span class="grow"></span>
-      <button class="btn primary" type="submit" disabled={busy || !hostsChanged || Boolean(badHost) || hostList.length > MAX_HOSTS}>{t("common.save")}</button>
+      <button class="btn primary" type="submit" disabled={formSaving(forms.hosts) || !hostsChanged || Boolean(badHost) || hostList.length > MAX_HOSTS}>{t("acct.hosts.save")}</button>
     </div>
   </form>
 </Section>

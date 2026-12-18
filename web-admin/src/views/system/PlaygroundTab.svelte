@@ -119,7 +119,6 @@
     </div>
     <div class="card-body form">
       <span class="form-section-title">{t("pg.tools")}</span>
-      <span class="field-hint">{t("pg.toolsDesc")}</span>
       {#each tools as tool, index (index)}
         <div class="mock-tool">
           <div class="form-grid">
@@ -127,7 +126,7 @@
             <Field label={t("pg.toolDesc")} optional><input class="input" bind:value={tool.description} maxlength="2000" /></Field>
             <Field label={t("pg.toolResult")} span><textarea class="textarea mono" rows="2" spellcheck="false" bind:value={tool.result}></textarea></Field>
           </div>
-          <button class="btn sm ghost danger-fg" type="button" onclick={() => (tools = tools.filter((_, i) => i !== index))}><Icon name="trash" size={14} />{t("pg.toolRemove")}</button>
+          <button class="btn sm ghost danger" type="button" onclick={() => (tools = tools.filter((_, i) => i !== index))}><Icon name="trash" size={14} />{t("pg.toolRemove")}</button>
         </div>
       {/each}
       <div><button class="btn sm" type="button" disabled={tools.length >= 16} onclick={addTool}><Icon name="plus" size={14} />{t("pg.toolAdd")}</button></div>
@@ -147,11 +146,11 @@
           <ModelName provider={result.model.providerId} model={result.model.modelId} />
           <Badge outline>{result.model.protocol}</Badge>
           {#if result.model.slot}<Badge outline>{slotLabel(result.model.slot as SlotName)}</Badge>{/if}
-          <Badge outline title={t("pg.latency")}>{ms(result.latencyMs)}</Badge>
+          <Badge outline title={t("pg.latency")}><span class="tnum">{ms(result.latencyMs)}</span></Badge>
           <Badge outline>{t("pg.rounds", { n: result.rounds })}</Badge>
           {#if result.finishReason}<Badge outline title={t("pg.finish")}>{result.finishReason}</Badge>{/if}
         </div>
-        <div class="row wrap fg-3" title={t("pg.usage")}>
+        <div class="row wrap fg-2" title={t("pg.usage")}>
           <span class="tnum">{t("pg.tokensIn", { n: compact(result.usage.inputTokens) })}</span>
           <span class="tnum">{t("pg.tokensOut", { n: compact(result.usage.outputTokens) })}</span>
           {#if result.usage.cachedTokens}<span class="tnum">{t("pg.tokensCached", { n: compact(result.usage.cachedTokens) })}</span>{/if}
@@ -165,7 +164,7 @@
               <div class="timeline-item">
                 <span class="dot {call.isError ? 'danger' : call.kind === 'unknown' ? 'warn' : 'ok'}"></span>
                 <div class="stack">
-                  <div class="list-meta"><span class="mono">{call.name}</span><Badge outline>{kindLabel(call.kind)}</Badge><span class="fg-3">{t("pg.round", { n: call.round })}</span></div>
+                  <div class="list-meta"><span class="mono">{call.name}</span><Badge outline>{kindLabel(call.kind)}</Badge><span class="fg-2">{t("pg.round", { n: call.round })}</span></div>
                   <pre class="pre">{pretty(call.arguments)}</pre>
                   <pre class="pre {call.isError ? 'danger-fg' : ''}">{call.result}</pre>
                 </div>
@@ -173,7 +172,7 @@
             {/each}
           </div>
         {:else}
-          <p class="fg-3">{t("pg.noTools")}</p>
+          <p class="fg-2">{t("pg.noTools")}</p>
         {/if}
         <details class="disclosure">
           <summary>{t("pg.prompt")}</summary>
