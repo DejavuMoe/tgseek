@@ -268,6 +268,7 @@ export class SearchService {
    * charged. Throws `SearchError`.
    */
   async search(input: SearchQuery, context: { scopeKey: string | null; callerKey?: string; budgetExempt?: boolean; signal?: AbortSignal; limit?: boolean }): Promise<SearchOutcome> {
+    if (context.signal?.aborted) throw new SearchError("the search was cancelled");
     const settings = this.deps.settings();
     const { provider, problem } = this.status();
     if (!provider) throw new SearchError(problem ? `web search is not available: ${SEARCH_PROBLEMS[problem]}` : "web search is switched off");
@@ -312,15 +313,20 @@ export class SearchService {
     const timeout = AbortSignal.timeout(PLUGIN_SEARCH_TIMEOUT_MS);
     const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
     let items: Awaited<ReturnType<PluginSearchBackend["search"]>>;
+    let onAbort: (() => void) | undefined;
     try {
-      items = await Promise.race([
-        backend.search(query, combined),
-        new Promise<never>((_, reject) => combined.addEventListener("abort", () => reject(new SearchError("the search plugin did not answer in time")), { once: true })),
-      ]);
+      items = await new Promise<typeof items>((resolve, reject) => {
+        onAbort = () => reject(new SearchError("the search plugin did not answer in time"));
+        if (combined.aborted) return onAbort();
+        combined.addEventListener("abort", onAbort, { once: true });
+        backend.search(query, combined).then(resolve, reject);
+      });
     } catch (err) {
       if (signal?.aborted) throw new SearchError("the search was cancelled");
       if (err instanceof SearchError) throw err;
       throw new SearchError("the search plugin failed");
+    } finally {
+      if (onAbort) combined.removeEventListener("abort", onAbort);
     }
     if (!Array.isArray(items)) throw new SearchError("the search plugin returned no list of results");
     return { source: provider, results: normalizeResults(items, query.count) };
