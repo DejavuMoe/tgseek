@@ -1,7 +1,8 @@
 /**
  * Polls the service for a screen that shows live state. One run at a time (a slow service never gets
  * overlapping requests), a `poke()` during a run makes exactly one more run right after it, the polling pauses
- * while the page is hidden and runs at once on return when its last run is older than the cadence, it may poll
+ * while the page is hidden and runs at once on return when its last run is older than the cadence (or a `poke()`
+ * came while it was hidden: that run waits for the page to be visible again, unless forced), it may poll
  * faster while something is moving (`fast()`), and `stop()` aborts the run on the way and schedules nothing more.
  * Time and visibility are injected, so the logic is tested without a browser.
  */
@@ -39,13 +40,24 @@ export interface PollerOptions {
 export interface Poller {
   start(): void;
   stop(): void;
-  /** Runs now, or once more right after the run on the way. Resolves when that run ended. */
-  poke(): Promise<void>;
+  /**
+   * Runs now, or once more right after the run on the way. While the page is hidden the run waits until it is
+   * visible again (`force`: runs anyway). Resolves when that run ended, or when the poller stopped.
+   */
+  poke(options?: { force?: boolean }): Promise<void>;
   /** A run is on the way. */
   readonly running: boolean;
   /** Started and not stopped. */
   readonly active: boolean;
   readonly gen: number;
+}
+
+interface Deferred { promise: Promise<void>; resolve: () => void }
+
+function deferred(): Deferred {
+  let resolve!: () => void;
+  const promise = new Promise<void>((ok) => { resolve = ok; });
+  return { promise, resolve };
 }
 
 const defaultSchedule = (fn: () => void, ms: number): Cancel => {
@@ -63,7 +75,9 @@ export function createPoller(options: PollerOptions): Poller {
   let session = 0;
   let gen = 0;
   let inFlight: { controller: AbortController; session: number } | null = null;
-  let trailing: { promise: Promise<void>; resolve: () => void } | null = null;
+  let trailing: (Deferred & { force: boolean }) | null = null;
+  /** A poke that came while the page was hidden: it runs once the page is visible again. */
+  let hidden: Deferred | null = null;
   let timer: Cancel | null = null;
   let unsubscribe: Cancel | null = null;
   let lastRunAt = -Infinity;
@@ -102,6 +116,11 @@ export function createPoller(options: PollerOptions): Poller {
     const queued = trailing;
     trailing = null;
     if (queued) {
+      // The page went hidden during the run: the run asked for waits for it to be visible again.
+      if (!queued.force && !visible()) {
+        deferUntilVisible(queued);
+        return;
+      }
       await launch();
       queued.resolve();
       return;
@@ -109,21 +128,41 @@ export function createPoller(options: PollerOptions): Poller {
     arm(cadence());
   }
 
-  function poke(): Promise<void> {
+  /** Holds `request` until the page is visible again; several such requests make one run. */
+  function deferUntilVisible(request: Deferred) {
+    const first = hidden;
+    hidden = first ? { promise: first.promise, resolve: () => { first.resolve(); request.resolve(); } } : request;
+  }
+
+  /** Runs the poke that waited for the page, resolving it once that run ended. */
+  async function runHidden() {
+    const waiting = hidden;
+    hidden = null;
+    await launch();
+    waiting?.resolve();
+  }
+
+  function poke(options: { force?: boolean } = {}): Promise<void> {
     if (!active) return Promise.resolve();
-    if (!inFlight) return launch();
-    if (!trailing) {
-      let resolve!: () => void;
-      const promise = new Promise<void>((ok) => { resolve = ok; });
-      trailing = { promise, resolve };
+    const force = options.force === true;
+    if (inFlight) {
+      trailing ??= { ...deferred(), force };
+      if (force) trailing.force = true;
+      return trailing.promise;
     }
-    return trailing.promise;
+    if (!force && !visible()) {
+      hidden ??= deferred();
+      return hidden.promise;
+    }
+    if (hidden) return runHidden();
+    return launch();
   }
 
   function onVisibility() {
     if (!active) return;
     if (!visible()) { clearTimer(); return; }
     if (inFlight) return;
+    if (hidden) { void runHidden(); return; }
     const due = lastRunAt + cadence() - now();
     if (due <= 0) void launch();
     else arm(due);
@@ -151,6 +190,9 @@ export function createPoller(options: PollerOptions): Poller {
       const queued = trailing;
       trailing = null;
       queued?.resolve();
+      const waiting = hidden;
+      hidden = null;
+      waiting?.resolve();
     },
     poke,
     get running() { return inFlight !== null; },

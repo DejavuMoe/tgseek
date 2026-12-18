@@ -159,26 +159,48 @@ export function prefetch(paths: readonly string[], maxAge = 15_000): void {
   }
 }
 
+const isAbort = (err: unknown): boolean => err instanceof DOMException && err.name === "AbortError";
+
+/** The reason `signal` carries, as the `AbortError` a cancelled `fetch` throws. */
+function abortError(signal: AbortSignal): unknown {
+  const reason: unknown = signal.reason;
+  return isAbort(reason) ? reason : new DOMException("The request was cancelled.", "AbortError");
+}
+
 async function send<T>(path: string, init: RequestInit, headers: Record<string, string>): Promise<T> {
+  // The session this request belongs to: an answer that comes after it ended speaks for nobody.
+  const epoch = cache.epoch;
+  const signal = withSession(init.signal ?? undefined);
   let response: Response;
   try {
     // The service words its errors in the console's language. A DELETE also goes out while the page closes
     // (a removal whose Undo window had not ended yet).
     response = await fetch("/api/" + path, {
-      ...init, signal: withSession(init.signal ?? undefined),
+      ...init, signal,
       headers: { ...headers, "x-tgseek-locale": i18n.lang }, credentials: "same-origin", keepalive: init.method === "DELETE",
     });
   } catch (err) {
     // A request the caller cancelled (or that the end of the session cancelled) is not a connection problem.
-    if (err instanceof DOMException && err.name === "AbortError") throw err;
+    if (isAbort(err) || signal.aborted) throw signal.aborted ? abortError(signal) : err;
     connection.online = false;
     throw new ApiError(0, t("common.connectFailed"));
   }
   connection.online = true;
-  const data = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+  let data: Record<string, unknown>;
+  try {
+    data = (await response.json()) as Record<string, unknown>;
+  } catch (err) {
+    // A body cut off by a cancel is a cancel, never an empty success; any other unreadable body reads as `{}`.
+    if (isAbort(err) || signal.aborted) throw signal.aborted ? abortError(signal) : err;
+    data = {};
+  }
+  // Cancelled while the body was read (an engine may still hand it over): the caller asked not to hear it.
+  if (signal.aborted) throw abortError(signal);
   if (!response.ok) {
-    // An expired session also ends the sign-in screens that call auth/* routes (password change, setup).
-    if (response.status === 401 && (data.code === "UNAUTHENTICATED" || !path.startsWith("auth/"))) onUnauthorized();
+    // An expired session also ends the sign-in screens that call auth/* routes (password change, setup). A 401
+    // of a request of an earlier session (or one cancelled meanwhile) does not end the session that holds now.
+    const current = epoch === cache.epoch && !signal.aborted;
+    if (current && response.status === 401 && (data.code === "UNAUTHENTICATED" || !path.startsWith("auth/"))) onUnauthorized();
     const code = typeof data.code === "string" ? data.code : "";
     const known = code ? CODE_TEXT[code] : undefined;
     const field = typeof data.field === "string" && data.field ? data.field : "";

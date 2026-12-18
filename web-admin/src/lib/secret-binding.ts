@@ -76,3 +76,42 @@ export async function commit(binding: SecretBinding, secrets: readonly Secret[],
   }
   return { binding: { mode: "existing", name }, created: false, released: false };
 }
+
+/**
+ * The name each field had bound before its "new secret" form opened, kept apart from the field (`SecretBinder`)
+ * so a field drawn again while the form is open (the parent re-renders it, a mode toggle) still goes back to that
+ * name. Keyed by the field (consumer and label).
+ */
+export class PreviousNames {
+  #names = new Map<string, string>();
+
+  /** The form of field `key` opens over `binding`: what it bound is remembered and returned. */
+  enter(key: string, binding: SecretBinding): string {
+    const previous = previousOf(binding);
+    this.#names.set(key, previous);
+    return previous;
+  }
+
+  /**
+   * The name "back to the list" restores for field `key`: the `previous` its parent passes, else the one
+   * remembered when the form opened, else (a form the parent opened itself) the name the field held unless that
+   * is the typed one. Nothing while no form is open.
+   */
+  recall(key: string, explicit: string, name: string, draft: SecretDraft | null): string {
+    if (!draft) return "";
+    if (explicit) return explicit;
+    const kept = this.#names.get(key);
+    if (kept !== undefined) return kept;
+    return name !== draft.name ? name : "";
+  }
+
+  /** A form the field did not open through `enter` (the parent opened it): remember what it held before. */
+  adopt(key: string, name: string, draft: SecretDraft): void {
+    if (!this.#names.has(key)) this.#names.set(key, name !== draft.name ? name : "");
+  }
+
+  /** The form closed (back to the list, a secret picked, saved). */
+  forget(key: string): void {
+    this.#names.delete(key);
+  }
+}

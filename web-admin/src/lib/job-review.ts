@@ -46,7 +46,12 @@ export function reviewOf(review: Review): JobReview | null {
 export const busy = (review: Review): boolean => review.s === "applying" || review.s === "undoing";
 export const canApply = (m: ReviewMachine): boolean => m.review.s === "ready" && m.review.review.proposal !== null;
 export const canRecheck = (m: ReviewMachine): boolean => !busy(m.review) && m.review.s !== "loading";
-export const canUndo = (m: ReviewMachine): boolean => m.lastRepairAt !== null && (m.review.s === "ready" || m.review.s === "stale" || m.review.s === "error");
+/**
+ * Undo is offered only over a review on screen: a ready or stale one, or an error shown over a review. A first
+ * check that failed (`error` with no review) knows nothing about the job, so it offers no undo.
+ */
+export const canUndo = (m: ReviewMachine): boolean =>
+  m.lastRepairAt !== null && (m.review.s === "ready" || m.review.s === "stale" || (m.review.s === "error" && m.review.review !== null));
 
 /** Codes after which the job is not what the list shows any more. */
 const CHANGED_CODES = new Set(["REPAIR_STALE", "REPAIR_NONE", "REPAIR_UNDO_NONE", "REPAIR_UNDO_CHANGED"]);

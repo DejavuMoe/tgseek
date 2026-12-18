@@ -10,11 +10,11 @@
   import { t, type Key } from "./lib/i18n.svelte";
   import { close as closeOverlay, none, type Overlay } from "./lib/overlay";
   import { createPoller } from "./lib/poller";
-  import { initialSession, sessionReducer, type Session, type SessionEffect, type SessionEvent } from "./lib/session";
+  import { createSignOut, initialSession, sessionReducer, type Session, type SessionEffect, type SessionEvent } from "./lib/session";
   import type { AuthState, RuntimeSettingsValues } from "./lib/types";
   import {
     beginDiscard, clearUnsaved, confirmDiscard, connection, devMode, dialog, disposeRemovals, documentVisibility, dropActionToasts, flushRemovals,
-    navigate, navIntent, route, runSessionCleanups, setTerminal, terminal, toast, type Route,
+    navigate, navigateSafely, navIntent, route, runSessionCleanups, setTerminal, terminal, toast, type Route,
   } from "./lib/ui.svelte";
   import { tick } from "svelte";
   import Agent from "./views/Agent.svelte";
@@ -133,22 +133,27 @@
       .then((data) => { if (sessionEpoch() === cacheEpoch) devMode.on = data.settings.pluginDevMode === true; }).catch(() => {});
   }
 
+  /**
+   * One sign-out at a time; a session that ended (a 401 while the removals went out) or was replaced meanwhile
+   * is neither signed out again nor cleared.
+   */
+  const signOut = createSignOut({
+    session: () => session,
+    beginDiscard: () => beginDiscard({ kind: "signOut" }),
+    flushRemovals,
+    logout: async () => { await api("auth/logout", "POST"); },
+    failed: (err) => toast(errorText(err), "danger"),
+    signedOut: () => dispatch({ type: "signedOut" }),
+  });
+  let signingOut = $state(false);
   async function logout() {
-    // Two-phase: the marks of the editors are set aside, and come back if the service refuses the sign-out.
-    const discard = await beginDiscard({ kind: "signOut" });
-    if (!discard) return;
-    // Removals still inside their Undo window go out while the session is valid.
-    await flushRemovals();
+    if (signOut.running) return;
+    signingOut = true;
     try {
-      await api("auth/logout", "POST");
-    } catch (err) {
-      // The session may still be valid on the service: stay signed in, keep every unsaved mark and say why.
-      discard.abort();
-      toast(errorText(err), "danger");
-      return;
+      await signOut.run();
+    } finally {
+      signingOut = signOut.running;
     }
-    discard.commit();
-    dispatch({ type: "signedOut" });
   }
 
   /** Section links (and the brand) ask before unsaved edits on the current screen are dropped. */
@@ -373,7 +378,7 @@
             <span class="dot {connection.online ? 'ok' : 'danger'}"></span><span class="truncate">tgseek {(session.phase === "app" && session.version) || "…"}</span>
             <span class="sr-only">{connection.online ? t("app.connected") : t("app.disconnected")}</span>
           </div>
-          <button class="btn ghost sm" type="button" onclick={logout}><Icon name="logout" size={14} />{t("app.logout")}</button>
+          <button class="btn ghost sm" type="button" disabled={signingOut} onclick={logout}><Icon name="logout" size={14} />{t("app.logout")}</button>
         </div>
       </div>
     </aside>
@@ -383,7 +388,7 @@
           <Icon name="alert" />
           <span class="grow"><strong>{t("pdev.banner")}</strong> {t("pdev.bannerBody")}</span>
           {#if route.current !== "extensions" || route.sub !== "installed"}
-            <button class="btn sm" type="button" onclick={() => navigate("extensions", "installed")}>{t("pdev.bannerLink")}</button>
+            <button class="btn sm" type="button" onclick={() => void navigateSafely("extensions", "installed")}>{t("pdev.bannerLink")}</button>
           {/if}
         </div>
       {/if}
