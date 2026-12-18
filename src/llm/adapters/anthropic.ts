@@ -70,12 +70,21 @@ const CACHEABLE_BLOCKS = new Set(["text", "tool_result", "image", "document"]);
  * - with `cacheConversation`, on the last block of the conversation, so the
  *   next request of a tool loop reads everything sent so far.
  */
-export function toAnthropicPayload(messages: LlmMessage[], cacheConversation = false): { system: Block[]; turns: Turn[] } {
+export function toAnthropicPayload(messages: LlmMessage[], cacheConversation = false, allowToolBlocks = true): { system: Block[]; turns: Turn[] } {
   const system: Block[] = [];
   const marked: Block[] = [];
   const turns: Turn[] = [];
   const push = (role: Turn["role"], blocks: unknown[]) => {
     if (blocks.length === 0) return;
+    // A dynamic catalogue can disappear between a tool result and the next request.
+    if (!allowToolBlocks) {
+      blocks = blocks.map(raw => {
+        const block = raw as AnthropicBlock | null;
+        if (block?.type === "tool_use") return { type: "text", text: `[Tool call: ${block.name}]` };
+        if (block?.type === "tool_result") return { type: "text", text: `[Tool result: ${block.content}]` };
+        return raw;
+      });
+    }
     const last = turns[turns.length - 1];
     if (last && last.role === role) last.content.push(...blocks);
     else turns.push({ role, content: [...blocks] });
@@ -129,7 +138,8 @@ export function toAnthropicPayload(messages: LlmMessage[], cacheConversation = f
 function build(req: AdapterRequest): { url: string; headers: Record<string, string>; body: Record<string, unknown> } {
   const { target } = req;
   // A conversation with tools is usually sent again within the minute, with one more round at its end.
-  const { system, turns } = toAnthropicPayload(req.messages, Boolean(req.tools?.length));
+  const hasTools = Boolean(req.tools?.length);
+  const { system, turns } = toAnthropicPayload(req.messages, hasTools, hasTools);
   const format = req.jsonSchema ? strictJsonSchema(req.jsonSchema.schema, false) : null;
   if (req.jsonMode && !format) {
     system.push({ type: "text", text: "Output exactly one valid JSON object and nothing else." });
