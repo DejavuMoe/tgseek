@@ -21,7 +21,7 @@ import type { BudgetSubject } from "../llm/budget";
 import type { Logger } from "../logger";
 import type { TaskTracker } from "../util/tasks";
 import {
-  dot, passesLexicalFloor, queryTermsOf, toFloat32, SWEEP_INTERVAL_MS,
+  dot, embedGroup, passesLexicalFloor, queryTermsOf, toFloat32, SWEEP_INTERVAL_MS,
   type MemoryEmbedder, type MemoryRecall,
 } from "./search";
 
@@ -139,9 +139,7 @@ export class EmbeddingIndexer<T extends { id: number }> {
             try {
               const subject = this.deps.subjectOf?.(group[0]!);
               const texts = group.map((item) => this.deps.scrub(this.deps.textOf(item)));
-              const vectors = embedder.embedBatch
-                ? await embedder.embedBatch(texts, subject)
-                : [await embedder.embed(texts[0]!, subject)];
+              const vectors = await embedGroup(embedder, texts, subject, this.deps.signal);
               if (this.deps.signal.aborted) return;
               if (this.deps.embedder()?.model !== embedder.model) continue;
               group.forEach((item, i) => {

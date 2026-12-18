@@ -22,7 +22,7 @@ type MediaUsage = Partial<LlmUsage> & { chars?: number };
 const EMBED_RETRY_MS = 400;
 const EMBED_BATCH_MAX_ITEMS = 16;
 const EMBED_BATCH_MAX_CHARS = 24_000;
-const EMBED_REJECTED = new Set([400, 404, 413, 422]);
+const EMBED_BATCH_UNSUPPORTED = new Set([400, 404, 422]);
 const MAX_GENERATED_BYTES = 16 * 1024 * 1024;
 const AUDIO_FORMATS = { mp3: "audio/mpeg", opus: "audio/ogg", wav: "audio/wav" } as const;
 const AUDIO_EXTENSIONS = { mp3: "mp3", opus: "ogg", wav: "wav" } as const;
@@ -122,6 +122,7 @@ export function mediaFailureClass(err: unknown): UsageErrorClass {
 export class MultimodalClient {
   /** When each embedding model's failure was last logged: one line a minute says why, without flooding the log. */
   private readonly embedFailureLoggedAt = new Map<string, number>();
+  private readonly batchUnsupported = new Set<string>();
 
   constructor(
     private readonly llm: LlmRegistry,
@@ -502,7 +503,10 @@ export class MultimodalClient {
         end++;
       }
       const indices = pending.slice(start, end);
-      const vectors = await this.embedWith(target, indices.map((i) => texts[i]!), signal, subject, pending.length > 1);
+      const chunk = indices.map((i) => texts[i]!);
+      const vectors = chunk.length === 1 && pending.length > 1
+        ? await this.embedSingles(target, chunk, signal, subject)
+        : await this.embedWith(target, chunk, signal, subject);
       if (!vectors) break;
       indices.forEach((i, j) => { result[i] = vectors[j] ?? null; });
       if (vectors.length < indices.length) break; // A single-item fallback stopped partway through.
@@ -511,46 +515,78 @@ export class MultimodalClient {
     return result;
   }
 
-  private async embedWith(
-    target: ResolvedTarget, texts: string[], abort?: AbortSignal, subject?: BudgetSubject, isolateItem = false,
-  ): Promise<Array<Float32Array | null> | null> {
+  private async embedSingles(target: ResolvedTarget, texts: string[], signal?: AbortSignal, subject?: BudgetSubject) {
+    const vectors: Array<Float32Array | null> = [];
+    let lastError: unknown;
+    for (const text of texts) {
+      try {
+        vectors.push(...await this.embedRequest(target, [text], signal, subject));
+      } catch (err) {
+        if (signal?.aborted || err instanceof BudgetExhaustedError) return vectors;
+        const status = Number(err instanceof ToolError ? err.msg?.params?.status : 0);
+        const rejected = status >= 400 && status < 500 && ![401, 403, 408, 429].includes(status);
+        if (!rejected && !(err instanceof ToolError && err.msg?.key === "llm.media.noVector")) {
+          this.restEmbedding(target, err);
+          return vectors;
+        }
+        lastError = err;
+        vectors.push(null);
+      }
+    }
+    // One oversized input can be bad on its own. A whole rejected fallback chunk points to the model.
+    if (texts.length > 1 && !vectors.some(Boolean)) {
+      this.restEmbedding(target, lastError);
+      return null;
+    }
+    return vectors;
+  }
+
+  private async embedWith(target: ResolvedTarget, texts: string[], abort?: AbortSignal, subject?: BudgetSubject) {
     if (abort?.aborted || !texts[0]?.trim()) return null;
+    const model = texts.length > 1 ? embedderModel(target) : null;
+    if (model && this.batchUnsupported.has(model)) return this.embedSingles(target, texts, abort, subject);
+    try {
+      return await this.embedRequest(target, texts, abort, subject);
+    } catch (err) {
+      if (abort?.aborted || err instanceof BudgetExhaustedError) return null;
+      const status = Number(err instanceof ToolError ? err.msg?.params?.status : 0);
+      const invalid = err instanceof ToolError && err.msg?.key === "llm.media.noVector";
+      const unsupported = EMBED_BATCH_UNSUPPORTED.has(status);
+      if (model && (unsupported || status === 413 || invalid)) {
+        const vectors = await this.embedSingles(target, texts, abort, subject);
+        // A size refusal or malformed response doesn't establish that arrays are unsupported.
+        if (unsupported && vectors?.some(Boolean)) {
+          if (this.batchUnsupported.size >= 500) this.batchUnsupported.delete(this.batchUnsupported.values().next().value!);
+          this.batchUnsupported.add(model);
+        }
+        return vectors;
+      }
+      this.restEmbedding(target, err);
+      return null;
+    }
+  }
+
+  private async embedRequest(target: ResolvedTarget, texts: string[], abort?: AbortSignal, subject?: BudgetSubject) {
     for (let attempt = 0; ; attempt++) {
+      abort?.throwIfAborted();
       try {
         return await this.embedOnce(target, texts, abort, subject);
       } catch (err) {
-        if (abort?.aborted || err instanceof BudgetExhaustedError) return null;
         const key = err instanceof ToolError ? err.msg?.key : undefined;
         const status = Number(err instanceof ToolError ? err.msg?.params?.status : 0);
-        const invalid = key === "llm.media.noVector";
-        if (texts.length === 1 && isolateItem && (invalid || (status >= 400 && status < 500 && ![401, 403, 408, 429].includes(status)))) {
-          return [null];
-        }
-        if (texts.length > 1 && (EMBED_REJECTED.has(status) || invalid)) {
-          // Array input may be unsupported. Only retry this batch as singles, stopping on a budget or model failure.
-          const vectors: Array<Float32Array | null> = [];
-          for (const text of texts) {
-            const single = await this.embedWith(target, [text], abort, subject, true);
-            if (!single) break;
-            vectors.push(...single);
-          }
-          return vectors;
-        }
         // A dropped connection ("llm.media.failed") and a request timeout (408) are hiccups of the same kind.
         const transient = key === "llm.media.timeout" || key === "llm.media.failed"
           || (key === "llm.media.httpFailed" && (status >= 500 || status === 408));
-        if (transient && attempt === 0) {
-          await Bun.sleep(EMBED_RETRY_MS);
-          // Cancelled while waiting: no second request, and nothing to record.
-          if (abort?.aborted) return null;
-          continue;
-        }
-        const wait = err instanceof ToolError ? namedWaits.get(err) : undefined;
-        this.llm.restModel(target, wait, mediaFailureClass(err));
-        this.noteEmbeddingFailure(target, err, wait);
-        return null;
+        if (!transient || attempt > 0 || abort?.aborted) throw err;
+        await Bun.sleep(EMBED_RETRY_MS);
       }
     }
+  }
+
+  private restEmbedding(target: ResolvedTarget, err: unknown): void {
+    const wait = err instanceof ToolError ? namedWaits.get(err) : undefined;
+    this.llm.restModel(target, wait, mediaFailureClass(err));
+    this.noteEmbeddingFailure(target, err, wait);
   }
 
   /** Says why an embedding call failed, at most once a minute per model. The reason is one of the fixed messages (a status at most). */
