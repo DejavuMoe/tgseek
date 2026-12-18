@@ -50,6 +50,8 @@ export interface Overview {
   usage24h: UsageSummary; usage7d: UsageSummary; usage30d: UsageSummary;
   usageTrend: TrendPoint[];
   usageTrendHourly?: TrendPoint[];
+  windowStart?: number;
+  windowEnd?: number;
   fallback: null | {
     mode: "auto" | "manual" | "off"; allowTraining: boolean; refreshing: boolean;
     providerId: string | null; modelId: string | null;
@@ -138,6 +140,14 @@ export interface ProvidersResponse {
 export interface Preset {
   id: string; name: string; protocol: Protocol; baseUrl: string;
   requiresApiKey: boolean; defaultVision: boolean; note: string;
+}
+
+export interface CatalogStatus {
+  bundledDate: string;
+  bundledCount: number;
+  overlayDate: string | null;
+  overlayCount: number;
+  sourceUrl: string;
 }
 
 /** What the session endpoints (`auth/me`, `auth/login`, `auth/complete-setup`) answer. */
@@ -749,6 +759,12 @@ export interface RepairProposal {
   reason: "move_execution" | "add_tools"; before: JobShape; after: JobShape;
   addedTools: string[]; removedTools: string[]; fingerprint: string;
 }
+export interface JobReviewPage {
+  reviews: JobReview[];
+  hasMore?: boolean;
+  nextCursor?: string | null;
+}
+
 export interface JobReview {
   jobId: string; title: string; kind: string; executionScopeKey: string; deliveryScopeKey: string;
   creatorRole: "owner" | "console" | "member";

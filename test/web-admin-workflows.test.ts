@@ -14,7 +14,7 @@ import { DONE_MS, HINT_MS, HOLD_MS, holdReducer, type HoldEvent, type HoldPhase 
 import {
   installReducer, mayInstall, mayInstallPackage, packageBusy, packageInput, packageReducer, previewing, type InstallFlow, type PackageFlow,
 } from "../web-admin/src/lib/install-flow";
-import { canApply, canRecheck, canUndo, initialReview, reviewOf, reviewReducer, type ReviewMachine } from "../web-admin/src/lib/job-review";
+import { allReviews, canApply, canRecheck, canUndo, initialReview, reviewOf, reviewReducer, type ReviewMachine } from "../web-admin/src/lib/job-review";
 import {
   alignSeq, forgetHigh, initialLink, initialMark, linkStatus, logReducer, mergeBySeq, type LogEffect, type LogLink, type SeqMark,
 } from "../web-admin/src/lib/log-stream";
@@ -412,6 +412,30 @@ describe("SM-22 save pipeline", () => {
 const review = (proposal: boolean): JobReview => ({
   jobId: "j1", title: "t", kind: "agent", executionScopeKey: "s", deliveryScopeKey: "s", creatorRole: "owner", findings: [], suggestedRequires: [],
   lastRun: null, proposal: proposal ? ({ fingerprint: "f" } as unknown as JobReview["proposal"]) : null,
+});
+
+test("Check all includes later proposals and never reports truncated pages as clean", async () => {
+  const { signal } = new AbortController();
+  const first = review(false), last = review(true);
+  expect(await allReviews(async (after) => after === "1:id"
+    ? { reviews: [last] }
+    : { reviews: [first], hasMore: true, nextCursor: "1:id" }, signal)).toEqual([first, last]);
+  expect(await allReviews(async () => ({ reviews: [], hasMore: true }), signal)).toBeNull();
+  let pages = 0;
+  expect(await allReviews(async () => ({ reviews: [], hasMore: true, nextCursor: String(++pages) }), signal)).toBeNull();
+  expect(pages).toBe(20);
+});
+
+test("Check all stops requesting pages when the jobs view is refreshed", async () => {
+  const controller = new AbortController();
+  let pages = 0;
+  const pending = allReviews(async () => {
+    pages++;
+    controller.abort();
+    return { reviews: [], hasMore: true, nextCursor: "1:id" };
+  }, controller.signal);
+  await expect(pending).rejects.toThrow();
+  expect(pages).toBe(1);
 });
 
 function ready(m: ReviewMachine, r: JobReview): ReviewMachine {

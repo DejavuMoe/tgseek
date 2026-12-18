@@ -7,7 +7,7 @@
   import Select, { type SelectOption } from "../../components/Select.svelte";
   import { dataOf, fail, idle, loading, settle, type AsyncState } from "../../lib/async-state";
   import { api, enc, errorText } from "../../lib/api";
-  import { joinList, chatKind, datetime, minutes, ms } from "../../lib/format";
+  import { joinList, chatKind, count, datetime, minutes, ms } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import type { Chat, Goal, GoalRun, GoalStatus } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
@@ -48,6 +48,9 @@
   let webhookTag = $state(goal?.eventTrigger.webhookTag ?? "");
   let status = $state<GoalStatus>(goal?.status ?? "active");
   let stateMd = $state(goal?.stateMd ?? "");
+  const stateLimit = 16_384;
+  const stateBytes = $derived(new TextEncoder().encode(stateMd).length);
+  const overLimit = $derived(stateBytes > stateLimit);
   let busy = $state(false);
   let error = $state("");
   /** Field errors of the last save attempt, by field. */
@@ -93,6 +96,7 @@
 
   async function save(event: SubmitEvent) {
     event.preventDefault();
+    if (busy || overLimit) return;
     error = "";
     const found: Record<string, string> = {};
     const cadence = Number(cadenceMin);
@@ -194,8 +198,9 @@
     </div>
 
     {#if goal}
-      <Field label={t("goal.state")} hint={t("goal.stateHint")} optional>
-        <textarea class="textarea mono" rows="8" bind:value={stateMd} maxlength="16384"></textarea>
+      <Field label={t("goal.state")} hint={t("goal.stateHint")} error={overLimit ? t("goal.stateTooLong") : ""} optional>
+        <textarea class="textarea mono" rows="8" bind:value={stateMd} aria-invalid={overLimit} aria-describedby="goal-bytes"></textarea>
+        <span id="goal-bytes" class="tnum {overLimit ? 'field-error' : 'field-hint'}" aria-hidden="true">{count(stateBytes)} / {count(stateLimit)} B</span>
       </Field>
     {/if}
     {#if error}<p class="form-error" role="alert">{error}</p>{/if}
@@ -229,6 +234,6 @@
 
   {#snippet footer()}
     <button class="btn" type="button" disabled={busy} onclick={onclose}>{t("common.cancel")}</button>
-    <button class="btn primary" type="submit" form="goal-form" disabled={busy}>{busy ? t("common.saving") : editing ? t("common.save") : t("goal.createAction")}</button>
+    <button class="btn primary" type="submit" form="goal-form" disabled={busy || overLimit}>{busy ? t("common.saving") : editing ? t("common.save") : t("goal.createAction")}</button>
   {/snippet}
 </Drawer>
