@@ -605,7 +605,8 @@ interface SteerEntry {
  */
 class SteerBox {
   private pending: SteerEntry[] = [];
-  private taken: SteerEntry[] = [];
+  private readonly taken: SteerEntry[] = [];
+  private replay = false;
   private closed = false;
   constructor(
     readonly callerId: string | null,
@@ -627,18 +628,20 @@ class SteerBox {
 
   /** The loop is about to ask the model: everything handed over so far goes with the request. */
   take(): string[] {
-    if (this.closed) return [];
     const now = this.pending.splice(0);
+    const additions = this.replay ? [...this.taken, ...now] : now;
+    this.replay = false;
     for (const entry of now) {
       this.taken.push(entry);
       this.onTaken(entry);
     }
-    return now.map((entry) => `${STEER_NOTE} ${indentBody(entry.text)}`);
+    return additions.map((entry) => `${STEER_NOTE} ${indentBody(entry.text)}`);
   }
 
-  /** The prompt is built again (a retry on a smaller context): what was taken is handed over again. */
-  restore(): void {
-    this.pending.unshift(...this.taken.splice(0));
+  /** Replay previously accepted additions even after close, without acknowledging them twice. */
+  restore(): Set<string> {
+    this.replay = true;
+    return new Set([...this.taken, ...this.pending].map((entry) => entry.messageId));
   }
 
   /** The turn has its answer or has failed: what was never taken becomes turns of its own, in order. */
@@ -716,8 +719,8 @@ export class InboundPipeline {
   private readonly pendingJoins = new Map<string, { name: string; at: number }>();
   private readonly typing: TypingKeeper;
   private readonly compactor: Pick<ContextCompactor, "beforeTurn" | "schedule"> | null;
-  /** Callers waiting for the running turn of a lane to end (`/new`); emptied when it does. */
-  private readonly laneWaiters = new Map<string, Array<() => void>>();
+  /** A turn remains active through delivery, even after it can no longer be stopped. */
+  private readonly activeTurns = new Map<string, Promise<void>>();
   private readonly now: () => number;
   readonly scheduler: TurnScheduler;
 
@@ -949,9 +952,10 @@ export class InboundPipeline {
           messageId: msg.messageId,
           ...(msg.threadId ? { threadId: msg.threadId } : {}),
           stop: () => aimed !== undefined && this.live.get(lane) === aimed && aimed.stop(),
-          // A stopped answer is kept as the reply: until its turn has ended, its last records are still being written.
-          // Only the turn that was running: one queued behind it starts from the fresh context.
-          settled: () => this.turnEnded(lane),
+          settled: () => {
+            this.steering.get(lane)?.close();
+            return this.activeTurns.get(lane) ?? Promise.resolve();
+          },
           ...(resend ? { resend: true } : {}),
         }), "command");
         return;
@@ -1038,6 +1042,8 @@ export class InboundPipeline {
     // Typing starts only once the turn holds a global slot, so queued turns never show it early.
     const turn = async () => {
       const release = this.typing.acquire(scope.key, msg.threadId);
+      const active = Promise.withResolvers<void>();
+      this.activeTurns.set(lane, active.promise);
       let done: TurnDoneInfo | null = null;
       try {
         done = await this.respond(input);
@@ -1047,8 +1053,8 @@ export class InboundPipeline {
         throw err;
       } finally {
         release();
-        for (const wake of this.laneWaiters.get(lane) ?? []) wake();
-        this.laneWaiters.delete(lane);
+        this.activeTurns.delete(lane);
+        active.resolve();
         if (done) this.turnDone(done);
       }
     };
@@ -1424,6 +1430,7 @@ export class InboundPipeline {
     let handedTo: string | null = null;
     /** The model already started a background task in this turn: handing the request over too would run it twice. */
     const spawnedItself = () => ranTools.some((run) => run.name === "spawn_background_task" && !run.isError);
+    let deliveryIds: string[] | undefined;
     const runTurn = (c: TurnContext, timeoutMs = turnTimeoutMs) =>
       runConversationTurn(
         { llm: deps.llm, log: turnLog },
@@ -1488,12 +1495,11 @@ export class InboundPipeline {
         for (const part of pdfParts.splice(0)) if (part.fallbackText) annotations.push(part.fallbackText);
         const smaller: CompactionBudget = { budgetTokens: Math.max(MIN_CONTEXT_BUDGET, Math.floor(budget.budgetTokens / 2)), ratio: budget.ratio };
         context = await this.assembleContext({
-          scope, threadId: msg.threadId, budget: smaller, lane: laneState, laneKey: lane, transcript, level: "hard", fullDigests: 0,
+          scope, threadId: msg.threadId, budget: smaller, lane: laneState, laneKey: lane, transcript, level: "hard", fullDigests: 0, steer,
         });
         // Whatever the refused attempt wrote is not part of the answer, and the new attempt has called no tool yet.
         stream.sink?.reset();
         toolCalls = 0;
-        steer?.restore();
         // The retry runs on what is left of the turn's time: one reply time limit covers both attempts.
         outcome = await runTurn(context, Math.max(RETRY_MIN_TIMEOUT_MS, turnTimeoutMs - (this.now() - turnStartedAt)));
       }
@@ -1514,6 +1520,8 @@ export class InboundPipeline {
           replyMessageIds = await stream.finish(reply);
         } catch (err) {
           this.closeFollowup(t);
+          const sent = (err as { sentIds?: unknown } | null)?.sentIds;
+          deliveryIds = Array.isArray(sent) ? sent.filter((id): id is string => typeof id === "string") : [];
           throw err;
         }
         // Nothing reached the conversation (a reply that formats to nothing): no answer, no window.
@@ -1562,18 +1570,19 @@ export class InboundPipeline {
       if (stream.stopped) turnLog.info("chat turn stopped by the reader before an answer", { wake: t.wake });
       else if (err instanceof TurnTimeoutError) turnLog.warn("chat turn ran out of time", { wake: t.wake, limitMs: turnTimeoutMs, ...timeSpent() });
       else turnLog.error("chat turn failed", { wake: t.wake, err, ...timeSpent() });
-      finished(err instanceof TurnTimeoutError ? "timeout" : cancelled || deps.shutdown.aborted ? "stopped" : "failed");
+      finished(err instanceof TurnTimeoutError ? "timeout" : cancelled || deps.shutdown.aborted ? "stopped" : "failed", { replyMessageIds: deliveryIds });
       if (err instanceof BudgetExhaustedError) {
         // The budget ran out while the turn was working: the same notices as for a turn that never started.
         const asked = t.wake !== "random" && t.wake !== "followup" && t.wake !== "self";
         deps.budget?.report(err.stop, { scope, callerId: t.caller.id, isOwner: t.caller.isOwner, ...(asked ? { messageId: msg.messageId, threadId: msg.threadId } : {}) });
-        await stream.discard();
+        await stream.discard(this.text(scope.key, "chat.background.budget"));
       } else if (t.wake !== "random" && t.wake !== "followup" && t.wake !== "self" && !deps.shutdown.aborted && !cancelled) {
         // "Model unavailable" is for provider failures only; running out of time says so. A request that ran out of
         // time is not dropped when its sender may start a background task: it goes on there, under the same checks as
         // a handover at the soft deadline, and the result is posted here.
         if (err instanceof TurnTimeoutError && !spawnedItself()) handedTo ??= this.continueInBackground(toolCtx, transcript, trigger, t.wake, steer?.takenTexts() ?? []);
-        const notice = !(err instanceof TurnTimeoutError) ? this.text(scope.key, MODEL_UNAVAILABLE_HTML)
+        const notice = deliveryIds ? this.text(scope.key, deliveryIds.length ? "jobs.notice.code.deliveryUncertain" : "jobs.notice.code.deliveryFailed")
+          : !(err instanceof TurnTimeoutError) ? this.text(scope.key, MODEL_UNAVAILABLE_HTML)
           : handedTo ? this.text(scope.key, "chat.turn.timeoutContinued", { id: handedTo }) : this.text(scope.key, TURN_TIMEOUT_HTML);
         await stream.notice(notice).catch(() => undefined);
       } else {
@@ -1758,20 +1767,6 @@ export class InboundPipeline {
     }
   }
 
-  /** Resolves when the turn now running in `lane` has ended, or after a short wait. */
-  private turnEnded(lane: string, waitMs = 3_000): Promise<void> {
-    if (this.scheduler.depth(lane) === 0) return Promise.resolve();
-    return new Promise((resolve) => {
-      const timer = setTimeout(resolve, waitMs);
-      const waiters = this.laneWaiters.get(lane) ?? [];
-      waiters.push(() => {
-        clearTimeout(timer);
-        resolve();
-      });
-      this.laneWaiters.set(lane, waiters);
-    });
-  }
-
   private loadLane(lane: string, authority: TurnAuthority, threadId?: string): LaneState {
     const { repos, log } = this.deps;
     try {
@@ -1822,6 +1817,7 @@ export class InboundPipeline {
     level: "overflow" | "hard";
     /** Turns replayed with excerpts; the overflow retry passes 0 (stubs only). */
     fullDigests?: number;
+    steer?: SteerBox | null;
   }): Promise<TurnContext> {
     const { repos, shutdown } = this.deps;
     const { scope, threadId, budget, lane } = input;
@@ -1837,8 +1833,11 @@ export class InboundPipeline {
     const summary = stored?.summary.trim() || null;
     const summaryTokens = summary ? estimateTokens(summary, budget.ratio) : 0;
     const noteTokens = lane.note ? estimateTokens(lane.note, budget.ratio) : 0;
+    // Include offers accepted during compaction in the replay, never also as archived messages.
+    const exclude = input.steer?.restore();
+    const history = afterWatermark(recent, stored?.lastMsgId);
     const fit = fitHistory({
-      history: afterWatermark(recent, stored?.lastMsgId),
+      history: exclude?.size ? history.filter((m) => !exclude.has(m.messageId)) : history,
       budgetTokens: Math.max(0, Math.max(Math.floor(budget.budgetTokens / 2), budget.budgetTokens - summaryTokens) - noteTokens),
       ratio: budget.ratio,
       digests,

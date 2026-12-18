@@ -15,6 +15,8 @@ export class DraftStreamer {
   private final?: Promise<string[]>;
   private typing?: ReturnType<typeof setInterval>;
   private lastText?: string;
+  private pending?: string;
+  private timer?: ReturnType<typeof setTimeout>;
   private lastSentAt = -Infinity;
   private stoppedByReader = false;
 
@@ -33,16 +35,35 @@ export class DraftStreamer {
     return this.stoppedByReader;
   }
 
+  clearPending(): void {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    this.pending = undefined;
+  }
+
   abort(): void {
+    this.clearPending();
     this.controller.abort();
     clearInterval(this.typing);
   }
 
-  /** Receives the cumulative HTML preview, with intermediate frames dropped while busy. */
+  /** Coalesce cumulative previews while the channel is busy or throttled. */
   async update(html: string): Promise<void> {
-    if (this.signal.aborted || this.final || this.inFlight || this.typing) return;
+    if (this.signal.aborted || this.final || this.typing) return;
+    this.pending = html;
+    if (this.inFlight || this.timer) return;
     const now = performance.now();
-    if (now - this.lastSentAt < (this.options.intervalMs ?? 250) || html === this.lastText) return;
+    const delay = this.lastSentAt + (this.options.intervalMs ?? 250) - now;
+    if (delay > 0) {
+      this.timer = setTimeout(() => {
+        this.timer = undefined;
+        this.flush();
+      }, delay);
+      this.timer.unref?.();
+      return;
+    }
+    this.pending = undefined;
+    if (html === this.lastText) return;
     this.lastSentAt = now;
     this.inFlight = this.send(html);
     try {
@@ -50,7 +71,14 @@ export class DraftStreamer {
       this.lastText = html;
     } finally {
       this.inFlight = undefined;
+      this.flush();
     }
+  }
+
+  private flush(): void {
+    const html = this.pending;
+    this.pending = undefined;
+    if (html !== undefined) void this.update(html).catch(() => undefined);
   }
 
   private async send(html: string): Promise<void> {
@@ -59,7 +87,7 @@ export class DraftStreamer {
       const shown = await this.port.sendDraft(this.scopeKey, this.draftId, html, { threadId, signal: this.signal, ...(markdown ? { markdown } : {}) });
       if (shown === "stopped" && !this.final) {
         this.stoppedByReader = true;
-        this.controller.abort();
+        this.abort();
       }
       if (shown) return;
     } catch (err) {
@@ -74,6 +102,7 @@ export class DraftStreamer {
 
   finish(finalHtml: string): Promise<string[]> {
     clearInterval(this.typing);
+    this.clearPending();
     this.final ??= (async () => {
       // A preview completing after the final send would briefly restore the draft.
       await this.inFlight?.catch(() => {});
