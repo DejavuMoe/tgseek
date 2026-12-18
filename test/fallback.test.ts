@@ -18,7 +18,7 @@ import { LlmRegistry, POLICY_COOLDOWN_MS, type ProbeReport, QUOTA_COOLDOWN_MS, T
 import { CAPABILITIES } from "../src/scope";
 import { createToolExecutor } from "../src/tools";
 import type { ToolContext } from "../src/tools/types";
-import { freshRepos, GROUP_SCOPE, makePort, makeServices, OWNER_ID, silentLog, toolCtx } from "./helpers";
+import { freshRepos, GROUP_SCOPE, INSTANCE, makePort, makeServices, OWNER_DM, OWNER_ID, PLATFORM, silentLog, toolCtx } from "./helpers";
 
 const price = (input: number, output = input) => ({ text: { input: { price: input }, output: { price: output } } });
 
@@ -587,12 +587,20 @@ const messages = new Map<string, string>();
 const retryAfter = new Map<string, string>();
 /** While set, the mock answers only after it resolves. */
 let held: Promise<void> | null = null;
+let catalogSize = 0;
 
 beforeAll(() => {
   server = Bun.serve({
     port: 0,
     async fetch(req) {
-      const body = (await req.json()) as { model: string };
+      if (req.method === "GET" && new URL(req.url).pathname === "/v1/models") {
+        return Response.json({ data: Array.from({ length: catalogSize }, (_, i) => ({ id: "model-" + i })) });
+      }
+      const body = (await req.json()) as { model: string; tools?: unknown[]; messages: { role: string }[] };
+      if (body.model === "probe-ok" && body.tools && body.messages.at(-1)?.role === "user") {
+        const call = { id: "ping", type: "function", function: { name: "ping_probe", arguments: "{}" } };
+        return Response.json({ choices: [{ message: { tool_calls: [call] }, finish_reason: "tool_calls" }] });
+      }
       hits.push(body.model);
       // What the mock answers is decided when the request arrives, also when the answer is held back.
       const status = failures.get(body.model);
@@ -611,6 +619,7 @@ afterAll(() => {
 });
 
 async function registrySetup() {
+  catalogSize = 0;
   hits.length = 0;
   failures.clear();
   messages.clear();
@@ -933,7 +942,7 @@ describe("sys_fallback_manage tool", () => {
     const executor = createToolExecutor(silentLog);
     const services = makeServices(repos, port, {
       fallback: h.manager,
-      llm: { cooldowns: () => [{ target: "opencode-go/kimi-k2.6", until: h.clock.t + 60_000 }] } as unknown as LlmRegistry,
+      llm: new LlmRegistry(repos, silentLog, () => h.clock.t),
     });
     const ctx = (callerId: string, scopeKey?: string): ToolContext =>
       toolCtx(services, { callerId, scopeKey, caps: CAPABILITIES, isOwner: callerId === OWNER_ID });
@@ -947,7 +956,7 @@ describe("sys_fallback_manage tool", () => {
   test("status, refresh, set and off", async () => {
     const { h, run } = setup();
     const status = await run({ action: "status" });
-    expect(status.json).toMatchObject({ mode: "auto", model: null, primariesCoolingDown: [{ model: "opencode-go/kimi-k2.6" }] });
+    expect(status.json).toMatchObject({ mode: "auto", model: null, primariesCoolingDown: [] });
 
     h.passing.add("opencode-go/iceman-contributor-free");
     const refreshed = await run({ action: "refresh" });
@@ -991,4 +1000,105 @@ describe("sys_fallback_manage tool", () => {
     expect((await run({ action: "status" }, ctx("7"))).isError).toBe(true);
     expect((await run({ action: "status" }, ctx(OWNER_ID, GROUP_SCOPE))).isError).toBe(true);
   });
+});
+
+async function systemTools() {
+  const setup = await registrySetup();
+  const services = makeServices(setup.repos, makePort(setup.repos).port, { llm: setup.registry, fallback: setup.manager });
+  const executor = createToolExecutor(silentLog);
+  const run = async (name: string, args: object, error = false) => {
+    const result = await executor.execute({ id: "sys", name, argumentsJson: JSON.stringify(args) }, toolCtx(services));
+    expect(result.isError).toBe(error);
+    return error ? result.content : JSON.parse(result.content);
+  };
+  return { ...setup, run };
+}
+
+test("catalog patches keep omitted fields, clear explicit nulls and clear cooldown only on mutation", async () => {
+  const { repos, registry, ask, run } = await systemTools();
+  const ref = { providerId: "main", modelId: "custom" };
+  const model = () => repos.providers.getModel("main", "custom");
+  const fields = { protocol: "anthropic", baseUrl: "https://custom.example/v1", supportsVision: false, priceIn: 1, priceOut: 2, priceCached: 0.3 };
+  const edit = (args: object) => run("sys_provider_models", { ...ref, action: "upsert", ...args });
+  failures.set("primary", 429);
+  await ask();
+  expect(registry.cooldowns()).toHaveLength(1);
+  expect((await edit(fields)).ok).toBe(true);
+  expect(registry.cooldowns()).toEqual([]);
+  await edit({ displayName: "Custom", enabled: false });
+  expect(model()).toMatchObject({ ...fields, displayName: "Custom", enabled: false });
+  const cleared = Object.fromEntries(Object.keys(fields).map(key => [key, null]));
+  await edit(cleared);
+  expect(model()).toMatchObject({ ...cleared, displayName: "Custom", enabled: false });
+  expect((await run("sys_provider_models", { action: "list", providerId: "main" })).models).toMatchObject([{ modelId: "custom" }]);
+  await ask();
+  expect(await run("sys_provider_models", { ...ref, action: "delete", modelId: "missing" }, true)).toContain("no model");
+  expect(registry.cooldowns()).toHaveLength(1);
+  expect(model()).not.toBeNull();
+  expect(await run("sys_provider_models", { ...ref, action: "delete" })).toEqual({ ok: true, deleted: "custom" });
+  expect(model()).toBeNull();
+  expect(registry.cooldowns()).toEqual([]);
+});
+
+test("invalid provider edits leave the provider, custom model and bound slot intact", async () => {
+  const { repos, run } = await systemTools();
+  const p = repos.providers;
+  const baseUrl = "https://example.org/" + p.get("main")!.apiKey;
+  await run("sys_provider_models", { action: "upsert", providerId: "main", modelId: "custom", baseUrl });
+  const snapshot = () => [p.get("main"), p.listModels("main"), p.getSlot("chat")];
+  const before = snapshot();
+  for (const [args, reason] of [
+    [{ enabled: false }, "still used"],
+    [{ apiKey: "rotated-test-key" }, "old key"],
+  ] as const) {
+    expect(await run("sys_provider_upsert", { id: "main", extraHeaders: { changed: "yes" }, ...args }, true)).toContain(reason);
+    expect(snapshot()).toEqual(before);
+  }
+});
+
+test("fallback status and scoped and global cooldown resets reflect real provider failures", async () => {
+  const { registry, ask, run } = await systemTools();
+  failures.set("primary", 429);
+  failures.set("freebie", 429);
+  await expect(ask()).rejects.toThrow();
+  const manage = (providerId?: string) => run("sys_fallback_manage", { action: "clear_cooldown", providerId });
+  const status = await run("sys_fallback_manage", { action: "status" });
+  expect(status.primariesCoolingDown.map((entry: { model: string }) => entry.model).sort()).toEqual(["free/freebie", "main/primary"]);
+  expect((await manage("main")).cleared).toBe(1);
+  expect(registry.cooldowns().map(c => c.target)).toEqual(["free/freebie"]);
+  expect((await manage()).cleared).toBe(1);
+  expect(registry.cooldowns()).toEqual([]);
+  expect((await manage()).cleared).toBe(0);
+});
+
+test("only a successful probe resets cooldown, and only lists beyond 60 report truncation", async () => {
+  const { registry, ask, run } = await systemTools();
+  failures.set("primary", 429);
+  await ask();
+  const probe = (modelId: string) => run("sys_provider_test", { providerId: "main", modelId, listModels: true });
+  catalogSize = 60;
+  const failed = await probe("no-tools");
+  expect(failed.ok).toBe(false);
+  expect(failed.models).toHaveLength(60);
+  expect(failed).not.toHaveProperty("modelsTruncated");
+  expect(registry.cooldowns()).toHaveLength(1);
+  catalogSize = 61;
+  const passed = await probe("probe-ok");
+  expect(passed).toMatchObject({ ok: true, modelsTruncated: 61, models: failed.models });
+  expect(registry.cooldowns()).toEqual([]);
+});
+
+test("a failed tool probe preserves slot and chat selection, clearing the override restores the slot", async () => {
+  const { repos, run } = await systemTools();
+  repos.settings.ensureChat({ instanceId: INSTANCE, platform: PLATFORM, chatId: OWNER_ID, chatType: "private", title: "Owner" });
+  const slot = repos.providers.getSlot("chat");
+  const selected = { providerId: "main", modelId: "probe-ok" };
+  expect((await run("sys_chat_model", selected)).switched).toBe(true);
+  const candidate = { providerId: "main", modelId: "no-tools" };
+  expect((await run("sys_slot_assign", { ...candidate, slot: "chat" })).switched).toBe(false);
+  expect((await run("sys_chat_model", candidate)).switched).toBe(false);
+  expect(repos.providers.getSlot("chat")).toEqual(slot);
+  expect(repos.settings.getChat(OWNER_DM)?.modelOverride).toEqual(selected);
+  expect(await run("sys_chat_model", { clear: true })).toMatchObject({ conversationModel: null, chatSlot: { modelId: "primary" } });
+  expect(repos.settings.getChat(OWNER_DM)?.modelOverride).toBeNull();
 });
