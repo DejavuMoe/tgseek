@@ -24,6 +24,17 @@ export interface MemoryEmbedder {
   embed: (text: string, subject?: BudgetSubject) => Promise<Float32Array | null>;
 }
 
+/** A later group in a queued page can pick up a replacement embedder without batch support. */
+export async function embedGroup(embedder: MemoryEmbedder, texts: string[], subject: BudgetSubject | undefined, signal: AbortSignal) {
+  if (embedder.embedBatch) return embedder.embedBatch(texts, subject);
+  const vectors = [];
+  for (const text of texts) {
+    if (signal.aborted) break;
+    vectors.push(await embedder.embed(text, subject));
+  }
+  return vectors;
+}
+
 // ---------------------------------------------------------------------------
 // Indexing queue
 
@@ -121,9 +132,7 @@ export class MemoryIndexer {
             if (!embedder || !memories.length) continue;
             try {
               const texts = memories.map((memory) => this.deps.scrub(memory.fact));
-              const vectors = embedder.embedBatch
-                ? await embedder.embedBatch(texts, { scopeKey })
-                : [await embedder.embed(texts[0]!, { scopeKey })];
+              const vectors = await embedGroup(embedder, texts, { scopeKey }, this.deps.signal);
               if (this.deps.signal.aborted) return;
               if (this.deps.embedder()?.model !== embedder.model) continue;
               // saveEmbedding rejects a fact changed while the request was in flight.
