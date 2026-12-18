@@ -151,7 +151,7 @@ describe("extraction", () => {
   test("extracts the article region and metadata", () => {
     const html = `<html><head><title>T</title><meta property="og:title" content="OG &amp; Title"><meta name="description" content="Desc"></head>
       <body><nav>menu</nav><header>head</header><article><h1>Heading</h1><p>Body text.</p></article><footer>foot</footer></body></html>`;
-    expect(extractArticle(html)).toEqual({ title: "OG & Title", description: "Desc", text: "Heading\n\nBody text." });
+    expect(extractArticle(html)).toEqual({ title: "OG & Title", description: "Desc", text: "Heading\n\nBody text.", clipped: false });
   });
 
   const prose = (label: string, n = 4) => Array.from({ length: n }, (_, i) => `<p>${label} paragraph ${i} has enough words in it to count as prose, with a comma or two.</p>`).join("");
@@ -204,7 +204,7 @@ describe("extraction", () => {
     expect(extractArticle("<body><div>Short.</div><div>Also short.</div></body>").text).toBe("Short.\n\nAlso short.");
     expect(extractArticle("<table><tr><td>One cell<td>Next cell</tr></table></div></section>").text).toContain("Next cell");
     expect(extractArticle("plain text, no tags at all").text).toBe("plain text, no tags at all");
-    expect(extractArticle(`<body><div>${"x".repeat(500)}</div></body>`, 100).text).toBe(`${"x".repeat(100)}…`);
+    expect(extractArticle(`<body><div>${"x".repeat(500)}</div></body>`, 100).text).toBe(`${"x".repeat(99)}…`);
   });
 });
 
@@ -231,7 +231,7 @@ describe("WebFetcher page cache", () => {
     expect(await web.fetchClean("https://c.example/a", "auto", undefined, { cache: true, full: true })).toBe(first);
     expect(hits).toEqual(["/a"]);
     // The short form, another mode and a plain request are their own fetches.
-    expect((await web.fetchClean("https://c.example/a", "auto", undefined, { cache: true })).text.length).toBe(12_001);
+    expect((await web.fetchClean("https://c.example/a", "auto", undefined, { cache: true })).text.length).toBe(12_000);
     await web.fetchClean("https://c.example/a", "article", undefined, { cache: true, full: true });
     await web.fetchClean("https://c.example/a");
     expect(hits).toHaveLength(4);
