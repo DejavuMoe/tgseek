@@ -6,6 +6,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.6.14] - 2026-12-19
+
+### Added
+
+- **Refresh the model catalogue on demand** (DU-34). **Models → Refresh catalog** downloads current prices and capabilities from `models.dev` through the guarded web fetcher (public-address check, 16 MiB cap, the `webAndPlugins` egress policy) and keeps them over the bundled catalogue across restarts. **Reset** returns to the bundled catalogue. What you saved for a model still comes first.
+- **Embedding batches** (DU-37). OpenAI-compatible and Gemini embedding models receive up to 16 texts and 24,000 characters per request, grouped by the conversation and person they are charged to. A provider that refuses batches gets single texts, and tgseek remembers that until the next restart. Because the budget is checked per request, one request can pass a daily budget by at most one batch.
+- **Owner workspace snapshots** (DU-50). The owner-only `sandbox_snapshot` tool lists, creates, restores and deletes up to 10 named copies of the owner workspace in `<DATA_DIR>/sandbox/snapshots/`. Snapshots count against the toolbox cap, and no shell command can read or change them.
+- **A guide page for voice, images and search by meaning** (`docs/guide/multimodal.md`, both languages): the `stt`, `tts`, `image` and `embedding` slots, voice replies, `media_generate_image` and `media_generate_speech`, speech prices per million characters and embedding batches. All six missing operator guide pages are now written.
+
+### Changed
+
+- `@tgseek/sdk` and `create-tgseek-plugin` move to `2.5.0`, with all six templates updated. The SDK exports `PluginHttpError` (a `PluginToolError`), `BUTTONS_PER_ROW` (8) and `STORAGE_KEY_CHARS` (200); a plugin that imports them needs core `0.6.14`. The `plugins/` revision is `f63f1e9` (tests only; no plugin changes version).
+- **Plugins stop in two phases.** When a plugin or channel instance stops, HTTP, model calls, sending, conversation reads and new registrations are refused at once and HTTP in flight is aborted with `PluginHttpError`. `onDispose()` callbacks and a channel adapter's `stop()` then run concurrently, with the plugin-wide storage, the instance's storage and the log still available for a final flush. Once they settle every handle closes for good. `@tgseek/sdk/testing` behaves the same way.
+- **Stored settings keep what you entered.** The settings of a plugin and of a channel instance are checked against the schema but saved and returned without the schema's defaults, so a default that changes in a later version reaches existing installations.
+- **The 24-hour dashboard view** shows every hour of the window, including partial and empty hours.
+
+### Fixed
+
+- **Retained plugin handles can no longer act after a stop.** Storage, HTTP, registrations and channel services stay bound to the mount that created them, across disable, reload, a failed setup and a channel restart (DU-80).
+- **Plugin engine** (DU-80): starting plugins no longer races console edits, a settings edit during startup no longer switches off a plugin waiting to start, event queues of a stopped plugin are retired, and a channel adapter that arrives late is discarded. When an upgrade cannot be saved and the previous version cannot be confirmed as restored, the new bundle is kept and the console reports `409 PLUGIN_ROLLBACK_FAILED` instead of a clean rollback.
+- **Console backend** (DU-80, WA-01 to WA-20): a model-list refresh no longer recreates deleted providers or overwrites concurrent edits; deleting a provider lists every slot and backup that uses it; text limits count UTF-8 bytes and full CJK summaries and persona layers fit; owner ids with special characters can be removed; removing a goal's heartbeat clears its pending wakeup; session, job-review and goal lists page correctly past old items; daily keys handle DST; knowledge-base syncs and job reviews no longer time out early; slow log readers cannot pile up memory; rejected settings writes leave the privacy set unchanged; moderation-log queries refuse invalid limits and cursors.
+- **Claude adaptive thinking**: a request with a reasoning effort no longer sends a temperature, which Anthropic refuses together with thinking.
+- **Console**: disabling or deleting a provider also names the slots that use it as a backup, goal notes count UTF-8 bytes, job reviews page through long lists and the setup page keeps the username you entered.
+
+### Configuration Changes
+
+- `compose.yaml` has no changes. Schema stays at `v14`. No new runtime setting; the refreshed catalogue is stored in the database (`model_catalog_overlay`) and can be removed with **Reset**.
+- `.env.example` pins the new image. For pinned deployments update `TGSEEK_VERSION` in `.env` before pulling the image and recreating the container.
+
+```diff
+-TGSEEK_VERSION=v0.6.13
++TGSEEK_VERSION=v0.6.14
+```
+
 ## [v0.6.13] - 2026-12-19
 
 ### Added
