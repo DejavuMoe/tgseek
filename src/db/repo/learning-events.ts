@@ -289,9 +289,13 @@ export class LearningEventsRepo {
 
   // Repair drafts left open by older versions that expired only the ledger row.
   reconcileExpiredDrafts(): void {
-    this.db.query(`UPDATE skill_drafts SET status = 'rejected', resolved_at = ?
-      WHERE status = 'pending' AND 'draft:' || id IN
-        (SELECT target_id FROM learning_events WHERE kind = 'skill' AND status = 'rejected' AND resolved_by = 'expired')`).run(Date.now());
+    this.transaction(() => {
+      this.db.query(`UPDATE skill_drafts SET status = 'rejected', resolved_at = ?
+        WHERE status = 'pending' AND 'draft:' || id IN
+          (SELECT target_id FROM learning_events WHERE kind = 'skill' AND status = 'rejected' AND resolved_by = 'expired')`).run(Date.now());
+      this.db.query(`DELETE FROM kv_settings WHERE key GLOB 'skill_draft_base:*'
+        AND key NOT IN (SELECT 'skill_draft_base:' || id FROM skill_drafts WHERE status = 'pending')`).run();
+    });
   }
 
   /** Expiration belongs to the ledger so kind-specific cleanup always runs. */

@@ -96,7 +96,7 @@ type Excerpts = { untrusted?: readonly string[]; trusted?: readonly string[] };
 
 export interface SkillLifecycleDeps {
   enabledFor?: (scopeKey: string) => boolean;
-  repos: Pick<Repos, "skills" | "episodes" | "outcomes" | "learningEvents">;
+  repos: Pick<Repos, "skills" | "skillRevisions" | "episodes" | "outcomes" | "learningEvents">;
   skills: Pick<SkillManager, "version" | "get" | "list" | "update" | "rollback" | "proposeOrApply" | "approveDraft" | "rejectDraft">;
   ledger: LearningLedger;
   llm: LlmClient;
@@ -573,12 +573,17 @@ export class SkillLifecycle {
     this.deps.repos.learningEvents.resolve(event.id, "applied", "undone", "admin", { at: this.now() });
   }
 
-  /** Takes a skill change back: a new skill is disabled, a changed one returns to its earlier text, a disabled one is enabled. */
   private checkVersion(id: string, event: LearningEvent): void {
-    const version = this.deps.skills.version(id);
-    if (!version || version !== event.after?.version) throw new LedgerError("the skill was changed or deleted", "FAILED");
+    const expected = event.after;
+    if (expected && Object.hasOwn(expected, "version")) {
+      if (typeof expected.version === "string" && expected.version === this.deps.skills.version(id)) return;
+    } else if (this.deps.skills.get(id) && (expected?.revisionId == null || expected.revisionId === this.deps.repos.skillRevisions.latest(id)?.id)) {
+      return;
+    }
+    throw new LedgerError("the skill was changed or deleted", "FAILED");
   }
 
+  /** Takes a skill change back: a new skill is disabled, a changed one returns to its earlier text, a disabled one is enabled. */
   private undo(event: LearningEvent): void {
     const skillId = typeof event.after?.skillId === "string" ? event.after.skillId : event.targetId ?? "";
     this.checkVersion(skillId, event);

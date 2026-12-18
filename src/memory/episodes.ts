@@ -19,6 +19,7 @@ import { z } from "zod";
 import type { Repos } from "../db/repo";
 import type { EpisodeOutcome, EpisodeTool, NewEpisode } from "../db/repo/episodes";
 import type { SessionEvent, SessionTurn } from "../db/repo/session-events";
+import { budgeted } from "../learning/safety";
 import { isSkipMarker, UNTRUSTED_DATA_RULE } from "../llm/prompts";
 import { generateStructured } from "../llm/structured";
 import type { LlmClient } from "../llm/types";
@@ -230,7 +231,7 @@ export function renderStretch(turns: readonly SessionTurn[], maxChars = SUMMARY_
 export interface EpisodeWriterDeps {
   repos: Pick<Repos, "episodes" | "sessionEvents">;
   llm: LlmClient;
-  /** Whether the `fast` slot (or a stand-in) can serve a request right now. */
+  /** Checks both the fast slot and the daily learning allowance on each request. */
   summaryAvailable: () => boolean;
   mode: () => EpisodeMode;
   /** Redaction applied to model-written text before it is stored. */
@@ -361,7 +362,7 @@ export class EpisodeWriter {
   private async summarize(stretch: readonly SessionTurn[], outline: NewEpisode): Promise<NewEpisode | null> {
     try {
       const answer = await generateStructured(
-        this.deps.llm,
+        budgeted(this.deps.llm, { allow: this.deps.summaryAvailable }),
         {
           slot: "fast",
           purpose: "learning",
