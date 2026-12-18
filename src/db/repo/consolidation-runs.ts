@@ -46,12 +46,4 @@ export class ConsolidationRunsRepo {
   get(runId: string): ConsolidationRun | null {
     return this.db.query<ConsolidationRun, [string]>(`${SELECT} WHERE id = ?`).get(runId);
   }
-
-  list(limit = 20): ConsolidationRun[] {
-    return this.db.query<ConsolidationRun, [number]>(`${SELECT} ORDER BY started_at DESC LIMIT ?`).all(limit);
-  }
-
-  pruneOlderThan(cutoffMs: number): number {
-    return this.db.query("DELETE FROM consolidation_runs WHERE status <> 'running' AND started_at < ?").run(cutoffMs).changes;
-  }
 }

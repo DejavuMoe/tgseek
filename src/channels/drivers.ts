@@ -168,6 +168,7 @@ export function composeChannelAdapter(instanceId: string, driver: AnyChannelDriv
   }
   const { streamPort, interactionPort, modPort } = adapter;
   let started = false;
+  let activeSink: InboundSink | undefined;
   const port: ChannelPort = {
     instanceId,
     platform: driver.platform,
@@ -187,6 +188,7 @@ export function composeChannelAdapter(instanceId: string, driver: AnyChannelDriv
     ...(source.deleteMessage ? { deleteMessage: (chatId, messageId) => source.deleteMessage!(chatId, messageId) } : {}),
     ...(source.sendDocument ? { sendDocument: (chatId, file, caption, opts) => source.sendDocument!(chatId, file, caption, opts) } : {}),
     ...(source.sendTyping ? { sendTyping: (chatId, threadId) => source.sendTyping!(chatId, threadId) } : {}),
+    ...(typeof source.setCommands === "function" ? { setCommands: (commands) => source.setCommands!(commands) } : {}),
     ...(source.messageLink ? { messageLink: (chat, messageId) => source.messageLink!(chat, messageId) } : {}),
     ...(source.sendMedia ? { sendMedia: (chatId, media, opts) => source.sendMedia!(chatId, media, opts) } : {}),
     ...(source.react ? { react: (chatId, messageId, emoji) => source.react!(chatId, messageId, emoji) } : {}),
@@ -204,14 +206,17 @@ export function composeChannelAdapter(instanceId: string, driver: AnyChannelDriv
     isRunning: () => (adapter.isRunning ? adapter.isRunning() : started),
     async start(sink: InboundSink) {
       // The start sink takes only this instance's own events, like `ctx.inbound.dispatch`.
+      activeSink = sink;
       await adapter.start(async (event) => {
+        if (activeSink !== sink) return;
         const owner = inboundInstanceId(event);
         if (owner !== instanceId) throw new ChannelDriverError(`channel ${instanceId} cannot deliver events of ${String(owner)}`);
         return sink(event);
       });
-      started = true;
+      if (activeSink === sink) started = true;
     },
     async stop() {
+      activeSink = undefined;
       started = false;
       await stop();
     },
@@ -426,14 +431,16 @@ export class ChannelDriverRegistry {
     return this.repo.list().filter((row) => row.pluginId === registration.pluginId && row.platform === registration.driver.platform);
   }
 
-  private saveStatus(instanceId: string, status: Record<string, unknown>): void {
+  private saveStatus(instanceId: string, status: Record<string, unknown>): boolean {
     try {
       // A driver's status is shown in the console and may quote a platform error (an address with a token in it).
       const json = JSON.stringify(status, (_key, value: unknown) => (typeof value === "string" ? redact(value) : value));
-      if (Buffer.byteLength(json) > MAX_STATUS_BYTES) return;
+      if (Buffer.byteLength(json) > MAX_STATUS_BYTES) return false;
       this.repo.update(instanceId, { status: { ...(JSON.parse(json) as Record<string, unknown>), at: Date.now() } });
+      return true;
     } catch (err) {
       this.log?.warn("channel status was not saved", { instanceId, err });
+      return false;
     }
   }
 
@@ -569,14 +576,15 @@ export class ChannelDriverRegistry {
     const row = this.repo.get(instanceId);
     if (!row) return;
     const registration = this.drivers.get(row.platform);
-    if (!row.enabled) return this.saveStatus(instanceId, { state: "disabled" });
-    if (!registration || registration.pluginId !== row.pluginId) return this.saveStatus(instanceId, { state: "unavailable", error: "its channel plugin is not enabled" });
+    if (!row.enabled) return void this.saveStatus(instanceId, { state: "disabled" });
+    if (!registration || registration.pluginId !== row.pluginId) return void this.saveStatus(instanceId, { state: "unavailable", error: "its channel plugin is not enabled" });
 
     const controller = new AbortController();
     const disposed = new AbortController();
     let reported = false;
     let core: ChannelAdapter;
     let adapter: DriverAdapter;
+    let stop: (() => Promise<void>) | undefined;
     let unbindTools: () => void = () => {};
     let toolNames: string[] = [];
     try {
@@ -590,7 +598,7 @@ export class ChannelDriverRegistry {
         ws: this.wsFor(registration, row),
         webhookPath: channelWebhookPath(row.id),
         wsPath: channelSocketPath(row.id),
-        inbound: { dispatch: (event) => this.dispatch(row.id, event) },
+        inbound: { dispatch: (event) => controller.signal.aborted ? Promise.resolve(false) : this.dispatch(row.id, event) },
         actions: {
           lookup: (token) => {
             const found = this.facades.actions?.get(token);
@@ -602,8 +610,7 @@ export class ChannelDriverRegistry {
         },
         reportStatus: (status) => {
           if (controller.signal.aborted) return;
-          reported = true;
-          this.saveStatus(instanceId, status);
+          if (this.saveStatus(instanceId, status)) reported = true;
         },
       };
       this.creating.set(controller, registration);
@@ -614,35 +621,35 @@ export class ChannelDriverRegistry {
       }
       // Shutdown and driver removal may ask the same adapter to stop concurrently.
       let stopping: Promise<void> | undefined;
-      const stop = () => stopping ??= (async () => {
+      stop = () => stopping ??= (async () => {
         controller.abort();
         try { await adapter.stop(); }
         finally { disposed.abort(); }
       })();
       if (controller.signal.aborted || this.drivers.get(row.platform) !== registration) {
         await stop();
-        return this.saveStatus(instanceId, { state: "unavailable" });
+        return void this.saveStatus(instanceId, { state: "unavailable" });
       }
       core = composeChannelAdapter(row.id, registration.driver, adapter, stop);
       ({ unbind: unbindTools, names: toolNames } = this.bindTools(registration, base, adapter));
-      try {
-        this.channels.register(core);
-      } catch (err) {
-        unbindTools();
-        throw err;
-      }
+      this.channels.register(core);
     } catch (err) {
-      disposed.abort();
-      if (controller.signal.aborted) return this.saveStatus(instanceId, { state: "unavailable" });
+      const cancelled = controller.signal.aborted;
+      unbindTools();
       controller.abort(err);
+      if (stop) {
+        try { await stop(); }
+        catch (cause) { this.log?.warn("channel rollback stop failed", { instanceId, err: cause }); }
+      } else disposed.abort();
+      if (cancelled) return void this.saveStatus(instanceId, { state: "unavailable" });
       this.log?.warn("channel instance was not created", { instanceId, platform: row.platform, err });
-      return this.saveStatus(instanceId, { state: "error", error: errorText(err) });
+      return void this.saveStatus(instanceId, { state: "error", error: errorText(err) });
     }
     this.running.set(instanceId, { registration, adapter, core, controller, unbindTools, toolNames });
     try {
       await this.channels.start(instanceId);
       // What the driver said while it started (its account, a set-up problem) is the better status: it is kept.
-      if (!reported || !core.isRunning()) this.saveStatus(instanceId, { state: core.isRunning() ? "running" : "registered" });
+      if (!reported) this.saveStatus(instanceId, { state: core.isRunning() ? "running" : "registered" });
     } catch (err) {
       // Stays registered: the console shows the failure and the operator can retry by saving the instance.
       this.saveStatus(instanceId, { state: "error", error: errorText(err) });

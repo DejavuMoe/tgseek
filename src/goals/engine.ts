@@ -3,6 +3,7 @@
  * follow-ups, chat events wake goals whose triggers match, and every wakeup
  * runs one agent loop with the live capabilities of the goal's creator.
  */
+import { isDeepStrictEqual } from "node:util";
 import { promptMemoryLines, RELATED_MEMORIES } from "../agent/conversation";
 import { TurnTranscript } from "../agent/transcript";
 import { skillIdOfCall, type AutonomousRun } from "../learning/autonomous";
@@ -129,6 +130,16 @@ export function assertCadence(cadenceMin: number): void {
     || (cadenceMin > 0 && cadenceMin < MIN_GOAL_CADENCE_MIN)) {
     throw new GoalError(msg("goals.error.cadence", { min: MIN_GOAL_CADENCE_MIN, max: MAX_GOAL_CADENCE_MIN }));
   }
+}
+
+// Edits to the goal text or progress must not leave the same heartbeat due.
+function unchangedForScheduling(before: Goal, after: Goal): boolean {
+  return (
+    before.status === after.status &&
+    before.nextWakeAt === after.nextWakeAt &&
+    before.cadenceMin === after.cadenceMin &&
+    isDeepStrictEqual(before.eventTrigger, after.eventTrigger)
+  );
 }
 
 function goalRules(goal: Goal, target: string, trigger: GoalTrigger, language: string): string {
@@ -385,6 +396,8 @@ export class GoalEngine {
     if (!scope) return this.record(goal, trigger, "failed", td("goals.run.invalidScope"), startedAt, { status: "paused", nextWakeAt: null });
     const isOwner = this.deps.owners.isOwner(scope.instanceId, goal.ownerId);
     const caps = await this.deps.auth.capabilitiesFor(goal.ownerId, scope);
+    // Even edits made in the same millisecond can change what this wakeup may do.
+    if (!isDeepStrictEqual(repos.goals.get(id), goal)) return null;
     const needed: Capability[] = isOwner ? [] : goal.cadenceMin > 0 || hasEventTrigger(goal.eventTrigger) ? ["task"] : ["chat"];
     const missing = needed.filter((c) => !caps.has(c));
     if (missing.length) {
@@ -523,8 +536,7 @@ export class GoalEngine {
     const patch: GoalPatch = {};
     // The agent may have rescheduled (schedule_followup / goal_manage) or finished the goal itself, and a person may
     // have changed it during the delivery.
-    const rescheduled = fresh.nextWakeAt !== goal.nextWakeAt || settled.nextWakeAt !== fresh.nextWakeAt;
-    if (timed && fresh.status === "active" && settled.status === "active" && !rescheduled) {
+    if (timed && goal.status === "active" && unchangedForScheduling(goal, fresh) && unchangedForScheduling(fresh, settled)) {
       if (settled.cadenceMin > 0) {
         patch.nextWakeAt = this.now() + settled.cadenceMin * 60_000;
       } else {
@@ -541,7 +553,7 @@ export class GoalEngine {
     const fresh = this.deps.repos.goals.get(goal.id);
     if (!fresh) return null;
     const patch: GoalPatch = {};
-    if (timed && fresh.status === "active" && fresh.nextWakeAt === goal.nextWakeAt) {
+    if (timed && fresh.status === "active" && unchangedForScheduling(goal, fresh)) {
       patch.nextWakeAt = this.now() + (fresh.cadenceMin > 0 ? fresh.cadenceMin * 60_000 : BUDGET_RETRY_MS);
     }
     return this.record(goal, trigger, "skipped", td("goals.run.budget"), startedAt, patch);
@@ -552,7 +564,7 @@ export class GoalEngine {
     const fresh = this.deps.repos.goals.get(goal.id);
     if (!fresh) return null;
     const patch: GoalPatch = {};
-    if (timed && fresh.status === "active" && fresh.nextWakeAt === goal.nextWakeAt) {
+    if (timed && fresh.status === "active" && unchangedForScheduling(goal, fresh)) {
       // Failed timed runs in a row, newest first. A failed event or manual run neither counts nor ends the row; any
       // other run ends it, and so does resuming the goal (recorded as a run), which starts the count over.
       let streak = 0;

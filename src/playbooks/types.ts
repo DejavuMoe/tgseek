@@ -106,14 +106,6 @@ export class PlaybookRegistry {
     if (!this.templates.has(id) && this.owners.get(id) === pluginId) this.owners.delete(id);
   }
 
-  async unregister(id: string, pluginId: string): Promise<void> {
-    if (this.templates.get(id)?.pluginId !== pluginId) return;
-    await this.drain(pluginId);
-    this.templates.delete(id);
-    this.releaseReservation(id, pluginId);
-    this.setAvailable(pluginId, true);
-  }
-
   register(def: AnyPlaybookDefinition, pluginId: string): () => void {
     this.reserve(def.id, pluginId);
     if (this.templates.has(def.id)) throw new Error(`duplicate playbook id: ${def.id}`);
