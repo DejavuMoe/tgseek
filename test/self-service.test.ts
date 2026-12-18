@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { AdminCache, AuthService, OwnerDirectory } from "../src/auth";
 import { purgeDepartedChat } from "../src/db/repo/chat-purge";
 import type { LearningOrigin } from "../src/db/repo/outcomes";
@@ -319,6 +319,23 @@ describe("ReminderService", () => {
     const statusOf = (id: number) => repos.db.query<{ status: string }, [number]>("SELECT status FROM reminders WHERE id = ?").get(id)?.status;
     return { ...base, clock, reminders, add, statusOf };
   }
+
+  test("starts polling only once and stays closed after repeated stops", () => {
+    const { repos, reminders } = service();
+    const due = spyOn(repos.reminders, "due");
+    try {
+      reminders.start();
+      reminders.start();
+      expect(due).toHaveBeenCalledTimes(1);
+      reminders.stop();
+      reminders.stop();
+      reminders.start();
+      expect(due).toHaveBeenCalledTimes(1);
+    } finally {
+      reminders.stop();
+      due.mockRestore();
+    }
+  });
 
   test("a note that is due while the channel is away waits for it", async () => {
     const { repos, port, fake, clock, add, statusOf } = service();

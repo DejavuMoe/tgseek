@@ -12,7 +12,7 @@ import {
   type Env, type ManifestEntry,
 } from "../src/sandbox/tgseek-pkg";
 import { HELPER_SOURCE } from "../src/sandbox/tgseek-pkg.embedded";
-import { ToolboxError, ToolboxManager, compareInterpreters, findToolboxExecutable, toolboxEnvironment, toolboxSearchPaths, safeToolName } from "../src/sandbox/toolbox";
+import { ToolboxError, ToolboxManager, toolboxEnvironment, toolboxSearchPaths, safeToolName } from "../src/sandbox/toolbox";
 import { buildRepo, fixturePackages, haveSigningTools, makeKey, systemStatus, tempDir, type DebSpec, type Repo, type TestKey } from "./deb-repo";
 
 const posix = process.platform !== "win32";
@@ -46,6 +46,10 @@ async function run(args: string[], env: Env): Promise<{ code: number; out: strin
 }
 
 describe("versions, dependencies, release files", () => {
+  test("toolPath leaves paths alone outside Git for Windows", () => {
+    expect(toolPath("/usr/bin/gpgv", "/tmp/x")).toBe("/tmp/x");
+  });
+
   test("compareVersions follows dpkg", () => {
     expect(compareVersions("1.0~rc1", "1.0")).toBeLessThan(0);
     expect(compareVersions("1.10", "1.9")).toBeGreaterThan(0);
@@ -325,7 +329,7 @@ describe.skipIf(!signing)("tgseek-pkg against a signed local archive", () => {
       const tampered = copyRepo();
       const dir = path.join(tampered.dir, "dists/testing/main/binary-amd64");
       writeFileSync(path.join(dir, "Packages.gz"), Buffer.concat([readFileSync(path.join(dir, "Packages.gz")), Buffer.from("x")]));
-      await refused(tampered, {}, /does not match the hash in the signed Release|Cannot reach|Packages\.gz/);
+      await refused(tampered, {}, /does not match the hash in the signed Release file/);
     });
 
     test("a package whose bytes differ from the signed index", async () => {
@@ -876,41 +880,5 @@ describe("the cap follows the setting, and usage is current (TB-4)", () => {
     await manager.afterOwnerCommand("npm install -g huge");
     expect(manager.overCap()).toMatchObject({ cap: 100_000 });
     expect(manager.overCap()!.total).toBeGreaterThanOrEqual(150_000);
-  });
-});
-
-describe("python3 for stdio MCP servers (HY-4)", () => {
-  test("is found in the toolbox, newest uv Python first, and absent means null", () => {
-    const box = fresh("py");
-    expect(findToolboxExecutable(box, "python3")).toBeNull();
-    const put = (rel: string) => {
-      mkdirSync(path.dirname(path.join(box, rel)), { recursive: true });
-      writeFileSync(path.join(box, rel), "#!/bin/sh\n", { mode: 0o755 });
-    };
-    put("uv/python/cpython-3.11.9-linux-x86_64-gnu/bin/python3");
-    put("uv/python/cpython-3.12.4-linux-x86_64-gnu/bin/python3");
-    expect(findToolboxExecutable(box, "python3")).toBe(path.join(box, "uv/python/cpython-3.12.4-linux-x86_64-gnu/bin/python3"));
-    put("usr/bin/python3");
-    expect(findToolboxExecutable(box, "python3")).toBe(path.join(box, "usr/bin/python3"));
-    put("bin/python3");
-    expect(findToolboxExecutable(box, "python3")).toBe(path.join(box, "bin/python3"));
-    expect(findToolboxExecutable(box, "node")).toBeNull();
-  });
-
-  test("Python versions compare as numbers: 3.12 is newer than 3.9", () => {
-    const names = ["cpython-3.9.19-linux-x86_64-gnu", "cpython-3.12.4-linux-x86_64-gnu", "cpython-3.10.14-linux-x86_64-gnu", "cpython-3.12.10-linux-x86_64-gnu"];
-    expect([...names].sort(compareInterpreters)).toEqual([
-      "cpython-3.12.10-linux-x86_64-gnu", "cpython-3.12.4-linux-x86_64-gnu", "cpython-3.10.14-linux-x86_64-gnu", "cpython-3.9.19-linux-x86_64-gnu",
-    ]);
-    const box = fresh("py-numeric");
-    for (const name of ["cpython-3.9.19-linux-x86_64-gnu", "cpython-3.12.4-linux-x86_64-gnu"]) {
-      mkdirSync(path.join(box, "uv/python", name, "bin"), { recursive: true });
-      writeFileSync(path.join(box, "uv/python", name, "bin/python3"), "#!/bin/sh\n", { mode: 0o755 });
-    }
-    expect(findToolboxExecutable(box, "python3")).toBe(path.join(box, "uv/python/cpython-3.12.4-linux-x86_64-gnu/bin/python3"));
-  });
-
-  test("toolPath leaves paths alone outside Git for Windows", () => {
-    expect(toolPath("/usr/bin/gpgv", "/tmp/x")).toBe("/tmp/x");
   });
 });

@@ -1069,13 +1069,6 @@ export class SandboxRunner {
     }
   }
 
-  /** Ends every long-running job (shutdown). */
-  stopJobs(): Promise<unknown> {
-    const jobs = [...this.jobProcs];
-    for (const job of jobs) job.stop();
-    return Promise.allSettled(jobs.map((job) => job.done));
-  }
-
   private readBytes(file: string, limit: number, whole = false, start = 0): { bytes: Buffer; size: number; mtimeMs: number } {
     const real = realpathSync(file);
     const before = lstatSync(real);

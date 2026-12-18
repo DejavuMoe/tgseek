@@ -35,12 +35,6 @@ export function isHiddenMarker(text: string | null | undefined): boolean {
   return typeof text === "string" && HIDDEN_FORMS.has(text);
 }
 
-/**
- * The zh-CN marker.
- * @deprecated Use `hiddenMarker()` to write the marker and `isHiddenMarker()` to recognise it.
- */
-export const HIDDEN = t("zh-CN", "misc.hidden");
-
 const TRACE_URLS = ["https://1.1.1.1/cdn-cgi/trace", "https://[2606:4700:4700::1111]/cdn-cgi/trace"];
 const DETECT_INTERVAL_MS = 6 * 3_600_000;
 const MIN_LITERAL_LENGTH = 4;

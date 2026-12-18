@@ -3,11 +3,12 @@
  * administrators, every action a record a moderator can read.
  */
 import { describe, expect, test } from "bun:test";
+import type { z } from "zod";
 import { InboundPipeline } from "../src/agent/inbound";
 import { AdminCache, AuthService, OwnerDirectory } from "../src/auth";
 import type { InboundMemberEvent, InboundMessage, InboundSender, InboundService } from "../src/channels/types";
 import {
-  commandForOtherBot, DEFAULT_GROUP_RULES, GroupRuleEngine, groupRulesSchema, hasLink, readGroupRules, type GroupRulesInput,
+  commandForOtherBot, DEFAULT_GROUP_RULES, GroupRuleEngine, groupRulesSchema, hasLink, readGroupRules,
 } from "../src/features/group-rules";
 import type { LlmRegistry } from "../src/llm/registry";
 import { createToolExecutor } from "../src/tools";
@@ -20,7 +21,7 @@ import {
 const ALICE = sender("7", { name: "Alice", username: "alice" });
 const BOB = sender("8", { name: "Bob" });
 
-function harness(rules: GroupRulesInput, opts: { quiz?: (userId: string) => "pending" | "none" | Promise<"pending" | "none"> } = {}) {
+function harness(rules: z.input<typeof groupRulesSchema>, opts: { quiz?: (userId: string) => "pending" | "none" | Promise<"pending" | "none"> } = {}) {
   const repos = freshRepos();
   const { port, fake, channels } = makePort(repos);
   const admins = new AdminCache(channels, silentLog);

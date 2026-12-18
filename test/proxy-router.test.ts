@@ -64,6 +64,24 @@ describe("ProxyRouter", () => {
     expect(() => router.fetchOptions("llm", "proxy")).toThrow(ProxyUnavailableError);
   });
 
+  test("provider and instance overrides requiring a proxy fail closed even on direct domains", async () => {
+    const { router, settings, fake, save } = await setup();
+    await save({ proxyRouting: { ...settings.values.proxyRouting, llm: "direct", channelsDefault: "direct", providers: { remote: "proxy" } } });
+    const check = () => {
+      const provider = settings.values.proxyRouting.providers.remote;
+      for (const [domain, override] of [["llm", provider], ["channelsDefault", "proxy"]] as const) {
+        expect(router.fetchOptions(domain, "inherit")).toEqual({});
+        expect(router.route(domain, override)).toEqual({ remoteDns: false, unavailable: true, directAccess: "none" });
+        expect(() => router.fetchOptions(domain, override)).toThrow(ProxyUnavailableError);
+      }
+    };
+    check();
+    fake.failNextStart();
+    await save({ webProxy: "socks5h://10.0.0.2:1080" });
+    expect(router.status().broken).toBe(true);
+    check();
+  });
+
   test("saving a proxy swaps the bridge at once; removing it stops the bridge", async () => {
     const { router, fake, save } = await setup();
     const changes: number[] = [];

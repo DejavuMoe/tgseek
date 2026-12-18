@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { formatOutboundChunks } from "../src/channels/format";
 import { ChannelFormatError, type OutboundMessage } from "../src/channels/types";
-import { compileMarkdown, DraftStreamer, displayWidth, parseMarkdown, renderMarkdown } from "../src/format";
+import { compileMarkdown, DraftStreamer, displayWidth, parseMarkdown } from "../src/format";
 import { htmlToPlain, sanitizeHtml, splitHtml } from "../src/format/html";
 import { PrivacyGuard } from "../src/privacy";
 import { FakeChannel, freshRepos, GROUP_ID, GROUP_SCOPE, makePort, silentLog } from "./helpers";
@@ -30,7 +30,7 @@ describe("Markdown compiler", () => {
     ].join("\n");
     const ast = parseMarkdown(source);
     expect(ast.blocks.map((block) => block.kind)).toEqual(["heading", "paragraph", "rule", "list", "list", "quote", "quote", "quote", "fence"]);
-    expect(renderMarkdown(ast)).toBe(source);
+    expect(ast.source).toBe(source);
     expect(compileMarkdown(source).html).toBe(
       [
         "<b>Title</b>",

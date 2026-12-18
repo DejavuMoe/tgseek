@@ -44,7 +44,7 @@ import {
 } from "../db/repo/traces";
 import { loadPersona } from "../llm/persona";
 import { UNTRUSTED_DATA_RULE } from "../llm/prompts";
-import { generateStructured, parseJsonAnswer } from "../llm/structured";
+import { generateStructured } from "../llm/structured";
 import type { LlmClient, ModelSlotName } from "../llm/types";
 import { redact, type Logger } from "../logger";
 import { GLOBAL_SCOPE_KEY } from "../scope";
@@ -195,12 +195,6 @@ export interface ReflectionDeps {
   scrub?: (text: string) => string;
   signal?: AbortSignal;
   now?: () => number;
-}
-
-/** Extracts the first JSON object from a model reply (tolerates code fences and stray text). */
-export function parseReflectionPlan(text: string): ReflectionPlan | null {
-  const parsed = parseJsonAnswer(text, ReflectionPlanSchema);
-  return parsed.ok ? parsed.value : null;
 }
 
 function clip(text: string, max: number): string {

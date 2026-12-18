@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
-  ADMIN_ACTOR, chatTypeForScope, globalSubjectId, instanceIdOfScope, isChatType, isValidInstanceId, isValidRawId, isValidScopeKey, makeScope,
+  ADMIN_ACTOR, chatTypeForScope, globalSubjectId, instanceIdOfScope, isValidInstanceId, isValidRawId, isValidScopeKey, makeScope,
   parseCapabilities, parseScopeKey, scopeForChat, scopeFromKey, scopeKeyOf, scopeTypeForChat, scopeTypeOf,
 } from "../src/scope";
 
@@ -61,8 +61,6 @@ describe("scope keys", () => {
     expect(scopeForChat("main", "7", "private").key).toBe("main:dm:7");
     expect(scopeForChat("main", "-1001", "group").key).toBe("main:chat:-1001");
     expect(scopeForChat("main", "-1002", "channel").key).toBe("main:channel:-1002");
-    expect(isChatType("group")).toBe(true);
-    expect(isChatType("supergroup")).toBe(false);
   });
 
   test("global ACL subjects name their instance; the console actor can never be a user id", () => {

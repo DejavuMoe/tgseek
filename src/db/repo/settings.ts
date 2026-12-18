@@ -567,8 +567,4 @@ export class SettingsRepo {
       )
       .run({ scope_key: scopeKey, at });
   }
-
-  deleteChat(scopeKey: string): boolean {
-    return this.db.query("DELETE FROM chat_configs WHERE scope_key = $scope_key").run({ scope_key: scopeKey }).changes > 0;
-  }
 }

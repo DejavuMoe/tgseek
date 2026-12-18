@@ -2,7 +2,6 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { Logger, registerSecret } from "../src/logger";
 import { hiddenMarker } from "../src/privacy";
 
-const HIDDEN = hiddenMarker();
 import { RuntimeSettings } from "../src/settings";
 import { checkWebProxy, createEgressTester, PROXY_CHECK_RETRY_MS, testEgress } from "../src/web/proxy-check";
 import { ProxyRouter, type BridgeLike, type EgressRoute } from "../src/web/proxy-router";
@@ -62,7 +61,7 @@ describe("web proxy self-check (§6.5)", () => {
 
   test("a proxy that leaves from the server's own address is flagged", async () => {
     const result = await checkWebProxy({
-      fetchTrace: async () => `ip=${HIDDEN}\nwarp=off\n`,
+      fetchTrace: async () => `ip=${hiddenMarker()}\nwarp=off\n`,
       log: new Logger({ t: "own" }),
       signal: new AbortController().signal,
     });
@@ -120,7 +119,7 @@ describe("egress latency test (§6.5)", () => {
       router,
       fetchTrace: async (route, signal) => {
         routes.push(route);
-        return opts.reply ? opts.reply(route, signal) : route.proxy ? TRACE : `ip=${HIDDEN}\ncolo=FRA\n`;
+        return opts.reply ? opts.reply(route, signal) : route.proxy ? TRACE : `ip=${hiddenMarker()}\ncolo=FRA\n`;
       },
       // Each probe "takes" 40 ms on this clock.
       clock: () => (tick += 20),
@@ -195,7 +194,7 @@ describe("egress latency test (§6.5)", () => {
     const failing = await setup({
       reply: async (route) => {
         if (route.proxy) throw new Error("经代理请求失败：auth failed for pw-secret-123");
-        return "ip=" + HIDDEN + "\n";
+        return "ip=" + hiddenMarker() + "\n";
       },
     });
     registerSecret("pw-secret-123");
@@ -206,7 +205,7 @@ describe("egress latency test (§6.5)", () => {
     expect(JSON.stringify(failed)).not.toContain("pw-secret-123");
     expect(failed.direct).toMatchObject({ status: "ok", ownIp: false });
 
-    const leaking = await setup({ reply: async () => "ip=" + HIDDEN + "\nwarp=off\n" });
+    const leaking = await setup({ reply: async () => "ip=" + hiddenMarker() + "\nwarp=off\n" });
     leaking.settings.update({ webProxy: "http://10.0.0.2:3128" });
     await leaking.router.settled();
     expect((await leaking.run()).proxy).toMatchObject({ status: "ok", ownIp: true, warp: "off" });
