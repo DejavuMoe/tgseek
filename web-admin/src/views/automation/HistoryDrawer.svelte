@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from "../../components/Icon.svelte";
   import Badge from "../../components/Badge.svelte";
   import Drawer from "../../components/Drawer.svelte";
   import Empty from "../../components/Empty.svelte";
@@ -35,21 +36,29 @@
   }
   load();
 
+  let resetState = $state<{ s: "idle" } | { s: "resetting" }>({ s: "idle" });
+  const resetting = $derived(resetState.s === "resetting");
+
   async function reset() {
-    const ok = await confirmAction({ title: t("hist.resetTitle"), body: t("hist.resetBody"), confirmLabel: t("hist.reset"), danger: true });
-    if (!ok) return;
+    if (resetting || !baseline) return;
+    resetState = { s: "resetting" };
     try {
+      const ok = await confirmAction({ title: t("hist.resetTitle"), body: t("hist.resetBody"), confirmLabel: t("hist.reset"), danger: true });
+      if (!ok) return;
       await api("jobs/" + enc(job.id) + "/state", "DELETE");
       toast(t("hist.resetDone"));
-      load();
+      baseline = null;
+      await load();
     } catch (err) {
       toast(errorText(err), "danger");
+    } finally {
+      resetState = { s: "idle" };
     }
   }
 
 </script>
 
-<Drawer title={t("hist.title")} subtitle={job.title} wide {onclose}>
+<Drawer title={t("hist.title")} subtitle={job.title} wide busy={resetting} {onclose}>
   {#if error}<p class="form-error">{error}</p>{/if}
   <dl class="kv plain">
     <dt>{t("hist.id")}</dt><dd class="mono">{job.id}</dd>
@@ -80,16 +89,19 @@
             {#if run.error}<div class="danger-fg pre-wrap">{run.error}</div>{/if}
             {#if run.detail}
               {@const d = run.detail}
-              {#if d.executionScopeKey}<div class="fg-3">{t("hist.runsIn", { run: scopeLabel(d.executionScopeKey, chats), target: scopeLabel(d.deliveryScopeKey ?? d.executionScopeKey, chats) })}</div>{/if}
+              {#if d.executionScopeKey}<div class="fg-2">{t("hist.runsIn", { run: scopeLabel(d.executionScopeKey, chats), target: scopeLabel(d.deliveryScopeKey ?? d.executionScopeKey, chats) })}</div>{/if}
               <dl class="kv compact">
                 {#if d.delivery}<dt>{t("hist.delivery")}</dt><dd>{deliveryLabel(d.delivery)}</dd>{/if}
-                {#if d.notice && d.notice !== "none"}<dt>{t("hist.notice")}</dt><dd>{noticeLabel(d.notice)}{#if d.noticeScopeKey}{" · "}{scopeLabel(d.noticeScopeKey, chats)}{/if}</dd>{/if}
+                {#if d.notice && d.notice !== "none"}<dt>{t("hist.notice")}</dt><dd><span class="meta"><span>{noticeLabel(d.notice)}</span>{#if d.noticeScopeKey}<span>{scopeLabel(d.noticeScopeKey, chats)}</span>{/if}</span></dd>{/if}
                 {#if d.requirements?.length}
                   <dt>{t("hist.requirements")}</dt>
                   <dd>
                     <span class="chips">
                       {#each d.requirements as req, i (i)}
-                        <Badge mono tone={req.met ? "ok" : "danger"} title={req.attempted ? t("hist.attempted") : undefined}>{req.tool} · {req.met ? t("hist.met") : t("hist.notMet")}</Badge>
+                        {@const state = req.met ? t("hist.met") : t("hist.notMet")}
+                        <Badge mono tone={req.met ? "ok" : "danger"} title={req.attempted ? state + t("common.sep") + t("hist.attempted") : state}>
+                          <Icon name={req.met ? "check" : "x"} size={12} />{req.tool}<span class="sr-only">{state}</span>
+                        </Badge>
                       {/each}
                     </span>
                   </dd>
@@ -112,10 +124,10 @@
   <!-- Only a template job keeps what it saw last time. -->
   {#if job.playbookId}
     <div class="block-title">{t("hist.baseline")}</div>
-    {#if baseline}<pre class="pre">{JSON.stringify(baseline, null, 2)}</pre>{:else if loaded}<p class="fg-3">{t("hist.noBaseline")}</p>{/if}
+    {#if baseline}<pre class="pre">{JSON.stringify(baseline, null, 2)}</pre>{:else if loaded}<p class="fg-2">{t("hist.noBaseline")}</p>{/if}
   {/if}
   {#snippet footer()}
-    {#if job.playbookId}<button class="btn danger start" type="button" disabled={!baseline} onclick={reset}>{t("hist.reset")}</button>{/if}
-    <button class="btn primary" type="button" onclick={onclose}>{t("common.close")}</button>
+    {#if job.playbookId}<button class="btn danger start" type="button" disabled={!baseline || resetting} onclick={reset}>{t("hist.reset")}</button>{/if}
+    <button class="btn primary" type="button" disabled={resetting} onclick={onclose}>{t("common.close")}</button>
   {/snippet}
 </Drawer>

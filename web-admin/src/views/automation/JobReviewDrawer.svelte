@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { onDestroy } from "svelte";
+  import { latest } from "../../lib/request-guard";
+  import { busy, canApply, canRecheck, canUndo, initialReview, reviewOf, reviewReducer } from "../../lib/job-review";
   import Badge from "../../components/Badge.svelte";
   import Drawer from "../../components/Drawer.svelte";
   import Icon from "../../components/Icon.svelte";
@@ -13,80 +16,63 @@
   /** What a check found about one job, and the fix it proposes, if any (DU-111). A check only reads; applying a fix is a button. */
   let { job, chats = [], onclose, onchanged }: { job: Job; chats?: Chat[]; onclose: () => void; onchanged: () => void } = $props();
 
-  let review = $state<JobReview | null>(null);
-  let loading = $state(true);
-  let error = $state("");
-  /** The fix could not be applied because the job changed after this check. */
-  let stale = $state(false);
-  let busy = $state(false);
-  /** Whether a fix was applied in this session (the job list reloads when the drawer closes). */
-  let changed = $state(false);
-  let lastRepairAt = $state<number | null>(job.lastRepair?.at ?? null);
+  let machine = $state(initialReview(job.lastRepair?.at ?? null));
+  const review = $derived(reviewOf(machine.review));
+  const guard = latest();
+  onDestroy(() => guard.cancel());
 
   async function load() {
-    loading = true;
-    error = "";
+    const ticket = guard.begin();
+    const gen = machine.gen;
     try {
-      review = await api<JobReview>("jobs/" + enc(job.id) + "/review");
+      const data = await api<JobReview>("jobs/" + enc(job.id) + "/review", "GET", undefined, ticket.signal);
+      if (ticket.current()) machine = reviewReducer(machine, { type: "loaded", gen, review: data });
     } catch (err) {
-      error = errorText(err);
-    } finally {
-      loading = false;
+      if (ticket.current()) machine = reviewReducer(machine, { type: "loadFailed", gen, message: errorText(err) });
     }
   }
   void load();
 
   function close() {
-    if (changed) onchanged();
+    if (busy(machine.review)) return;
+    if (machine.changed) onchanged();
     onclose();
   }
 
-  async function recheck() {
-    stale = false;
-    await load();
+  function recheck() {
+    if (!canRecheck(machine)) return;
+    machine = reviewReducer(machine, { type: "load" });
+    void load();
   }
 
   async function apply() {
     const proposal = review?.proposal;
-    if (!proposal || busy) return;
-    busy = true;
+    if (!proposal || !canApply(machine)) return;
+    machine = reviewReducer(machine, { type: "apply" });
     try {
       await api("jobs/" + enc(job.id) + "/repair", "POST", { fingerprint: proposal.fingerprint });
+      machine = reviewReducer(machine, { type: "applied", at: Date.now() });
       toast(t("rev.applied"));
-      changed = true;
-      lastRepairAt = Date.now();
-      stale = false;
       await load();
     } catch (err) {
-      if (err instanceof ApiError && err.data.code === "REPAIR_STALE") {
-        stale = true;
-        error = "";
-      } else error = errorText(err);
-      if (err instanceof ApiError && (err.data.code === "REPAIR_STALE" || err.data.code === "REPAIR_NONE")) onchanged();
-    } finally {
-      busy = false;
+      const code = err instanceof ApiError ? String(err.data.code) : "";
+      machine = reviewReducer(machine, { type: "applyFailed", code, message: errorText(err) });
     }
   }
 
   async function undo() {
-    if (busy) return;
-    const ok = await confirmAction({ title: t("rev.undo"), body: t("rev.lastRepair", { when: lastRepairAt ? datetime(lastRepairAt) : "" }), confirmLabel: t("rev.undo") });
-    if (!ok) return;
-    busy = true;
+    if (!canUndo(machine)) return;
+    const ok = await confirmAction({ title: t("rev.undo"), body: t("rev.lastRepair", { when: datetime(machine.lastRepairAt) }), confirmLabel: t("rev.undo") });
+    if (!ok || !canUndo(machine)) return;
+    machine = reviewReducer(machine, { type: "undo" });
     try {
       await api("jobs/" + enc(job.id) + "/undo-repair", "POST");
+      machine = reviewReducer(machine, { type: "undone" });
       toast(t("rev.undone"));
-      changed = true;
-      lastRepairAt = null;
       await load();
     } catch (err) {
-      if (err instanceof ApiError && (err.data.code === "REPAIR_UNDO_NONE" || err.data.code === "REPAIR_UNDO_CHANGED")) {
-        lastRepairAt = null;
-        onchanged();
-      }
-      error = errorText(err);
-    } finally {
-      busy = false;
+      const code = err instanceof ApiError ? String(err.data.code) : "";
+      machine = reviewReducer(machine, { type: "undoFailed", code, message: errorText(err) });
     }
   }
 
@@ -102,18 +88,18 @@
 {#snippet diffRow(label: string, before: string, after: string)}
   {#if before !== after}
     <dt>{label}</dt>
-    <dd><span class="stack"><span class="fg-3 pre-wrap">{before}</span><span class="pre-wrap"><Icon name="arrow-right" size={13} /> {after}</span></span></dd>
+    <dd><span class="stack"><span class="fg-2 pre-wrap">{before}</span><span class="pre-wrap"><Icon name="arrow-right" size={14} /> {after}</span></span></dd>
   {/if}
 {/snippet}
 
-<Drawer title={t("rev.title")} subtitle={job.title} wide busy={busy} onclose={close}>
-  {#if error}<p class="form-error">{error}</p>{/if}
-  {#if loading && !review}
+<Drawer title={t("rev.title")} subtitle={job.title} wide busy={busy(machine.review)} onclose={close}>
+  {#if machine.review.s === "error"}<p class="form-error">{machine.review.message}</p>{/if}
+  {#if machine.review.s === "loading" && !review}
     <div class="card card-body" role="status" aria-label={t("rev.loading")}><div class="skeleton"><span></span><span></span><span></span></div></div>
   {:else if review}
     {#if review.lastRun}
-      <p class="fg-3">
-        {t("rev.lastRun", { status: runStatusLabel(review.lastRun.status), when: datetime(review.lastRun.at) })}{#if review.lastRun.outcome}{" · "}{outcomeLabel(review.lastRun.outcome)}{/if}
+      <p class="fg-2 meta tnum">
+        <span>{t("rev.lastRun", { status: runStatusLabel(review.lastRun.status), when: datetime(review.lastRun.at) })}</span>{#if review.lastRun.outcome}<span>{outcomeLabel(review.lastRun.outcome)}</span>{/if}
       </p>
     {/if}
 
@@ -135,10 +121,10 @@
               <div class="pre-wrap">{findingText(f.code, f.tools)}</div>
               {#if reasons(f).length}
                 <ul class="review-reasons">
-                  {#each reasons(f) as [name, why] (name)}<li><span class="mono break-anywhere">{name}</span> <span class="fg-3">— {reasonLabel(why)}</span></li>{/each}
+                  {#each reasons(f) as [name, why] (name)}<li><span class="mono break-anywhere">{name}</span> <span class="fg-2">— {reasonLabel(why)}</span></li>{/each}
                 </ul>
               {/if}
-              {#if f.outcome}<div class="fg-3">{t("rev.f.outcome", { outcome: outcomeLabel(f.outcome) })}</div>{/if}
+              {#if f.outcome}<div class="fg-2">{t("rev.f.outcome", { outcome: outcomeLabel(f.outcome) })}</div>{/if}
             </div>
           {/each}
         </div>
@@ -147,7 +133,7 @@
 
     {#if review.suggestedRequires.length}
       <div class="block-title">{t("rev.suggested")}</div>
-      <p class="fg-3">{t("rev.suggestedNote")}</p>
+      <p class="fg-2">{t("rev.suggestedNote")}</p>
       <span class="chips">{#each review.suggestedRequires as req (requirementText(req))}<Badge mono outline>{requirementText(req)}</Badge>{/each}</span>
     {/if}
 
@@ -163,26 +149,26 @@
           {#if p.removedTools.length}<dt>{t("rev.diff.removed")}</dt><dd><span class="chips">{#each p.removedTools as name (name)}<Badge mono tone="danger">{name}</Badge>{/each}</span></dd>{/if}
           {@render diffRow(t("rev.diff.requires"), reqs(p.before), reqs(p.after))}
         </dl>
-        {#if stale}
+        {#if machine.review.s === "stale"}
           <Notice tone="warn">
             <span>{t("rev.stale")}</span>
-            <span><button class="btn sm" type="button" disabled={loading} onclick={recheck}>{t("rev.recheck")}</button></span>
+            <span><button class="btn sm" type="button" disabled={!canRecheck(machine)} onclick={recheck}>{t("rev.recheck")}</button></span>
           </Notice>
         {/if}
         <div class="row">
-          <button class="btn primary" type="button" disabled={busy || stale} onclick={apply}>{t("rev.apply")}</button>
+          <button class="btn primary" type="button" disabled={!canApply(machine)} onclick={apply}>{t("rev.apply")}</button>
         </div>
       </div>
     {/if}
 
-    {#if lastRepairAt}
-      <div class="block-title">{t("rev.lastRepair", { when: datetime(lastRepairAt) })}</div>
-      <div><button class="btn" type="button" disabled={busy} onclick={undo}>{t("rev.undo")}</button></div>
+    {#if machine.lastRepairAt !== null}
+      <div class="block-title">{t("rev.lastRepair", { when: datetime(machine.lastRepairAt) })}</div>
+      <div><button class="btn" type="button" disabled={!canUndo(machine)} onclick={undo}>{t("rev.undo")}</button></div>
     {/if}
   {/if}
   {#snippet footer()}
-    <button class="btn" type="button" disabled={loading || busy} onclick={recheck}>{t("rev.recheck")}</button>
-    <button class="btn primary" type="button" onclick={close}>{t("common.close")}</button>
+    <button class="btn" type="button" disabled={!canRecheck(machine)} onclick={recheck}>{t("rev.recheck")}</button>
+    <button class="btn primary" type="button" disabled={busy(machine.review)} onclick={close}>{t("common.close")}</button>
   {/snippet}
 </Drawer>
 
