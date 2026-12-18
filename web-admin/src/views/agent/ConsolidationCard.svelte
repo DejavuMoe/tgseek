@@ -9,6 +9,10 @@
   import Segmented from "../../components/Segmented.svelte";
   import Stats, { type StatItem } from "../../components/Stats.svelte";
   import { api, ApiError, enc, errorText } from "../../lib/api";
+  import {
+    consolidationReducer, idleConsolidation, nextPollIn, running as isRunning, trackedId,
+    type Consolidation, type ConsolidationEvent,
+  } from "../../lib/consolidation";
   import { compact } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import type { ConsolidationMode, ConsolidationRun, ScopeStats } from "../../lib/types";
@@ -20,20 +24,22 @@
    */
   let { scopeKey, revision = 0, ondone }: { scopeKey?: string; revision?: number; ondone?: () => void } = $props();
 
-  const POLL_MS = 1500;
   let stats = $state<ScopeStats[] | null>(null);
   let statsError = $state("");
   let mode = $state<ConsolidationMode>("deterministic");
-  let run = $state<ConsolidationRun | null>(null);
-  let starting = $state(false);
-  /** Picking up a run that started before this card existed. */
-  let resuming = $state(false);
-  let error = $state("");
+  /** SM-58: the run this card follows. A failed poll backs off; only several in a row lose track, keeping the id. */
+  let cons = $state<Consolidation>(idleConsolidation);
   let now = $state(Date.now());
 
   let alive = true;
   let timer: ReturnType<typeof setTimeout> | undefined;
   $effect(() => () => { alive = false; clearTimeout(timer); });
+
+  function send(event: ConsolidationEvent) {
+    cons = consolidationReducer(cons, event);
+    // The run outlives the card: the next card (another chat, back to this tab) picks it up again.
+    if (cons.s !== "starting") tracked = trackedId(cons);
+  }
 
   async function loadStats() {
     try {
@@ -47,9 +53,17 @@
   }
   $effect(() => { void revision; void loadStats(); });
 
+  /** Polls again after the wait the tracker asks for (longer after each failure in a row). */
+  function schedule(ms = nextPollIn(cons)) {
+    clearTimeout(timer);
+    if (!alive || cons.s !== "tracking") return;
+    const runId = cons.runId;
+    timer = setTimeout(() => void poll(runId), ms);
+  }
+
   if (tracked) {
-    resuming = true;
-    void poll(tracked);
+    send({ type: "resume", runId: tracked });
+    schedule(0);
   }
 
   const totals = $derived.by(() => {
@@ -75,7 +89,10 @@
     ];
   });
 
-  const running = $derived(starting || resuming || run?.status === "running");
+  const running = $derived(isRunning(cons));
+  /** The run shown under the bar: the one followed, or the one that just ended. */
+  const run = $derived<ConsolidationRun | null>(cons.s === "tracking" ? cons.run : cons.s === "finished" ? cons.run : null);
+  const error = $derived(cons.s === "failed" || cons.s === "lost" ? cons.message : "");
   const elapsed = $derived(run ? Math.max(0, Math.round(((run.finishedAt ?? now) - run.startedAt) / 1000)) : 0);
   const modeName = (value: ConsolidationMode) => (value === "full" ? t("cons.mode.full") : t("cons.mode.deterministic"));
 
@@ -83,11 +100,10 @@
     try {
       const next = await api<ConsolidationRun>("memories/consolidation/" + enc(runId));
       if (!alive) return;
-      run = next;
-      resuming = false;
       now = Date.now();
-      if (next.status === "running") { timer = setTimeout(() => poll(runId), POLL_MS); return; }
-      tracked = "";
+      send({ type: "polled", runId, run: next });
+      if (cons.s === "tracking") { schedule(); return; }
+      if (cons.s !== "finished" || cons.run.runId !== runId) return;
       await loadStats();
       ondone?.();
       if (next.status === "success") toast(t("cons.done"));
@@ -95,27 +111,30 @@
       else toast(next.report ? t("cons.partial") : t("cons.failedToast"), "danger");
     } catch (err) {
       if (!alive) return;
-      tracked = "";
-      resuming = false;
-      run = null;
-      error = t("cons.pollFailed", { error: errorText(err) });
+      send({ type: "pollFailed", runId, message: t("cons.pollFailed", { error: errorText(err) }) });
+      schedule();
     }
+  }
+
+  /** A run the card lost track of: follow the same run again. */
+  function checkAgain() {
+    if (cons.s !== "lost") return;
+    send({ type: "resume", runId: cons.runId });
+    schedule(0);
   }
 
   async function start() {
     if (running) return;
-    starting = true;
-    error = "";
+    const chosen = mode;
+    send({ type: "start", mode: chosen });
+    if (cons.s !== "starting") return;
     try {
-      const started = await api<{ runId: string }>("memories/consolidate", "POST", { mode, ...(scopeKey ? { scopeKey } : {}) });
-      tracked = started.runId;
+      const started = await api<{ runId: string }>("memories/consolidate", "POST", { mode: chosen, ...(scopeKey ? { scopeKey } : {}) });
       now = Date.now();
-      run = { runId: started.runId, source: "manual", mode, scopeKey: scopeKey ?? null, status: "running", startedAt: now, finishedAt: null, report: null };
-      timer = setTimeout(() => poll(started.runId), 500);
+      send({ type: "started", runId: started.runId, run: { runId: started.runId, source: "manual", mode: chosen, scopeKey: scopeKey ?? null, status: "running", startedAt: now, finishedAt: null, report: null } });
+      schedule(500);
     } catch (err) {
-      error = err instanceof ApiError && err.data.code === "consolidation_running" ? t("cons.busy") : errorText(err);
-    } finally {
-      starting = false;
+      send({ type: "startFailed", message: err instanceof ApiError && err.data.code === "consolidation_running" ? t("cons.busy") : errorText(err) });
     }
   }
 
@@ -143,7 +162,12 @@
       {#if running}<span class="spin"><Icon name="loader" size={14} /></span>{t("cons.running")}{:else}<Icon name="sparkles" size={14} />{t("cons.run")}{/if}
     </button>
   </div>
-  {#if error}<p class="consolidate-result danger-fg" role="alert"><Icon name="alert" size={14} />{error}</p>{/if}
+  {#if error}
+    <p class="consolidate-result danger-fg" role="alert">
+      <Icon name="alert" size={14} /><span class="grow">{error}</span>
+      {#if cons.s === "lost"}<button class="btn sm" type="button" onclick={checkAgain}>{t("common.retry")}</button>{/if}
+    </p>
+  {/if}
   {#if run}
     <div class="consolidate-result" role="status">
       {#if run.status === "running"}

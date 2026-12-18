@@ -141,7 +141,7 @@
         </div>
       </Notice>
     {:else if !view}
-      <p class="fg-3" role="status">{t("common.loading")}</p>
+      <p class="fg-2" role="status">{t("common.loading")}</p>
     {:else}
       {#if isGroup}
         <Field label={t("conv.engagement")}>
@@ -158,7 +158,7 @@
           </Field>
         {/if}
       {:else}
-        <p class="fg-3">{t("conv.groupsOnly")}</p>
+        <p class="fg-2">{t("conv.groupsOnly")}</p>
       {/if}
       <Field label={t("conv.locale")} hint={t("conv.localeHint")}>
         <Select label={t("conv.locale")} bind:value={locale} disabled={busy}

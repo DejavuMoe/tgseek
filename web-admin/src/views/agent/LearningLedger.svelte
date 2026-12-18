@@ -8,6 +8,7 @@
   import { ApiError, errorText, learningApi } from "../../lib/api";
   import { count, datetime, datetimeFull, list, oneLine, relative } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
+  import { latest } from "../../lib/request-guard";
   import type { Chat, LearningEvent, LearningKind, LearningStatus } from "../../lib/types";
   import { confirmAction, toast } from "../../lib/ui.svelte";
   import {
@@ -36,32 +37,44 @@
   let error = $state("");
   /** The entry whose button was pressed; one step at a time. */
   let busy = $state<number | null>(null);
-  let controller: AbortController | null = null;
-  $effect(() => () => controller?.abort());
+  /** A newer page request supersedes (and aborts) an older one, so a slow answer never lands on the wrong filter. */
+  const guard = latest();
+  $effect(() => () => guard.cancel());
+  /**
+   * Entries changed here, in order. A list answer that left before a change still shows the entry as it was: the
+   * changes made since that request began are applied over it (SM-59).
+   */
+  const changed: LearningEvent[] = [];
 
-  /** First page, or the next one after `before`; a newer call aborts an older one so a slow answer never lands on the wrong filter. */
+  /** The list as the filter shows it, after `updated` changed. */
+  const withChange = (list: LearningEvent[], updated: LearningEvent) =>
+    list.flatMap((e) => (e.id !== updated.id ? [e] : status && updated.status !== status ? [] : [updated]));
+
+  /** First page, or the next one after `before`. */
   async function load(before: number | null = null) {
-    controller?.abort();
-    const mine = (controller = new AbortController());
+    const ticket = guard.begin();
+    const since = changed.length;
     loading = true;
     try {
-      const data = await learningApi.events({ status: status || undefined, kind: kind || undefined, limit: PAGE, before: before ?? undefined }, mine.signal);
-      if (before === null) events = data.events;
+      const data = await learningApi.events({ status: status || undefined, kind: kind || undefined, limit: PAGE, before: before ?? undefined }, ticket.signal);
+      if (!ticket.current()) return;
+      let page = data.events;
+      for (const updated of changed.slice(since)) page = withChange(page, updated);
+      if (before === null) events = page;
       else {
         const known = new Set(events.map((e) => e.id));
-        events = [...events, ...data.events.filter((e) => !known.has(e.id))];
+        events = [...events, ...page.filter((e) => !known.has(e.id))];
       }
       nextBefore = data.nextBefore;
       pending = data.pending;
       onpending?.(data.pending);
       error = "";
     } catch (err) {
-      if (!mine.signal.aborted) error = errorText(err);
+      if (ticket.current()) error = errorText(err);
     } finally {
-      if (controller === mine) {
+      if (ticket.current()) {
         loading = false;
         loaded = true;
-        controller = null;
       }
     }
   }
@@ -78,7 +91,8 @@
     try {
       const { event: updated } = await learningApi.resolve(event.id, action);
       // An entry that no longer matches the status filter leaves the list; the others show their new state.
-      events = events.flatMap((e) => (e.id !== updated.id ? [e] : status && updated.status !== status ? [] : [updated]));
+      changed.push(updated);
+      events = withChange(events, updated);
       if (event.status === "pending") pending = Math.max(0, pending - 1);
       onpending?.(pending);
       toast(action === "approve" ? t("lrn.approved") : action === "reject" ? t("lrn.rejected") : t("lrn.undone"));
@@ -184,24 +198,24 @@
               <span class="cell-title">
                 <Badge tone={LEARNING_STATUS_TONE[event.status] ?? "neutral"} dot>{learningStatusLabel(event.status)}</Badge>
                 <Badge outline>{learningKindLabel(event.kind)}</Badge>
-                <span class="fg-3">{learningActionLabel(event.action)}</span>
+                <span class="fg-2">{learningActionLabel(event.action)}</span>
               </span>
               <span class="list-text break-anywhere">{event.summary}</span>
               {#if before && after && before !== after}
                 <dl class="kv compact lrn-diff">
-                  <dt>{t("lrn.before")}</dt><dd class="pre-wrap fg-3">{before}</dd>
+                  <dt>{t("lrn.before")}</dt><dd class="pre-wrap fg-2">{before}</dd>
                   <dt>{t("lrn.after")}</dt><dd class="pre-wrap">{after}</dd>
                 </dl>
               {/if}
               {#if event.evidence?.reason}<span class="fg-2 break-anywhere lrn-why">{t("lrn.why", { reason: event.evidence.reason })}</span>{/if}
               <span class="list-meta">
-                <span title={learningOriginHint(event.origin)}>{learningOriginLabel(event.origin)}{#if event.originName || event.originUserId}{" · "}<span class="break-anywhere" title={event.originUserId ?? undefined}>{event.originName || event.originUserId}</span>{/if}</span>
+                <span class="meta"><span title={learningOriginHint(event.origin)}>{learningOriginLabel(event.origin)}</span>{#if event.originName || event.originUserId}<span class="break-anywhere" title={event.originUserId ?? undefined}>{event.originName || event.originUserId}</span>{/if}</span>
                 <span class="break-anywhere" title={event.scopeKey}>{scopeName(event)}</span>
                 <span>{learningSourceLabel(event.source)}</span>
                 <span class="tnum" title={datetimeFull(event.createdAt)}>{relative(event.createdAt)}</span>
                 {#if evidence}<span>{evidence}</span>{/if}
                 {#if event.resolvedBy && event.status !== "pending"}
-                  <span title={event.resolvedAt ? datetimeFull(event.resolvedAt) : undefined}>{resolvedText(event.resolvedBy)}{#if event.resolvedAt && event.resolvedBy !== "auto"}{" · "}<span class="tnum">{datetime(event.resolvedAt)}</span>{/if}</span>
+                  <span class="meta" title={event.resolvedAt ? datetimeFull(event.resolvedAt) : undefined}><span>{resolvedText(event.resolvedBy)}</span>{#if event.resolvedAt && event.resolvedBy !== "auto"}<span class="tnum">{datetime(event.resolvedAt)}</span>{/if}</span>
                 {/if}
                 <span class="tnum">#{event.id}</span>
               </span>
@@ -210,7 +224,7 @@
               <div class="row-actions">
                 {#if event.status === "pending"}
                   <button class="btn primary sm" type="button" disabled={busy !== null} aria-busy={busy === event.id} onclick={() => step(event, "approve")}>{t("lrn.approve")}</button>
-                  <button class="btn sm danger-fg" type="button" disabled={busy !== null} onclick={() => step(event, "reject")}>{t("lrn.reject")}</button>
+                  <button class="btn sm danger" type="button" disabled={busy !== null} onclick={() => step(event, "reject")}>{t("lrn.reject")}</button>
                 {:else}
                   <button class="btn sm" type="button" disabled={busy !== null} aria-busy={busy === event.id} onclick={() => step(event, "undo")}><Icon name="history" size={14} />{t("lrn.undo")}</button>
                 {/if}
@@ -220,7 +234,7 @@
         {/each}
       </div>
     </div>
-    {#if loading && events.length}<p class="fg-3" role="status">{t("common.loading")}</p>{/if}
+    {#if loading && events.length}<p class="fg-2" role="status">{t("common.loading")}</p>{/if}
     {#if nextBefore !== null && !loading}
       <div class="lrn-more"><button class="btn sm" type="button" onclick={() => load(nextBefore)}>{t("lrn.older")}</button></div>
     {/if}
@@ -233,7 +247,7 @@
   .lrn-ledger :global(.lrn-filter) { width: 200px; max-width: 100%; }
   /* Before and after stand in a tinted box, apart from the row's own text. */
   .lrn-diff { padding: 8px 12px; border-radius: var(--r); background: var(--bg-subtle); }
-  .lrn-why { font-size: 13px; }
+  .lrn-why { font-size: var(--text); }
   .lrn-more { display: flex; justify-content: center; }
   @media (max-width: 640px) {
     .lrn-ledger :global(.lrn-filter) { width: auto; flex: 1 1 140px; }

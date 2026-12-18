@@ -70,7 +70,7 @@
   </Notice>
 {/if}
 {#if !loaded}
-  <p class="fg-3" role="status">{t("common.loading")}</p>
+  <p class="fg-2" role="status">{t("common.loading")}</p>
 {:else if revisions.length === 0}
   {#if !error}<Empty icon="book" title={t("skills.history.empty")} />{/if}
 {:else}

@@ -62,7 +62,7 @@
         <summary>
           <span class="mono break-anywhere">{e.toolName ?? "?"}</span>
           {#if e.isError}<Badge tone="danger">{t("sess.failed")}</Badge>{/if}
-          {#if e.kind === "tool_result"}<span class="fg-3 tnum sess-tokens">{#if e.ms !== undefined}{ms(e.ms)} · {/if}{t("sess.tokens", { n: count(e.tokensEst) })}</span>{/if}
+          {#if e.kind === "tool_result"}<span class="meta fg-2 tnum sess-tokens">{#if e.ms !== undefined}<span>{ms(e.ms)}</span>{/if}<span>{t("sess.tokens", { n: count(e.tokensEst) })}</span></span>{/if}
         </summary>
         <pre class="pre sess-pre">{e.content}</pre>
       </details>
@@ -92,10 +92,10 @@
         <span class="row wrap">
           <span class="band-title tnum" title={datetimeFull(turn.startedAt)}>{datetime(turn.startedAt)}</span>
           {#if lane}<Badge tone="accent">{lane}</Badge>{/if}
-          <span class="fg-3 mono break-anywhere" title={turn.laneKey}>{turn.callerId || turn.laneKey}</span>
+          <span class="fg-2 mono break-anywhere" title={turn.laneKey}>{turn.callerId || turn.laneKey}</span>
         </span>
-        {#if reply?.ms !== undefined}<span class="fg-3 tnum sess-took" title={t("sess.tookTip")}>{t("sess.took", { time: ms(reply.ms) })}</span>
-        {:else if !reply}<span class="fg-3 sess-took">{t("sess.noReply")}</span>{/if}
+        {#if reply?.ms !== undefined}<span class="fg-2 tnum sess-took" title={t("sess.tookTip")}>{t("sess.took", { time: ms(reply.ms) })}</span>
+        {:else if !reply}<span class="fg-2 sess-took">{t("sess.noReply")}</span>{/if}
       </header>
       <div class="card-body sess-events">
         {#each turn.events as e (e.id)}{@render eventView(e)}{/each}
@@ -120,12 +120,12 @@
   .sess > :global(*) { flex-shrink: 0; margin-top: 0; }
   .sess-events { display: grid; gap: 12px; }
   .sess-ev { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 12px; align-items: baseline; }
-  .sess-role { font-size: 12.5px; line-height: 22px; color: var(--fg-3); }
+  .sess-role { font-size: var(--text-sm); line-height: 22px; color: var(--fg-2); }
   .sess-text { max-width: 72ch; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 22px; }
   .sess-ev.mine .sess-text { color: var(--fg); }
   .sess-tool { min-width: 0; }
-  .sess-tokens { margin-left: auto; font-size: 12.5px; }
-  .sess-took { font-size: 12.5px; white-space: nowrap; }
+  .sess-tokens { margin-left: auto; font-size: var(--text-sm); }
+  .sess-took { font-size: var(--text-sm); white-space: nowrap; }
   .sess-pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 360px; overflow: auto; }
   .more { display: flex; justify-content: center; }
   @media (max-width: 860px) {

@@ -5,8 +5,10 @@
   import Notice from "../../components/Notice.svelte";
   import Select from "../../components/Select.svelte";
   import { api, enc, errorText } from "../../lib/api";
-  import { count, datetime, datetimeFull, oneLine } from "../../lib/format";
+  import { count, datetime, datetimeFull, joinList, oneLine } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
+  import { none, open, type Overlay } from "../../lib/overlay";
+  import { latest } from "../../lib/request-guard";
   import type { Memory } from "../../lib/types";
   import { removed, removeWithUndo, toast } from "../../lib/ui.svelte";
   import { categoryLabel, MEMORY_CATEGORIES, memorySourceLabel } from "../labels";
@@ -26,22 +28,26 @@
   let error = $state("");
   let category = $state("");
   let query = $state("");
-  let editing = $state<{ memory: Memory | null } | null>(null);
+  type Drawers = { edit: { memory: Memory | null }; retired: object };
+  let drawer = $state<Overlay<Drawers>>(none);
+  const closeDrawer = () => (drawer = none);
   /** Id of the memory whose pin is being changed; one change at a time. */
   let pinning = $state<number | null>(null);
   /** Bumped after every change, so the statistics in the card above reload. */
   let revision = $state(0);
-  /** Only the newest request may write the list (switching the category quickly). */
-  let seq = 0;
+  /** Only the newest request may write the list (switching the category quickly); an older one is aborted. */
+  const guard = latest();
+  const retiredGuard = latest();
+  $effect(() => () => { guard.cancel(); retiredGuard.cancel(); });
 
   /** First page, or the next one (`more`); the service lists newest first. */
   async function load(more = false) {
-    const mine = ++seq;
+    const ticket = guard.begin();
     loading = true;
     const offset = more ? memories.length : 0;
     try {
-      const batch = (await api<{ memories: Memory[] }>("memories?scope=" + enc(scope) + "&limit=" + PAGE + "&offset=" + offset + (category ? "&category=" + enc(category) : ""))).memories;
-      if (mine !== seq) return;
+      const batch = (await api<{ memories: Memory[] }>("memories?scope=" + enc(scope) + "&limit=" + PAGE + "&offset=" + offset + (category ? "&category=" + enc(category) : ""), "GET", undefined, ticket.signal)).memories;
+      if (!ticket.current()) return;
       if (more) {
         const known = new Set(memories.map((m) => m.id));
         memories = [...memories, ...batch.filter((m) => !known.has(m.id))];
@@ -49,9 +55,9 @@
       hasMore = batch.length === PAGE;
       error = "";
     } catch (err) {
-      if (mine === seq) error = errorText(err);
+      if (ticket.current()) error = errorText(err);
     } finally {
-      if (mine === seq) {
+      if (ticket.current()) {
         loading = false;
         loaded = true;
       }
@@ -61,12 +67,14 @@
 
   /** How many memories of this scope wait in the retired list; it reloads with the statistics. */
   let retiredCount = $state(0);
-  let showRetired = $state(false);
+  /** A failed count keeps the last one known (the button still opens the list, which loads on its own). */
   async function loadRetiredCount() {
+    const ticket = retiredGuard.begin();
     try {
-      retiredCount = (await api<{ total: number }>("memories/retired?scope=" + enc(scope) + "&limit=1")).total;
+      const total = (await api<{ total: number }>("memories/retired?scope=" + enc(scope) + "&limit=1", "GET", undefined, ticket.signal)).total;
+      if (ticket.current()) retiredCount = total;
     } catch {
-      retiredCount = 0;
+      /* the count stays as it was */
     }
   }
   $effect(() => { void revision; void loadRetiredCount(); });
@@ -133,8 +141,8 @@
   <Select class="w-category" size="sm" label={t("mem.category")} bind:value={category}
     options={[{ value: "", label: t("mem.allCategories") }, ...MEMORY_CATEGORIES.map((value) => ({ value: value as string, label: categoryLabel(value) }))]} />
   <div class="search grow"><Icon name="search" size={14} /><input class="input sm" type="search" placeholder={t("mem.searchText")} aria-label={t("mem.searchText")} bind:value={query} /></div>
-  <button class="btn sm" type="button" title={t("ret.buttonTip")} onclick={() => (showRetired = true)}><Icon name="history" size={14} />{t("ret.button", { n: count(retiredCount) })}</button>
-  <button class="btn primary sm" type="button" onclick={() => (editing = { memory: null })}><Icon name="plus" size={14} />{t("mem.add", { noun })}</button>
+  <button class="btn sm" type="button" title={t("ret.buttonTip")} onclick={() => (drawer = open<Drawers, "retired">("retired", {}))}><Icon name="history" size={14} />{t("ret.button", { n: count(retiredCount) })}</button>
+  <button class="btn primary sm" type="button" onclick={() => (drawer = open<Drawers, "edit">("edit", { memory: null }))}><Icon name="plus" size={14} />{t("mem.add", { noun })}</button>
 </div>
 
 <p class="panel-note"><Icon name="pin" size={14} />{isGlobal ? t("mem.pinNoteGlobal", { max: pinLimit }) : t("mem.pinNoteChat", { max: pinLimit })}</p>
@@ -159,9 +167,9 @@
           <div class="list-item">
             <button class="pin" type="button" aria-pressed={memory.pinned} disabled={pinning === memory.id} aria-busy={pinning === memory.id}
               title={memory.pinned ? t("mem.unpin") : isGlobal ? t("mem.pinGlobal") : t("mem.pin")} aria-label={memory.pinned ? t("mem.unpin") : isGlobal ? t("mem.pinGlobal") : t("mem.pin")}
-              onclick={() => togglePin(memory)}><Icon name="pin" size={15} /></button>
+              onclick={() => togglePin(memory)}><Icon name="pin" size={14} /></button>
             <div class="list-body">
-              <div class="list-text" class:fg-3={expired}>{memory.fact}</div>
+              <div class="list-text" class:fg-2={expired}>{memory.fact}</div>
               <div class="list-meta">
                 <Badge>{categoryLabel(memory.category)}</Badge>
                 {#if memory.pinned}<Badge tone="accent">{t("mem.pinned")}</Badge>{/if}
@@ -173,7 +181,7 @@
                 {#if memory.expiresAt}<Badge tone={expired ? "warn" : "neutral"}>{expired ? t("mem.expired") : t("mem.expires", { when: datetime(memory.expiresAt) })}</Badge>{/if}
                 <span class="tnum">#{memory.id}</span>
                 {#if memory.source}
-                  <span title={t("mem.sourceTip", { source: memorySourceLabel(memory.source) }) + (memory.confidence !== undefined && memory.confidence < 1 ? " · " + t("mem.confidenceTip", { p: Math.round(memory.confidence * 100) + "%" }) : "")}>{memorySourceLabel(memory.source)}</span>
+                  <span title={joinList([t("mem.sourceTip", { source: memorySourceLabel(memory.source) }), memory.confidence !== undefined && memory.confidence < 1 && t("mem.confidenceTip", { p: Math.round(memory.confidence * 100) + "%" })])}>{memorySourceLabel(memory.source)}</span>
                 {/if}
                 {#if memory.useCount}
                   <span class="tnum" title={memory.lastUsedAt ? t("mem.usedTip", { when: datetimeFull(memory.lastUsedAt) }) : undefined}>{t("mem.used", { n: memory.useCount })}</span>
@@ -182,22 +190,22 @@
               </div>
             </div>
             <div class="row-actions">
-              <button class="btn ghost" type="button" onclick={() => (editing = { memory })}>{t("common.edit")}</button>
-              <button class="btn ghost danger-fg" type="button" onclick={() => remove(memory)}>{t("common.delete")}</button>
+              <button class="btn ghost" type="button" onclick={() => (drawer = open<Drawers, "edit">("edit", { memory }))}>{t("common.edit")}</button>
+              <button class="btn ghost danger" type="button" onclick={() => remove(memory)}>{t("common.delete")}</button>
             </div>
           </div>
         {/each}
       </div>
     {:else if loaded}
       <Empty icon="inbox" title={query.trim() || category ? t("mem.emptyFiltered", { noun: nouns }) : t("mem.empty", { noun: nouns })}
-        hint={query.trim() || category ? t("mem.emptyHintFilter") : isGlobal ? t("mem.emptyHintGlobal") : t("mem.emptyHintChat")}>
+        hint={query.trim() || category ? t("mem.emptyHintFilter") : isGlobal ? t("mem.emptyHintGlobal") : ""}>
         {#snippet action()}
           {#if query.trim() || category}<button class="btn sm" type="button" onclick={() => { query = ""; category = ""; }}><Icon name="x" size={14} />{t("common.clearFilters")}</button>
-          {:else}<button class="btn sm primary" type="button" onclick={() => (editing = { memory: null })}><Icon name="plus" size={14} />{t("mem.add", { noun })}</button>{/if}
+          {:else}<button class="btn sm primary" type="button" onclick={() => (drawer = open<Drawers, "edit">("edit", { memory: null }))}><Icon name="plus" size={14} />{t("mem.add", { noun })}</button>{/if}
         {/snippet}
       </Empty>
     {:else}
-      <p class="card-body fg-3" role="status">{t("common.loading")}</p>
+      <p class="card-body fg-2" role="status">{t("common.loading")}</p>
     {/if}
   </div>
 {/if}
@@ -207,8 +215,8 @@
   </div>
 {/if}
 
-{#if editing}<MemoryDrawer {scope} {scopeLabel} memory={editing.memory} onclose={() => (editing = null)} onsaved={() => { editing = null; changed(); }} />{/if}
-{#if showRetired}<RetiredDrawer {scope} {scopeLabel} onclose={() => (showRetired = false)} onrestored={changed} />{/if}
+{#if drawer.kind === "edit"}<MemoryDrawer {scope} {scopeLabel} memory={drawer.memory} onclose={closeDrawer} onsaved={() => { closeDrawer(); changed(); }} />
+{:else if drawer.kind === "retired"}<RetiredDrawer {scope} {scopeLabel} onclose={closeDrawer} onrestored={changed} />{/if}
 
 <style>
   /* Inside the scrolling workspace column nothing here may shrink. */

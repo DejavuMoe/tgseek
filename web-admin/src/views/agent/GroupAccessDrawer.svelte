@@ -37,7 +37,7 @@
         </div>
       </div>
     {/if}
-    <p class="fg-3">{t("dash.access.note")}</p>
+    <p class="fg-2">{t("dash.access.note")}</p>
   </div>
   {#snippet footer()}
     <button class="btn primary" type="button" onclick={onclose}>{t("common.done")}</button>

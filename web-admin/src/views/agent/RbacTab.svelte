@@ -11,10 +11,11 @@
   import Setting from "../../components/Setting.svelte";
   import Switch from "../../components/Switch.svelte";
   import { api, enc, errorText } from "../../lib/api";
+  import { latest } from "../../lib/request-guard";
   import { chatKind } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import type { AclRule, ChannelInstance, Chat, ChatAccess, ModLimits } from "../../lib/types";
-  import { confirmAction, toast } from "../../lib/ui.svelte";
+  import { confirmAction, markUnsaved, toast } from "../../lib/ui.svelte";
   import { capHint, capLabel, roleLabel, sortCapabilities } from "../labels";
   import ModLimitsDrawer from "./ModLimitsDrawer.svelte";
   import GroupSelfService from "./GroupSelfService.svelte";
@@ -57,26 +58,38 @@
    */
   let matrixVersion = $state(0);
 
+  /** Only the newest load applies its answer (a save's reload never loses to an older one). */
+  const guard = latest();
   async function load() {
+    const ticket = guard.begin();
     try {
+      // The channel list and the permission directory may fail on their own: the matrix still shows, with a notice
+      // instead of a default list presented as if it were the service's answer (SM-45).
+      let partFailed = "";
       const [c, ch, dir] = await Promise.all([
-        api<{ chats: Chat[]; acl: AclRule[] }>("chats"),
-        api<{ channels: ChannelInstance[] }>("channels").catch(() => ({ channels: [] as ChannelInstance[] })),
-        api<{ grantableCapabilities: string[]; capabilityTools: Record<string, string[]>; limitable: string[] }>("permissions?directory=users&limit=1").catch(() => null),
+        api<{ chats: Chat[]; acl: AclRule[] }>("chats", "GET", undefined, ticket.signal),
+        api<{ channels: ChannelInstance[] }>("channels", "GET", undefined, ticket.signal).catch((err: unknown) => { partFailed ||= errorText(err); return null; }),
+        api<{ grantableCapabilities: string[]; capabilityTools: Record<string, string[]>; limitable: string[] }>("permissions?directory=users&limit=1", "GET", undefined, ticket.signal)
+          .catch((err: unknown) => { partFailed ||= errorText(err); return null; }),
       ]);
+      if (!ticket.current()) return;
       chats = c.chats.sort((a, b) => b.lastMessageAt - a.lastMessageAt);
       rules = c.acl;
-      channels = ch.channels;
-      if (dir) grantable = sortCapabilities(dir.grantableCapabilities);
-      catalog = dir?.capabilityTools ?? {};
-      limitable = dir?.limitable ?? [];
-      error = "";
+      if (ch) channels = ch.channels;
+      if (dir) {
+        grantable = sortCapabilities(dir.grantableCapabilities);
+        catalog = dir.capabilityTools;
+        limitable = dir.limitable;
+      }
+      error = partFailed;
+      loaded = true;
     } catch (err) {
+      if (!ticket.current()) return;
       error = errorText(err);
-    } finally {
       loaded = true;
     }
   }
+  $effect(() => () => guard.cancel());
   void load();
 
   const scopeOptions = $derived<Array<SelectOption<string>>>([
@@ -216,6 +229,13 @@
     }
   }
 
+  /** Answer times typed and not saved yet: leaving the tab asks first (SM-03). */
+  const verifyDirty = $derived(groups.some((chat) => draftTimeout(chat).changed));
+  $effect(() => {
+    markUnsaved("rbac-verify", verifyDirty);
+    return () => markUnsaved("rbac-verify", false);
+  });
+
   function saveTimeout(chat: Chat) {
     const draft = draftTimeout(chat);
     if (draft.changed && !draft.error) void saveVerify(chat, { timeoutSec: draft.value });
@@ -238,21 +258,13 @@
       <div class="scope-select"><Select size="sm" label={t("rbac.scope")} disabled={busy || locked || !!editing} value={scopeKey} onchange={(next) => (scopeKey = next)} options={scopeOptions} /></div>
     </div>
   {/snippet}
-  {#if isGroup}
-    <div class="card settings">
-      <Setting title={t("gacc.label")} description={t("gacc.rbacDesc")}>
-        <GroupAccess {scopeKey} access={groupAccess} name={scopeName} onsaved={() => void load().then(() => matrixVersion++)} />
-      </Setting>
-    </div>
-    {#key scopeKey}<GroupSelfService {scopeKey} bind:locked={selfLocked} /><GroupRules {scopeKey} bind:locked={rulesLocked} />{/key}
-  {/if}
   <div class="card">
     <details class="card-body">
       <summary>{t("rbac.includes")}</summary>
       <p class="field-hint">{t("rbac.catalogHint")}</p>
       <dl class="kv plain">
         {#each grantable as cap (cap)}
-          <dt>{capLabel(cap)}</dt><dd class="break-anywhere">{capHint(cap)}<div class="mono fg-3">{catalog[cap]?.join(", ") || "—"}</div></dd>
+          <dt>{capLabel(cap)}</dt><dd class="break-anywhere">{capHint(cap)}<div class="mono fg-2">{catalog[cap]?.join(", ") || "—"}</div></dd>
         {/each}
       </dl>
     </details>
@@ -268,7 +280,7 @@
         <tbody>
           <tr class="row-muted">
             <td><span class="cell-title">{t("rbac.owner")}</span><span class="cell-sub">{t("rbac.ownerNote")}</span></td>
-            {#each grantable as cap (cap)}<td class="center"><span class="ok-fg"><Icon name="check" size={15} /></span><span class="sr-only">{t("rbac.ownerHas", { cap: capLabel(cap) })}</span></td>{/each}
+            {#each grantable as cap (cap)}<td class="center"><span class="ok-fg"><Icon name="check" size={14} /></span><span class="sr-only">{t("rbac.ownerHas", { cap: capLabel(cap) })}</span></td>{/each}
             <td></td>
           </tr>
           {#key matrixVersion}
@@ -287,7 +299,7 @@
                     {/if}
                   </td>
                 {/each}
-                <td class="cell-actions">{#if row.explicit}<button class="btn ghost sm danger-fg" type="button" disabled={busy} onclick={() => revokeRow(row)}>{t("rbac.revoke")}</button>{/if}</td>
+                <td class="cell-actions">{#if row.explicit}<button class="btn ghost sm danger" type="button" disabled={busy} onclick={() => revokeRow(row)}>{t("rbac.revoke")}</button>{/if}</td>
               </tr>
             {/each}
           {/key}
@@ -295,7 +307,7 @@
       </table>
     </div>
     <div class="card-footer">
-      <span class="fg-3 grow">{t("rbac.modNote")}</span>
+      <span class="fg-2 grow">{t("rbac.modNote")}</span>
     </div>
     <div class="card-body form">
       <span class="form-section-title">{t("rbac.addUser")}</span>
@@ -318,18 +330,26 @@
       </div>
     </div>
   </div>
+  {#if isGroup}
+    <div class="card settings">
+      <Setting title={t("gacc.label")} description={t("gacc.rbacDesc")}>
+        <GroupAccess {scopeKey} access={groupAccess} name={scopeName} onsaved={() => void load().then(() => matrixVersion++)} />
+      </Setting>
+    </div>
+    {#key scopeKey}<GroupSelfService {scopeKey} bind:locked={selfLocked} /><GroupRules {scopeKey} bind:locked={rulesLocked} />{/key}
+  {/if}
 </Section>
 
 {#if editing}
   {@const row = editing}
-  <ModLimitsDrawer subject={who(row.subject) + " · " + scopeName} tools={catalog.mod ?? []} initial={row.limits} {busy}
+  <ModLimitsDrawer subject={t("common.paren", { a: who(row.subject), b: scopeName })} tools={catalog.mod ?? []} initial={row.limits} {busy}
     onclose={() => (editing = null)} onsave={(limits) => saveMod(row, limits)} />
 {/if}
 
 <Section title={t("ver.title")} description={t("ver.desc")}>
   <div class="card">
     {#if groups.length === 0}
-      {#if loaded}<Empty icon="shield" title={t("ver.empty")} hint={t("ver.emptyHint")} />{:else}<p class="card-body fg-3" role="status">{t("common.loading")}</p>{/if}
+      {#if loaded}<Empty icon="shield" title={t("ver.empty")} />{:else}<p class="card-body fg-2" role="status">{t("common.loading")}</p>{/if}
     {:else}
       <div class="table-scroll">
         <table class="table">
@@ -357,7 +377,7 @@
         </table>
       </div>
       <div class="card-footer">
-        <span class="fg-3 grow">{t("ver.profileNote")}</span>
+        <span class="fg-2 grow">{t("ver.profileNote")}</span>
       </div>
     {/if}
   </div>
@@ -367,7 +387,7 @@
 <style>
   /* The scope picker is the matrix's main control, so it carries a visible label. */
   .rbac-scope { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
-  .rbac-scope-label { font-size: 13px; font-weight: 500; color: var(--fg-2); white-space: nowrap; }
+  .rbac-scope-label { font-size: var(--text); font-weight: 500; color: var(--fg-2); white-space: nowrap; }
   td > .field-error { display: block; max-width: 160px; margin-top: 4px; }
   @media (max-width: 860px) {
     .rbac-scope { flex-wrap: wrap; }

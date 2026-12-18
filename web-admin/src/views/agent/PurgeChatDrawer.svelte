@@ -20,9 +20,16 @@
 
   let picked = $state<Record<Key, boolean>>({ memories: true, summaries: true, history: true, acl: false, deleteJobs: false, removeChat: false });
   let confirmText = $state("");
-  let busy = $state(false);
-  let error = $state<{ text: string; code: string } | null>(null);
-  let result = $state<PurgeResult | null>(null);
+  /** SM-60: choosing what goes, sending it, refused (with why), or done (with what went). */
+  type Phase =
+    | { s: "choosing" }
+    | { s: "purging" }
+    | { s: "blocked"; code: string; text: string }
+    | { s: "done"; result: PurgeResult };
+  let phase = $state<Phase>({ s: "choosing" });
+  const busy = $derived(phase.s === "purging");
+  const result = $derived(phase.s === "done" ? phase.result : null);
+  const error = $derived(phase.s === "blocked" ? phase : null);
   let stats = $state<ScopeStats | null>(null);
   /** Jobs the server deletes or that block it: those whose own chat is this one. */
   let jobs = $state<Job[] | null>(null);
@@ -61,15 +68,12 @@
 
   async function purge(event: SubmitEvent) {
     event.preventDefault();
-    if (busy || !confirmed || !anyPicked) return;
-    busy = true;
-    error = null;
+    if (busy || result || !confirmed || !anyPicked) return;
+    phase = { s: "purging" };
     try {
-      result = await api<PurgeResult>("chats/" + enc(chat.scopeKey) + "/purge", "POST", { confirmChatId: expected, ...picked });
+      phase = { s: "done", result: await api<PurgeResult>("chats/" + enc(chat.scopeKey) + "/purge", "POST", { confirmChatId: expected, ...picked }) };
     } catch (err) {
-      error = { text: errorText(err), code: err instanceof ApiError && typeof err.data.code === "string" ? err.data.code : "" };
-    } finally {
-      busy = false;
+      phase = { s: "blocked", text: errorText(err), code: err instanceof ApiError && typeof err.data.code === "string" ? err.data.code : "" };
     }
   }
 
@@ -111,7 +115,7 @@
           {/each}
         </div>
       </Field>
-      {#if countsFailed}<p class="fg-3">{t("purge.countsUnknown")}</p>{/if}
+      {#if countsFailed}<p class="fg-2">{t("purge.countsUnknown")}</p>{/if}
       {#if blockingJobs > 0}<Notice tone="warn"><span>{t("purge.blocking", { n: count(blockingJobs) })}</span></Notice>{/if}
       {#if sourceJobs > 0}<Notice><span>{t("purge.sourceJobs", { n: count(sourceJobs) })}</span></Notice>{/if}
       {#if orphaned}<Notice tone="warn"><span>{t("purge.orphan")}</span></Notice>{/if}

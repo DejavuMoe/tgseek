@@ -1430,6 +1430,9 @@ a.tile:hover { border-color: var(--border-hover); }
 .persona { flex: 1 1 auto; min-height: 160px; font-size: var(--text); line-height: var(--lh-prose); }
 .persona-preview { max-height: 320px; overflow: auto; white-space: pre-wrap; }
 .skill-md { min-height: 320px; line-height: var(--lh-sm); tab-size: 2; }
+/* A text editor's hint row: the counter on the left, the save shortcut on the right. */
+.editor-field { gap: 6px; }
+.editor-hint { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--fg-2); }
 
 .summary + .summary { margin-top: 16px; }
 .summary-text { padding: 16px 20px; white-space: pre-wrap; word-break: break-word; line-height: var(--lh-prose); }

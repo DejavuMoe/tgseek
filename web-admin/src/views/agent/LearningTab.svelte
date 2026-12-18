@@ -9,6 +9,7 @@
   import Tabs from "../../components/Tabs.svelte";
   import { api, errorText, learningApi, learningUnavailable } from "../../lib/api";
   import { compact, count, percent } from "../../lib/format";
+  import { latest } from "../../lib/request-guard";
   import { t } from "../../lib/i18n.svelte";
   import type { Chat, LearningModes, LearningOverview } from "../../lib/types";
   import { confirmDiscard, hashParams } from "../../lib/ui.svelte";
@@ -31,26 +32,34 @@
   /** Kept current by the ledger, whose every answer carries the count. */
   let pending = $state(0);
 
+  /** Every change below reloads the overview: only the newest answer applies. */
+  const guard = latest();
   async function load() {
+    const ticket = guard.begin();
     try {
-      overview = await learningApi.overview();
-      pending = overview.pending;
+      const next = await learningApi.overview();
+      if (!ticket.current()) return;
+      overview = next;
+      pending = next.pending;
       unavailable = false;
       error = "";
+      loaded = true;
     } catch (err) {
+      if (!ticket.current()) return;
       if (learningUnavailable(err)) unavailable = true;
       else error = errorText(err);
-    } finally {
       loaded = true;
     }
   }
   void load();
+  $effect(() => () => guard.cancel());
 
   // Conversation names for scope keys; without them the keys show as they are.
   void api<{ chats: Chat[] }>("chats").then((data) => { chats = data.chats; }).catch(() => {});
 
   async function switchPart(next: Part) {
-    if (part === next || !(await confirmDiscard())) return;
+    // Only the settings part holds an editor of its own (drawers are modal).
+    if (part === next || !(await confirmDiscard(["learning-settings"]))) return;
     part = next;
   }
 
@@ -106,13 +115,13 @@
 </script>
 
 {#if unavailable}
-  <Section title={t("lrn.title")} description={t("lrn.desc")}>
+  <Section title={t("lrn.title")}>
     <div class="card"><Empty icon="sparkles" title={t("lrn.unavailable")} hint={t("lrn.unavailableHint")} /></div>
   </Section>
 {:else}
-  <Section title={t("lrn.title")} description={t("lrn.desc")}>
+  <Section title={t("lrn.title")}>
     {#snippet actions()}
-      <button class="btn sm" type="button" onclick={() => void openSettings()}><Icon name="settings" size={13} />{t("lrn.modesEdit")}</button>
+      <button class="btn sm" type="button" onclick={() => void openSettings()}><Icon name="settings" size={14} />{t("lrn.modesEdit")}</button>
     {/snippet}
     {#if error}
       <Notice tone="danger">
@@ -164,7 +173,7 @@
   /* The same columns as the statistics above: no gap, each cell with the card's own inset. */
   .lrn-modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 0; margin: 0; padding: 16px 0; }
   .lrn-mode { display: grid; gap: 4px; justify-items: start; min-width: 0; padding: 0 20px; }
-  .lrn-mode dt { font-size: 12.5px; color: var(--fg-3); overflow-wrap: anywhere; }
+  .lrn-mode dt { font-size: var(--text-sm); color: var(--fg-2); overflow-wrap: anywhere; }
   .lrn-mode dd { margin: 0; }
   .lrn-parts { margin-top: 32px; }
   @media (max-width: 860px) {

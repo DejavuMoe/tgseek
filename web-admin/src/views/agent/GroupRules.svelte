@@ -35,11 +35,14 @@
   const wordList = (text: string) => [...new Set(text.split("\n").map((w) => w.trim()).filter(Boolean))];
   const current = $derived(draft ? { ...draft, blocklist: { ...draft.blocklist, words: wordList(words) } } : undefined);
   const dirty = $derived(!!view && !!current && JSON.stringify(current) !== JSON.stringify(view.rules));
+  // The group picker waits while the rules load or save and while they hold edits; only typed edits are unsaved (SM-03).
   $effect(() => {
-    const unsaved = busy || dirty;
-    locked = unsaved;
-    markUnsaved("rbac-rules", unsaved);
-    return () => { locked = false; markUnsaved("rbac-rules", false); };
+    locked = busy || dirty;
+    return () => { locked = false; };
+  });
+  $effect(() => {
+    markUnsaved("rbac-rules", dirty);
+    return () => markUnsaved("rbac-rules", false);
   });
 
   const within = (value: number, [min, max]: readonly [number, number]) => Number.isInteger(value) && value >= min && value <= max;
@@ -243,7 +246,7 @@
               <td><span class="cell-title">{label("rules.rule", record.rule)}</span>{#if record.detail}<span class="cell-sub break-anywhere">{record.rule === "service" ? label("rules.service", record.detail) : record.rule === "lock" ? label("rules.lock", record.detail) : record.detail}</span>{/if}</td>
               <td>{label("rules.action", record.action)}</td>
               <td>{#if record.targetId}<span class="cell-title">{record.targetName || record.targetId}</span><span class="cell-sub mono">{record.targetId}</span>{:else}—{/if}</td>
-              <td><span class={record.outcome === "done" ? "ok-fg" : record.outcome === "failed" ? "danger-fg" : "fg-3"}>{label("rules.outcome", record.outcome)}</span>{#if record.error}<span class="cell-sub break-anywhere">{record.error}</span>{/if}</td>
+              <td><span class={record.outcome === "done" ? "ok-fg" : record.outcome === "failed" ? "danger-fg" : "fg-2"}>{label("rules.outcome", record.outcome)}</span>{#if record.error}<span class="cell-sub break-anywhere">{record.error}</span>{/if}</td>
             </tr>
           {/each}
         </tbody>

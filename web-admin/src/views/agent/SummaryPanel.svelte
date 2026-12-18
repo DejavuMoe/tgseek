@@ -6,7 +6,9 @@
   import { count, datetime, datetimeFull } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import type { Summary } from "../../lib/types";
+  import { latest } from "../../lib/request-guard";
   import { confirmAction, confirmDiscard, markUnsaved, toast } from "../../lib/ui.svelte";
+  import { editorKeys } from "./scopes";
 
   let { scopeKey }: { scopeKey: string } = $props();
 
@@ -18,40 +20,47 @@
   let editing = $state<string | null>(null);
   let draft = $state("");
   let original = $state("");
-  let busy = $state(false);
+  /** SM-56: what is being sent for the open thread; the editor is read-only meanwhile. */
+  let op = $state<"idle" | "saving" | "clearing">("idle");
+  const busy = $derived(op !== "idle");
 
   const dirty = $derived(editing !== null && draft !== original);
-  const mark = "summary:" + scopeKey;
+  const mark = editorKeys.summary(scopeKey);
   // Switching chats, tabs or pages asks before an unsaved summary edit is dropped.
   $effect(() => {
     markUnsaved(mark, dirty);
     return () => markUnsaved(mark, false);
   });
 
+  const guard = latest();
+  $effect(() => () => guard.cancel());
   async function load() {
+    const ticket = guard.begin();
     try {
       // The service filters by scope; the main thread ("") comes first, then topics in number order.
-      const data = await api<{ available: boolean; editable: boolean; deletable: boolean; summaries: Summary[] }>("summaries?limit=200&scope=" + enc(scopeKey));
+      const data = await api<{ available: boolean; editable: boolean; deletable: boolean; summaries: Summary[] }>("summaries?limit=200&scope=" + enc(scopeKey), "GET", undefined, ticket.signal);
+      if (!ticket.current()) return;
       caps = { available: data.available, editable: data.editable, deletable: data.deletable };
       summaries = data.summaries.sort((a, b) => a.threadId.localeCompare(b.threadId, undefined, { numeric: true }));
       error = "";
+      loaded = true;
     } catch (err) {
+      if (!ticket.current()) return;
       error = errorText(err);
-    } finally {
       loaded = true;
     }
   }
   void load();
 
   async function edit(s: Summary) {
-    if (editing === s.threadId || (dirty && !(await confirmDiscard()))) return;
+    if (busy || editing === s.threadId || (dirty && !(await confirmDiscard([mark])))) return;
     editing = s.threadId;
     draft = original = s.summary;
   }
 
   async function save(s: Summary) {
     if (busy || !draft.trim()) return;
-    busy = true;
+    op = "saving";
     try {
       await api("summaries", "PUT", { scopeKey, threadId: s.threadId, summary: draft, updatedAt: s.updatedAt });
       editing = null;
@@ -64,7 +73,7 @@
         await load();
       } else toast(errorText(err), "danger");
     } finally {
-      busy = false;
+      op = "idle";
     }
   }
 
@@ -78,7 +87,8 @@
 
   async function clear(s: Summary) {
     if (busy || !(await confirmAction({ title: t("sum.clearTitle"), body: t("sum.clearBody"), confirmLabel: t("sum.clear"), danger: true }))) return;
-    busy = true;
+    if (busy) return;
+    op = "clearing";
     try {
       await api("summaries", "DELETE", { scopeKey, threadId: s.threadId });
       toast(t("sum.cleared"));
@@ -86,7 +96,7 @@
     } catch (err) {
       toast(errorText(err), "danger");
     } finally {
-      busy = false;
+      op = "idle";
     }
   }
 </script>
@@ -100,7 +110,7 @@
   </Notice>
 {/if}
 {#if !loaded}
-  <p class="fg-3" role="status">{t("common.loading")}</p>
+  <p class="fg-2" role="status">{t("common.loading")}</p>
 {:else if !caps.available}
   <div class="card"><Empty title={t("sum.off")} /></div>
 {:else if summaries.length === 0}
@@ -117,10 +127,10 @@
         <div class="row-actions">
           {#if editing === s.threadId}
             <button class="btn sm" type="button" disabled={busy} onclick={() => (editing = null)}>{t("common.cancel")}</button>
-            <button class="btn primary sm" type="button" disabled={busy || !draft.trim() || !dirty} onclick={() => save(s)}>{busy ? t("common.saving") : t("common.save")}</button>
+            <button class="btn primary sm" type="button" disabled={busy || !draft.trim() || !dirty} onclick={() => save(s)}>{op === "saving" ? t("common.saving") : t("common.save")}</button>
           {:else}
             {#if caps.editable}<button class="btn ghost" type="button" disabled={busy} onclick={() => edit(s)}>{t("common.edit")}</button>{/if}
-            {#if caps.deletable}<button class="btn ghost danger-fg" type="button" disabled={busy} onclick={() => clear(s)}>{t("sum.clear")}</button>{/if}
+            {#if caps.deletable}<button class="btn ghost danger" type="button" disabled={busy} onclick={() => clear(s)}>{t("sum.clear")}</button>{/if}
           {/if}
         </div>
       </div>
