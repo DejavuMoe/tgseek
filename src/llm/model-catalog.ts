@@ -1,7 +1,91 @@
+import { z } from "zod";
+import type { SettingsRepo } from "../db/repo/settings";
 import type { ModelKind, ModelMeta, ModelSlotName, Protocol, ProviderModel } from "../db/repo/providers";
-import { MODEL_CATALOG, type CatalogRow } from "./model-catalog.data";
+import { catalogModelId, MAX_CATALOG_OVERLAY_ROWS, parseModelsDevCatalog } from "./model-catalog-parse";
+import { MODEL_CATALOG, MODEL_CATALOG_DATE, type CatalogRow } from "./model-catalog.data";
 
-export { MODEL_CATALOG_DATE } from "./model-catalog.data";
+export { MODEL_CATALOG_DATE };
+export const MODEL_CATALOG_URL = "https://models.dev/api.json";
+export const MAX_CATALOG_RESPONSE_BYTES = 8 * 1024 * 1024;
+const OVERLAY_KEY = "model_catalog_overlay";
+const MAX_OVERLAY_BYTES = 256 * 1024;
+
+type Overlay = { fetchedAt: string; rows: Record<string, CatalogRow> };
+let overlay: Overlay | undefined;
+let active = MODEL_CATALOG;
+
+function activate(snapshot?: Overlay): void {
+  overlay = snapshot;
+  active = snapshot ? { ...MODEL_CATALOG, ...snapshot.rows } : MODEL_CATALOG;
+}
+
+export function clearCatalogOverlayInMemory(): void {
+  pending = undefined;
+  activate();
+}
+
+const numberOrNull = z.number().nonnegative().nullable();
+const storedRow = z.tuple([numberOrNull, numberOrNull, numberOrNull, numberOrNull, numberOrNull, z.string().regex(/^[vdtrsef]*$/)]);
+
+export function loadCatalogOverlay(settings: Pick<SettingsRepo, "get">): void {
+  clearCatalogOverlayInMemory();
+  const raw = settings.get(OVERLAY_KEY);
+  if (!raw || Buffer.byteLength(raw) > MAX_OVERLAY_BYTES) return;
+  try {
+    const { fetchedAt, rows } = z.strictObject({ fetchedAt: z.iso.date(), rows: z.record(catalogModelId, storedRow) }).parse(JSON.parse(raw));
+    const count = Object.keys(rows).length;
+    if (count && count <= MAX_CATALOG_OVERLAY_ROWS) activate({ fetchedAt, rows });
+  } catch {
+    // A damaged snapshot must not prevent startup or displace the bundled catalog.
+  }
+}
+
+export function resetCatalogOverlay(settings: Pick<SettingsRepo, "delete">): void {
+  settings.delete(OVERLAY_KEY);
+  clearCatalogOverlayInMemory();
+}
+
+export function catalogStatus(_settings?: Pick<SettingsRepo, "get">) {
+  return {
+    bundledDate: MODEL_CATALOG_DATE, bundledCount: Object.keys(MODEL_CATALOG).length,
+    overlayDate: overlay?.fetchedAt ?? null, overlayCount: overlay ? Object.keys(overlay.rows).length : 0,
+    sourceUrl: MODEL_CATALOG_URL,
+  };
+}
+
+type RefreshResult = ReturnType<typeof catalogStatus> & { added: number; updated: number };
+let pending: Promise<RefreshResult> | undefined;
+
+export function refreshModelCatalog({ fetchText, settings, now = Date.now }: {
+  fetchText: (url: string) => Promise<string>;
+  settings: Pick<SettingsRepo, "set">;
+  now?: () => number;
+}): Promise<RefreshResult> {
+  if (pending) return pending;
+  const request: Promise<RefreshResult> = fetchText(MODEL_CATALOG_URL).then((text) => {
+    // A reset while the request was in flight supersedes even a successful download.
+    if (pending !== request) throw new Error("Catalog refresh cancelled");
+    if (Buffer.byteLength(text) > MAX_CATALOG_RESPONSE_BYTES) throw new Error("Catalog response too large");
+    const rows = parseModelsDevCatalog(JSON.parse(text));
+    const snapshot = { fetchedAt: new Date(now()).toISOString().slice(0, 10), rows };
+    const raw = JSON.stringify(snapshot);
+    if (Buffer.byteLength(raw) > MAX_OVERLAY_BYTES) throw new Error("Catalog snapshot too large");
+    let added = 0;
+    let updated = 0;
+    for (const [id, row] of Object.entries(rows)) {
+      const previous = active[id];
+      if (!Object.hasOwn(active, id)) added++;
+      else if (row.some((cell, i) => cell !== previous?.[i])) updated++;
+    }
+    settings.set(OVERLAY_KEY, raw);
+    activate(snapshot);
+    return { ...catalogStatus(), added, updated };
+  }).finally(() => {
+    if (pending === request) pending = undefined;
+  });
+  pending = request;
+  return request;
+}
 
 /**
  * What a model can do and costs, as far as anybody said. The answer comes
@@ -9,7 +93,7 @@ export { MODEL_CATALOG_DATE } from "./model-catalog.data";
  *
  * 1. the operator's row for the model (`provider_models`: a manual edit, what
  *    the provider's own listing said, or what a probe observed);
- * 2. the bundled catalog of the first-party providers (`model-catalog.data.ts`);
+ * 2. the last successful refresh, then the bundled catalog of the first-party providers (`model-catalog.data.ts`);
  * 3. the name of the model family, for models nobody listed.
  *
  * A capability decides what is sent (a photo, a PDF, a reasoning effort, a
@@ -37,11 +121,11 @@ export interface ModelCapabilities {
   maxOutputTokens: number | null;
   /** What the model is for: the operator's word, else its name, else a chat model (DU-98). */
   kind: ModelKind;
-  /** Whether `kind` is known (stated, said by the name, or a model of the bundled chat catalog) rather than assumed. */
+  /** Whether `kind` is known (stated, said by the name, or a model of the active chat catalog) rather than assumed. */
   kindKnown: boolean;
   /** USD per million characters a speech model reads aloud; null when not stated (DU-91). */
   pricePerMChars: number | null;
-  /** Whether the bundled catalog knows this model (by its exact id). */
+  /** Whether the active catalog knows this model (by its exact id). */
   listed: boolean;
 }
 
@@ -88,7 +172,7 @@ export function kindMismatch(
 
 /** Providers whose models read images unless their name says otherwise. */
 const VISION_BY_DEFAULT = new Set(["opencode-go", "openai", "openai-responses", "anthropic", "gemini", "openrouter", "xai"]);
-/** The preset providers that are text-only unless a model's name says otherwise (`test/model-catalog.test.ts` keeps both lists in step with the presets). */
+/** The preset providers that are text-only unless a model's name says otherwise (`test/model-gateway.test.ts` keeps both lists in step with the presets). */
 const TEXT_BY_DEFAULT = new Set(["deepseek", "groq", "ollama"]);
 
 /** What the vision default is asked about: a preset provider by its id, any other by its protocol. */
@@ -108,8 +192,8 @@ const DATE_SUFFIX = /-(?:\d{8}|\d{4}-\d{2}-\d{2})$/;
 export function catalogRow(modelId: string): CatalogRow | undefined {
   const id = catalogId(modelId);
   if (!id) return undefined;
-  return (Object.hasOwn(MODEL_CATALOG, id) ? MODEL_CATALOG[id] : undefined)
-    ?? (DATE_SUFFIX.test(id) && Object.hasOwn(MODEL_CATALOG, id.replace(DATE_SUFFIX, "")) ? MODEL_CATALOG[id.replace(DATE_SUFFIX, "")] : undefined);
+  return (Object.hasOwn(active, id) ? active[id] : undefined)
+    ?? (DATE_SUFFIX.test(id) && Object.hasOwn(active, id.replace(DATE_SUFFIX, "")) ? active[id.replace(DATE_SUFFIX, "")] : undefined);
 }
 
 /**
@@ -120,10 +204,10 @@ export function catalogRow(modelId: string): CatalogRow | undefined {
 function familyRow(modelId: string): CatalogRow | undefined {
   const id = catalogId(modelId).replace(DATE_SUFFIX, "");
   let best: string | undefined;
-  for (const known of Object.keys(MODEL_CATALOG)) {
+  for (const known of Object.keys(active)) {
     if (id.length > known.length && id.startsWith(known) && /[-.:_]/.test(id[known.length] ?? "") && (!best || known.length > best.length)) best = known;
   }
-  return best ? MODEL_CATALOG[best] : undefined;
+  return best ? active[best] : undefined;
 }
 
 function nameSaysDocuments(modelId: string): boolean {
