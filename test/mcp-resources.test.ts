@@ -81,6 +81,17 @@ async function client(server: { url: string }) {
 const entries = (n: number, prefix = "file:///docs/") => Array.from({ length: n }, (_, i): Entry => ({ uri: `${prefix}${i}.md`, name: `doc ${i}`, mimeType: "text/markdown" }));
 
 describe("McpClient resources", () => {
+  test("LM-27: padding is excluded from the cumulative 5 MiB limit and must be valid", async () => {
+    const blob = Buffer.alloc(MCP_RESOURCE_MAX_BYTES).toString("base64");
+    const mcp = await client(resourceServer({
+      entries: () => [],
+      read: (uri) => ({ contents: uri === "bad" ? [{ blob: "AA=" }] : [{ blob }, ...(uri === "over" ? [{ blob: "AA==" }] : [])] }),
+    }));
+    expect((await mcp.readResource("exact"))[0]?.bytes?.byteLength).toBe(MCP_RESOURCE_MAX_BYTES);
+    await expect(mcp.readResource("over")).rejects.toThrow("exceeds 5 MiB");
+    await expect(mcp.readResource("bad")).rejects.toThrow("base64");
+  });
+
   test("lists every page up to the end; a cut-off or malformed list is incomplete", async () => {
     const resourceOnly = resourceServer({ onlyResources: true, entries: () => entries(1), read: () => "error" });
     await client(resourceOnly);
@@ -209,6 +220,18 @@ async function codeOf(work: Promise<unknown>): Promise<string | undefined> {
 }
 
 describe("knowledge-base source: MCP resources", () => {
+  test("LM-24: title-only changes update the KB once", async () => {
+    const entry = { uri: "file:///docs/a.md", title: "Old title" };
+    const { repos, sync, source } = await world(resourceServer({
+      entries: () => [entry], read: () => ({ contents: [{ text: "hi" }] }),
+    }));
+    expect((await sync.run(source.id)).added).toBe(1);
+    entry.title = "New title";
+    expect((await sync.run(source.id)).updated).toBe(1);
+    expect(repos.kb.getDocument(SCOPE, "sources/docs/a.md")?.title).toBe(entry.title);
+    expect((await sync.run(source.id)).unchanged).toBe(1);
+  });
+
   const SECRET = "mcp-resource-vault-value-91c2e7";
 
   test("pulls the matching text resources into the source folder; removes a vanished one only after a complete run", async () => {

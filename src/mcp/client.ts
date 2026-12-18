@@ -69,6 +69,8 @@ export function deliverNotification(handler: NotificationHandler | undefined, pa
 
 export const rpcResponse = z.object({
   jsonrpc: z.literal("2.0"),
+  // Server requests have an independent id space, even when the numeric id matches ours.
+  method: z.never().optional(),
   id: z.union([z.number(), z.string()]),
   result: z.unknown().optional(),
   error: z.unknown().optional(),
@@ -229,7 +231,7 @@ export async function readResponse(
     const payload: unknown = JSON.parse(event.data);
     const message = rpcResponse.safeParse(payload);
     if (message.success && message.data.id === id) return resultOf(payload, id);
-    deliverNotification(options.onNotification, payload);
+    if (Buffer.byteLength(event.data) <= MCP_MAX_BYTES) deliverNotification(options.onNotification, payload);
   }
   throw new Error("MCP stream ended before the response.");
 }
@@ -251,21 +253,31 @@ export async function* readEvents(body: ReadableStream<Uint8Array>, maxBytes: nu
   const decoder = new TextDecoder();
   const limit = typeof maxBytes === "function" ? maxBytes : () => maxBytes;
   let pending = "";
+  let lineBytes = 0;
+  let skipLF = false;
   let data: string[] = [];
   let name = "";
   let size = 0;
   try {
     for (;;) {
       const { value, done } = await reader.read();
-      pending += decoder.decode(value, { stream: !done });
-      const max = limit();
-      if (pending.length > max) throw new Error(`MCP response exceeded ${sizeLabel(max)}.`);
-      for (;;) {
-        const end = pending.search(/[\r\n]/);
-        if (end < 0 || (!done && pending[end] === "\r" && end === pending.length - 1)) break;
-        const line = pending.slice(0, end);
-        const width = pending.slice(end, end + 2) === "\r\n" ? 2 : 1;
-        pending = pending.slice(end + width);
+      if (done) return;
+      if (!value.byteLength) continue;
+      // CR and LF cannot occur inside a UTF-8 character. Charge fragments before decoding.
+      let start = skipLF && value[0] === 10 ? 1 : 0;
+      skipLF = false;
+      for (let end = start; end < value.length; end++) {
+        if (value[end] !== 13 && value[end] !== 10) continue;
+        const max = limit();
+        if (lineBytes + end - start > max) throw new Error(`MCP response exceeded ${sizeLabel(max)}.`);
+        const line = pending + decoder.decode(value.subarray(start, end));
+        pending = "";
+        lineBytes = 0;
+        if (value[end] === 13) {
+          if (end + 1 === value.length) skipLF = true;
+          else if (value[end + 1] === 10) end++;
+        }
+        start = end + 1;
         if (line === "") {
           if (data.length) yield { event: name || "message", data: data.join("\n") };
           data = [];
@@ -278,14 +290,19 @@ export async function* readEvents(body: ReadableStream<Uint8Array>, maxBytes: nu
         const field = colon < 0 ? line : line.slice(0, colon);
         const content = colon < 0 ? "" : line.slice(colon + 1).replace(/^ /, "");
         if (field === "data") {
-          size += content.length;
+          size += Buffer.byteLength(content) + (data.length ? 1 : 0);
           if (size > max) throw new Error(`MCP response exceeded ${sizeLabel(max)}.`);
           data.push(content);
         } else if (field === "event") {
           name = content;
         }
       }
-      if (done) return;
+      if (start < value.length) {
+        lineBytes += value.length - start;
+        const max = limit();
+        if (lineBytes > max) throw new Error(`MCP response exceeded ${sizeLabel(max)}.`);
+        pending += decoder.decode(value.subarray(start), { stream: true });
+      }
     }
   } finally {
     void reader.cancel().catch(() => undefined);
@@ -608,8 +625,11 @@ export class McpClient {
         contents.push({ ...base, text: item.text });
       } else if (typeof item.blob === "string") {
         const blob = item.blob.replace(/\s+/g, "");
-        if (!BASE64_RE.test(blob) || blob.length % 4 === 1) throw new Error("MCP resource blob is not valid base64.");
-        total += Math.floor((blob.length * 3) / 4);
+        const padding = blob.endsWith("==") ? 2 : blob.endsWith("=") ? 1 : 0;
+        if (!BASE64_RE.test(blob) || blob.length % 4 === 1 || (padding && blob.length % 4 !== 0)) {
+          throw new Error("MCP resource blob is not valid base64.");
+        }
+        total += Math.floor((blob.length * 3) / 4) - padding;
         if (total > MCP_RESOURCE_MAX_BYTES) throw new Error(`MCP resource exceeds ${sizeLabel(MCP_RESOURCE_MAX_BYTES)}.`);
         contents.push({ ...base, bytes: new Uint8Array(Buffer.from(blob, "base64")) });
       }

@@ -117,6 +117,7 @@ export class StdioTransport implements McpTransport {
 
   /** Rejects pending requests with `error` and stops the child: SIGTERM, then SIGKILL after the grace period. */
   private stop(error: Error): void {
+    if (this.failure) return;
     this.fail(error);
     const child = this.child;
     if (!child || child.exitCode !== null || child.signalCode !== null) return;
@@ -172,9 +173,11 @@ export class StdioTransport implements McpTransport {
   }
 
   private fail(error: Error): void {
-    this.failure ??= error;
+    if (this.failure) return;
+    this.failure = error;
     for (const entry of this.pending.values()) entry.reject(this.failure);
     this.pending.clear();
+    if (!this.closing) this.onDead?.(error);
   }
 
   private write(message: object): void {
@@ -214,8 +217,6 @@ export class StdioTransport implements McpTransport {
     void this.readStderr(child);
     void child.exited.then((code) => {
       this.fail(new Error(this.closing ? "MCP session closed." : `MCP process exited (${code}).`));
-      // A child that exited (or was stopped for bad output) without `close()` is a dead session.
-      if (!this.closing) this.onDead?.(this.failure!);
     });
     return child;
   }
@@ -224,23 +225,32 @@ export class StdioTransport implements McpTransport {
     const reader = child.stdout.getReader();
     const decoder = new TextDecoder();
     let pending = "";
+    let lineBytes = 0;
     let total = 0;
     try {
       for (;;) {
         const { value, done } = await reader.read();
-        if (done) break;
+        if (done) {
+          // Let a simultaneous process exit report its exit code first.
+          await Promise.race([child.exited, Bun.sleep(20)]);
+          if (!this.closing) this.stop(new Error("MCP process closed stdout."));
+          return;
+        }
         total += value.byteLength;
         if (total > MAX_STDOUT_TOTAL) throw new Error("MCP process produced too much output.");
-        pending += decoder.decode(value, { stream: true });
-        let newline = pending.indexOf("\n");
-        while (newline >= 0) {
-          const line = pending.slice(0, newline).trim();
-          pending = pending.slice(newline + 1);
-          if (line) this.handleLine(line);
-          newline = pending.indexOf("\n");
+        for (let start = 0; start < value.length;) {
+          const newline = value.indexOf(10, start);
+          const end = newline < 0 ? value.length : newline;
+          lineBytes += end - start;
+          const limit = this.lineLimit();
+          if (lineBytes > limit) throw new Error(`MCP response exceeded ${sizeLabel(limit)}.`);
+          pending += decoder.decode(value.subarray(start, end), { stream: newline < 0 });
+          if (newline < 0) break;
+          if (pending) this.handleLine(pending, lineBytes);
+          pending = "";
+          lineBytes = 0;
+          start = newline + 1;
         }
-        const limit = this.lineLimit();
-        if (pending.length > limit) throw new Error(`MCP response exceeded ${sizeLabel(limit)}.`);
       }
     } catch (error) {
       this.stop(error instanceof Error && error.message.startsWith("MCP ") ? error : new Error("MCP process output failed."));
@@ -256,12 +266,15 @@ export class StdioTransport implements McpTransport {
       for (;;) {
         const { value, done } = await reader.read();
         if (done) return;
-        this.stderrTail = (this.stderrTail + decoder.decode(value, { stream: true })).slice(-STDERR_TAIL);
+        const tail = Buffer.from((this.stderrTail + decoder.decode(value, { stream: true })).slice(-STDERR_TAIL));
+        let start = Math.max(0, tail.length - STDERR_TAIL);
+        while ((tail[start]! & 0xc0) === 0x80) start++;
+        this.stderrTail = tail.toString("utf8", start);
       }
     } catch { /* the child is gone */ }
   }
 
-  private handleLine(line: string): void {
+  private handleLine(line: string, bytes: number): void {
     let payload: unknown;
     try {
       payload = JSON.parse(line);
@@ -271,7 +284,7 @@ export class StdioTransport implements McpTransport {
     if (!payload || typeof payload !== "object") return;
     const message = payload as { id?: unknown; method?: unknown };
     // A notification (a method and no id): handed over unless larger than an ordinary message.
-    if (line.length <= MCP_MAX_BYTES && deliverNotification((m, p) => this.onNotification?.(m, p), payload)) return;
+    if (bytes <= MCP_MAX_BYTES && deliverNotification((m, p) => this.onNotification?.(m, p), payload)) return;
     // A request from the server (ping, roots/list, sampling…): answer ping, refuse the rest.
     if (typeof message.method === "string" && (typeof message.id === "number" || typeof message.id === "string")) {
       const reply = message.method === "ping"
@@ -287,7 +300,7 @@ export class StdioTransport implements McpTransport {
     if (!parsed.success || typeof parsed.data.id !== "number") return;
     const entry = this.pending.get(parsed.data.id);
     if (!entry) return;
-    if (line.length > entry.maxBytes) {
+    if (bytes > entry.maxBytes) {
       entry.reject(new Error(`MCP response exceeded ${sizeLabel(entry.maxBytes)}.`));
       return;
     }
