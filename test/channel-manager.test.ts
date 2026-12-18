@@ -3,7 +3,7 @@ import { z } from "zod";
 import { ChannelDriverRegistry, type DriverRegistration, type InstanceBase } from "../src/channels/drivers";
 import { ChannelManager, ChannelManagerError } from "../src/channels/manager";
 import { ChannelRegistry } from "../src/channels/registry";
-import type { InboundEvent } from "../src/channels/types";
+import type { ChannelCommand, InboundEvent } from "../src/channels/types";
 import { errorText } from "../src/i18n";
 import type { ChannelInstanceContext } from "../src/sdk/types";
 import type { EgressRoute } from "../src/web/proxy-router";
@@ -203,6 +203,40 @@ describe("ChannelManager", () => {
     const shown = JSON.stringify(manager.get("beta"));
     expect(shown).toContain("getMe failed");
     expect(shown).not.toContain(token);
+  });
+
+  test("OP-41 publishes changed and empty command menus only for drivers that support them", async () => {
+    const { channels, drivers, manager, registration } = harness();
+    await channels.startAll(() => undefined);
+    const menus: (readonly ChannelCommand[])[] = [];
+    const create = registration.driver.createInstance.bind(registration.driver);
+    registration.driver.createInstance = async (ctx: ChannelInstanceContext) => {
+      const adapter = await create(ctx);
+      if (ctx.instanceId === "alpha") {
+        adapter.port.setCommands = async (commands) => {
+          ctx.signal.throwIfAborted();
+          menus.push(commands);
+        };
+      }
+      return adapter;
+    };
+    drivers.register(registration);
+    for (const id of ["alpha", "beta"]) {
+      await manager.create({ id, platform: "multi", name: id, config: { token: "abc" }, enabled: true });
+    }
+    expect(channels.port("beta").setCommands).toBeUndefined();
+    const port = channels.port("alpha");
+    expect(port.setCommands).toBeFunction();
+    const initial = [{ name: "help", description: "Help" }];
+    const changed = [...initial, { name: "status", description: "Status" }];
+    await port.setCommands!(initial);
+    await port.setCommands!(changed);
+    await port.setCommands!([]);
+
+    await manager.stop("alpha");
+    expect(channels.findPort("alpha")).toBeUndefined();
+    await expect(port.setCommands!(initial)).rejects.toThrow();
+    expect(menus).toEqual([initial, changed, []]);
   });
 
   test("what a driver reports while it starts is kept, not replaced by a bare running", async () => {

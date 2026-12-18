@@ -188,6 +188,7 @@ export function composeChannelAdapter(instanceId: string, driver: AnyChannelDriv
     ...(source.deleteMessage ? { deleteMessage: (chatId, messageId) => source.deleteMessage!(chatId, messageId) } : {}),
     ...(source.sendDocument ? { sendDocument: (chatId, file, caption, opts) => source.sendDocument!(chatId, file, caption, opts) } : {}),
     ...(source.sendTyping ? { sendTyping: (chatId, threadId) => source.sendTyping!(chatId, threadId) } : {}),
+    ...(typeof source.setCommands === "function" ? { setCommands: (commands) => source.setCommands!(commands) } : {}),
     ...(source.messageLink ? { messageLink: (chat, messageId) => source.messageLink!(chat, messageId) } : {}),
     ...(source.sendMedia ? { sendMedia: (chatId, media, opts) => source.sendMedia!(chatId, media, opts) } : {}),
     ...(source.react ? { react: (chatId, messageId, emoji) => source.react!(chatId, messageId, emoji) } : {}),
