@@ -165,7 +165,11 @@ export class SearchService {
   private backendProblem(settings: SearchSettings): SearchProblem | undefined {
     if (!settings.backend) return "no_backend";
     if (settings.backend === "plugin") return !settings.plugin ? "no_plugin" : this.plugins.has(settings.plugin) ? undefined : "plugin_unavailable";
-    if (settings.backend === "searxng") return settings.baseUrl ? undefined : "no_address";
+    if (settings.backend === "searxng") {
+      if (!settings.baseUrl) return "no_address";
+      // A SearXNG token is optional; one that is named can only come from the vault.
+      return settings.secret && !this.deps.vault?.configured ? "no_vault" : undefined;
+    }
     if (!settings.secret) return "no_key";
     if (!this.deps.vault?.configured) return "no_vault";
     return undefined;

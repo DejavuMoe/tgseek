@@ -21,6 +21,8 @@ import {
   collectHealthHints, describeHint, DISMISSED_HINTS_KEY, dismissedHints, dismissHint, healthHints, hintId, isHintId, MAX_DISMISSED_HINTS,
   PROMPT_CACHE_MIN_CALLS, PROMPT_CACHE_WINDOW_MS, promptCacheHints, restoreAllHints, restoreHint, type HealthHint,
 } from "../src/features/health";
+import { CACHE_REPORTING_KEY, CacheReportingBook, MAX_CACHE_REPORTERS, reportsPromptCache } from "../src/llm/cache-reporting";
+import { mediaFailureClass, MultimodalClient } from "../src/llm/multimodal";
 import { COOLDOWNS_KEY, LlmRegistry } from "../src/llm/registry";
 import { LlmError, type LlmGenerateResult, type ResolvedTarget } from "../src/llm/types";
 import { PlaybookRegistry } from "../src/playbooks";
@@ -29,6 +31,8 @@ import { nativeSearchPolicy, RuntimeSettings, runtimeSettingsSchema, searchSetti
 import { WebAdminServer, type WebAdminDeps } from "../src/web-admin";
 import { handleOnboardingApi } from "../src/web-admin/onboarding-routes";
 import { SearchService } from "../src/web/search";
+import { ToolError } from "../src/tools/types";
+import { msg } from "../src/i18n";
 import { freshRepos, silentLog, TEST_KEY, TEST_KEYS } from "./helpers";
 
 const disposers: Array<() => void | Promise<void>> = [];
@@ -47,10 +51,15 @@ function addProvider(r: Repos, id: string, over: Partial<Provider> = {}): Provid
 }
 
 // ---------------------------------------------------------------------------
-// A scripted Chat Completions endpoint: a model listed in `failures` answers with that status and a body that echoes a secret.
+// A scripted provider: Chat Completions, Anthropic Messages and embeddings. A model listed in `failures` answers with
+// that status (and the wait in `waits`) and a body that echoes a secret; `slow` models answer after the slot's timeout.
 
 let server: ReturnType<typeof Bun.serve>;
 const failures = new Map<string, number>();
+const waits = new Map<string, string>();
+const slow = new Set<string>();
+/** Models asked, in order. */
+const hits: string[] = [];
 /** Keys the endpoint refuses (401), whatever the model. */
 const refusedKeys = new Set<string>();
 const SECRET_ECHO = "upstream says: invalid key sk-live-SECRET-0123456789 for https://user:pw@internal.example";
@@ -59,12 +68,27 @@ beforeAll(() => {
   server = Bun.serve({
     port: 0,
     async fetch(req) {
+      const path = new URL(req.url).pathname;
       const body = (await req.json()) as { model: string };
-      const key = req.headers.get("authorization")?.replace(/^Bearer /, "") ?? "";
+      hits.push(body.model);
+      const key = req.headers.get("authorization")?.replace(/^Bearer /, "") ?? req.headers.get("x-api-key") ?? "";
       if (refusedKeys.has(key)) return Response.json({ error: { message: SECRET_ECHO } }, { status: 401 });
+      if (slow.has(body.model)) await Bun.sleep(300);
       const status = failures.get(body.model);
-      if (status) return Response.json({ error: { message: SECRET_ECHO } }, { status });
-      return Response.json({ choices: [{ message: { content: `reply from ${body.model}` }, finish_reason: "stop" }] });
+      const wait = waits.get(body.model);
+      if (status) return Response.json({ error: { message: SECRET_ECHO } }, { status, headers: wait ? { "retry-after": wait } : {} });
+      if (path === "/v1/messages") {
+        return Response.json({
+          id: "msg_1", type: "message", role: "assistant", model: body.model, content: [{ type: "text", text: `reply from ${body.model}` }],
+          stop_reason: "end_turn", usage: { input_tokens: 10, output_tokens: 2, cache_read_input_tokens: 0 },
+        });
+      }
+      if (path === "/v1/embeddings") return Response.json({ data: [{ embedding: [1, 0, 0.5] }], usage: { prompt_tokens: 3 } });
+      // "reporter" says how much came from its cache (0); every other model says nothing about a cache.
+      const usage = body.model === "reporter"
+        ? { prompt_tokens: 1_000, completion_tokens: 5, prompt_tokens_details: { cached_tokens: 0 } }
+        : { prompt_tokens: 1_000, completion_tokens: 5 };
+      return Response.json({ choices: [{ message: { content: `reply from ${body.model}` }, finish_reason: "stop" }], usage });
     },
   });
 });
@@ -74,6 +98,9 @@ afterAll(() => {
 
 function gateway(r = repos()) {
   failures.clear();
+  waits.clear();
+  slow.clear();
+  hits.length = 0;
   refusedKeys.clear();
   const baseUrl = `http://localhost:${server.port}/v1`;
   addProvider(r, "main", { baseUrl });
@@ -112,15 +139,58 @@ describe("DU-33: why a model rests", () => {
     failures.set("primary", 402);
     await expect(ask()).rejects.toThrow();
     expect(registry.cooldowns()[0]?.reason).toBe("auth");
-    // A model rested outside `generate` (an embedding call) names its class, or a rate limit when only a wait was named.
+    // A model rested outside `generate` (an embedding call) names its class; a named wait says how long, never why.
     registry.clearCooldown();
     const target = registry.resolve("chat");
     registry.restModel(target, undefined, "timeout");
     expect(registry.cooldowns()[0]?.reason).toBe("timeout");
     registry.restModel(target, 90_000);
-    expect(registry.cooldowns()[0]?.reason).toBe("rate-limit");
+    expect(registry.cooldowns()[0]?.reason).toBe("other");
+    registry.restModel(target, 90_000, "server");
+    expect(registry.cooldowns()[0]?.reason).toBe("server");
     registry.restModel(target);
     expect(registry.cooldowns()[0]?.reason).toBe("other");
+  });
+
+  test("a 503 that names a wait is a server error, not a rate limit, in chat and in embeddings", async () => {
+    const { registry, clock, ask } = gateway();
+    failures.set("primary", 503);
+    waits.set("primary", "120");
+    await expect(ask()).rejects.toThrow();
+    expect(registry.cooldowns()).toEqual([{ target: "main/primary", until: clock.t + 150_000, reason: "server" }]);
+
+    const r = repos();
+    addProvider(r, "main", { baseUrl: `http://localhost:${server.port}/v1` });
+    r.providers.assignSlot({ slot: "embedding", providerId: "main", modelId: "busy-vectors", temperature: 0, maxTokens: 0, timeoutMs: 5_000 });
+    failures.set("busy-vectors", 503);
+    waits.set("busy-vectors", "120");
+    const llm = new LlmRegistry(r, silentLog);
+    expect(await new MultimodalClient(llm, r).embed("query")).toBeNull();
+    expect(llm.cooldowns()).toEqual([{ target: "main/busy-vectors", until: expect.any(Number), reason: "server" }]);
+  });
+
+  test("an embedding call that runs past its timeout rests the model as a timeout", async () => {
+    gateway();
+    const r = repos();
+    addProvider(r, "main", { baseUrl: `http://localhost:${server.port}/v1` });
+    r.providers.assignSlot({ slot: "embedding", providerId: "main", modelId: "slow-vectors", temperature: 0, maxTokens: 0, timeoutMs: 100 });
+    slow.add("slow-vectors");
+    const llm = new LlmRegistry(r, silentLog);
+    expect(await new MultimodalClient(llm, r).embed("query")).toBeNull();
+    expect(llm.cooldowns()).toEqual([{ target: "main/slow-vectors", until: expect.any(Number), reason: "timeout" }]);
+    // Asked twice (one hiccup is tried again), and both times recorded as timeouts.
+    expect(hits.filter((model) => model === "slow-vectors")).toHaveLength(2);
+    expect(r.usage.failures(0)).toMatchObject([{ modelId: "slow-vectors", failures: 2, byClass: { timeout: 2 } }]);
+  });
+
+  test("the class of a media failure comes from what the call saw, else from the status of the refusal", () => {
+    expect(mediaFailureClass(new ToolError(msg("llm.media.timeout")))).toBe("timeout");
+    expect(mediaFailureClass(new ToolError(msg("llm.media.httpFailed", { status: 503 })))).toBe("server");
+    expect(mediaFailureClass(new ToolError(msg("llm.media.httpFailed", { status: 429 })))).toBe("rate-limit");
+    expect(mediaFailureClass(new ToolError(msg("llm.media.httpFailed", { status: 401 })))).toBe("auth");
+    expect(mediaFailureClass(new ToolError(msg("llm.media.httpFailed", { status: 404 })))).toBe("not-found");
+    expect(mediaFailureClass(new ToolError(msg("llm.media.noVector")))).toBe("other");
+    expect(mediaFailureClass(new LlmError("socket hang up: fetch failed"))).toBe("network");
   });
 
   test("a rest from before reasons were kept still holds, without a reason; a stored reason that is no class is dropped", () => {
@@ -165,10 +235,16 @@ function recordCalls(r: Repos, over: { providerId?: string; modelId?: string; sl
   }
 }
 
+/** Notes a model as one whose answers carry a prompt-cache count, as the registry does after such an answer. */
+function reporting(r: Repos, providerId = "claude", modelId = "sonnet") {
+  new CacheReportingBook(r.settings).note(providerId, modelId);
+}
+
 describe("DU-35: prompt cache that is visible", () => {
   test("a busy conversation model with a near-zero cache share gets the hint; healthy, quiet or old use does not", () => {
     const r = repos();
     addProvider(r, "claude", { protocol: "anthropic", baseUrl: "https://api.anthropic.com" });
+    reporting(r);
     const now = Date.now();
     expect(promptCacheHints(r, now)).toEqual([]);
 
@@ -183,6 +259,7 @@ describe("DU-35: prompt cache that is visible", () => {
     // A healthy cache share is silent.
     const healthy = repos();
     addProvider(healthy, "claude", { protocol: "anthropic", baseUrl: "https://api.anthropic.com" });
+    reporting(healthy);
     recordCalls(healthy, { calls: 12, input: 10_000, cached: 6_000 });
     expect(promptCacheHints(healthy, now)).toEqual([]);
 
@@ -197,6 +274,8 @@ describe("DU-35: prompt cache that is visible", () => {
     ]) {
       const q = repos();
       addProvider(q, "claude", { protocol: "anthropic", baseUrl: "https://api.anthropic.com" });
+      reporting(q);
+      reporting(q, "removed");
       recordCalls(q, quiet);
       expect(promptCacheHints(q, now)).toEqual([]);
     }
@@ -204,9 +283,63 @@ describe("DU-35: prompt cache that is visible", () => {
     // The agent slot counts too, and the share is over the slots together.
     const agent = repos();
     addProvider(agent, "claude", { protocol: "anthropic", baseUrl: "https://api.anthropic.com" });
+    reporting(agent);
     recordCalls(agent, { calls: 6, input: 10_000, cached: 0 });
     recordCalls(agent, { calls: 6, input: 10_000, cached: 0, slot: "agent" });
     expect(promptCacheHints(agent, now).map((h) => h.calls)).toEqual([12]);
+  });
+
+  test("a switched-off provider or model, or one that never reported a cache count, gets no hint", () => {
+    const now = Date.now();
+    const busy = (setup: (r: Repos) => void) => {
+      const r = repos();
+      addProvider(r, "claude", { protocol: "anthropic", baseUrl: "https://api.anthropic.com" });
+      reporting(r);
+      recordCalls(r, { calls: 12, input: 10_000, cached: 0 });
+      setup(r);
+      return promptCacheHints(r, now);
+    };
+    expect(busy(() => {})).toHaveLength(1);
+    // The provider switched off.
+    expect(busy((r) => r.providers.upsert({ ...r.providers.get("claude")!, enabled: false }))).toEqual([]);
+    // The model switched off; a saved, enabled row still counts.
+    const row = { providerId: "claude", modelId: "sonnet", displayName: "Sonnet", protocol: null, baseUrl: null, supportsVision: true };
+    expect(busy((r) => r.providers.upsertModel({ ...row, enabled: false }))).toEqual([]);
+    expect(busy((r) => r.providers.upsertModel({ ...row, enabled: true }))).toHaveLength(1);
+    // A stored 0 from a provider that never said anything about its cache is not a broken cache.
+    expect(busy((r) => r.settings.set(CACHE_REPORTING_KEY, "{}"))).toEqual([]);
+  });
+
+  test("the registry notes a model as reporting a cache count only when its answer carried one, even 0", async () => {
+    const { repos: r, registry } = gateway();
+    const ask = (modelId: string) => registry.generateWith({ ...registry.resolve("chat"), modelId }, { purpose: "chat", sessionKey: "s", messages: [{ role: "user", content: "hi" }] });
+    await ask("silent");
+    expect(reportsPromptCache(r.settings, "main", "silent")).toBe(false);
+    await ask("reporter");
+    expect(reportsPromptCache(r.settings, "main", "reporter")).toBe(true);
+    // A failed call says nothing.
+    failures.set("failing", 500);
+    await ask("failing").catch(() => {});
+    expect(reportsPromptCache(r.settings, "main", "failing")).toBe(false);
+    // A busy reporter with a zero share is flagged; the silent one with the same numbers is not.
+    recordCalls(r, { providerId: "main", modelId: "reporter", calls: 12, input: 10_000, cached: 0 });
+    recordCalls(r, { providerId: "main", modelId: "silent", calls: 12, input: 10_000, cached: 0 });
+    expect(promptCacheHints(r, Date.now()).map((h) => h.modelId)).toEqual(["reporter"]);
+  });
+
+  test("the record of reporting models is bounded and survives a damaged value", () => {
+    const r = repos();
+    let t = 0;
+    const book = new CacheReportingBook(r.settings, () => ++t);
+    for (let i = 0; i < MAX_CACHE_REPORTERS + 3; i++) book.note("p", `m${i}`);
+    const stored = JSON.parse(r.settings.get(CACHE_REPORTING_KEY)!) as Record<string, number>;
+    expect(Object.keys(stored)).toHaveLength(MAX_CACHE_REPORTERS);
+    expect(reportsPromptCache(r.settings, "p", "m0")).toBe(false);
+    expect(reportsPromptCache(r.settings, "p", `m${MAX_CACHE_REPORTERS + 2}`)).toBe(true);
+    r.settings.set(CACHE_REPORTING_KEY, "{broken");
+    expect(reportsPromptCache(r.settings, "p", "m1")).toBe(false);
+    new CacheReportingBook(r.settings).note("p", "again");
+    expect(reportsPromptCache(r.settings, "p", "again")).toBe(true);
   });
 
   test("the Models page lists seven days of use per model with its cache share; the overview names why a model rests", async () => {
@@ -214,7 +347,10 @@ describe("DU-35: prompt cache that is visible", () => {
     addProvider(r, "claude", { protocol: "anthropic", baseUrl: "https://api.anthropic.com" });
     r.providers.upsertModel({ providerId: "claude", modelId: "sonnet", displayName: "Sonnet", protocol: null, baseUrl: null, supportsVision: true, enabled: true });
     r.providers.upsertModel({ providerId: "claude", modelId: "idle", displayName: "Idle", protocol: null, baseUrl: null, supportsVision: true, enabled: true });
+    r.providers.upsertModel({ providerId: "claude", modelId: "empty", displayName: "Empty", protocol: null, baseUrl: null, supportsVision: true, enabled: true });
     recordCalls(r, { calls: 4, input: 10_000, cached: 2_500 });
+    // Calls without input tokens (failures, or a provider that reports none): no share to compute.
+    recordCalls(r, { modelId: "empty", calls: 3, input: 0, cached: 0, ok: false });
     recordCalls(r, { calls: 2, input: 10_000, cached: 0, at: Date.now() - 8 * 86_400_000 });
     deps.llm.cooldowns = () => [{ target: "claude/sonnet", until: 42, reason: "rate-limit" }];
 
@@ -225,6 +361,7 @@ describe("DU-35: prompt cache that is visible", () => {
       cooldown: { until: 42, reason: "rate-limit" },
     });
     expect(models.find((m) => m.modelId === "idle")).toMatchObject({ usage7d: null, cooldown: null });
+    expect(models.find((m) => m.modelId === "empty")).toMatchObject({ usage7d: { calls: 3, failures: 3, inputTokens: 0, cachedTokens: 0, cacheRate: null } });
 
     const overview = (await (await browser.call("overview")).json()) as { cooldowns: unknown };
     expect(overview.cooldowns).toEqual([{ target: "claude/sonnet", until: 42, reason: "rate-limit" }]);
@@ -287,6 +424,13 @@ describe("DU-36: native search made plain", () => {
     expect(searchService({ mode: "auto", backend: "plugin", plugin: "web-kit" }, OFFICIAL_ANTHROPIC()).service.status()).toMatchObject({
       backendProblem: "plugin_unavailable", fallbackReason: "backend_unavailable",
     });
+    // A SearXNG token named in the settings needs the vault: without one the backend cannot run.
+    expect(searchService({ mode: "auto", backend: "searxng", baseUrl: "https://s.example.org", secret: "searx-token" }, OFFICIAL_ANTHROPIC()).service.status()).toEqual({
+      mode: "auto", provider: "native", backendProblem: "no_vault", fallbackReason: "backend_unavailable",
+    });
+    expect(searchService({ mode: "backend", backend: "searxng", baseUrl: "https://s.example.org", secret: "searx-token" }, OFFICIAL_ANTHROPIC()).service.status()).toEqual({
+      mode: "backend", provider: null, problem: "no_vault",
+    });
     // A usable backend, or another mode: no fallback to explain.
     expect(searchService({ mode: "auto", backend: "searxng", baseUrl: "https://s.example.org" }, OFFICIAL_ANTHROPIC()).service.status()).toEqual({ mode: "auto", provider: "searxng" });
     expect(searchService({ mode: "native", backend: "brave" }, OFFICIAL_ANTHROPIC()).service.status()).toEqual({ mode: "native", provider: "native" });
@@ -315,6 +459,37 @@ describe("DU-36: native search made plain", () => {
     // A refused request is the request's, not the model's: nothing rests.
     expect(registry.cooldowns()).toEqual([]);
     await expect(registry.generateWith(registry.resolve("chat"), request)).rejects.toThrow("switched off for this provider");
+  });
+
+  test("a backup on a provider switched off is skipped for a native search; another backup answers", async () => {
+    gateway();
+    const r = repos();
+    const baseUrl = `http://localhost:${server.port}`;
+    for (const id of ["main", "offp", "onp"]) addProvider(r, id, { protocol: "anthropic", baseUrl });
+    r.providers.assignSlot({ slot: "chat", providerId: "main", modelId: "primary", temperature: 0.5, maxTokens: 100, timeoutMs: 5_000 });
+    r.settings.set("llm_fallback", JSON.stringify({ mode: "manual", backups: [
+      { providerId: "offp", modelId: "backup-off", training: false },
+      { providerId: "onp", modelId: "backup-on", training: false },
+    ] }));
+    const registry = new LlmRegistry(r, silentLog);
+    const policies: Record<string, NativeSearchPolicy> = { offp: "off" };
+    registry.nativeSearchPolicy = (providerId) => nativeSearchPolicy(policies, providerId);
+    expect(registry.resolveFallbacks(registry.resolve("chat")).map((target) => target.modelId)).toEqual(["backup-off", "backup-on"]);
+    failures.set("primary", 500);
+    const search = { purpose: "search" as const, slot: "chat" as const, sessionKey: "s", messages: [{ role: "user" as const, content: "x" }], nativeSearch: { maxUses: 1 } };
+    expect((await registry.generate(search)).text).toBe("reply from backup-on");
+    expect(hits).toEqual(["primary", "backup-on"]);
+    expect(hits).not.toContain("backup-off");
+
+    // An ordinary request still uses the first backup: the switch is about search only.
+    hits.length = 0;
+    registry.clearCooldown();
+    expect((await registry.generate({ ...search, nativeSearch: undefined, purpose: "chat" })).text).toBe("reply from backup-off");
+    // With that provider's search back on, it is the first backup for a search again.
+    hits.length = 0;
+    registry.clearCooldown();
+    policies.offp = "auto";
+    expect((await registry.generate(search)).text).toBe("reply from backup-off");
   });
 
   test("the switch is a runtime setting of its own, validated, kept apart from the search object", () => {
@@ -352,9 +527,24 @@ describe("DU-42: hints dismissed for good", () => {
     const odd = hintId({ code: "low_prompt_cache", providerId: "p", modelId: "a model with spaces?", calls: 1, inputTokens: 1, cachedTokens: 0, rate: 0 });
     expect(odd).toMatch(/^low_prompt_cache:h[0-9a-f]{16}$/);
     expect(isHintId(odd)).toBe(true);
-    expect(isHintId("self_service_wanted:main:chat:-100:mute")).toBe(true);
-    for (const bad of ["", "unknown_code", "Digest_unset", "digest_unset:", "digest_unset:a b", "digest_unset:a\nb", `digest_unset:${"x".repeat(300)}`]) {
-      expect(isHintId(bad)).toBe(false);
+    // Every id a hint produces is accepted back.
+    const ids = [
+      hintId({ code: "self_service_wanted", scopeKey: "main:chat:-100", title: "G", kind: "self_mute", count: 1 }),
+      hintId({ code: "channel_problem", instanceId: "odd id:x", problem: "group_privacy", message: "m" }),
+      "access_closed", "digest_unset", "jobs_attention", "search_off:off", "search_off:no_key", "low_prompt_cache:claude/sonnet", odd,
+    ];
+    expect(ids[0]).toBe("self_service_wanted:main:chat:-100:self_mute");
+    expect(ids[1]).toMatch(/^channel_problem:h[0-9a-f]{16}:group_privacy$/);
+    for (const id of ids) expect(isHintId(id)).toBe(true);
+    // A hint without facts takes no suffix; one with facts needs every part; a fact must be one the hint can carry.
+    for (const bad of [
+      "", "unknown_code", "Digest_unset", "digest_unset:", "digest_unset:x", "access_closed:foo", "jobs_attention:3",
+      "channel_problem", "channel_problem:", "channel_problem:tg1", "channel_problem:tg1:", "channel_problem:tg:1:x", "channel_problem:tg1:Bad",
+      "search_off", "search_off:", "search_off:made_up", "low_prompt_cache", "low_prompt_cache:",
+      "self_service_wanted", "self_service_wanted:main:chat:-100", "self_service_wanted:main:chat:-100:mute",
+      "digest_unset:a b", "low_prompt_cache:a\nb", `low_prompt_cache:${"x".repeat(300)}`,
+    ]) {
+      expect([bad, isHintId(bad)]).toEqual([bad, false]);
     }
   });
 
@@ -437,8 +627,8 @@ describe("DU-42: hints dismissed for good", () => {
     expect(onboarding.hints).toEqual([]);
     expect(onboarding.dismissedHints).toEqual({ count: 1, ids: ["digest_unset"] });
 
-    // An id with a path-unsafe or unknown shape is refused.
-    for (const bad of ["not_a_hint", encodeURIComponent("digest_unset:a b")]) {
+    // An id of an unknown or impossible shape is refused.
+    for (const bad of ["not_a_hint", "digest_unset:x", "access_closed:foo", "channel_problem", "low_prompt_cache", "search_off", encodeURIComponent("digest_unset:a b")]) {
       const refused = await browser.call(`health-hints/${bad}/dismiss`, "POST");
       expect(refused.status).toBe(400);
       expect(await refused.json()).toMatchObject({ code: "INVALID_HINT_ID" });
