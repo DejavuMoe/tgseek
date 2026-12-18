@@ -842,6 +842,40 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await visibleText(zh["gen.limits"]).waitFor();
   assert.equal(await main.getByRole("combobox", { name: zh["learn.fact"], exact: true }).count(), 0, "the learning settings live on the Learning page only");
   await check("System / General");
+  await visibleText(zh["snap.empty"]).waitFor();
+  const snapshotName = "before-upgrade-" + "x".repeat(33);
+  const snapshotNote = "升级前的工作区";
+  const snapshotInput = main.getByLabel(zh["snap.name"], { exact: true });
+  const noteInput = main.getByLabel(zh["snap.note"]);
+  const createSnapshot = main.getByRole("button", { name: zh["snap.create"], exact: true });
+  await snapshotInput.fill(snapshotName);
+  await noteInput.fill(snapshotNote);
+  await createSnapshot.click();
+  const snapshotRow = main.locator(".setting").filter({ hasText: snapshotName });
+  await snapshotRow.getByText(snapshotNote, { exact: true }).waitFor();
+  await check("System / Workspace snapshots");
+  const replacementNote = "替换后的工作区";
+  await snapshotInput.fill(snapshotName);
+  await noteInput.fill(replacementNote);
+  await createSnapshot.click();
+  await confirmDialog.getByText(zh["snap.overwriteBody"], { exact: true }).waitFor();
+  await check("System / Confirm snapshot overwrite");
+  await confirmDialog.getByRole("button", { name: zh["common.cancel"], exact: true }).click();
+  assert.equal(await noteInput.inputValue(), replacementNote);
+  await snapshotRow.getByText(snapshotNote, { exact: true }).waitFor();
+  await createSnapshot.click();
+  await confirmDialog.getByRole("button", { name: zh["snap.overwrite"], exact: true }).click();
+  await snapshotRow.getByText(replacementNote, { exact: true }).waitFor();
+  await snapshotRow.getByRole("button", { name: zh["snap.restore"], exact: true }).click();
+  await confirmDialog.getByText(zh["snap.warning"], { exact: true }).waitFor();
+  await check("System / Confirm workspace restore");
+  await confirmDialog.getByRole("button", { name: zh["snap.restore"], exact: true }).click();
+  await page.getByText(zh["snap.restored"].replace("{name}", snapshotName), { exact: true }).first().waitFor();
+  const deleteSnapshot = snapshotRow.getByRole("button", { name: zh["common.deleteNamed"].replace("{name}", snapshotName), exact: true });
+  await deleteSnapshot.focus();
+  await page.keyboard.down("Space");
+  await visibleText(zh["snap.empty"]).waitFor();
+  await page.keyboard.up("Space");
   // A tab row wider than the screen fades on the side that has more tabs, and only there.
   if (width < 500) {
     const fade = await main.locator(".tabs").first().evaluate((row) => {
@@ -974,7 +1008,13 @@ try {
           page.on("console", (message) => { if (message.type() === "error") errors.push("console.error: " + message.text()); });
           page.on("pageerror", (error) => errors.push("pageerror: " + error.message));
           const csrfToken = await login(page);
-          if (width === 1440) await seedBackgroundTask(context.request, csrfToken);
+          if (width === 1440) {
+            await seedBackgroundTask(context.request, csrfToken);
+            const enabled = await context.request.put("/api/settings", {
+              headers: { "x-csrf-token": csrfToken }, data: { sandboxMode: "owner_dm" },
+            });
+            assert.equal(enabled.status(), 200);
+          }
           await verifyViewport(page, width, height, errors);
         } finally {
           await context.close();

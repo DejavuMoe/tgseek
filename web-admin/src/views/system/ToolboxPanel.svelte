@@ -12,7 +12,7 @@
   import { confirmAction, toast } from "../../lib/ui.svelte";
 
   /** Changes when the cap is saved, so the bar shows the new limit. */
-  let { reloadKey = 0 }: { reloadKey?: number } = $props();
+  let { reloadKey }: { reloadKey: string } = $props();
 
   let toolbox = $state<ToolboxSnapshot | null>(null);
   const requests = latest();
