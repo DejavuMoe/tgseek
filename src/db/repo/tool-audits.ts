@@ -49,6 +49,9 @@ export class ToolAuditsRepo {
     if (json.length > TOOL_AUDIT_MAX_CHARS) {
       // The large lists go first; what the turn did stays.
       const { excluded: _excluded, offeredSets: _sets, ...rest } = row.audit;
+      if (rest.availability && typeof rest.availability === "object" && !Array.isArray(rest.availability)) {
+        rest.availability = { ...rest.availability, excluded: {} };
+      }
       json = JSON.stringify({ ...rest, truncated: true });
       if (json.length > TOOL_AUDIT_MAX_CHARS) json = JSON.stringify({ truncated: true, v: row.audit.v ?? 1 });
     }

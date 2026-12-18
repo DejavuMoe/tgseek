@@ -498,6 +498,8 @@ export const sysPersonaUpdate = defineTool({
 
 export const sysInspectChats = defineTool({
   name: "sys_inspect_chats",
+  // A full 100-chat listing or 50-message sample exceeds the default 6,000-character tool limit.
+  maxResultChars: 32_000,
   readOnly: true,
   description:
     "Read-only inspection across groups: without chat it lists every group/channel/direct chat the bot knows; with chat (chat_id, @username, scope key or name) it returns that conversation's settings, recent messages, memories and grants.",
