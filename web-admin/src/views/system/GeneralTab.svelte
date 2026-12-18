@@ -18,6 +18,10 @@
   import SandboxActivityPanel from "./SandboxActivityPanel.svelte";
   import SandboxFilesPanel from "./SandboxFilesPanel.svelte";
   import ToolboxPanel from "./ToolboxPanel.svelte";
+  import SnapshotsPanel from "./SnapshotsPanel.svelte";
+
+  let toolboxRevision = $state(0);
+  let workspaceRevision = $state(0);
 
   type Settings = RuntimeSettingsValues;
 
@@ -598,8 +602,11 @@
   </Section>
   <!-- Sandbox → Activity (SB-8) beside the toolbox (TB-4): records stay readable after the sandbox is turned off. -->
   {#if saved}<SandboxActivityPanel />{/if}
-  {#if saved}<SandboxFilesPanel />{/if}
-  {#if saved && saved.sandboxMode !== "off"}<ToolboxPanel reloadKey={saved.sandboxToolboxMaxGiB ?? 0} />{/if}
+  {#if saved}{#key workspaceRevision}<SandboxFilesPanel />{/key}{/if}
+  {#if saved && saved.sandboxMode !== "off"}
+    <ToolboxPanel reloadKey={(saved.sandboxToolboxMaxGiB ?? 0) + toolboxRevision} />
+    <SnapshotsPanel reloadKey={saved.sandboxToolboxMaxGiB} onchange={() => toolboxRevision++} onrestore={() => workspaceRevision++} />
+  {/if}
 {/if}
 
 <style>

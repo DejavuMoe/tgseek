@@ -71,6 +71,7 @@ export class WorkspaceSnapshotManager {
   private staging?: string;
   private warnedCount = 0;
   get busy(): boolean { return this.active; }
+  get workspaceBusy(): boolean { return this.active || this.opts.busy(); }
 
   constructor(private readonly opts: {
     dir: string;
