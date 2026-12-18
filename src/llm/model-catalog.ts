@@ -6,7 +6,7 @@ import { MODEL_CATALOG, MODEL_CATALOG_DATE, type CatalogRow } from "./model-cata
 
 export { MODEL_CATALOG_DATE };
 export const MODEL_CATALOG_URL = "https://models.dev/api.json";
-export const MAX_CATALOG_RESPONSE_BYTES = 8 * 1024 * 1024;
+export const MAX_CATALOG_RESPONSE_BYTES = 16 * 1024 * 1024;
 const OVERLAY_KEY = "model_catalog_overlay";
 const MAX_OVERLAY_BYTES = 256 * 1024;
 

@@ -8,7 +8,7 @@ import { BRIDGE_ERROR_HEADER, proxyReason } from "./socks";
 import { assertPublicUrl, BlockedUrlError, isPublicIp, type LookupFn, systemLookup } from "./ssrf";
 
 export const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
-const MAX_JSON_BYTES = 8 * 1024 * 1024;
+const MAX_JSON_BYTES = 16 * 1024 * 1024;
 export const FETCH_TIMEOUT_MS = 15_000;
 export const MAX_REDIRECTS = 3;
 /** Article text kept by default, and for a caller that pages through a long page (`full`). */
