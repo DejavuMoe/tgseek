@@ -722,3 +722,11 @@ test("failed document removal remains retryable during sync and source deletion"
   expect(w.repos.kbSources.docs(w.id)).toHaveLength(0);
   expect(() => w.kb.read(SCOPE, w.path)).toThrow();
 });
+
+test("an importer cannot confirm a missing local file as unchanged", async () => {
+  const w = await syncedGuide();
+  w.kb.remove(SCOPE, w.path);
+  w.script.fetch = deliver([], { unchanged: [w.guide.path], complete: true });
+  expect(await w.sync.run(w.id)).toMatchObject({ unchanged: 0, removed: 1 });
+  expect(w.repos.kbSources.docs(w.id)).toHaveLength(0);
+});

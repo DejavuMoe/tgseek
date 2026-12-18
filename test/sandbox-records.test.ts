@@ -13,7 +13,7 @@ import { SANDBOX_RUN_OUTPUT_BYTES, SANDBOX_RUN_RETENTION_MS } from "../src/db/re
 import { ActionTokenStore } from "../src/format/action-tokens";
 import type { LlmClient } from "../src/llm/types";
 import { t } from "../src/i18n";
-import { registerSecret } from "../src/logger";
+import { registerSecret, unfinishedSecretTail } from "../src/logger";
 import { PrivacyGuard } from "../src/privacy";
 import { SANDBOX_JOB_MAX_CONCURRENT, SandboxJobManager, type JobActor } from "../src/sandbox/jobs";
 import { headTail, historyFilters, mayReadRun, runOriginOf } from "../src/sandbox/records";
@@ -86,7 +86,7 @@ function fixture(mode: "owner_dm" | "owner_anywhere" = "owner_dm", privacy?: Pri
   const jobs = new SandboxJobManager({ runner: sandbox, tasks: repos.durableTasks, runs: repos.sandboxRuns, port, log: silentLog });
   cleanup.push(() => jobs.shutdown());
   const executor = new ToolExecutor(createSandboxTools(sandbox, { jobs }), silentLog);
-  const services = makeServices(repos, port, { tools: executor });
+  const services = makeServices(repos, port, { tools: executor, ...(privacy ? { privacy } : {}) });
   return { repos, settings, sandbox, jobs, executor, services, fake, port, dataDir };
 }
 
@@ -1033,6 +1033,59 @@ test.skipIf(!LINUX)("configured literals and server addresses stay private acros
     expect(run.stdoutHead + run.stdoutTail).not.toContain(prefix);
     sandbox.writeFile("page.txt", "start " + value + " end");
     expect(sandbox.readRange("page.txt", { length: 6 + prefix.length }).content).toBe("start ");
-    expect(sandbox.readRange("page.txt", { offset: 6 + prefix.length }).content).not.toContain(value.slice(prefix.length));
+    const page = sandbox.readRange("page.txt", { offset: 6 + prefix.length });
+    expect(page.content).toBe(value + " end");
+    expect(privacy.forModel(page.content, false)).not.toContain(value.slice(prefix.length));
   }
+});
+
+test.skipIf(!LINUX)("a registered server IP does not wipe truncated numeric output", async () => {
+  const privacy = new PrivacyGuard({ log: silentLog, isOwnerDm: () => false, detectPublicIp: false });
+  privacy.add("10.1.2.3");
+  const { sandbox } = fixture("owner_anywhere", privacy);
+  const out = await sandbox.exec("seq 1 5000", { maxOutputBytes: 4096 });
+  expect(out.truncated).toBe(true);
+  expect(out.stdout).toStartWith("1\n2\n3\n");
+  expect(out.stdout.length).toBeGreaterThan(4096);
+});
+
+test("sandbox tail checks are bounded and only trim prefixes of registered IPv4 addresses", () => {
+  const privacy = new PrivacyGuard({ log: silentLog, isOwnerDm: () => false, detectPublicIp: false });
+  privacy.add("10.1.2.3");
+  const text = "1 ".repeat(128 * 1024) + "x";
+  const start = performance.now();
+  const tail = privacy.unfinishedTail(text);
+  expect(performance.now() - start).toBeLessThan(50);
+  // Other tests register secrets process-wide. Adding an address must not extend their overlap.
+  expect(tail).toBe(unfinishedSecretTail(text));
+  expect(tail).toBeLessThan(4);
+  for (const prefix of ["10.1.2", "10[.]1[.]2", "10 dot 1 dot 2", "10 . 1 . 2"]) {
+    expect(privacy.unfinishedTail("address " + prefix)).toBe(prefix.length);
+  }
+  for (const other of ["10.1.2.3", "10.2.3", "210.1.2", "1 2 3\n"]) expect(privacy.unfinishedTail(other)).toBe(unfinishedSecretTail(other));
+});
+
+test.skipIf(!LINUX)("complete server details reach the owner while records and cut edges stay private", async () => {
+  const privacy = new PrivacyGuard({ log: silentLog, isOwnerDm: () => true, detectPublicIp: false });
+  const value = "internal.example.net";
+  privacy.add(value);
+  const { services, executor, sandbox, repos } = fixture("owner_anywhere", privacy);
+  const out = await executor.execute(call("sandbox_exec", { command: "printf " + value }), toolCtx(services));
+  expect(out.content).toContain(value);
+  expect(repos.sandboxRuns.list()[0]!.stdoutHead).not.toContain(value);
+  sandbox.writeFile("owner.txt", value);
+  const whole = sandbox.readFile("owner.txt").content;
+  expect(whole).toBe(value);
+  expect(privacy.forModel(whole, false)).not.toContain(value);
+  expect(sandbox.readFile("owner.txt", 12).content).not.toContain("internal.exa");
+});
+
+test("a cut through overlapping protected values covers both outer edges", () => {
+  const privacy = new PrivacyGuard({ log: silentLog, isOwnerDm: () => false, detectPublicIp: false });
+  privacy.add("alpha.beta");
+  privacy.add("beta.gamma");
+  expect(privacy.protectedAround("alpha.beta.gamma", 8)).toEqual({ from: 0, to: 16 });
+  registerSecret("qrsABCDEF");
+  registerSecret("ABCDEFtuv");
+  expect(privacy.protectedAround("qrsABCDEFtuv", 6)).toEqual({ from: 0, to: 12 });
 });

@@ -169,16 +169,20 @@ export function longestSecret(): number {
 }
 
 /**
- * The registered secret in `text` that position `index` falls strictly inside (one that begins at `index` is not cut
- * there), as character positions; the earliest when several do. Null when an edge at `index` cuts no secret.
+ * The outer bounds of all registered secrets straddling a cut, including overlapping occurrences.
  */
 export function secretAround(text: string, index: number): { from: number; to: number } | null {
-  let best: { from: number; to: number } | null = null;
+  let from = index;
+  let to = index;
   for (const s of secrets) {
-    const i = text.indexOf(s, Math.max(0, index - s.length + 1));
-    if (i !== -1 && i < index && (!best || i < best.from)) best = { from: i, to: i + s.length };
+    const start = Math.max(0, index - s.length + 1);
+    const window = text.slice(start, index + s.length - 1);
+    const first = window.indexOf(s);
+    if (first === -1) continue;
+    from = Math.min(from, start + first);
+    to = Math.max(to, start + window.lastIndexOf(s) + s.length);
   }
-  return best;
+  return from < index ? { from, to } : null;
 }
 
 /**

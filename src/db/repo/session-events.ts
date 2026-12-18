@@ -200,11 +200,11 @@ export class SessionEventsRepo {
 
   /** The newest compaction event of a lane, if any: the digest of tool work older than it. */
   latestCompaction(laneKey: string, threadId?: string): SessionEvent | null {
-    // Old unthreaded resets had no topic marker and applied to the whole DM.
+    // Old resets had no topic marker in their metadata and applied to the whole DM.
     const row = this.db
       .query<Row, [string, string | null]>(
         `SELECT * FROM session_events WHERE lane_key = ? AND kind = 'compaction'
-         AND (?2 IS NULL OR thread_id = ?2 OR (thread_id = '' AND json_extract(meta_json, '$.fresh') = 1
+         AND (?2 IS NULL OR thread_id = ?2 OR (json_extract(meta_json, '$.fresh') = 1
               AND json_extract(meta_json, '$.threadId') IS NULL))
          ORDER BY id DESC LIMIT 1`,
       )

@@ -477,7 +477,7 @@ export class KbSyncService {
         }
       }
       for (const path of Array.isArray(result.unchanged) ? result.unchanged : []) {
-        if (typeof path === "string" && previous.has(path) && !seen.has(path)) {
+        if (typeof path === "string" && available.has(path) && !seen.has(path)) {
           seen.add(path);
           stats.unchanged++;
         }

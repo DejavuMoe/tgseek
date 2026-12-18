@@ -1,4 +1,3 @@
-import { consolidateDeterministic } from "../src/memory/consolidator";
 /**
  * Slash commands (v0.6.4): the core's command router. A message that
  * starts with `/name` is a command only when the conversation offers that
@@ -16,6 +15,7 @@ import type { Repos } from "../src/db/repo";
 import { defaultLocale, t, type Locale } from "../src/i18n";
 import type { LlmRegistry } from "../src/llm/registry";
 import { Logger } from "../src/logger";
+import { consolidateDeterministic } from "../src/memory/consolidator";
 import { ProfileStore } from "../src/memory/profile";
 import { PluginHooks, type CommandInvocation, type PluginCommandEntry } from "../src/plugins/hooks";
 import { PluginScopes } from "../src/plugins/scopes";
@@ -1449,13 +1449,21 @@ test("a DM reset in A leaves B's request and tool work available", async () => {
   expect(JSON.stringify(p.llm.calls.at(-1)!.messages)).toContain("BookMarker");
   await p.deliver("/retry", undefined, { threadId: "A" });
   expect(p.llm.calls).toHaveLength(2);
+  // Legacy resets covered every topic even when issued in a specific topic.
+  p.repos.sessionEvents.append({
+    scopeKey: OWNER_DM, laneKey: OWNER_DM, callerId: OWNER_ID, threadId: "A", turnId: "legacy-topic", seq: 0,
+    kind: "compaction", content: "", meta: { fresh: true, throughId: p.repos.sessionEvents.lastId(OWNER_DM) },
+  });
+  await p.deliver("/retry", undefined, b);
+  expect(p.llm.calls).toHaveLength(2);
+  await p.deliver("find another book", undefined, b);
   // Old unthreaded cuts still cover every topic.
   p.repos.sessionEvents.append({
     scopeKey: OWNER_DM, laneKey: OWNER_DM, callerId: OWNER_ID, turnId: "legacy", seq: 0,
     kind: "compaction", content: "", meta: { fresh: true, throughId: p.repos.sessionEvents.lastId(OWNER_DM) },
   });
   await p.deliver("/retry", undefined, b);
-  expect(p.llm.calls).toHaveLength(2);
+  expect(p.llm.calls).toHaveLength(3);
   p.shutdown.abort();
 });
 
