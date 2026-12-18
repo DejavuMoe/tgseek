@@ -9,6 +9,7 @@ A guide for people who run tgseek. It assumes you have never seen the code. For 
 - [Getting started](getting-started.md): from an empty directory to the first answer in a group.
 
 - [Models, costs and daily budgets](models.md) explains conversation overrides, backup providers and cost estimates.
+- [Voice, images and search by meaning](multimodal.md): the `stt`, `tts`, `image` and `embedding` slots, voice replies, the image and speech tools, speech prices and embedding batches.
 
 ## Channels
 

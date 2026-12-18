@@ -14,7 +14,7 @@ import { PluginWebhookRegistry } from "../src/plugins/webhooks";
 import { scopeFromKey } from "../src/scope";
 import {
   ConnectorTooLargeError, defineChannelDriver, defineCommand, defineKbImporter, definePlaybook, definePlugin, defineTool,
-  PluginBudgetError, PluginPermissionError, PluginScopeError, PluginStorageError, PluginToolError, ReadOnlyViolationError,
+  PluginBudgetError, PluginHttpError, PluginPermissionError, PluginScopeError, PluginStorageError, PluginToolError, ReadOnlyViolationError,
   z, type ChannelInstanceContext, type PlaybookContext, type PluginApi, type PluginPermissions, type ToolContext,
 } from "../src/sdk";
 import { MIN_INTERVAL_MS, STORAGE_LIMITS, toPluginDefinition } from "../src/sdk/runtime";
@@ -273,7 +273,7 @@ test("executor validates input, scrubs failures and separates copied model image
   const retained = w.tools.specs().find(t => t.name === tool.name)!;
   await w.manager.disable(id);
   expect(saved.signal.aborted).toBe(true);
-  expect(() => saved.storage.keys()).toThrow(PluginScopeError);
+  expect(() => saved.storage.keys()).toThrow(PluginStorageError);
   await expect(retained.execute({}, ctx)).rejects.toThrow(/unavailable/);
 });
 
@@ -488,7 +488,7 @@ test("a retained API cannot put registrations back after disable", async () => {
     () => api.tool(tool), () => api.command(command), () => api.on("member", () => {}),
     () => api.webhook(() => new Response()), () => api.provide("search", search),
     () => api.provide("kb-importer", importer), () => api.every(MIN_INTERVAL_MS, () => {}),
-  ]) expect(register).toThrow(/inactive/);
+  ]) expect(register).toThrow(/not active/);
   expect(w.hooks.has("member")).toBe(false);
   expect(w.hooks.allCommands()).toEqual([]);
   expect(w.tools.has(tool.name)).toBe(false);
@@ -497,17 +497,16 @@ test("a retained API cannot put registrations back after disable", async () => {
   expect(w.kb.importerViews()).toEqual([]);
 });
 
-// Known lifecycle gaps in runtime.ts. Remove .failing when these handles honor the mount lifetime.
-test.failing("a stopped plugin cannot write through its retained plugin-wide storage", async () => {
+test("a stopped plugin cannot write through its retained plugin-wide storage", async () => {
   const w = world({ storage: ["plugin"] });
   await w.enable();
   const { storage } = w.api;
   await w.manager.disable(id);
-  expect(() => storage.set("late", "value")).toThrow();
+  expect(() => storage.set("late", "value")).toThrow(PluginStorageError);
   expect(w.repos.pluginKv.get(id, "", "late")).toBeNull();
 });
 
-test.failing("a stopped plugin cannot send a request through its retained HTTP handle", async () => {
+test("a stopped plugin cannot send a request through its retained HTTP handle", async () => {
   let received = 0;
   using server = Bun.serve({
     hostname: "127.0.0.1", port: 0,
@@ -517,6 +516,6 @@ test.failing("a stopped plugin cannot send a request through its retained HTTP h
   await w.enable();
   const { http } = w.api;
   await w.manager.disable(id);
-  await expect(http.getText(server.url.origin)).rejects.toThrow();
+  await expect(http.getText(server.url.origin)).rejects.toThrow(PluginHttpError);
   expect(received).toBe(0);
 });
