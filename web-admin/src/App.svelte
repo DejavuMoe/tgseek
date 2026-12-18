@@ -12,7 +12,7 @@
   import {
     clearUnsaved, confirmDiscard, connection, devMode, flushRemovals, navigate, navIntent, route, setTerminal, terminal, toast, type Route,
   } from "./lib/ui.svelte";
-  import { tick, untrack } from "svelte";
+  import { tick } from "svelte";
   import Agent from "./views/Agent.svelte";
   import Automation from "./views/Automation.svelte";
   import Channels from "./views/Channels.svelte";
@@ -151,16 +151,7 @@
     document.title = phase === "app" && item ? t(item.label) + " - tgseek" : "tgseek " + t("brand.console");
   });
 
-  // ---- Where the operator is: page direction and scroll positions ------------------------
-
-  /** Pages enter from the side of the navigation they are on: further down the list slides up, and back. */
-  let enterFrom = $state<"below" | "above" | "">("");
-  let lastIndex = untrack(() => currentIndex);
-  $effect.pre(() => {
-    const index = currentIndex;
-    enterFrom = index === lastIndex ? "" : index > lastIndex ? "below" : "above";
-    lastIndex = index;
-  });
+  // ---- Where the operator is: scroll positions -------------------------------------------
 
   /**
    * Scroll position of every screen visited in this session (by its hash). A link or a command opens a screen at
@@ -305,28 +296,28 @@
     <a class="skip-link" href="#main" onclick={(event) => { event.preventDefault(); main?.focus(); }}>{t("app.skipToContent")}</a>
     <header class="mobile-bar">
       <a class="mobile-brand" href="#/dashboard" aria-label={"tgseek " + t("brand.console")}>
-        <Mark size={26} /><span class="brand-name">tgseek</span>
+        <Mark size={24} /><span class="brand-name">tgseek</span>
       </a>
       <span class="mobile-title truncate" aria-hidden="true">{currentLabel}</span>
-      <button class="btn ghost icon sm" type="button" aria-label={t("palette.title")} aria-haspopup="dialog" onclick={openPalette}><Icon name="search" size={17} /></button>
+      <button class="btn ghost icon sm" type="button" aria-label={t("palette.title")} aria-haspopup="dialog" onclick={openPalette}><Icon name="search" /></button>
       <button class="btn ghost sm mobile-menu" type="button" bind:this={menuButton} aria-controls="app-sidebar"
         aria-expanded={menuOpen} aria-label={t("app.openMenu")} onclick={openMenu}>
-        <Icon name="menu" size={18} /><span>{t("app.menu")}</span>
+        <Icon name="menu" /><span>{t("app.menu")}</span>
       </button>
     </header>
     {#if menuOpen}<div class="backdrop nav-backdrop" role="presentation" onclick={closeMenu}></div>{/if}
     <aside class="sidebar" id="app-sidebar">
       <div class="sidebar-head">
         <a class="brand" href="#/dashboard" aria-label={"tgseek " + t("brand.console")}>
-          <Mark size={32} />
-          <span class="brand-text"><span class="brand-name">tgseek</span><span class="brand-sub">{t("brand.tagline")}</span></span>
+          <Mark size={24} />
+          <span class="brand-text"><span class="brand-name">tgseek</span></span>
         </a>
         <button class="btn ghost icon sm sidebar-close" type="button" bind:this={menuClose} aria-label={t("app.closeMenu")} onclick={closeMenu}>
           <Icon name="x" />
         </button>
       </div>
       <button class="palette-trigger" type="button" aria-haspopup="dialog" aria-keyshortcuts={MOD_KEY === "⌘" ? "Meta+K" : "Control+K"} onclick={openPalette}>
-        <Icon name="search" size={15} /><span class="grow truncate">{t("palette.trigger")}</span><kbd class="kbd">{MOD_KEY} K</kbd>
+        <Icon name="search" /><span class="grow truncate">{t("palette.trigger")}</span><kbd class="kbd">{MOD_KEY} K</kbd>
       </button>
       <nav class="nav" aria-label={t("nav.main")}>
         {#each NAV_GROUPS as group, index (index)}
@@ -345,7 +336,7 @@
         <Appearance accents={false} />
         <div class="footer-row">
           <div class="runtime" title={connection.online ? t("app.connected") : t("app.disconnected")}>
-            <span class="dot {connection.online ? 'ok live' : 'danger'}"></span><span class="truncate">tgseek {version || "…"}</span>
+            <span class="dot {connection.online ? 'ok' : 'danger'}"></span><span class="truncate">tgseek {version || "…"}</span>
             <span class="sr-only">{connection.online ? t("app.connected") : t("app.disconnected")}</span>
           </div>
           <button class="btn ghost sm" type="button" onclick={logout}><Icon name="logout" size={14} />{t("app.logout")}</button>
@@ -355,7 +346,7 @@
     <div class="workbench">
       {#if devMode.on}
         <div class="dev-banner" role="status">
-          <Icon name="alert" size={15} />
+          <Icon name="alert" />
           <span class="grow"><strong>{t("pdev.banner")}</strong> {t("pdev.bannerBody")}</span>
           {#if route.current !== "extensions" || route.sub !== "installed"}
             <button class="btn sm" type="button" onclick={() => navigate("extensions", "installed")}>{t("pdev.bannerLink")}</button>
@@ -365,7 +356,7 @@
       <main class="main" id="main" tabindex="-1" bind:this={main} {onscroll}>
         <div class="container">
           {#key route.current}
-            <div class="page" class:from-below={enterFrom === "below"} class:from-above={enterFrom === "above"}>
+            <div class="page">
               {#if route.current === "dashboard"}<Dashboard />
               {:else if route.current === "channels"}<Channels />
               {:else if route.current === "models"}<Models />
@@ -386,10 +377,10 @@
 <Toasts />
 
 <style>
-  /* While plugin development mode is on: a strip above every page, in the warning color. */
+  /* While plugin development mode is on: a strip flush above every page, in the warning color. */
   .dev-banner {
-    display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-height: 44px; padding: 8px 14px; flex-shrink: 0;
-    border-radius: var(--r-lg); background: var(--warn-soft); color: var(--fg); font-size: 13px; line-height: 20px; overflow-wrap: anywhere;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-height: var(--h-lg); padding: 6px 16px; flex-shrink: 0;
+    background: var(--warn-soft); color: var(--fg); font-size: var(--text-sm); line-height: var(--lh-sm); overflow-wrap: anywhere;
   }
   .dev-banner > :global(svg) { flex-shrink: 0; color: var(--warn-fg); }
   .dev-banner > .grow { flex: 1 1 240px; }

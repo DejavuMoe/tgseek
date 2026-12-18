@@ -28,7 +28,11 @@
     value = copy;
   }
 
-  const hint = (field: FieldSpec) => [field.description, field.default !== undefined ? t("schema.default", { value: JSON.stringify(field.default) }) : ""].filter(Boolean).join(" · ");
+  /** What a field is for, then its default in brackets. */
+  const hint = (field: FieldSpec) => {
+    const fallback = field.default !== undefined ? t("schema.default", { value: JSON.stringify(field.default) }) : "";
+    return field.description && fallback ? t("common.paren", { a: field.description, b: fallback }) : field.description || fallback;
+  };
 
   function listText(field: FieldSpec): string {
     return drafts[field.key] ?? (Array.isArray(value[field.key]) ? (value[field.key] as string[]).join("\n") : "");
@@ -71,7 +75,7 @@
 </script>
 
 {#if fields.length === 0}
-  <p class="fg-3">{t("schema.noFields")}</p>
+  <p class="fg-2">{t("schema.noFields")}</p>
 {:else}
   <div class="form">
     {#each fields as field (field.key)}

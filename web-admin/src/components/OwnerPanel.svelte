@@ -87,8 +87,8 @@
 
 <Section title={t("own.title")} description={t("own.desc")}>
   {#snippet actions()}
-    <button class="btn sm" type="button" onclick={() => (manualOpen = !manualOpen)} disabled={channels.length === 0}><Icon name="plus" size={13} />{t("own.manual")}</button>
-    <button class="btn primary sm" type="button" disabled={pairing} onclick={pair}><span class:spin={pairing}><Icon name={pairing ? "refresh" : "key"} size={13} /></span>{t("own.pair")}</button>
+    <button class="btn sm" type="button" onclick={() => (manualOpen = !manualOpen)} disabled={channels.length === 0}><Icon name="plus" size={14} />{t("own.manual")}</button>
+    <button class="btn primary sm" type="button" disabled={pairing} onclick={pair}><span class:spin={pairing}><Icon name={pairing ? "refresh" : "key"} size={14} /></span>{t("own.pair")}</button>
   {/snippet}
 
   {#if code}
@@ -144,8 +144,8 @@
                 <td class="mono break-anywhere">{owner.platformUserId}</td>
                 <td class="break-anywhere">{owner.displayName || "—"}</td>
                 <td class="cell-nowrap"><Badge>{owner.verifiedVia === "pairing_code" ? t("own.via.pairing_code") : owner.verifiedVia === "web_admin" ? t("own.via.web_admin") : owner.verifiedVia}</Badge></td>
-                <td class="fg-3 cell-nowrap">{datetime(owner.createdAt)}</td>
-                <td class="cell-actions"><button class="btn ghost sm danger-fg" type="button" onclick={() => revoke(owner)}>{t("own.revoke")}</button></td>
+                <td class="fg-2 cell-nowrap">{datetime(owner.createdAt)}</td>
+                <td class="cell-actions"><button class="btn ghost sm danger" type="button" onclick={() => revoke(owner)}>{t("own.revoke")}</button></td>
               </tr>
             {/each}
           </tbody>

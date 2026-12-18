@@ -79,7 +79,7 @@
 <span class="hold-wrap">
   <button class="{klass} hold" class:holding={phase === "holding"} class:held={phase === "busy"} class:ok-fg={phase === "done"} type="button"
     disabled={disabled || phase === "busy"} aria-label={name ?? (iconOnly ? label : undefined)}
-    title={hint ?? (iconOnly ? label + " · " + t("hold.hint") : t("hold.hint"))}
+    title={hint ?? (iconOnly ? t("common.paren", { a: label, b: t("hold.hint") }) : t("hold.hint"))}
     onpointerdown={(event) => { if (event.isPrimary && event.button === 0) start(); }} onpointerup={release} onpointerleave={release} onpointercancel={release}
     onkeydown={keydown} onkeyup={keyup} onblur={release} oncontextmenu={(event) => { if (phase === "holding") event.preventDefault(); }}>
     {#if iconOnly}
