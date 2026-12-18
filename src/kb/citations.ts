@@ -8,7 +8,7 @@ import type { KbChunkRow } from "../db/repo/kb";
 import { chunkLabel, sourceUrlOf } from "./index";
 
 const MAX_SOURCES = 6;
-const MARK = /\[K(\d{1,2})\]/g;
+const MARK = /\[K(\d+)\]/g;
 
 /** Markdown text of a label that cannot open a link or a tag. */
 function plain(text: string): string {
@@ -42,10 +42,11 @@ export class KbCitations {
     const used: number[] = [];
     for (const match of reply.matchAll(MARK)) {
       const n = Number(match[1]);
-      if (n >= 1 && n <= this.chunks.length && !used.includes(n)) used.push(n);
+      if (Number.isSafeInteger(n) && n >= 1 && n <= this.chunks.length && !used.includes(n)) used.push(n);
+      if (used.length === MAX_SOURCES) break;
     }
     if (used.length === 0) return null;
-    const lines = used.slice(0, MAX_SOURCES).map((n) => {
+    const lines = used.map((n) => {
       const chunk = this.chunks[n - 1]!;
       const label = plain(chunkLabel(chunk));
       const url = sourceUrlOf(chunk);

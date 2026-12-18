@@ -79,10 +79,25 @@ export class CuratedNotes {
 
   /** Whether the conversation has a note, and whether the core or the operator wrote it. */
   memoryNoteOrigin(scopeKey: string): MemoryNoteOrigin {
-    const text = this.read(scopeKey, MEMORY_NOTE_PATH);
+    return this.origin(this.read(scopeKey, MEMORY_NOTE_PATH));
+  }
+
+  private origin(text: string | null): MemoryNoteOrigin {
     if (!text) return { kind: "none" };
     const stamp = GENERATED_MARK.exec(text)?.[1];
     return stamp ? { kind: "generated", stamp } : { kind: "manual" };
+  }
+
+  /** Compare exact bodies across generation, bypassing the prompt cache. Only absence permits creation. */
+  memoryNoteSnapshot(scopeKey: string): { text: string | null; origin: MemoryNoteOrigin } | null {
+    let text: string | null;
+    try {
+      text = this.kb.read(scopeKey, MEMORY_NOTE_PATH);
+    } catch (err) {
+      if (!(err instanceof KnowledgeBaseError && err.code === "KB_NOT_FOUND")) return null;
+      text = null;
+    }
+    return { text, origin: this.origin(text) };
   }
 
   /** Writes a generated note; `stamp` identifies the memories it was written from. */

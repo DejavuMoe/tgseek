@@ -170,14 +170,13 @@ export class KbImporter {
     const replaced = this.deps.repos.kb.getDocument(scopeKey, doc.path) !== null;
     let stored: string;
     try {
-      // No charge here: the passages this write indexes are replaced by the call below, which carries it.
-      stored = this.deps.files.write(scopeKey, doc.path, content);
+      // Notify listeners, but index explicitly below so a full index is reported to the importer.
+      stored = this.deps.files.write(scopeKey, doc.path, content, doc.charge, true);
     } catch (err) {
       if (err instanceof KnowledgeBaseError) throw new KbImportError(err.code, err.message, err.status, { cause: err });
       throw err;
     }
     try {
-      // The write hook indexed it already; this call records where it came from (and reports a full index).
       const document = this.deps.index.indexContent(scopeKey, doc.path, stored, { sourceKind: doc.sourceKind, sourceRef: doc.sourceRef, createdBy: doc.createdBy, charge: doc.charge });
       if (!document) throw new KbImportError("KB_PATH", "This path is reserved for the bot's own notes.");
       return { document, path: doc.path, kind: doc.kind, replaced };
