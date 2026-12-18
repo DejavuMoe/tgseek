@@ -22,7 +22,8 @@
   import OverrideDrawer from "./OverrideDrawer.svelte";
   import PeoplePanel from "./PeoplePanel.svelte";
   import PurgeChatDrawer from "./PurgeChatDrawer.svelte";
-  import { chatName } from "./scopes";
+  import { none, open, type Overlay } from "../../lib/overlay";
+  import { chatName, workspaceEditors } from "./scopes";
   import SessionsPanel from "./SessionsPanel.svelte";
   import SummaryPanel from "./SummaryPanel.svelte";
 
@@ -44,11 +45,13 @@
   let sessTab = $state<SessTab>("turns");
   /** How many people have a profile; null until known. */
   let peopleCount = $state<number | null>(null);
-  let purging = $state<Chat | null>(null);
-  let overriding = $state(false);
-  let budgeting = $state(false);
-  let conversing = $state(false);
-  let learningOpen = $state(false);
+  /**
+   * SM-49: one drawer at a time, bound to the conversation it was opened for (never to whatever is selected later,
+   * so a drawer never reopens for another chat).
+   */
+  type Drawers = { purge: { chat: Chat }; conversation: { scopeKey: string }; budget: { scopeKey: string }; learning: { scopeKey: string }; override: { scopeKey: string } };
+  let drawer = $state<Overlay<Drawers>>(none);
+  const closeDrawer = () => (drawer = none);
   /** Bumped after a purge so the open panels reload what is left. */
   let revision = $state(0);
   let workspace = $state<HTMLElement>();
@@ -126,9 +129,14 @@
     { value: "sources", label: t("kb.tab.sources") },
   ]);
 
-  // Every switch below asks first when an editor inside (note, summary, drawer) holds unsaved edits.
+  /**
+   * Every switch below asks first when an editor of the workspace (a note, the answer mode, a summary) holds unsaved
+   * edits; only those editors are dropped (SM-03). Drawers are modal and hold their own.
+   */
+  const discardWorkspace = () => confirmDiscard(workspaceEditors(selected));
+
   async function select(next: string) {
-    if (next === selected || !(await confirmDiscard())) return;
+    if (next === selected || !(await discardWorkspace())) return;
     selected = next;
     tab = "memory";
     if (kbTab === "sharing" || kbTab === "answer") kbTab = "docs";
@@ -138,7 +146,7 @@
   }
 
   async function switchMode(next: Mode) {
-    if (mode === next || !(await confirmDiscard())) return;
+    if (mode === next || !(await discardWorkspace())) return;
     mode = next;
     if (next === "sessions") void loadRecordScopes();
     // People have no knowledge base of their own: the knowledge view opens on the global one.
@@ -146,17 +154,17 @@
   }
 
   async function switchTab(next: Tab) {
-    if (tab === next || !(await confirmDiscard())) return;
+    if (tab === next || !(await discardWorkspace())) return;
     tab = next;
   }
 
   async function switchKbTab(next: KbTab) {
-    if (kbTab === next || !(await confirmDiscard())) return;
+    if (kbTab === next || !(await discardWorkspace())) return;
     kbTab = next;
   }
 
   async function switchSessTab(next: SessTab) {
-    if (sessTab === next || !(await confirmDiscard())) return;
+    if (sessTab === next || !(await discardWorkspace())) return;
     sessTab = next;
   }
 
@@ -166,7 +174,7 @@
   }
 
   async function purged(result: PurgeResult) {
-    purging = null;
+    drawer = none;
     if (result.deleted.chatRemoved) selected = "global";
     revision++;
     await loadChats();
@@ -267,7 +275,7 @@
         </div>
       {:else if mode === "markdown"}
         <div class="workspace-header">
-          {#if chat}{@render chatHeader(chat)}{:else}<div class="stack"><h2>{t("kb.global")}</h2><span class="cell-sub">{t("kb.globalDesc")}</span></div>{/if}
+          {#if chat}{@render chatHeader(chat)}{:else}<h2>{t("kb.global")}</h2>{/if}
         </div>
         <Tabs label={t("kb.tabs")} value={kbTab} onchange={switchKbTab} options={kbTabs} />
         <div class="workspace-body">
@@ -288,17 +296,17 @@
       {:else if chat}
         <div class="workspace-header">
           {@render chatHeader(chat)}
-          <button class="btn sm" type="button" onclick={() => (conversing = true)}><Icon name="message" size={13} />{t("conv.button")}</button>
-          <button class="btn sm" type="button" onclick={() => (budgeting = true)}><Icon name="settings" size={13} />{t("ctxb.button")}</button>
-          <button class="btn sm" type="button" onclick={() => (learningOpen = true)}><Icon name="sparkles" size={13} />{t("lchat.button")}</button>
-          <button class="btn sm" type="button" onclick={() => (overriding = true)}><Icon name="bot" size={13} />{t("mem.tab.persona")}</button>
+          <button class="btn sm" type="button" onclick={() => (drawer = open<Drawers, "conversation">("conversation", { scopeKey: chat.scopeKey }))}><Icon name="message" size={14} />{t("conv.button")}</button>
+          <button class="btn sm" type="button" onclick={() => (drawer = open<Drawers, "budget">("budget", { scopeKey: chat.scopeKey }))}><Icon name="settings" size={14} />{t("ctxb.button")}</button>
+          <button class="btn sm" type="button" onclick={() => (drawer = open<Drawers, "learning">("learning", { scopeKey: chat.scopeKey }))}><Icon name="sparkles" size={14} />{t("lchat.button")}</button>
+          <button class="btn sm" type="button" onclick={() => (drawer = open<Drawers, "override">("override", { scopeKey: chat.scopeKey }))}><Icon name="bot" size={14} />{t("mem.tab.persona")}</button>
         </div>
         {#if !chat.isMember}
           <div class="workspace-alert">
             <Notice tone="warn">
               <div class="notice-row">
                 <span class="grow"><strong>{t("mem.notMember")}</strong> {t("mem.notMemberBody")}</span>
-                <button class="btn danger-solid" type="button" onclick={() => (purging = chat)}><Icon name="trash" size={14} />{t("mem.purge")}</button>
+                <button class="btn danger-solid" type="button" onclick={() => (drawer = open<Drawers, "purge">("purge", { chat }))}><Icon name="trash" size={14} />{t("mem.purge")}</button>
               </div>
             </Notice>
           </div>
@@ -314,11 +322,13 @@
   </div>
 </div>
 
-{#if purging}<PurgeChatDrawer chat={purging} rules={acl.filter((rule) => rule.scopeKey === purging?.scopeKey)} onclose={() => (purging = null)} onpurged={purged} />{/if}
-{#if conversing && chat}<ConversationDrawer scopeKey={chat.scopeKey} onclose={() => (conversing = false)} onsaved={() => (conversing = false)} />{/if}
-{#if budgeting && chat}<ContextBudgetDrawer scopeKey={chat.scopeKey} onclose={() => (budgeting = false)} onsaved={() => (budgeting = false)} />{/if}
-{#if learningOpen && chat}<LearningChatDrawer scopeKey={chat.scopeKey} onclose={() => (learningOpen = false)} onsaved={() => (learningOpen = false)} />{/if}
-{#if overriding && chat}<OverrideDrawer scopeKey={chat.scopeKey} {chats} onclose={() => (overriding = false)} onsaved={() => (overriding = false)} />{/if}
+{#if drawer.kind === "purge"}
+  {@const target = drawer.chat}
+  <PurgeChatDrawer chat={target} rules={acl.filter((rule) => rule.scopeKey === target.scopeKey)} onclose={closeDrawer} onpurged={purged} />
+{:else if drawer.kind === "conversation"}<ConversationDrawer scopeKey={drawer.scopeKey} onclose={closeDrawer} onsaved={closeDrawer} />
+{:else if drawer.kind === "budget"}<ContextBudgetDrawer scopeKey={drawer.scopeKey} onclose={closeDrawer} onsaved={closeDrawer} />
+{:else if drawer.kind === "learning"}<LearningChatDrawer scopeKey={drawer.scopeKey} onclose={closeDrawer} onsaved={closeDrawer} />
+{:else if drawer.kind === "override"}<OverrideDrawer scopeKey={drawer.scopeKey} {chats} onclose={closeDrawer} onsaved={closeDrawer} />{/if}
 
 <style>
   .memory-tab { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 20px; }

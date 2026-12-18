@@ -62,8 +62,8 @@
 <Drawer title={lesson ? t("lsn.drawer.edit") : t("lsn.drawer.add")} subtitle={scopeLabel} {dirty} {busy} {onclose}>
   <form id="lesson-form" class="form" onsubmit={save}>
     {#if lesson}
-      <p class="fg-2 break-anywhere">
-        {t("lsn.f.reachIs", { reach: lessonKindLabel(lesson.kind) })}{#if lesson.subject}{" · "}<span class="mono">{lesson.subjectName || lesson.subject}</span>{/if}
+      <p class="meta fg-2 break-anywhere">
+        <span>{t("lsn.f.reachIs", { reach: lessonKindLabel(lesson.kind) })}</span>{#if lesson.subject}<span class="mono">{lesson.subjectName || lesson.subject}</span>{/if}
       </p>
     {:else}
       <div class="form-grid" class:one={!needsSubject}>

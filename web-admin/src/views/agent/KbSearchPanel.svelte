@@ -46,7 +46,6 @@
 </script>
 
 <div class="kbs">
-  <p class="panel-note"><Icon name="info" size={14} />{t("kbs.desc")}</p>
   <form class="card card-body form" onsubmit={search}>
     <Field label={t("kbs.query")} error={queryError} group>
       <div class="kbs-row">
@@ -102,6 +101,6 @@
   .kbs-row { display: flex; flex-wrap: wrap; gap: 8px; }
   .kbs-row > .input { flex: 1 1 240px; min-width: 0; }
   .kbs-row > .btn { flex-shrink: 0; }
-  .kbs-rank { flex-shrink: 0; width: 24px; height: 24px; border-radius: 999px; background: var(--fill-2); display: inline-grid; place-items: center; font-size: 12px; color: var(--fg-2); }
-  .kbs-path { display: flex; min-width: 0; font-size: 12.5px; color: var(--fg-3); }
+  .kbs-rank { flex-shrink: 0; width: 24px; height: 24px; border-radius: var(--r-xs); background: var(--fill-2); display: inline-grid; place-items: center; font-size: var(--text-sm); color: var(--fg-2); }
+  .kbs-path { display: flex; min-width: 0; font-size: var(--text-sm); color: var(--fg-2); }
 </style>

@@ -62,14 +62,14 @@
         </div>
       </Notice>
     {:else if !view}
-      <p class="fg-3" role="status">{t("common.loading")}</p>
+      <p class="fg-2" role="status">{t("common.loading")}</p>
     {:else}
       <div class="card settings">
         <Setting title={t("lchat.switch")} description={t("lchat.hint")}>
           <Switch checked={enabled} disabled={busy} label={t("lchat.switch")} onchange={(next) => (enabled = next)} />
         </Setting>
       </div>
-      <p class="fg-3">{t("lchat.global")}</p>
+      <p class="fg-2">{t("lchat.global")}</p>
     {/if}
     {#if error}<p class="form-error" role="alert">{error}</p>{/if}
   </form>
