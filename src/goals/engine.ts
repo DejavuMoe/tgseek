@@ -344,7 +344,8 @@ export class GoalEngine {
     if (terminal(goal.status) && !terminal(status) && goals.countActive(goal.scopeKey) >= MAX_ACTIVE_GOALS_PER_SCOPE) {
       throw new GoalError(msg("goals.error.limitResume", { max: MAX_ACTIVE_GOALS_PER_SCOPE }), 409);
     }
-    if (terminal(status)) {
+    // A leftover heartbeat would otherwise run as a one-shot follow-up.
+    if (terminal(status) || (goal.cadenceMin > 0 && cadence === 0 && next.nextWakeAt === undefined)) {
       next.nextWakeAt = null;
     } else if (next.nextWakeAt === undefined && status === "active") {
       const cadenceChanged = next.cadenceMin !== undefined && next.cadenceMin !== goal.cadenceMin;

@@ -12,7 +12,7 @@ import { WebAdminServer } from "../src/web-admin";
 import { MAX_LOG_STREAMS } from "../src/web-admin/agent-routes";
 import { handleDevUpload } from "../src/web-admin/plugin-routes";
 import { handleAdminApi, localDailyTrend, type WebAdminDeps } from "../src/web-admin/routes";
-import { FakeLlm, freshRepos, GROUP_ID, GROUP_SCOPE, INSTANCE, makePort, makeServices, PLATFORM, silentLog, TEST_KEY, TEST_KEYS } from "./helpers";
+import { FakeLlm, freshRepos, GROUP_ID, GROUP_SCOPE, INSTANCE, makePort, makeServices, OWNER_ID, PLATFORM, silentLog, TEST_KEY, TEST_KEYS, toolCtx } from "./helpers";
 
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
@@ -51,7 +51,7 @@ function fixture() {
     if (duringRead) req.json = async () => { duringRead(); return data; };
     return handleAdminApi(req, url, deps);
   }
-  return { repos, deps, goals, runtimeSettings, api };
+  return { repos, deps, goals, runtimeSettings, api, executor, services };
 }
 
 test("WA-01 refresh cannot recreate deleted rows or overwrite concurrent edits", async () => {
@@ -100,6 +100,16 @@ test("WA-02 removing cadence clears a pending heartbeat even across pause, but k
   expect(await patch({ cadenceMin: 0 })).toBe(1234);
 });
 
+test("WA-02 goal_manage clears a heartbeat through the shared engine", async () => {
+  const { goals, executor, services } = fixture();
+  services.goals = goals;
+  const g = goals.create({ ...goal, byOwner: true, ownerId: OWNER_ID });
+  const args = { action: "update", goal_id: g.id, cadence_minutes: 0 };
+  const result = await executor.execute({ id: "update", name: "goal_manage", argumentsJson: JSON.stringify(args) }, toolCtx(services, { scopeKey }));
+  expect(result.isError).toBeFalsy();
+  expect(goals.store.get(g.id)!.nextWakeAt).toBeNull();
+});
+
 test("WA-03 create and patch bound state by UTF-8 bytes without truncation", async () => {
   const { api, goals } = fixture();
   const stateMd = "中".repeat(5461) + "a";
@@ -128,6 +138,13 @@ test("WA-04 rejected and failed settings writes leave the live privacy set untou
   expect((await put({ sandboxEnv: {}, sensitiveValues: ["du80-persisted"] })).status).toBe(200);
   expect(containsRegisteredSecret("du80-persisted")).toBe(true);
   expect((await put({ sensitiveValues: [], sandboxEnv: { LABEL: "du80-persisted" } })).status).toBe(400);
+});
+
+test("WA-04 sensitive values match case-insensitively starting at six characters", () => {
+  const { runtimeSettings } = fixture();
+  runtimeSettings.update({ sandboxEnv: { LABEL: "prefix-du80xY" }, sensitiveValues: ["du80x"] });
+  expect(runtimeSettings.update({ defaultLocale: "en" }).defaultLocale).toBe("en");
+  expect(() => runtimeSettings.update({ sensitiveValues: ["DU80XY"] })).toThrow("sandboxEnv.LABEL");
 });
 
 test("WA-05 provider deletion lists every primary and fallback reference", async () => {
@@ -282,8 +299,26 @@ async function listener() {
   const login = await call("auth/login", "POST", { username: "admin", password });
   headers.set("cookie", login.headers.get("set-cookie")!.split(";")[0]!);
   headers.set("x-csrf-token", (await login.json() as { csrfToken: string }).csrfToken);
-  return { ...w, call };
+  function respond(path: string, method: string, body?: string, timeout?: (seconds?: number) => void) {
+    const url = new URL(base + path);
+    const req = new Request(url, { method, headers, body });
+    if (body !== undefined) req.headers.set("content-length", String(Buffer.byteLength(body)));
+    return server.respond(req, url, "127.0.0.1", timeout);
+  }
+  return { ...w, call, respond };
 }
+
+test("WA-16 sync owns its timeout and job reviews receive the extended idle timeout", async () => {
+  const { respond } = await listener();
+  const timeouts: Array<number | undefined> = [];
+  const record = (seconds?: number) => timeouts.push(seconds);
+  await respond("kb-sources/1/run", "POST", "{}", record);
+  await respond("kb-sources/1", "DELETE", undefined, record);
+  await respond("jobs/review", "GET", undefined, record);
+  await respond("jobs/review", "POST", "{}", record);
+  await respond("kb-sources/1", "GET", undefined, record);
+  expect(timeouts).toEqual([0, 0, undefined, undefined]);
+});
 
 test("WA-16 real listener keeps manual sync and concurrent delete alive past 15 seconds", async () => {
   const { deps, call } = await listener();
@@ -314,7 +349,7 @@ test("WA-17 slow log readers release their slots and drain only a bounded queue"
 });
 
 test("WA-18 full CJK summaries and persona layers fit only on their PUT routes", async () => {
-  const { repos, call } = await listener();
+  const { repos, call, respond } = await listener();
   const key = { scopeKey, threadId: "" };
   repos.summaries.upsert({ ...key, summary: "old", lastMsgId: "1", msgCount: 1 });
   const summary = "中".repeat(32000);
@@ -329,8 +364,9 @@ test("WA-18 full CJK summaries and persona layers fit only on their PUT routes",
   for (const path of ["agent/persona", "agent/persona/scopes/" + scope]) {
     expect(await put(path, { identity: layer, rules: layer, ownerPrefs: layer })).toBe(200);
   }
-  expect(await put("settings", { summary })).toBe(413);
-  expect(await put("summaries", { summary: summary.repeat(2) })).toBe(413);
+  // Windows may reset an upload when Bun sends the 413 before reading the request body.
+  expect((await respond("settings", "PUT", JSON.stringify({ summary }))).status).toBe(413);
+  expect((await respond("summaries", "PUT", JSON.stringify({ summary: summary.repeat(2) }))).status).toBe(413);
 });
 
 test("WA-19 text and file manifests enforce the same byte limit on both upload paths", async () => {
