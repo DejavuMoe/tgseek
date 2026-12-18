@@ -1,10 +1,11 @@
 import type { Db } from "../client";
+import type { ToolAudit } from "../../tools/audit";
 
 /** Tool records are kept this long (DU-112): long enough to look into last week's runs, short enough to stay small. */
 export const TOOL_AUDIT_RETENTION_MS = 14 * 86_400_000;
 
-/** A stored record is cut to this many characters of JSON; a cut record says so. */
-export const TOOL_AUDIT_MAX_CHARS = 16_000;
+/** Maximum UTF-8 size of the JSON stored per turn. */
+export const MAX_AUDIT_JSON_BYTES = 16_000;
 
 export interface ToolAuditRow {
   turnId: string;
@@ -26,11 +27,54 @@ interface Row {
   audit_json: string;
 }
 
+function emptyAudit(kind: string, scopeKey: string): ToolAudit {
+  return {
+    v: 1, runKind: kind === "job" || kind === "goal" || kind === "bg" ? kind : "live",
+    initiator: "", identity: { callerId: null, role: "none" }, executionScope: scopeKey, slot: "",
+    availability: { offered: [], deferred: [], excluded: {}, missing: [] },
+    offeredSets: [], requests: [], loaded: [], calls: [],
+  };
+}
+
+function auditJson(row: ToolAuditRow): string {
+  const full = JSON.stringify(row.audit);
+  if (Buffer.byteLength(full) <= MAX_AUDIT_JSON_BYTES) return full;
+
+  // Keep the arrays the console indexes even when their contents must go.
+  const empty = emptyAudit(row.runKind, row.scopeKey);
+  const audit = { ...empty, ...row.audit, truncated: true, offeredSets: [] };
+  audit.availability = { ...empty.availability, ...audit.availability, excluded: {} };
+  let json = JSON.stringify(audit);
+  if (Buffer.byteLength(json) <= MAX_AUDIT_JSON_BYTES) return json;
+  audit.availability = empty.availability;
+  json = JSON.stringify(audit);
+  if (Buffer.byteLength(json) <= MAX_AUDIT_JSON_BYTES) return json;
+
+  // Reserve space for the overflow count before adding back complete calls in order.
+  const minimal = {
+    ...empty, truncated: true, initiator: audit.initiator, identity: audit.identity, slot: audit.slot,
+    moreCalls: (audit.moreCalls ?? 0) + audit.calls.length,
+  };
+  if (Buffer.byteLength(JSON.stringify(minimal)) > MAX_AUDIT_JSON_BYTES) Object.assign(minimal, empty);
+  let remaining = MAX_AUDIT_JSON_BYTES - Buffer.byteLength(JSON.stringify(minimal));
+  for (const call of audit.calls) {
+    remaining -= Buffer.byteLength(JSON.stringify(call)) + (minimal.calls.length ? 1 : 0);
+    if (remaining < 0) break;
+    minimal.calls.push(call);
+    minimal.moreCalls--;
+  }
+  return JSON.stringify(minimal);
+}
+
 function toRow(row: Row): ToolAuditRow {
   let audit: Record<string, unknown> = {};
   try {
     const parsed: unknown = JSON.parse(row.audit_json);
     if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) audit = parsed as Record<string, unknown>;
+    if (audit.truncated === true) {
+      const empty = emptyAudit(row.run_kind, row.scope_key);
+      audit = { ...empty, ...audit, availability: { ...empty.availability, ...(audit.availability ?? {}) } };
+    }
   } catch {
     // an unreadable record reads as empty
   }
@@ -45,13 +89,7 @@ export class ToolAuditsRepo {
   constructor(private readonly db: Db) {}
 
   save(row: ToolAuditRow): void {
-    let json = JSON.stringify(row.audit);
-    if (json.length > TOOL_AUDIT_MAX_CHARS) {
-      // The large lists go first; what the turn did stays.
-      const { excluded: _excluded, offeredSets: _sets, ...rest } = row.audit;
-      json = JSON.stringify({ ...rest, truncated: true });
-      if (json.length > TOOL_AUDIT_MAX_CHARS) json = JSON.stringify({ truncated: true, v: row.audit.v ?? 1 });
-    }
+    const json = auditJson(row);
     this.db.query(
       `INSERT INTO tool_audits (turn_id, scope_key, lane_key, run_kind, job_id, created_at, audit_json)
        VALUES ($turn, $scope, $lane, $kind, $job, $at, $json)
