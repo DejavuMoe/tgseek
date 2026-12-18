@@ -20,5 +20,5 @@ export const schema = messages({
   "schema.integerNeeded": "A whole number is required.",
   "schema.numberNeeded": "A number is required.",
   "schema.outOfRange": "Must be between {min} and {max}.",
-  "schema.jsonObjectHint": "A JSON object. Unset keys use their defaults; never put secrets here.",
+  "schema.jsonObjectHint": "A JSON object. Unset keys use their defaults. Never put secrets here.",
 });
