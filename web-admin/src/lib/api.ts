@@ -5,6 +5,7 @@ import type {
   KnowledgeNote, LearningChatView, LearningEvent, LearningEventsResponse, LearningKind, LearningOverview, LearningStatus, Lesson, LessonKind,
   KbSourcesResponse, KbSourceStats, KbSourceView, LessonsResponse, PluginDevStatus, PluginRuntimeView,
 } from "./types";
+import { RequestCache } from "./request-cache";
 import { connection } from "./ui.svelte";
 
 /**
@@ -87,12 +88,54 @@ export class ApiError extends Error {
 let csrf = "";
 let onUnauthorized: () => void = () => {};
 
+/**
+ * The page-level GET answers of this session and the requests on the way (SM-02): an answer fetched before a
+ * change, or in the previous session, is neither kept nor handed to a later caller.
+ */
+const cache = new RequestCache();
+/** Aborts every request of the session when it ends (signed out, expired, or a new sign-in). */
+let session = new AbortController();
+
+function newSession(): void {
+  session.abort(new DOMException("The session ended.", "AbortError"));
+  session = new AbortController();
+  cache.newEpoch();
+}
+
+/** A new session (or none): requests still on the way are cancelled and nothing fetched before is kept. */
 export function setCsrf(token: string): void {
   csrf = token;
-  // A new session (or none) never sees answers fetched for the previous one.
-  cache.clear();
+  newSession();
+}
+/** The session ended (SM-01 effects `abortRequests`, `clearCsrf`, `clearCache`). */
+export function endSession(): void {
+  csrf = "";
+  newSession();
+}
+/** The signal every request of the current session carries. */
+export function sessionSignal(): AbortSignal {
+  return session.signal;
+}
+/** The session counter of the cache: an answer tagged with an older one belongs to a previous session. */
+export function sessionEpoch(): number {
+  return cache.epoch;
 }
 export function handleUnauthorized(fn: () => void): void { onUnauthorized = fn; }
+
+/** The caller's signal and the session's together: either one cancels the request. */
+function withSession(signal?: AbortSignal): AbortSignal {
+  const own = session.signal;
+  if (!signal) return own;
+  if (typeof AbortSignal.any === "function") return AbortSignal.any([own, signal]);
+  const both = new AbortController();
+  const stop = (from: AbortSignal) => () => both.abort(from.reason);
+  if (own.aborted || signal.aborted) both.abort((own.aborted ? own : signal).reason);
+  else {
+    own.addEventListener("abort", stop(own), { once: true });
+    signal.addEventListener("abort", stop(signal), { once: true });
+  }
+  return both.signal;
+}
 
 // ---- Stale-while-revalidate -------------------------------------------------------
 
@@ -101,22 +144,17 @@ export function handleUnauthorized(fn: () => void): void { onUnauthorized = fn; 
  * once and its own refresh replaces it a moment later; pointing at a navigation link fetches them ahead.
  */
 const CACHED = new Set(["overview", "providers", "channels", "jobs", "onboarding", "secrets", "presets", "settings"]);
-const cache = new Map<string, { at: number; data: unknown }>();
-/** GET requests on the way, by path: a prefetch and the page's own load share one request. */
-const inflight = new Map<string, Promise<unknown>>();
 
 /** The last answer to `path` (a copy the caller may change) and when it came; undefined when there is none. */
 export function peek<T>(path: string): { data: T; at: number } | undefined {
-  const hit = cache.get(path);
-  return hit ? { data: structuredClone(hit.data) as T, at: hit.at } : undefined;
+  return cache.peek<T>(path);
 }
 
 /** Fetches `paths` ahead of a page that needs them, unless a recent answer is cached or one is on the way. */
 export function prefetch(paths: readonly string[], maxAge = 15_000): void {
   if (!csrf) return;
   for (const path of paths) {
-    const hit = cache.get(path);
-    if ((hit && Date.now() - hit.at < maxAge) || inflight.has(path)) continue;
+    if (cache.fresh(path, maxAge)) continue;
     api(path).catch(() => {});
   }
 }
@@ -127,10 +165,11 @@ async function send<T>(path: string, init: RequestInit, headers: Record<string, 
     // The service words its errors in the console's language. A DELETE also goes out while the page closes
     // (a removal whose Undo window had not ended yet).
     response = await fetch("/api/" + path, {
-      ...init, headers: { ...headers, "x-tgseek-locale": i18n.lang }, credentials: "same-origin", keepalive: init.method === "DELETE",
+      ...init, signal: withSession(init.signal ?? undefined),
+      headers: { ...headers, "x-tgseek-locale": i18n.lang }, credentials: "same-origin", keepalive: init.method === "DELETE",
     });
   } catch (err) {
-    // A request the caller cancelled is not a connection problem.
+    // A request the caller cancelled (or that the end of the session cancelled) is not a connection problem.
     if (err instanceof DOMException && err.name === "AbortError") throw err;
     connection.online = false;
     throw new ApiError(0, t("common.connectFailed"));
@@ -153,30 +192,33 @@ async function send<T>(path: string, init: RequestInit, headers: Record<string, 
   return data as T;
 }
 
+/** Something changes: answers fetched before it (or still on the way while it runs) would show the state before it. */
+async function mutation<T>(request: () => Promise<T>): Promise<T> {
+  cache.mutated();
+  try {
+    return await request();
+  } finally {
+    cache.mutated();
+  }
+}
+
 export async function api<T = unknown>(path: string, method = "GET", body?: unknown, signal?: AbortSignal): Promise<T> {
   const headers: Record<string, string> = { accept: "application/json" };
   if (body !== undefined) headers["content-type"] = "application/json";
   if (method !== "GET" && csrf) headers["x-csrf-token"] = csrf;
   const request = () => send<T>(path, { method, body: body === undefined ? undefined : JSON.stringify(body), ...(signal ? { signal } : {}) }, headers);
-  if (method !== "GET") {
-    const result = await request();
-    // Something changed: cached answers would show the state before it for a moment.
-    cache.clear();
-    return result;
-  }
+  if (method !== "GET") return mutation(request);
   if (!CACHED.has(path)) return request();
-  // One request per path at a time (a double click, a prefetch racing the page's own load).
-  const shared = !signal && inflight.get(path);
-  if (shared) return structuredClone(await shared) as T;
-  const pending = request();
-  if (!signal) inflight.set(path, pending);
-  try {
-    const data = await pending;
-    cache.set(path, { at: Date.now(), data: structuredClone(data) });
+  // A caller with its own signal may cancel its request: it neither joins nor is joined.
+  if (signal) {
+    const ticket = cache.begin();
+    const data = await request();
+    cache.commit(path, ticket, data);
     return data;
-  } finally {
-    if (inflight.get(path) === pending) inflight.delete(path);
   }
+  // One request per path at a time (a double click, a prefetch racing the page's own load), within one session
+  // and between two changes only.
+  return cache.share(path, request);
 }
 
 export const enc = encodeURIComponent;
@@ -276,10 +318,10 @@ export async function loadTemplates<T>(): Promise<T[]> {
 
 /** Sends `multipart/form-data` (a plugin upload); the browser sets the boundary itself. */
 export async function upload<T = unknown>(path: string, form: FormData): Promise<T> {
-  return send<T>(path, { method: "POST", body: form }, { accept: "application/json", ...(csrf ? { "x-csrf-token": csrf } : {}) });
+  return mutation(() => send<T>(path, { method: "POST", body: form }, { accept: "application/json", ...(csrf ? { "x-csrf-token": csrf } : {}) }));
 }
 
 /** Sends one file as the raw request body (`POST`), typed by `contentType`. */
 export async function uploadRaw<T = unknown>(path: string, body: Blob, contentType: string): Promise<T> {
-  return send<T>(path, { method: "POST", body }, { accept: "application/json", "content-type": contentType, ...(csrf ? { "x-csrf-token": csrf } : {}) });
+  return mutation(() => send<T>(path, { method: "POST", body }, { accept: "application/json", "content-type": contentType, ...(csrf ? { "x-csrf-token": csrf } : {}) }));
 }

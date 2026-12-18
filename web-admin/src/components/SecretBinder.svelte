@@ -1,6 +1,7 @@
 <script lang="ts">
   import { list } from "../lib/format";
   import { t } from "../lib/i18n.svelte";
+  import { back, boundName, fromFields, previousOf, type SecretBinding } from "../lib/secret-binding";
   import { SECRET_KIND_IDS, SECRET_NAME_RE, type SecretDraft } from "../lib/secrets";
   import type { Secret } from "../lib/types";
   import { secretKindLabel } from "../views/labels";
@@ -11,8 +12,13 @@
   /**
    * Binds one vault secret to a settings field: pick an existing secret by name, or write a new one.
    * The value never comes back from the server; a new secret is created by the parent when the form saves.
+   * "Back to the list" returns to the secret bound before the new-secret form opened (`previous`), never to the
+   * typed name of a secret that does not exist. `onbinding` reports the whole binding (SM-16) on every change.
    */
-  let { label, hint = "", name = $bindable(""), draft = $bindable(null), secrets, consumer, configured = true, suggestedKind = "", allowedKinds = [], required = false }: {
+  let {
+    label, hint = "", name = $bindable(""), draft = $bindable(null), previous = $bindable(""), onbinding, secrets, consumer, configured = true,
+    suggestedKind = "", allowedKinds = [], required = false,
+  }: {
     label: string; hint?: string;
     /** The kind this field expects; pre-fills a new secret. */
     suggestedKind?: string;
@@ -23,6 +29,9 @@
     name?: string;
     /** A secret that is about to be created; set while the "new secret" form is open. */
     draft?: SecretDraft | null;
+    /** The name bound before the "new secret" form opened; "Back to the list" restores it. */
+    previous?: string;
+    onbinding?: (binding: SecretBinding) => void;
     secrets: Secret[];
     /** The consumer id the secret is released to, e.g. `channel:telegram-main`. */
     consumer: string;
@@ -54,9 +63,15 @@
     draft.kind = next === "custom" ? "" : next;
   }
 
+  /** The binding the two bound values stand for. */
+  const binding = $derived(fromFields(name, draft, previous));
+  $effect(() => { onbinding?.(binding); });
+
   function pick(next: string) {
     if (next === NEW) {
       customMode = false;
+      // What was bound stays remembered for "Back to the list".
+      previous = previousOf(binding);
       draft = { name: "", kind: suggestedKind || allowedKinds.find((kind) => kind !== "*") || "api_key", value: "" };
       name = "";
     } else {
@@ -64,13 +79,19 @@
       name = next;
     }
   }
+
+  function backToPick() {
+    const restored = back(binding);
+    draft = null;
+    name = boundName(restored) ?? "";
+  }
 </script>
 
 {#if !configured}
   <Field label={label} hint={t("chan.f.noVault")}><input class="input" disabled /></Field>
 {:else if draft}
   <div class="secret-draft" role="group" aria-label={label}>
-    <div class="row"><span class="field-label grow">{label}</span><button class="btn ghost sm" type="button" onclick={() => { draft = null; }}>{t("chan.f.backToPick")}</button></div>
+    <div class="row"><span class="field-label grow">{label}</span><button class="btn ghost sm" type="button" onclick={backToPick}>{t("chan.f.backToPick")}</button></div>
     <div class="form-grid">
       <Field label={t("chan.f.secretName")} error={nameBad ? t("secret.nameRule") : taken ? t("secret.nameTaken") : ""}>
         <input class="input mono" autocomplete="off" spellcheck="false" bind:value={draft.name} oninput={() => { name = draft?.name ?? ""; }} />
