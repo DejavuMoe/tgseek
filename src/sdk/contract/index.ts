@@ -96,6 +96,7 @@ export {
   ConnectorHttpError,
   ConnectorTooLargeError,
   PluginBudgetError,
+  PluginHttpError,
   PluginPermissionError,
   PluginScopeError,
   PluginStorageError,
