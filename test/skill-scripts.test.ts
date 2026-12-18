@@ -182,13 +182,16 @@ describe("SK-1 · files in a skill", () => {
     expect(codeOf(() => validateSkillFiles({ "x.sh": "curl -H 'token: skill-script-secret-7781'" }))).toBe("SKILL_FILE_SECRET");
     expect(codeOf(() => validateSkillFiles({ "x.sh": "KEY=sk-proj-abcdefghijklmnop1234" }))).toBe("SKILL_FILE_SECRET");
     expect(codeOf(() => validateSkillFiles({ "x.sh": "echo ok" }, { scrub: (t) => t.replace("ok", "**") }))).toBe("SKILL_FILE_SECRET");
+    let failure: unknown;
     try {
       validateSkillFiles({ "x.sh": "skill-script-secret-7781" });
     } catch (err) {
-      // The message names the file, never the value.
-      expect(errorText(err, "en")).toContain("x.sh");
-      expect(errorText(err, "en")).not.toContain("7781");
+      failure = err;
     }
+    expect(failure).toBeInstanceOf(Error);
+    // The message names the file, never the value.
+    expect(errorText(failure, "en")).toContain("x.sh");
+    expect(errorText(failure, "en")).not.toContain("7781");
   });
 
   test("the mirror on disk holds exactly the current files; revisions and rollback cover them", () => {

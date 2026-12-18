@@ -166,11 +166,6 @@ export class KbRepo {
     return row ? toDocument(row) : null;
   }
 
-  getDocumentById(id: number): KbDocument | null {
-    const row = this.db.query<DocumentRow, [number]>("SELECT * FROM kb_documents WHERE id = ?").get(id);
-    return row ? toDocument(row) : null;
-  }
-
   listDocuments(scopeKey: string): KbDocument[] {
     return this.db.query<DocumentRow, [string]>("SELECT * FROM kb_documents WHERE scope_key = ? ORDER BY path ASC").all(scopeKey).map(toDocument);
   }

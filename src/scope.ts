@@ -133,10 +133,6 @@ export function instanceIdOfScope(key: string): string | null {
   return parseScopeKey(key)?.instanceId ?? null;
 }
 
-export function isChatType(value: string): value is ChatType {
-  return (CHAT_TYPES as readonly string[]).includes(value);
-}
-
 /** Scope type of a conversation kind: private → dm, group → chat, channel → channel. */
 export function scopeTypeForChat(chatType: ChatType): ConversationScopeType {
   return chatType === "private" ? "dm" : chatType === "group" ? "chat" : "channel";

@@ -49,7 +49,6 @@ export const playgroundInputSchema = z.strictObject({
   maxTokens: z.number().int().min(1).max(32_000).optional(),
   timeoutMs: z.number().int().min(1_000).max(300_000).optional(),
 });
-export type PlaygroundInput = z.input<typeof playgroundInputSchema>;
 
 export interface PlaygroundToolCall {
   round: number;

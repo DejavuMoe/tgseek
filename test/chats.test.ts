@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { HIDDEN, PrivacyGuard } from "../src/privacy";
+import { hiddenMarker, PrivacyGuard } from "../src/privacy";
 import { CAPABILITIES, type Capability, scopeKeyOf } from "../src/scope";
 import { createToolExecutor } from "../src/tools";
 import { buildExport } from "../src/tools/chats";
@@ -244,7 +244,8 @@ describe("chat history tools", () => {
     w.say(GROUP_SCOPE, "7", "小明", "本群的话", H);
     const r = await w.call("chat_history_query", w.ctxFor("7", ["chat", "mod"]), { scopeKey: OTHER_SCOPE, scope_key: OTHER_SCOPE, chat_id: OTHER_GROUP });
     expect(r.content).not.toContain("别的群的秘密");
-    if (!r.isError) expect(r.data.messages.map((m: { text: string }) => m.text)).toEqual(["本群的话"]);
+    expect(r.isError).toBe(false);
+    expect(r.data.messages.map((m: { text: string }) => m.text)).toEqual(["本群的话"]);
   });
 
   test("export labels [主人] / [机器人] / members and goes to the current chat", async () => {
@@ -299,7 +300,7 @@ describe("chat history tools", () => {
     const w = toolWorld(guard);
     w.say(GROUP_SCOPE, "7", "小明", "服务器在 203.0.113.45 吧", H);
     await w.call("chat_history_export", w.ctxFor("7", ["chat", "mod"]), { format: "txt" });
-    expect(w.fake.documents[0]!.content).toContain(HIDDEN);
+    expect(w.fake.documents[0]!.content).toContain(hiddenMarker());
     expect(w.fake.documents[0]!.content).not.toContain("203.0.113.45");
   });
 
