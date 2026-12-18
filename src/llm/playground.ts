@@ -180,19 +180,20 @@ export class Playground {
     const model = { providerId: target.provider.id, modelId: target.modelId, protocol: target.provider.protocol, slot };
     for (let round = 0; round < PLAYGROUND_MAX_ROUNDS; round++) {
       signal?.throwIfAborted();
+      const last = round === PLAYGROUND_MAX_ROUNDS - 1;
       const response = await this.deps.llm.generateWith(target, {
         slot: slot ?? "chat",
         purpose: "playground",
         quiet: true,
         sessionKey: "playground",
         messages,
-        ...(definitions.length ? { tools: definitions, toolChoice: "auto" as const } : {}),
+        ...(definitions.length ? { tools: definitions, toolChoice: last ? "none" : "auto" } : {}),
         ...(signal ? { abortSignal: signal } : {}),
       });
       callLatencyMs.push(response.latencyMs);
       addUsage(response.usage);
-      const last = round === PLAYGROUND_MAX_ROUNDS - 1;
-      if (!response.toolCalls.length || !definitions.length || last) {
+      if (last && response.toolCalls.length) break;
+      if (!response.toolCalls.length || !definitions.length) {
         return {
           text: redact(response.text), model, toolCalls, usage, rounds: round + 1,
           latencyMs: Math.round(performance.now() - started), callLatencyMs,

@@ -1,7 +1,7 @@
 import type { Provider } from "../../db/repo/providers";
 import { applyChatSearch, chatSearchCitations, guessChatSearchDialects, isChatSearchDialect } from "../search-dialects";
 import { documentFilename, LlmError, uniqueCitations, type AdapterRequest, type LlmGenerateResult, type LlmMessage, type LlmToolCall, type ProtocolAdapter } from "../types";
-import { baseHeaders, cleanSchema, eventJson, joinUrl, requestJson, requestStream, strictJsonSchema, streamError } from "./http";
+import { baseHeaders, type MeteredRequest, responseItems, cleanSchema, eventJson, joinUrl, requestJson, requestStream, strictJsonSchema, streamError } from "./http";
 
 interface OpenAiToolCall {
   id?: string;
@@ -63,7 +63,7 @@ function toOpenAiMessages(messages: LlmMessage[]): unknown[] {
 function textOf(content: string | Array<{ type?: string; text?: string }> | null | undefined): string {
   if (!content) return "";
   if (typeof content === "string") return content;
-  return content
+  return responseItems(content)
     .filter((p) => p.type === "text" && typeof p.text === "string")
     .map((p) => p.text)
     .join("");
@@ -119,11 +119,19 @@ function build(req: AdapterRequest): { url: string; headers: Record<string, stri
   return { url: joinUrl(target.provider.baseUrl, "chat/completions"), headers, body };
 }
 
+function usageOf(usage: OpenAiResponse["usage"]) {
+  return usage ? {
+    inputTokens: usage.prompt_tokens ?? 0,
+    outputTokens: usage.completion_tokens ?? 0,
+    cachedTokens: usage.prompt_tokens_details?.cached_tokens,
+  } : undefined;
+}
+
 function parse(raw: OpenAiResponse, searched = false): Omit<LlmGenerateResult, "latencyMs"> {
-  const choice = raw.choices?.[0];
+  const choice = responseItems(raw.choices)[0];
   const citations = searched ? uniqueCitations(chatSearchCitations(raw)) : [];
-  if (!choice?.message) throw new LlmError("OpenAI response has no choices[0].message");
-  const toolCalls: LlmToolCall[] = (choice.message.tool_calls ?? [])
+  if (!choice?.message || typeof choice.message !== "object" || Array.isArray(choice.message)) throw new LlmError("OpenAI response has no choices[0].message");
+  const toolCalls: LlmToolCall[] = responseItems(choice.message.tool_calls)
     .filter((tc) => tc.function?.name)
     .map((tc, i) => ({
       id: tc.id || `call_${i}_${Date.now().toString(36)}`,
@@ -136,13 +144,7 @@ function parse(raw: OpenAiResponse, searched = false): Omit<LlmGenerateResult, "
     toolCalls,
     reasoning: reasoning || undefined,
     finishReason: choice.finish_reason,
-    usage: raw.usage
-      ? {
-          inputTokens: raw.usage.prompt_tokens ?? 0,
-          outputTokens: raw.usage.completion_tokens ?? 0,
-          cachedTokens: raw.usage.prompt_tokens_details?.cached_tokens,
-        }
-      : undefined,
+    usage: usageOf(raw.usage),
     ...(citations.length ? { citations } : {}),
   };
 }
@@ -154,7 +156,7 @@ export const openAiAdapter: ProtocolAdapter = {
     return parse((await requestJson("POST", url, headers, body, req.signal, req.target.provider.id)) as OpenAiResponse, !!req.nativeSearch);
   },
 
-  async stream(req, onDelta) {
+  async stream(req: MeteredRequest, onDelta) {
     const { url, headers, body } = build(req);
     const response = await requestStream(
       url,
@@ -180,9 +182,12 @@ export const openAiAdapter: ProtocolAdapter = {
       }
       const chunk = eventJson<OpenAiChunk>(event);
       if (!chunk) continue;
+      if (chunk.usage) {
+        usage = chunk.usage;
+        req.onUsage?.(usageOf(usage)!);
+      }
       if (chunk.error) throw streamError(chunk.error);
-      if (chunk.usage) usage = chunk.usage;
-      const choice = chunk.choices?.[0];
+      const choice = responseItems(chunk.choices)[0];
       if (!choice) continue;
       seen = true;
       const delta = choice.delta ?? {};
@@ -195,8 +200,18 @@ export const openAiAdapter: ProtocolAdapter = {
         text += delta.content;
         onDelta({ type: "text", text: delta.content });
       }
-      for (const part of delta.tool_calls ?? []) {
-        const index = part.index ?? calls.size;
+      for (const part of responseItems(delta.tool_calls)) {
+        let index = part.index;
+        if (index === undefined && part.id) index = [...calls].find(([, call]) => call.id === part.id)?.[0];
+        if (index === undefined) {
+          if (part.function?.name) {
+            index = calls.size;
+            while (calls.has(index)) index++;
+          } else {
+            if (part.id || calls.size !== 1) throw new LlmError("stream interrupted: ambiguous tool call");
+            index = calls.keys().next().value!;
+          }
+        }
         let call = calls.get(index);
         if (!call) {
           call = { id: "", name: "", args: "" };
@@ -212,6 +227,7 @@ export const openAiAdapter: ProtocolAdapter = {
       }
       if (choice.finish_reason) finishReason = choice.finish_reason;
     }
+    if ([...calls.values()].some(call => !call.name)) throw new LlmError("stream interrupted: unnamed tool call");
     if (!seen) throw new LlmError("OpenAI stream ended without a choice");
     // A stream that just stops is a cut connection, not a short answer.
     if (!done && !finishReason) throw new LlmError("stream interrupted: the OpenAI answer never finished");

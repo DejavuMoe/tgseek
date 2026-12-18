@@ -1,5 +1,5 @@
 import type { SpendFilter, SpendSnapshot, UsageRepo, UsageSpend } from "../db/repo/usage";
-import { startOfLocalDay } from "../learning/safety";
+import { localDate } from "../util/time";
 import type { Scope } from "../scope";
 import type { RuntimeSettingsValues } from "../settings";
 
@@ -118,9 +118,24 @@ export class BudgetService {
     return Object.values(this.limits()).some(enabled);
   }
 
+  private day?: { date: string; start: number };
+
   private today() {
     const now = this.now();
-    return { now, day: startOfLocalDay(now, this.deps.timeZone) };
+    const zone = this.deps.timeZone;
+    const date = localDate(now, zone);
+    if (date !== this.day?.date) {
+      // Find the first instant of this date, even if midnight was skipped or occurred twice.
+      let low = now - 48 * 3_600_000;
+      let high = now;
+      while (high - low > 1) {
+        const mid = Math.floor((low + high) / 2);
+        if (localDate(mid, zone) === date) high = mid;
+        else low = mid;
+      }
+      this.day = { date, start: high };
+    }
+    return { now, day: this.day.start };
   }
 
   dayStart(): number {

@@ -2,7 +2,7 @@ import { BudgetExhaustedError } from "./budget";
 import { escapeHtml } from "../format/html";
 import type { Repos } from "../db/repo";
 import { defaultLocale, errorParam, errorText, joinList, t, td, type Key, type Locale, type Param } from "../i18n";
-import type { ModelMeta, Protocol, Provider } from "../db/repo/providers";
+import type { ModelMeta, ModelSlot, Protocol, Provider } from "../db/repo/providers";
 import type { Logger } from "../logger";
 import { mediaKindOf } from "./model-catalog";
 import type { ProbeReport } from "./registry";
@@ -200,6 +200,12 @@ export function backupAllowed(state: FallbackState, backup: { training: boolean 
   return state.mode !== "auto" || state.allowTraining || backup.training === false;
 }
 
+export function fallbackTargets(repos: Repos, slot: ModelSlot | null): FallbackTarget[] {
+  const state = loadFallbackState(repos);
+  const shared = state.mode === "off" ? [] : state.backups.filter((backup) => backupAllowed(state, backup));
+  return [...(slot?.fallbacks ?? []), ...shared];
+}
+
 function saveFallbackState(repos: Repos, state: FallbackState): void {
   repos.settings.set(STATE_KEY, JSON.stringify(state));
 }
@@ -377,6 +383,8 @@ function trainingText(locale: Locale, training: boolean | null): string {
 
 export class FallbackManager {
   private readonly now: () => number;
+  private generation = 0;
+  private rediscover = false;
   private running: Promise<FallbackState> | null = null;
   private timers: Array<ReturnType<typeof setTimeout>> = [];
   private readonly abort = new AbortController();
@@ -400,6 +408,8 @@ export class FallbackManager {
   stop(): void {
     for (const t of this.timers) clearTimeout(t);
     this.timers = [];
+    this.generation++;
+    this.rediscover = false;
     this.abort.abort(new Error("shutdown"));
   }
 
@@ -409,10 +419,22 @@ export class FallbackManager {
    */
   refresh(opts: { force?: boolean; allowTraining?: boolean } = {}): Promise<FallbackState> {
     if (this.running) return this.running;
-    this.running = this.discover(opts).finally(() => {
-      this.running = null;
-    });
+    if (opts.force || opts.allowTraining !== undefined) this.generation++;
+    this.running = this.runDiscovery(opts);
     return this.running;
+  }
+
+  private async runDiscovery(opts: { force?: boolean; allowTraining?: boolean }): Promise<FallbackState> {
+    try {
+      let result = await this.discover(opts);
+      while (this.rediscover && !this.abort.signal.aborted && this.status().mode === "auto") {
+        this.rediscover = false;
+        result = await this.discover({});
+      }
+      return result;
+    } finally {
+      this.running = null;
+    }
   }
 
   /** Pins one fallback chosen by the owner, replacing any chain (always probed first unless skipped). */
@@ -442,6 +464,7 @@ export class FallbackManager {
       if (!provider) throw new FallbackChainError(`Provider ${target.providerId} does not exist.`);
       if (!provider.enabled) throw new FallbackChainError(`Provider ${target.providerId} is disabled.`);
     }
+    const generation = ++this.generation;
     const before = this.status();
     const pinned = new Set(before.mode === "manual" ? before.backups.map(keyOf) : []);
     const toProbe = opts.skipProbe ? [] : chain.filter((target) => opts.probeAll || !pinned.has(keyOf(target)));
@@ -449,6 +472,10 @@ export class FallbackManager {
     const failed = probes.find((entry) => !entry.probe.ok);
     if (failed) return { state: this.status(), probes, failed };
     const current = this.status();
+    if (generation !== this.generation || this.abort.signal.aborted) return { state: current, probes };
+    for (const { providerId } of chain) {
+      if (!this.deps.repos.providers.get(providerId)?.enabled) throw new FallbackChainError(`Provider ${providerId} is no longer available.`);
+    }
     // What discovery learned about a model's training policy stays with it.
     const known = new Map(current.backups.map((backup) => [keyOf(backup), backup.training]));
     const backups: BackupModel[] = chain.map(({ providerId, modelId }) => ({ providerId, modelId, training: known.get(`${providerId}/${modelId}`) ?? null }));
@@ -463,6 +490,7 @@ export class FallbackManager {
       selectedAt: this.now(),
       note: td("llm.fallback.note.manual"),
     };
+    this.rediscover = false;
     saveFallbackState(this.deps.repos, state);
     return { state, probes };
   }
@@ -482,16 +510,23 @@ export class FallbackManager {
 
   /** Switches to automatic selection right away; discovery then runs in the background. Without `allowTraining` the policy is kept. */
   setAuto(allowTraining?: boolean): FallbackState {
+    this.generation++;
+    const previous = this.status();
     const state: FallbackState = {
-      ...this.status(), mode: "auto",
+      ...previous, mode: "auto",
       ...(allowTraining !== undefined ? { allowTraining, allowTrainingChosen: true } : {}),
     };
     saveFallbackState(this.deps.repos, state);
+    if (this.running && (previous.mode !== "auto" || previous.allowTraining !== state.allowTraining || previous.allowTrainingChosen !== state.allowTrainingChosen)) {
+      this.rediscover = true;
+    }
     void this.refresh().catch((err) => this.deps.log.warn("fallback discovery failed", { err }));
     return state;
   }
 
   disable(): FallbackState {
+    this.generation++;
+    this.rediscover = false;
     const state: FallbackState = { ...this.status(), mode: "off", note: td("llm.fallback.note.off") };
     saveFallbackState(this.deps.repos, state);
     return state;
@@ -552,6 +587,7 @@ export class FallbackManager {
 
     const tried: FallbackProbeOutcome[] = [];
     const backups: BackupModel[] = [];
+    let budgetStopped = false;
     for (const c of ranked.slice(0, MAX_FALLBACK_PROBES)) {
       if (this.abort.signal.aborted) return prev;
       try {
@@ -572,7 +608,10 @@ export class FallbackManager {
           if (backups.length === MAX_AUTO_FALLBACKS) break;
         }
       } catch (err) {
-        if (err instanceof BudgetExhaustedError) return prev;
+        if (err instanceof BudgetExhaustedError) {
+          budgetStopped = true;
+          break;
+        }
         const error = errorParam(err);
         tried.push({ providerId: c.provider.id, modelId: c.model.id, training: c.model.training, result: td("llm.fallback.probe.error", { error }), error });
       }
@@ -591,7 +630,7 @@ export class FallbackManager {
       })
       : "";
     const chosen = backups[0];
-    if (chosen) {
+    if (chosen && !budgetStopped) {
       const changed = chosen.providerId !== prev.providerId || chosen.modelId !== prev.modelId;
       state = {
         ...state,
@@ -621,7 +660,26 @@ export class FallbackManager {
     // A probe may fail for a passing reason, so a backup is kept through one. One the provider account may not
     // use at all (it trains on request data) is not: it would refuse every request until the next discovery.
     const refused = new Set(tried.filter((c) => TRAINING_REJECTED_RE.test(c.detail ?? c.result)).map((c) => `${c.providerId}/${c.modelId}`));
-    const retained = prev.backups.filter((backup) => backupAllowed(state, backup) && !refused.has(`${backup.providerId}/${backup.modelId}`));
+    const retained: BackupModel[] = [];
+    for (const backup of prev.backups) {
+      if (!budgetStopped && refused.has(`${backup.providerId}/${backup.modelId}`)) continue;
+      const fresh = found.find(({ provider, model }) => provider.id === backup.providerId && model.id === backup.modelId)?.model;
+      if (fresh && (fresh.free === false || fresh.tools === false || (fresh.type !== null && fresh.type !== "chat"))) continue;
+      const updated = { ...backup, training: fresh?.training ?? backup.training };
+      if (backupAllowed(state, updated)) retained.push(updated);
+    }
+    state = {
+      ...state, backups: retained,
+      providerId: retained[0]?.providerId ?? null,
+      modelId: retained[0]?.modelId ?? null,
+      training: retained[0]?.training ?? null,
+      selectedAt: retained[0] ? prev.selectedAt : null,
+    };
+    // An incomplete scan can disqualify old entries from listings but cannot report a probe outcome.
+    if (budgetStopped) {
+      saveFallbackState(repos, state);
+      return state;
+    }
     const noteFor = (locale: Locale) => {
       const parts = { retained: retained.length ? t(locale, "llm.fallback.note.retained") : "", errors: errorsNote(locale) };
       return ranked.length
@@ -629,13 +687,7 @@ export class FallbackManager {
         : t(locale, "llm.fallback.note.noneFound", parts);
     };
     const note = noteFor(defaultLocale());
-    state = {
-      ...state, checkedAt, note, candidates, backups: retained,
-      providerId: retained[0]?.providerId ?? null,
-      modelId: retained[0]?.modelId ?? null,
-      training: retained[0]?.training ?? null,
-      selectedAt: retained[0] ? prev.selectedAt : null,
-    };
+    state = { ...state, checkedAt, note, candidates };
     saveFallbackState(repos, state);
     const modelOf = (c: FallbackProbeOutcome) => `${c.providerId}/${c.modelId}`;
     log.warn("no fallback model available", { note, candidates: tried.map((c) => `${modelOf(c)}: ${candidateReason(c, "en")}`) });
