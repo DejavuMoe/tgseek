@@ -2,7 +2,7 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `v0.6.15` released on `master`, schema `v14` (`tgseek.sqlite`; `v14` adds scheduled-run integrity, DU-108 to DU-114). `@tgseek/sdk` and `create-tgseek-plugin` stay at `2.5.0` (§4.1). The official plugins live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins); its `marketplace.json` lists their versions.
+> **Current baseline**: `v0.6.16` released on `master`, schema `v14` (`tgseek.sqlite`; `v14` adds scheduled-run integrity, DU-108 to DU-114). `@tgseek/sdk` and `create-tgseek-plugin` stay at `2.5.0` (§4.1). The official plugins live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins); its `marketplace.json` lists their versions.
 >
 > **Checks every release passes**: `pnpm run build:ui` · `pnpm run typecheck` · `pnpm test` · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run release:check` · in `plugins/`: `bun test` and `build-plugins.ts --check`.
 >
@@ -350,7 +350,7 @@ Small things noticed on the way and not done (none blocks a release):
 
 **Sandbox**
 
-- [x] **DU-50 · Workspace snapshots** `v0.6.14` The owner-only `sandbox_snapshot` tool keeps up to 10 named copies of the owner workspace under `<DATA_DIR>/sandbox/snapshots/`, counted against the toolbox cap, out of reach of every shell command (Landlock).
+- [x] **DU-50 · Workspace snapshots** `v0.6.14` The owner-only `sandbox_snapshot` tool keeps up to 10 named copies of the owner workspace under `<DATA_DIR>/sandbox/snapshots/`, counted against the toolbox cap, out of reach of every shell command (Landlock). `v0.6.16` adds the console's **Workspace snapshots** panel beside the toolbox (`/api/sandbox/snapshots`: list, create or overwrite after confirmation, restore, hold-to-delete).
 - [x] **DU-51 · What a command changed**: the record of each `sandbox_exec` command lists the files it created or changed in the caller's workspace (relative path, size, `created` or `changed`; at most 50, a workspace of more than 10,000 files and folders is not compared, nor is the owner workspace while a long-running job writes into it; names and sizes only, from a listing before and after the command). It is shown in the console's sandbox activity and returned by `sandbox_history` under the same reading rule. Jobs, files sent and older records carry no list.
 
 **Found while fixing, still open**

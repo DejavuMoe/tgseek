@@ -2,7 +2,7 @@
 
 [English](../roadmap.md) | 简体中文
 
-> **当前基线**：`master` 已发布 **`v0.6.15`**，数据库结构 `v14`（`tgseek.sqlite`；`v14` 加入定时运行的完整性，DU-108 至 DU-114）。`@tgseek/sdk` 和 `create-tgseek-plugin` 保持 `2.5.0`（§4.1）。官方插件在 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)，各插件的版本见那里的 `marketplace.json`。
+> **当前基线**：`master` 已发布 **`v0.6.16`**，数据库结构 `v14`（`tgseek.sqlite`；`v14` 加入定时运行的完整性，DU-108 至 DU-114）。`@tgseek/sdk` 和 `create-tgseek-plugin` 保持 `2.5.0`（§4.1）。官方插件在 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)，各插件的版本见那里的 `marketplace.json`。
 >
 > **每次发版都要通过的检查**：`pnpm run build:ui` · `pnpm run typecheck` · `pnpm test` · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run release:check` · `plugins/` 下的 `bun test` 与 `build-plugins.ts --check`。
 >
@@ -350,7 +350,7 @@ tgseek 是一个自托管的个人助理，会从使用中学习和进化；会�
 
 **沙箱**
 
-- [x] **DU-50 · 工作区快照** `v0.6.14` 只给所有者的 `sandbox_snapshot` 工具在 `<DATA_DIR>/sandbox/snapshots/` 下保存所有者工作区最多 10 份命名副本，计入工具箱上限，任何 Shell 命令都碰不到（Landlock）。
+- [x] **DU-50 · 工作区快照** `v0.6.14` 只给所有者的 `sandbox_snapshot` 工具在 `<DATA_DIR>/sandbox/snapshots/` 下保存所有者工作区最多 10 份命名副本，计入工具箱上限，任何 Shell 命令都碰不到（Landlock）。`v0.6.16` 在控制台的工具箱旁加入**工作区快照**面板（`/api/sandbox/snapshots`：列出、创建或确认后覆盖、恢复、长按删除）。
 - [x] **DU-51 · 一条命令改了什么**：每条 `sandbox_exec` 命令的记录列出它在调用者工作区里创建或修改的文件（相对路径、大小、`created` 或 `changed`；最多 50 个，文件和文件夹合计超过 10 000 个的工作区不做比较，所有者工作区里有长任务在写入时也不做比较；只取名称和大小，来自命令前后各一次的列表）。控制台的沙箱活动显示它，`sandbox_history` 按同一条读取规则返回它。长任务、发出的文件和更早的记录没有列表。
 
 **修复过程中发现、尚未解决**
