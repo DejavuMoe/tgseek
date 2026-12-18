@@ -1505,6 +1505,8 @@ a.tile:hover { border-color: var(--border-hover); }
 .chain-editor .row-actions { gap: 2px; }
 .chain-editor .btn { border-radius: var(--r-xs); }
 .chain-index { flex: none; display: inline-grid; place-items: center; width: var(--h-inline); height: var(--h-inline); border-radius: var(--r-full); background: var(--fill-1); color: var(--fg-2); font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
+.channel-group-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin-bottom: 12px; font-size: var(--text-sm); line-height: var(--lh-sm); }
+.channel-group-meta .chips { margin-top: 0; }
 .channel-qr { overflow-wrap: anywhere; display: grid; justify-items: center; gap: 8px; margin-top: 10px; padding: 14px; border: var(--hairline) solid var(--border); border-radius: var(--r); background: var(--bg-subtle); text-align: center; }
 .channel-qr-title { font-weight: 600; }
 .channel-qr-hint { color: var(--fg); }
