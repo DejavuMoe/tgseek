@@ -1251,7 +1251,6 @@ table.table, .kv, .stats, .badge, .kbd, .tab .count, .list-meta, .cell-sub, .car
 .sidebar .brand-mark .hub-dot { fill: var(--bg-chrome); }
 .brand-text { display: grid; min-width: 0; }
 .brand-name { font-size: var(--text); font-weight: 600; line-height: var(--lh); letter-spacing: var(--tracking-tight); }
-.brand-sub { font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--fg-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .nav-group { display: grid; gap: 2px; }
 .nav-group + .nav-group { margin-top: 12px; }
 .nav-heading { padding: 4px 8px 2px; font-size: var(--text-sm); font-weight: 500; line-height: var(--lh-sm); color: var(--fg-2); }
@@ -1305,14 +1304,13 @@ table.table, .kv, .stats, .badge, .kbd, .tab .count, .list-meta, .cell-sub, .car
 .setup-step + .setup-step { border-top: var(--hairline) solid var(--border); }
 .setup-num { display: grid; place-items: center; flex-shrink: 0; width: 24px; height: 24px; border-radius: var(--r-full); background: var(--fill-1); color: var(--fg-2); font-size: var(--text-sm); font-weight: 600; }
 .setup-step.current .setup-num { background: var(--accent); color: var(--accent-ink); }
-.setup-step.done .setup-num, .setup-num.ok { background: var(--ok-soft); color: var(--ok-fg); }
+.setup-step.done .setup-num { background: var(--ok-soft); color: var(--ok-fg); }
 .setup-text { display: grid; gap: 2px; flex: 1 1 auto; min-width: 0; }
 .setup-title { font-weight: 600; }
 .setup-step:not(.current):not(.done) .setup-title { color: var(--fg-2); }
 .setup-desc { color: var(--fg-2); font-size: var(--text-sm); line-height: var(--lh-sm); overflow-wrap: anywhere; }
 /* The step's badge or button keeps its size; the description wraps instead. */
 .setup-step > .badge, .setup-step > .btn { flex-shrink: 0; align-self: center; }
-.setup-done { display: flex; align-items: center; gap: 12px; margin-bottom: 20px; padding: 10px 14px; border-radius: var(--r); background: var(--ok-soft); font-size: var(--text); }
 .tile-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
 .tile { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; gap: 10px; padding: 14px 16px; border: var(--hairline) solid var(--border); border-radius: var(--r); background: var(--bg); color: inherit; text-decoration: none; }
 a.tile:hover { border-color: var(--border-hover); }
@@ -1320,10 +1318,8 @@ a.tile:hover { border-color: var(--border-hover); }
 .tile-title { flex: 1 1 auto; font-weight: 600; }
 .tile-meta { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .tile-foot { font-size: var(--text-sm); line-height: var(--lh-sm); min-width: 0; display: flex; }
-.two-col { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; align-items: stretch; }
-.two-col > .section { margin-top: 40px; display: flex; flex-direction: column; min-width: 0; }
-.two-col > .section > .section-header { min-height: 52px; }
-.two-col > .section > .card { flex: 1 1 auto; }
+/* The usage figures and their trend share one card: a hairline parts the row of figures from the chart. */
+.usage-trend > .stats + .chart { border-top: var(--hairline) solid var(--border); }
 
 /* Sign-in & setup */
 .login { min-height: 100dvh; display: grid; place-items: center; padding: 24px 16px; position: relative; background: var(--bg-chrome); }
@@ -1387,8 +1383,6 @@ a.tile:hover { border-color: var(--border-hover); }
   .sidebar-footer .footer-row { flex-wrap: wrap; row-gap: 8px; }
   .container { padding: 24px 16px 64px; }
   .container:has(.split) { padding-bottom: 64px; }
-  .two-col { grid-template-columns: minmax(0, 1fr); gap: 0; }
-  .two-col > .section { margin-top: 32px; }
 }
 @media (max-width: 640px) {
   .container { padding: 20px 14px 56px; }
