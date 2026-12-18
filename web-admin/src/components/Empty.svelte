@@ -6,7 +6,7 @@
 </script>
 
 <div class="empty">
-  {#if icon}<span class="empty-icon"><Icon name={icon} /></span>{/if}
+  {#if icon}<span class="empty-icon"><Icon name={icon} size={20} /></span>{/if}
   <span class="empty-title">{title}</span>
   {#if hint}<span class="empty-hint">{hint}</span>{/if}
   {#if action}{@render action()}{/if}

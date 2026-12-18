@@ -22,7 +22,7 @@
 
 <section class="guide" aria-label={t("gh.title")}>
   <button class="guide-header" type="button" aria-expanded={open} onclick={() => (open = !open)}>
-    <Icon name="book" size={15} />
+    <Icon name="book" />
     <span class="guide-title grow">{t("gh.title")}</span>
     <span class="guide-toggle">{open ? t("gh.collapse") : t("gh.expand")}</span>
     <Icon name="chevron" size={14} />
@@ -48,7 +48,7 @@
               <li>
                 <code>{permission.name}</code>
                 <span class="guide-access">{permission.access}</span>
-                {#if permission.name === "Issues"}<span class="fg-3">{t("gh.s2.privateOnly")}</span>{/if}
+                {#if permission.name === "Issues"}<span class="fg-2">{t("gh.s2.privateOnly")}</span>{/if}
               </li>
             {/each}
           </ul>
