@@ -5,6 +5,7 @@ import type { ToolRunOutcome, ToolRunner } from "../llm/agent-loop";
 import type { JsonSchemaTool, LlmToolCall } from "../llm/types";
 import type { Logger } from "../logger";
 import { instanceIdOfScope, type Capability } from "../scope";
+import { ChannelToolResult } from "../sdk/contract/channel";
 import {
   CORE_GROUP, DEFER_ABOVE, LANE_GROUPS_IDLE_MS, MAX_SURFACE_LANES, SELF_SERVICE_KINDS, TOOL_LOAD, TOOL_LOAD_SPEC, WITHHELD_KINDS,
   denialCorrectionNotice, describeToolLoad, groupRank, groupsForTopic, mayActOnMembers, toolGroupOf, type DeferredGroup, type WithheldKind,
@@ -501,7 +502,18 @@ export class ToolExecutor {
     }
     try {
       const result = await route.execute(parsed.data, ctx);
-      const data = result instanceof ToolImageOutput ? result.data : result;
+      let data = result instanceof ToolImageOutput ? result.data : result;
+      if (route.nativeChannel && ChannelToolResult.is(data)) {
+        const post = data.post;
+        if (post && typeof post === "object") {
+          const { targetScopeKey = ctx.scope.key, kind, certainty } = post;
+          if (typeof targetScopeKey === "string" && instanceIdOfScope(targetScopeKey) === ctx.scope.instanceId &&
+            (kind === "text" || kind === "media") && (certainty === "sent" || certainty === "uncertain")) {
+            ctx.job?.notePost?.(targetScopeKey, kind, certainty);
+          }
+        }
+        data = data.data;
+      }
       this.log.info("tool executed", { ...audit, ok: true, ms: Math.round(performance.now() - started) });
       return {
         content: ctx.services.privacy.forModel(stringifyResult(data, spec.maxResultChars), ctx.isOwnerDm),

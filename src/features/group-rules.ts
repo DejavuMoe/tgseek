@@ -156,8 +156,11 @@ export function lockedKind(msg: InboundMessage, rules: GroupRules, ownUsername: 
   const attachments = msg.attachments ?? [];
   if (locks.stickers && attachments.some((a) => a.kind === "sticker")) return "stickers";
   if (locks.media && ((msg.images?.length ?? 0) > 0 || attachments.some((a) => a.kind !== "sticker"))) return "media";
-  // A placeholder such as `[photo]` is the platform's text, not the member's: links are read from words only.
-  if (locks.links && msg.kind !== "media" && hasLink(msg.text)) return "links";
+  if (locks.links) {
+    // Ignore media placeholder text, but always honor explicit platform targets.
+    if (msg.kind !== "media" && hasLink(msg.text)) return "links";
+    if (Array.isArray(msg.links) && msg.links.slice(0, 50).some((link) => typeof link === "string" && link.trim() !== "")) return "links";
+  }
   if (locks.botCommands && commandForOtherBot(msg.text, ownUsername)) return "botCommands";
   return null;
 }
@@ -248,7 +251,7 @@ export class GroupRuleEngine {
       return rules.senderChats !== "off" && !msg.isEdit && reportsLinked && sender.id !== msg.chatId
         ? [{ rule: "sender_chat", mode: rules.senderChats }] : [];
     }
-    if (sender.kind === "anonymous_admin" || sender.isBot || this.deps.isOwner(chat.instanceId, sender.id)) return [];
+    if (sender.kind === "anonymous_admin" || sender.isBot || (sender.kind !== "anonymous_member" && this.deps.isOwner(chat.instanceId, sender.id))) return [];
     const hits: RuleHit[] = [];
     const own = this.deps.port.identity(chat.instanceId)?.username;
     const locked = lockedKind(msg, rules, own);
@@ -258,7 +261,8 @@ export class GroupRuleEngine {
       if (entry !== null) hits.push({ rule: "blocklist", entry });
     }
     if (rules.flood.enabled && !msg.isEdit) {
-      const flood = this.countFlood(chat.scopeKey, sender.id, msg.messageId, rules);
+      const key = sender.kind === "anonymous_member" ? `anonymous:${sender.id}` : sender.id;
+      const flood = this.countFlood(chat.scopeKey, key, msg.messageId, rules);
       if (flood) hits.push({ rule: "flood", messageIds: flood });
     }
     if (rules.callAdmins && !msg.isEdit && !hits.some(removesMessage) && msg.forwardedFrom === undefined && CALL_ADMINS.test(msg.text)) {
@@ -310,14 +314,20 @@ export class GroupRuleEngine {
     const personal = hits.filter(removesMessage);
     let confirmed = false;
     if (personal.length) {
-      const role = await this.roleOf(chat, msg.sender.id, ROLE_WAIT_MS);
+      const role = msg.sender.kind === "anonymous_member" ? "member" : await this.roleOf(chat, msg.sender.id, ROLE_WAIT_MS);
       if (role === "unknown") {
         for (const hit of personal) this.record({ ...this.base(chat, hit, msg), action: hit.rule === "flood" ? "mute" : "delete", outcome: "skipped", error: "could not confirm that the sender is not an administrator" });
       }
       confirmed = role === "member";
     }
     const work = async () => {
-      if (confirmed) for (const hit of personal) await this.act(chat, msg, hit, rules);
+      if (confirmed && msg.sender.kind === "anonymous_member") {
+        // One deletion even when a lock or the blocklist coincides with a flood. No user id to mute or mention.
+        const flood = personal.find((hit) => hit.rule === "flood");
+        const ids = flood && rules.flood.deleteMessages ? flood.messageIds : [msg.messageId];
+        const deleted = await this.remove(chat, ids).catch(() => false);
+        for (const hit of personal) this.record({ ...this.base(chat, hit, msg), outcome: deleted ? "done" : "failed" });
+      } else if (confirmed) for (const hit of personal) await this.act(chat, msg, hit, rules);
       for (const hit of hits) {
         if (removesMessage(hit)) continue;
         if (hit.rule === "sender_chat") await this.senderChat(chat, msg, hit.mode);
@@ -383,7 +393,7 @@ export class GroupRuleEngine {
       scopeKey: chat.scopeKey,
       rule: hit.rule,
       action: "delete",
-      targetId: msg.sender.id,
+      targetId: msg.sender.kind === "anonymous_member" ? null : msg.sender.id,
       targetName: redact(msg.sender.name),
       messageId: msg.messageId,
       detail: redact(detail),
@@ -486,11 +496,11 @@ export class GroupRuleEngine {
     } catch {
       names = null;
     }
-    const who = mention(msg.sender.id, msg.sender.name);
+    const who = msg.sender.kind === "anonymous_member" ? escapeHtml(msg.sender.name) : mention(msg.sender.id, msg.sender.name);
     const sent = names && names.length
       ? await this.notice(chat, rules, "rules.notice.callAdmins", { user: who, admins: names.join(" ") }, { replyTo: msg.messageId, threadId: msg.threadId })
       : await this.notice(chat, rules, "rules.notice.callAdminsUnknown", { user: who }, { replyTo: msg.messageId, threadId: msg.threadId });
-    this.record({ scopeKey: chat.scopeKey, rule: "call_admins", action: "notice", targetId: msg.sender.id, targetName: msg.sender.name, messageId: msg.messageId, outcome: sent ? "done" : "failed" });
+    this.record({ ...this.base(chat, { rule: "call_admins" }, msg), action: "notice", outcome: sent ? "done" : "failed" });
   }
 
   /** Posts a notice of the rules and schedules its removal; false when it could not be sent. */
