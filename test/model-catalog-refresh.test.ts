@@ -8,6 +8,8 @@ import { MODEL_CATALOG, MODEL_CATALOG_DATE } from "../src/llm/model-catalog.data
 import { parseModelsDevCatalog } from "../src/llm/model-catalog-parse";
 import { PlaybookRegistry } from "../src/playbooks";
 import { SecretsVault } from "../src/secrets/vault";
+import { FetchError, WebFetcher } from "../src/web/fetch";
+import { BlockedUrlError } from "../src/web/ssrf";
 import { WebAdminServer, type WebAdminDeps } from "../src/web-admin";
 import { freshRepos, TEST_KEY, TEST_KEYS } from "./helpers";
 
@@ -22,6 +24,40 @@ const defaults = {
 };
 
 afterEach(clearCatalogOverlayInMemory);
+
+test("catalog JSON transport pins the public address and refuses credentials, private addresses and redirects", async () => {
+  const requests: Array<{ host: string; headers: Headers }> = [];
+  const web = new WebFetcher({
+    pin: true, lookup: async () => ["93.184.216.34"],
+    fetchImpl: async (url, init) => {
+      requests.push({ host: url.hostname, headers: new Headers(init.headers) });
+      return Response.redirect("https://127.0.0.1/internal");
+    },
+  });
+  for (const url of ["https://127.0.0.1/", "https://user:pass@models.dev/", MODEL_CATALOG_URL]) {
+    await expect(web.fetchJsonText(url, { byOwner: true })).rejects.toBeInstanceOf(BlockedUrlError);
+  }
+  expect(requests).toHaveLength(1);
+  expect(requests[0]?.host).toBe("93.184.216.34");
+  const headers = requests[0]!.headers;
+  expect(headers.get("host")).toBe("models.dev");
+  expect(headers.get("accept")).toBe("application/json");
+  expect([...headers.keys()].sort()).toEqual(["accept", "accept-language", "host", "user-agent"]);
+});
+
+test("catalog JSON transport returns complete text only and caps even oversized byte limits", async () => {
+  let data = '"鲸"';
+  const web = new WebFetcher({
+    lookup: async () => ["93.184.216.34"],
+    fetchImpl: async () => new Response(data, { headers: { "content-type": "application/json" } }),
+  });
+  expect(await web.fetchJsonText(MODEL_CATALOG_URL, { maxBytes: 5 })).toBe(data);
+  for (const maxBytes of [4, 0, -1, NaN, Infinity]) {
+    await expect(web.fetchJsonText(MODEL_CATALOG_URL, { maxBytes })).rejects.toThrow();
+  }
+  data = " ".repeat(8 * 1024 * 1024) + "{}";
+  await expect(web.fetchJsonText(MODEL_CATALOG_URL, { maxBytes: 16 * 1024 * 1024 })).rejects.toBeInstanceOf(FetchError);
+});
 
 test("first-party order, chat filters, normalized ids and all seven flags", () => {
   expect(parseModelsDevCatalog({

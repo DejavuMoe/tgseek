@@ -770,15 +770,7 @@ async function main(): Promise<void> {
   const menuInterval = setInterval(publishCommandMenus, 5 * 60_000);
   menuInterval.unref?.();
   const webAdminDeps: WebAdminDeps = {
-    fetchCatalogText: async (url) => {
-      const fetcher = new WebFetcher({
-        route: () => proxyRouter.route("webAndPlugins"), redact: redactOutbound, timeoutMs: 15_000, maxBytes: MAX_CATALOG_RESPONSE_BYTES,
-      });
-      // shortcut: fetchDocument rejects JSON and fetchClean clips it, use a public JSON method when WebFetcher exposes one.
-      const doc = await fetcher["fetchText"](url, undefined, { byOwner: true }, "json");
-      if (doc.truncated) throw new Error("Catalog response too large");
-      return doc.body;
-    },
+    fetchCatalogText: (url) => web.fetchJsonText(url, { byOwner: true, maxBytes: MAX_CATALOG_RESPONSE_BYTES }),
     budget,
     verifyPool: pool,
     tools: executor,
