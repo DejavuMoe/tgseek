@@ -25,6 +25,7 @@ import { VERIFY_LIBRARY_KEY, VerifyPool } from "./features/verify-pool";
 import { ActionTokenStore } from "./format/action-tokens";
 import { createKernel } from "./kernel";
 import { FallbackManager } from "./llm/fallback";
+import { loadCatalogOverlay, MAX_CATALOG_RESPONSE_BYTES } from "./llm/model-catalog";
 import { setLlmEgress } from "./llm/adapters/http";
 import { MultimodalClient } from "./llm/multimodal";
 import { rememberChatSearchDialect } from "./llm/search-dialects";
@@ -112,6 +113,7 @@ async function main(): Promise<void> {
 
   // ---- storage, master key, admin account -----------------------------------
   const { db, repos, schema } = openStorage(config);
+  loadCatalogOverlay(repos.settings);
   const settings = new RuntimeSettings(repos.settings);
   setLogLevel(settings.logLevel);
   setDefaultLocale(settings.values.defaultLocale);
@@ -768,6 +770,15 @@ async function main(): Promise<void> {
   const menuInterval = setInterval(publishCommandMenus, 5 * 60_000);
   menuInterval.unref?.();
   const webAdminDeps: WebAdminDeps = {
+    fetchCatalogText: async (url) => {
+      const fetcher = new WebFetcher({
+        route: () => proxyRouter.route("webAndPlugins"), redact: redactOutbound, timeoutMs: 15_000, maxBytes: MAX_CATALOG_RESPONSE_BYTES,
+      });
+      // shortcut: fetchDocument rejects JSON and fetchClean clips it, use a public JSON method when WebFetcher exposes one.
+      const doc = await fetcher["fetchText"](url, undefined, { byOwner: true }, "json");
+      if (doc.truncated) throw new Error("Catalog response too large");
+      return doc.body;
+    },
     budget,
     verifyPool: pool,
     tools: executor,
