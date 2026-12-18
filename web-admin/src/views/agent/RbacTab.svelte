@@ -15,7 +15,7 @@
   import { chatKind } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import type { AclRule, ChannelInstance, Chat, ChatAccess, ModLimits } from "../../lib/types";
-  import { confirmAction, markUnsaved, toast } from "../../lib/ui.svelte";
+  import { confirmAction, hashParams, markUnsaved, toast } from "../../lib/ui.svelte";
   import { capHint, capLabel, roleLabel, sortCapabilities } from "../labels";
   import ModLimitsDrawer from "./ModLimitsDrawer.svelte";
   import GroupSelfService from "./GroupSelfService.svelte";
@@ -74,6 +74,10 @@
       ]);
       if (!ticket.current()) return;
       chats = c.chats.sort((a, b) => b.lastMessageAt - a.lastMessageAt);
+      if (!loaded) {
+        const scope = hashParams().get("scope");
+        if (scope && chats.some((chat) => chat.scopeKey === scope)) scopeKey = scope;
+      }
       rules = c.acl;
       if (ch) channels = ch.channels;
       if (dir) {

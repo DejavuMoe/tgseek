@@ -13,9 +13,10 @@
   import { dataOf, fail, idle, loading as pending, settle, type AsyncState } from "../../lib/async-state";
   import { ms } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
+  import { latest } from "../../lib/request-guard";
   import { createSecret, draftValid, releaseSecret, type SecretDraft } from "../../lib/secrets";
   import type {
-    PluginSearchProvider, RuntimeSettingsValues, SearchBackend, SearchDetection, SearchMode, SearchSettings, SearchStatus, SearchTestResult, Secret,
+    NativeSearchPolicy, PluginSearchProvider, ProvidersResponse, RuntimeSettingsValues, SearchBackend, SearchDetection, SearchMode, SearchSettings, SearchStatus, SearchTestResult, Secret,
   } from "../../lib/types";
   import { markUnsaved, navigateSafely, toast } from "../../lib/ui.svelte";
   import { searchProblemLabel, searchProviderLabel } from "../labels";
@@ -36,6 +37,11 @@
   }
 
   let saved = $state<SearchSettings | null>(null);
+  type Policies = RuntimeSettingsValues["nativeSearchProviders"];
+  let savedPolicies = $state<Policies>({});
+  let policies = $state<Policies>({});
+  let providers = $state<string[]>([]);
+  let providerError = $state("");
   let form = $state<Form | null>(null);
   let secretDraft = $state<SecretDraft | null>(null);
   let previous = $state("");
@@ -56,7 +62,8 @@
   let unavailable = $state(false);
   let checking = $state(false);
   /** Only the newest status request may update the card (the first load and a save can overlap). */
-  let checkSeq = 0;
+  const statusGuard = latest();
+  $effect(() => () => statusGuard.cancel());
 
   let query = $state("");
   let generation = 0;
@@ -73,7 +80,9 @@
     };
   }
 
-  function apply(values: SearchSettings | undefined) {
+  function apply(values: SearchSettings | undefined, native: Policies = {}) {
+    savedPolicies = native;
+    policies = { ...native };
     saved = { ...DEFAULTS, ...values };
     form = formOf(saved);
     previous = "";
@@ -100,7 +109,15 @@
   }
 
   const next = $derived(form ? settingsOf(form) : null);
-  const dirty = $derived(!!saved && !!next && (JSON.stringify(next) !== JSON.stringify(saved) || secretDraft !== null));
+  const searchDirty = $derived(!!saved && !!next && (JSON.stringify(next) !== JSON.stringify(saved) || secretDraft !== null));
+  const policyOf = (map: Policies, id: string) => Object.hasOwn(map, id) ? map[id]! : "auto";
+  const policiesDirty = $derived(providers.some((id) => policyOf(policies, id) !== policyOf(savedPolicies, id)));
+  const dirty = $derived(searchDirty || policiesDirty);
+  const policyOptions = $derived<Array<{ value: NativeSearchPolicy; label: string }>>([
+    { value: "auto", label: t("srch.mode.auto") },
+    { value: "on", label: t("common.on") },
+    { value: "off", label: t("common.off") },
+  ]);
   /** Backend fields matter in these modes. */
   const usesBackend = $derived(form?.mode === "auto" || form?.mode === "backend");
 
@@ -176,7 +193,8 @@
     loading = true;
     loadError = "";
     try {
-      apply((await api<{ settings: RuntimeSettingsValues }>("settings")).settings.search);
+      const { settings } = await api<{ settings: RuntimeSettingsValues }>("settings");
+      apply(settings.search, settings.nativeSearchProviders);
     } catch (err) {
       loadError = errorText(err);
     } finally {
@@ -184,22 +202,31 @@
     }
   }
 
+  async function loadProviders() {
+    providerError = "";
+    try {
+      providers = (await api<ProvidersResponse>("providers")).providers.map((p) => p.id);
+    } catch (err) {
+      providerError = errorText(err);
+    }
+  }
+
   async function check() {
-    const seq = ++checkSeq;
+    const ticket = statusGuard.begin();
     checking = true;
     try {
-      const data = await api<{ status: SearchStatus; pluginProviders?: PluginSearchProvider[] }>("search/status");
-      if (seq !== checkSeq) return;
+      const data = await api<{ status: SearchStatus; pluginProviders?: PluginSearchProvider[] }>("search/status", "GET", undefined, ticket.signal);
+      if (!ticket.current()) return;
       status = data.status;
       pluginProviders = data.pluginProviders ?? [];
       statusError = "";
       unavailable = false;
     } catch (err) {
-      if (seq !== checkSeq) return;
+      if (!ticket.current()) return;
       if (err instanceof ApiError && (err.status === 503 || err.status === 404)) unavailable = true;
       else statusError = errorText(err);
     } finally {
-      if (seq === checkSeq) checking = false;
+      if (ticket.current()) checking = false;
     }
   }
 
@@ -207,12 +234,12 @@
   let detecting = $state(false);
   let detection = $state<SearchDetection | null>(null);
   async function detect() {
-    if (detecting) return;
+    if (detecting || busy) return;
     detecting = true;
     detection = null;
     try {
       const found = await api<SearchDetection>("search/detect", "POST");
-      ++checkSeq;
+      statusGuard.cancel();
       checking = false;
       unavailable = false;
       statusError = "";
@@ -227,6 +254,7 @@
   }
 
   void load();
+  void loadProviders();
   void loadSecrets();
   void check();
 
@@ -251,16 +279,20 @@
 
   async function save(event: SubmitEvent) {
     event.preventDefault();
-    if (!form || !next || busy || !dirty || blocked) return;
+    if (!form || !next || busy || detecting || !dirty || blocked) return;
     generation++;
     test = { s: "idle" };
     busy = true;
     error = "";
     try {
       // The key matters only where a backend is used; elsewhere it is stored but nothing is released.
-      if (usesBackend && form.backend && form.backend !== "plugin") await grant(next.secret);
-      const data = await api<{ settings: RuntimeSettingsValues }>("settings", "PUT", { search: settingsOf(form) });
-      apply(data.settings.search);
+      if (searchDirty && usesBackend && form.backend && form.backend !== "plugin") await grant(next.secret);
+      const data = await api<{ settings: RuntimeSettingsValues }>("settings", "PUT", {
+        ...(searchDirty ? { search: settingsOf(form) } : {}),
+        ...(policiesDirty ? { nativeSearchProviders: Object.fromEntries(Object.entries(policies).filter(([, value]) => value !== "auto")) } : {}),
+      });
+      apply(data.settings.search, data.settings.nativeSearchProviders);
+      detection = null;
       toast(t("srch.saved"));
       void check();
       void loadSecrets();
@@ -313,6 +345,12 @@
         <dt>{t("srch.mode")}</dt>
         <dd>{modeLabel(status.mode)}</dd>
         {#if status.provider}<dt>{t("srch.provider")}</dt><dd>{searchProviderLabel(status.provider)}</dd>{/if}
+        {#if status.mode === "auto" && status.provider === "native" && (status.fallbackReason || status.backendProblem)}
+          <dt>{t("srch.why")}</dt>
+          <dd class:warn-fg={status.fallbackReason === "backend_unavailable"}>
+            {t("srch.fallback")} {status.backendProblem ? searchProblemLabel(status.backendProblem) : status.fallbackReason === "backend_unconfigured" ? t("srch.problem.no_backend") : t("srch.backendUnavailable")}
+          </dd>
+        {/if}
         {#if status.problem}<dt>{t("srch.why")}</dt><dd class="warn-fg">{status.problem === "nothing_available" && !status.detectable ? t("srch.problem.nothing_usable") : searchProblemLabel(status.problem)}</dd>{/if}
       </dl>
       {#if status.detectable}
@@ -321,7 +359,7 @@
             <span class="setting-title">{t("srch.detect.title")}</span>
             <span class="cell-sub">{t("srch.detect.desc")}</span>
           </div>
-          <button class="btn primary" type="button" disabled={detecting} onclick={() => void detect()}>
+          <button class="btn primary" type="button" disabled={detecting || busy} onclick={() => void detect()}>
             {#if detecting}<span class="spin"><Icon name="loader" size={14} /></span>{t("srch.detect.running")}{:else}<Icon name="search" size={14} />{t("srch.detect.run")}{/if}
           </button>
         </div>
@@ -365,7 +403,22 @@
             </Field>
           {/if}
         </div>
-        {#if form.mode === "native" || form.mode === "auto"}<span class="field-hint">{t("srch.nativeNote")}</span>{/if}
+        {#if form.mode === "native" || form.mode === "auto"}
+          <div class="form-section">
+            <span class="setting-title">{t("srch.nativeProviders")}</span>
+            <span class="field-hint">{t("srch.nativeNote")}</span>
+            {#if providerError}
+              <Notice tone="danger">{providerError} <button class="btn sm" type="button" onclick={loadProviders}>{t("common.retry")}</button></Notice>
+            {/if}
+            <div class="form-grid">
+              {#each providers as id (id)}
+                <Field label={id}>
+                  <Select label={id} options={policyOptions} value={policyOf(policies, id)} disabled={busy} onchange={(value) => (policies[id] = value)} />
+                </Field>
+              {/each}
+            </div>
+          </div>
+        {/if}
         {#if usesBackend}
           <div class="form-section">
             <div class="form-grid">
@@ -418,8 +471,8 @@
       {/if}
       <div class="card-footer">
         <span class="grow"></span>
-        <button class="btn" type="button" disabled={busy || !dirty} onclick={() => { if (saved) apply(saved); }}>{t("common.revert")}</button>
-        <button class="btn primary" type="submit" disabled={busy || !dirty || blocked}>{busy ? t("common.saving") : t("common.save")}</button>
+        <button class="btn" type="button" disabled={busy || !dirty} onclick={() => { if (saved) apply(saved, savedPolicies); }}>{t("common.revert")}</button>
+        <button class="btn primary" type="submit" disabled={busy || detecting || !dirty || blocked}>{busy ? t("common.saving") : t("common.save")}</button>
       </div>
     </form>
   {:else}
