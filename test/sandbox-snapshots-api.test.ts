@@ -1,11 +1,12 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { OwnerDirectory } from "../src/auth";
+import { t } from "../src/i18n";
 import { PlaybookRegistry } from "../src/playbooks";
 import { SandboxRunner, type SandboxSettings } from "../src/sandbox/runner";
-import { MAX_SNAPSHOTS } from "../src/sandbox/snapshots";
+import { MAX_SNAPSHOTS, SnapshotError } from "../src/sandbox/snapshots";
 import { SecretsVault } from "../src/secrets/vault";
 import { DEFAULT_RUNTIME_SETTINGS } from "../src/settings";
 import { WebAdminServer } from "../src/web-admin";
@@ -47,9 +48,9 @@ async function fixture(mode: "admin" | "setup" | "unavailable" = "admin") {
   });
   const cookie = login.headers.get("set-cookie")!.split(";")[0]!;
   const { csrfToken } = await login.json() as { csrfToken: string };
-  function call(method = "GET", suffix = "", body?: unknown, token = csrfToken) {
+  function call(method = "GET", suffix = "", body?: unknown, token = csrfToken, locale = "en") {
     return fetch(path + suffix, {
-      method, headers: { cookie, "x-csrf-token": token, "content-type": "application/json" }, body: JSON.stringify(body),
+      method, headers: { cookie, "x-csrf-token": token, "x-tgseek-locale": locale, "content-type": "application/json" }, body: JSON.stringify(body),
     });
   }
   return { call, runner, settings };
@@ -68,6 +69,9 @@ test("admin snapshots enforce CSRF, strict inputs and exact routes", async () =>
   expect((await call("POST", "", { name: "one" }, "wrong")).status).toBe(403);
   expect((await call("POST", "/one/restore", undefined, "wrong")).status).toBe(403);
   expect((await call("DELETE", "/one", undefined, "wrong")).status).toBe(403);
+  const tooLong = await call("POST", "", { name: "x".repeat(49) });
+  expect(tooLong.status).toBe(400);
+  expect(await tooLong.json()).toMatchObject({ code: "INVALID_INPUT", field: "name" });
   for (const body of [{}, { name: "../bad" }, { name: "one", extra: true }, { name: "one", overwrite: 1 }, { name: "one", note: "x".repeat(201) }]) {
     expect((await call("POST", "", body)).status).toBe(400);
   }
@@ -81,6 +85,33 @@ test("admin snapshots enforce CSRF, strict inputs and exact routes", async () =>
   expect((await call("DELETE", "/one")).status).toBe(404);
 });
 
+test("snapshot errors use the request language and the typed code, never the model message", async () => {
+  const { call, runner } = await fixture();
+  const create = spyOn(runner.snapshots, "create");
+  cleanup.push(() => create.mockRestore());
+  for (const [code, status, key] of [
+    ["not_found", 404, "api.sandbox.snapshotNotFound"],
+    ["busy", 409, "api.sandbox.snapshotBusy"],
+    ["exists", 409, "api.sandbox.snapshotExists"],
+    ["limit", 409, "api.sandbox.snapshotLimit"],
+    ["cap", 409, "api.sandbox.snapshotCap"],
+    ["changed", 409, "api.sandbox.snapshotChanged"],
+    ["invalid_name", 400, "api.sandbox.snapshotInvalidName"],
+    ["links", 409, "api.sandbox.snapshotLinks"],
+    ["incomplete", 409, "api.sandbox.snapshotIncomplete"],
+    ["invalid", 400, "api.sandbox.snapshotInvalid"],
+  ] as const) {
+    for (const locale of ["en", "zh-CN"] as const) {
+      create.mockRejectedValueOnce(new SnapshotError("private diagnostic", code));
+      const response = await call("POST", "", { name: "one" }, undefined, locale);
+      expect(response.status).toBe(status);
+      expect(await response.json()).toEqual({
+        code: "SNAPSHOT_" + code.toUpperCase(), error: t(locale, key, { limit: MAX_SNAPSHOTS }),
+      });
+    }
+  }
+});
+
 test("admin snapshots create, overwrite, restore and delete real owner files", async () => {
   const { call, runner } = await fixture();
   const file = join(runner.ensureRoot(), "document");
@@ -88,7 +119,9 @@ test("admin snapshots create, overwrite, restore and delete real owner files", a
   const created = await call("POST", "", { name: "one", note: "original" });
   expect(created.status).toBe(201);
   expect(await created.json()).toMatchObject({ snapshot: { name: "one", note: "original", fileCount: 1, sizeBytes: 5 }, totalBytes: 5 });
-  expect((await call("POST", "", { name: "one" })).status).toBe(409);
+  const duplicate = await call("POST", "", { name: "one" });
+  expect(duplicate.status).toBe(409);
+  expect(await duplicate.json()).toEqual({ code: "SNAPSHOT_EXISTS", error: t("en", "api.sandbox.snapshotExists") });
   writeFileSync(file, "second");
   expect((await call("POST", "", { name: "one", overwrite: true })).status).toBe(201);
   expect(await (await call()).json()).toEqual({

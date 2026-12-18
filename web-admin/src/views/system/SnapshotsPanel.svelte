@@ -6,7 +6,7 @@
   import Notice from "../../components/Notice.svelte";
   import Section from "../../components/Section.svelte";
   import Setting from "../../components/Setting.svelte";
-  import { api, errorText } from "../../lib/api";
+  import { ApiError, api, errorText } from "../../lib/api";
   import { dataOf, fail, idle, loading, settle, type AsyncState } from "../../lib/async-state";
   import { relative, size } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
@@ -20,6 +20,7 @@
   let state = $state<AsyncState<WorkspaceSnapshots>>(idle);
   const data = $derived(dataOf(state));
   let name = $state("");
+  const exists = $derived(data?.snapshots.some((item) => item.name === name));
   let note = $state("");
   let error = $state("");
   let saving = $state(false);
@@ -42,6 +43,23 @@
     return () => requests.cancel();
   });
 
+  async function create() {
+    if (!exists) {
+      try {
+        await api(path, "POST", { name, note });
+        return true;
+      } catch (err) {
+        // A different client may have created the snapshot since the last refresh.
+        if (!(err instanceof ApiError && err.status === 409 && err.data.code === "SNAPSHOT_EXISTS")) throw err;
+      }
+    }
+    if (!(await confirmAction({
+      title: t("snap.overwriteTitle", { name }), body: t("snap.overwriteBody"), confirmLabel: t("snap.overwrite"), danger: true,
+    }))) return false;
+    await api(path, "POST", { name, note, overwrite: true });
+    return true;
+  }
+
   async function save(restore?: string) {
     if (restore && !(await confirmAction({
       title: t("snap.confirm", { name: restore }), body: t("snap.warning"), confirmLabel: t("snap.restore"), danger: true,
@@ -54,8 +72,7 @@
         await api(`${path}/${encodeURIComponent(restore)}/restore`, "POST");
         onrestore();
         toast(t("snap.restored", { name: restore }));
-      } else {
-        await api(path, "POST", { name, note });
+      } else if (await create()) {
         name = note = "";
         onchange();
       }
@@ -102,7 +119,7 @@
           </Field>
         </div>
         <div class="row-actions">
-          <button class="btn primary" type="submit" disabled={disabled || !name || data.snapshots.length >= data.maxSnapshots}>{t("snap.create")}</button>
+          <button class="btn primary" type="submit" disabled={disabled || !name || (!exists && data.snapshots.length >= data.maxSnapshots)}>{t("snap.create")}</button>
         </div>
       </form>
       <div class="settings">

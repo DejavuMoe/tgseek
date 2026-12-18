@@ -1064,7 +1064,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       }
       if (!action && method === "POST") {
         const { name, note, overwrite } = await read(req, z.strictObject({
-          name: z.string(), note: z.string().max(MAX_SNAPSHOT_NOTE).optional(), overwrite: z.boolean().optional(),
+          name: z.string().max(48), note: z.string().max(MAX_SNAPSHOT_NOTE).optional(), overwrite: z.boolean().optional(),
         }));
         const snapshot = await snapshots.create(name, { note, overwrite });
         return json({ snapshot, totalBytes: snapshots.totalBytes }, { status: 201 });
@@ -1081,9 +1081,18 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     } catch (err) {
       if (err instanceof URIError) throw new ApiError(400, msg("api.common.badId"));
       if (!(err instanceof SnapshotError)) throw err;
-      if (err.message === "Snapshot not found.") throw new ApiError(404, msg("api.common.notFound"));
-      const conflict = /^(The owner workspace is busy|Snapshot already exists|Toolbox cap |At most |Workspace changed)/.test(err.message);
-      throw new ApiError(conflict ? 409 : 400, err.message);
+      switch (err.code) {
+        case "not_found": throw new ApiError(404, msg("api.sandbox.snapshotNotFound"), "SNAPSHOT_NOT_FOUND");
+        case "busy": throw new ApiError(409, msg("api.sandbox.snapshotBusy"), "SNAPSHOT_BUSY");
+        case "exists": throw new ApiError(409, msg("api.sandbox.snapshotExists"), "SNAPSHOT_EXISTS");
+        case "limit": throw new ApiError(409, msg("api.sandbox.snapshotLimit", { limit: MAX_SNAPSHOTS }), "SNAPSHOT_LIMIT");
+        case "cap": throw new ApiError(409, msg("api.sandbox.snapshotCap"), "SNAPSHOT_CAP");
+        case "changed": throw new ApiError(409, msg("api.sandbox.snapshotChanged"), "SNAPSHOT_CHANGED");
+        case "invalid_name": throw new ApiError(400, msg("api.sandbox.snapshotInvalidName"), "SNAPSHOT_INVALID_NAME");
+        case "links": throw new ApiError(409, msg("api.sandbox.snapshotLinks"), "SNAPSHOT_LINKS");
+        case "incomplete": throw new ApiError(409, msg("api.sandbox.snapshotIncomplete"), "SNAPSHOT_INCOMPLETE");
+        case "invalid": throw new ApiError(400, msg("api.sandbox.snapshotInvalid"), "SNAPSHOT_INVALID");
+      }
     }
     throw new ApiError(404, msg("api.common.pageNotFound"));
   }
