@@ -264,12 +264,13 @@ describe("where a handler may act", () => {
 
   test("a reader's event that waited is not delivered after the plugin was switched off, and a handler that never ends does not keep the plugin from stopping", async () => {
     const heard: string[] = [];
+    const firstStarted = Promise.withResolvers<void>();
     let release!: () => void;
     const gate = new Promise<void>((resolve) => { release = resolve; });
     const w = world({ automation: ["observe:message"] }, (api) => {
       api.on("message", async (message) => {
         heard.push(message.text);
-        if (message.text === "first") await gate;
+        if (message.text === "first") { firstStarted.resolve(); await gate; }
         if (message.text === "hang") await new Promise(() => undefined);
       });
     });
@@ -278,7 +279,7 @@ describe("where a handler may act", () => {
     const message = (text: string) => ({ scopeKey: GROUP, messageId: `m-${text}`, sender: { id: "7", name: "Alice" }, text, attachments: [], at: 1 });
     w.hooks.emit("message", GROUP, message("first"));
     w.hooks.emit("message", GROUP, message("second"));
-    await Bun.sleep(5);
+    await firstStarted.promise;
     w.scopes.set("probe", GROUP, false, "test");
     release();
     await w.hooks.idle();
@@ -287,8 +288,10 @@ describe("where a handler may act", () => {
     w.scopes.set("probe", GROUP, true, "test");
     w.hooks.emit("message", GROUP, message("hang"));
     await w.hooks.idle();
+    expect(heard).toEqual(["first", "hang"]);
     const started = performance.now();
     await w.manager.disable("probe");
+    expect(performance.now() - started).toBeGreaterThanOrEqual(DRAIN_TIMEOUT_MS - 10);
     expect(performance.now() - started).toBeLessThan(DRAIN_TIMEOUT_MS + 3_000);
     expect(w.hooks.has("message")).toBe(false);
   }, 20_000);
