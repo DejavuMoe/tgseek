@@ -187,6 +187,23 @@ function assertActivatable(ctx: ToolContext, job: ScheduledJob, scopeKey?: strin
   if (refusal) throw activationError(refusal);
 }
 
+/**
+ * Refuses moving a job that is on into a conversation where it would pass a limit: the per-conversation one (an owner,
+ * and a job an owner made, are not held to it) and the one curfew or proactive topic job per group. The global count
+ * does not change with a move. Like `assertActivatable`, called with nothing awaited between it and the write.
+ */
+function assertMovable(ctx: ToolContext, job: ScheduledJob, scopeKey: string): void {
+  const current = ctx.services.repos.jobs.get(job.id) ?? job;
+  if (!current.enabled || current.scopeKey === scopeKey) return;
+  const repo = ctx.services.repos.jobs;
+  const exempt = ctx.caller.isOwner || current.createdBy === ADMIN_ACTOR || ctx.services.owners.isOwner(current.channelInstanceId, current.createdBy);
+  if (!exempt && repo.countEnabled(scopeKey) >= MAX_JOBS_PER_SCOPE) throw activationError({ code: "scope" });
+  const kind = current.jobKind;
+  if ((kind === "mod_curfew" || kind === "active_chat") && repo.list(scopeKey).some((j) => j.id !== current.id && j.enabled && j.jobKind === kind)) {
+    throw new ToolError(`The target group already has an enabled ${KIND_NAMES[kind]} job.`);
+  }
+}
+
 /** What switching a job on did (DU-118c), for the model to tell the user: a late one-time job may run at once. */
 function schedulingReport(job: EnabledJob | null) {
   switch (job?.scheduling) {
@@ -884,18 +901,31 @@ async function updateJob(args: Args, ctx: ToolContext) {
   // Switching it on is checked before anything is written (BUG-12): a refusal leaves the job as it was. It is checked
   // again where the change is written, after whatever the scheduler waits for, and the job is switched on in that same
   // write, so that no other activation slips in between.
+  // A job that is on and moves is held to the same limits where it goes, checked again at the write: whatever was
+  // switched on there while the scheduler waited (a curfew's lock being lifted) is seen.
   const enabling = args.enabled === true;
   if (enabling) assertActivatable(ctx, job, patch.scopeKey ?? job.scopeKey);
+  const checkAt = (current: ScheduledJob) => {
+    const scopeKey = patch.scopeKey ?? current.scopeKey;
+    if (enabling) assertActivatable(ctx, current, scopeKey);
+    assertMovable(ctx, current, scopeKey);
+  };
+  const combined = Object.keys(patch).length > 0;
   let updated: EnabledJob | null;
   try {
-    updated = Object.keys(patch).length
-      ? await jobs.update(job.id, patch, enabling ? { enable: true, check: (current) => assertActivatable(ctx, current, patch.scopeKey ?? current.scopeKey) } : {})
+    updated = combined
+      ? await jobs.update(job.id, patch, {
+          ...(enabling ? { enable: true } : {}),
+          ...(enabling || patch.scopeKey !== undefined ? { check: checkAt } : {}),
+        })
       : job;
   } catch (err) {
     throw curfewLocked(err);
   }
   if (!updated) throw new ToolError("The job was deleted while it was being changed.");
-  if (args.enabled !== undefined && args.enabled !== updated.enabled) {
+  // Switched on together with the change: what the scheduler decided is final (a one-time job it closed stays off).
+  const settled = combined && enabling && updated.scheduling !== undefined;
+  if (args.enabled !== undefined && args.enabled !== updated.enabled && !settled) {
     // Nothing is awaited between this check and the switch.
     if (args.enabled) assertActivatable(ctx, updated);
     updated = (await jobs.setEnabled(job.id, args.enabled)) ?? updated;

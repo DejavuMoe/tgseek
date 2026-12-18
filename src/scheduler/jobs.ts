@@ -176,12 +176,26 @@ export class JobScheduler implements JobControl {
     const first = this.deps.repos.jobs.get(id);
     if (!first) return null;
     // A curfew that moves or changes its window first lifts the lock it holds.
+    let unscheduled = false;
     if (first.jobKind === "mod_curfew" && ((patch.scopeKey !== undefined && patch.scopeKey !== first.scopeKey) || patch.params !== undefined)) {
       this.unschedule(id);
+      unscheduled = true;
       await this.releaseIdle(id);
       this.refuseWhileLocked(id);
     }
-    // From here to the write nothing is awaited: the job is read again, and the caller's check sees it as it is written.
+    try {
+      return this.write(id, patch, opts);
+    } catch (err) {
+      // Refused (or the write failed) after its timers were taken down: the job stays as it was, on its schedule.
+      const live = unscheduled ? this.deps.repos.jobs.get(id) : null;
+      if (live) this.schedule(live);
+      throw err;
+    }
+  }
+
+  /** The synchronous part of `update`: nothing is awaited between the caller's check and the write it guards. */
+  private write(id: string, patch: JobPatch, opts: JobUpdateOptions): EnabledJob | null {
+    // The job is read again, and the caller's check sees it as it is written.
     const before = this.deps.repos.jobs.get(id);
     if (!before) return null;
     opts.check?.(before);
@@ -205,10 +219,12 @@ export class JobScheduler implements JobControl {
         next = { ...patch, state: rest };
       }
     }
-    const after = this.deps.repos.jobs.update(id, next);
+    // Switched on in the same write as the change (BUG-13): the check above held for both, and a write that fails
+    // leaves neither the change nor the switch behind.
+    const enabling = opts.enable === true && !before.enabled;
+    const after = this.deps.repos.jobs.update(id, next, enabling ? { enable: true } : {});
     if (!after) return null;
-    // Switched on in the same write as the change (BUG-13): the check above held for both.
-    if (opts.enable && !after.enabled) return this.enable(after);
+    if (enabling) return this.scheduleEnabled(id, false);
     const paramsOnly = before.jobKind === "playbook" && patch.params !== undefined && Object.keys(patch).length === 1;
     if (!paramsOnly) this.schedule(after);
     return after;
@@ -231,13 +247,17 @@ export class JobScheduler implements JobControl {
    * reload): its failure count stays, and the change is reported as none.
    */
   private enable(job: ScheduledJob): EnabledJob | null {
-    const { id } = job;
-    if (!job.enabled) this.deps.repos.jobs.setEnabled(id, true);
+    if (!job.enabled) this.deps.repos.jobs.setEnabled(job.id, true);
+    return this.scheduleEnabled(job.id, job.enabled);
+  }
+
+  /** Schedules a job that has just been written as enabled, reporting what that did. */
+  private scheduleEnabled(id: string, wasEnabled: boolean): EnabledJob | null {
     const fresh = this.deps.repos.jobs.get(id);
     const outcome = fresh ? this.schedule(fresh) : null;
     const saved = this.deps.repos.jobs.get(id);
     if (!saved) return null;
-    const scheduling: SchedulingOutcome | null = job.enabled && (outcome === "scheduled" || outcome === null) ? "unchanged" : outcome;
+    const scheduling: SchedulingOutcome | null = wasEnabled && (outcome === "scheduled" || outcome === null) ? "unchanged" : outcome;
     return scheduling ? { ...saved, scheduling } : saved;
   }
 
@@ -559,7 +579,10 @@ export class JobScheduler implements JobControl {
           }
         }
         if (!stopping) this.recordHistory(job, started, outcome, failure, notice);
-        if (pausing) {
+        // Read again after the notice was awaited: a schedule put in place, or a pause, meanwhile stands (the pause
+        // is for what the old schedule did).
+        const live = pausing ? repos.jobs.get(id) : null;
+        if (live && live.enabled && !rescheduled(job, live)) {
           await this.autoPause(job, failure instanceof JobPermanentError ? reason : msg("jobs.pause.repeated", { n: failures, error: reason }));
         }
       }
