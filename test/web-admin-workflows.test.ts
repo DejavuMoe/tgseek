@@ -15,11 +15,15 @@ import {
   installReducer, mayInstall, mayInstallPackage, packageBusy, packageInput, packageReducer, previewing, type InstallFlow, type PackageFlow,
 } from "../web-admin/src/lib/install-flow";
 import { canApply, canRecheck, canUndo, initialReview, reviewOf, reviewReducer, type ReviewMachine } from "../web-admin/src/lib/job-review";
-import { initialLink, linkStatus, logReducer, mergeBySeq, type LogEffect, type LogLink } from "../web-admin/src/lib/log-stream";
-import { closedNote, dirty, mayReindex, noteBusy, noteReducer, type NoteEditor, type NoteEvent } from "../web-admin/src/lib/note-editor";
+import {
+  alignSeq, forgetHigh, initialLink, initialMark, linkStatus, logReducer, mergeBySeq, type LogEffect, type LogLink, type SeqMark,
+} from "../web-admin/src/lib/log-stream";
+import { closedNote, dirty, mayReindex, noteBusy, noteGen, noteReducer, type NoteEditor, type NoteEvent } from "../web-admin/src/lib/note-editor";
 import { close, closeIf, is, isOpen, none, open, openUnless, type Overlay } from "../web-admin/src/lib/overlay";
-import { canEdit, doneOf, editing, isSaving, runSteps, stepDone, type SaveState } from "../web-admin/src/lib/save-pipeline";
-import { back, boundName, commit, fromFields, pick, previousOf, startDraft, unbound, type SecretBinding } from "../web-admin/src/lib/secret-binding";
+import { canEdit, doneOf, editing, invalidate, isSaving, runSteps, stepDone, type SaveState } from "../web-admin/src/lib/save-pipeline";
+import {
+  back, boundName, commit, fromFields, pick, PreviousNames, previousOf, startDraft, unbound, type SecretBinding,
+} from "../web-admin/src/lib/secret-binding";
 import type { ConsolidationRun, JobReview, LogEntry, PluginPreview, Secret } from "../web-admin/src/lib/types";
 
 // ---- SM-10 hold ---------------------------------------------------------------------
@@ -154,6 +158,84 @@ describe("SM-13 log stream", () => {
     expect(mergeBySeq(held, [entry(3), entry(4), entry(6)]).map((e) => e.seq)).toEqual([1, 2, 3, 4, 5, 6]);
     expect(mergeBySeq(held, [entry(8), entry(9)], 3).map((e) => e.seq)).toEqual([5, 8, 9]);
   });
+
+  // The service's ring numbers lines from 1 again after a restart (`src/logger.ts`).
+  const at = (seq: number, minute: number, msg = "m" + seq): LogEntry =>
+    ({ seq, ts: `2026-01-01T00:${String(minute).padStart(2, "0")}:00.000Z`, level: "info", msg, fields: {} });
+
+  /** What `LogTerminal.merge` does: align, drop the cleared range, merge. */
+  function terminal(max = 1000) {
+    let mark: SeqMark = initialMark;
+    let entries: LogEntry[] = [];
+    let clearedUpTo = 0;
+    return {
+      merge(raw: LogEntry[], backfill = false) {
+        const aligned = alignSeq(mark, entries, raw, { backfill });
+        mark = aligned.mark;
+        const fresh = clearedUpTo ? aligned.entries.filter((e) => e.seq > clearedUpTo) : aligned.entries;
+        entries = mergeBySeq(entries, fresh, max);
+        return aligned.restarted;
+      },
+      clear() { clearedUpTo = Math.max(clearedUpTo, entries.at(-1)?.seq ?? 0); entries = []; },
+      levelChange() { entries = []; clearedUpTo = 0; mark = forgetHigh(mark); },
+      get entries() { return entries; },
+      get msgs() { return entries.map((e) => e.msg); },
+      get mark() { return mark; },
+    };
+  }
+
+  test("a service restart with a full buffer: the new run's lines show after the old ones", () => {
+    const term = terminal(3);
+    expect(term.merge([at(1, 0), at(2, 0), at(3, 1), at(4, 1), at(5, 2)])).toBe(false);
+    expect(term.msgs).toEqual(["m3", "m4", "m5"]);
+    // Restarted: the stream after the reconnect starts at 1 again, with newer times.
+    expect(term.merge([at(1, 5, "new1"), at(2, 5, "new2")])).toBe(true);
+    expect(term.msgs).toEqual(["m5", "new1", "new2"]);
+    expect(term.entries.map((e) => e.seq)).toEqual([5, 6, 7]);
+    // The back-fill of the new run brings the same lines again: nothing doubles, nothing restarts again.
+    expect(term.merge([at(1, 5, "new1"), at(2, 5, "new2"), at(3, 6, "new3")], true)).toBe(false);
+    expect(term.msgs).toEqual(["new1", "new2", "new3"]);
+  });
+
+  test("a service restart after the operator cleared the panel: the new run is not hidden by the cleared range", () => {
+    const term = terminal();
+    term.merge([at(10, 0), at(11, 0), at(12, 1)]);
+    term.clear();
+    expect(term.msgs).toEqual([]);
+    expect(term.merge([at(1, 4, "new1"), at(2, 4, "new2")])).toBe(true);
+    expect(term.msgs).toEqual(["new1", "new2"]);
+    // A back-fill of the cleared lines (before the restart) still stays cleared.
+    const again = terminal();
+    again.merge([at(10, 0), at(11, 0)]);
+    again.clear();
+    expect(again.merge([at(10, 0), at(11, 0)], true)).toBe(false);
+    expect(again.msgs).toEqual([]);
+  });
+
+  test("a reconnect back-fill whose newest line is below the newest seen means a restart", () => {
+    const term = terminal();
+    term.merge([at(40, 0), at(41, 0)]);
+    // Same clock minute, so only the numbers tell: the service's newest is 3, the console saw 41.
+    expect(term.merge([at(2, 0, "new2"), at(3, 0, "new3")], true)).toBe(true);
+    expect(term.msgs).toEqual(["m40", "m41", "new2", "new3"]);
+  });
+
+  test("no restart: duplicates, gaps and older lines keep their numbers", () => {
+    const term = terminal();
+    term.merge([at(5, 1), at(6, 2)]);
+    expect(term.merge([at(5, 1), at(6, 2)], true)).toBe(false);
+    expect(term.merge([at(3, 0), at(4, 1), at(7, 3)], true)).toBe(false);
+    expect(term.entries.map((e) => e.seq)).toEqual([3, 4, 5, 6, 7]);
+    expect(term.mark).toEqual({ base: 0, high: { seq: 7, ts: at(7, 3).ts } });
+  });
+
+  test("a level change forgets the newest line seen, so a lower newest line of the new level is no restart", () => {
+    const term = terminal();
+    term.merge([at(90, 1), at(91, 2)]);
+    term.levelChange();
+    expect(term.merge([at(12, 0, "err12")], true)).toBe(false);
+    expect(term.msgs).toEqual(["err12"]);
+  });
 });
 
 // ---- SM-16 secret binding ------------------------------------------------------------
@@ -215,6 +297,36 @@ describe("SM-16 secret binding", () => {
     expect(api.calls).toEqual(["release:k>tool:web_search"]);
   });
 
+  test("a field drawn again while its form is open still goes back to the name bound before", () => {
+    const names = new PreviousNames();
+    const key = "channel:a\u0000token";
+    const draft = { name: "", kind: "api_key", value: "" };
+    expect(names.enter(key, pick("old-key"))).toBe("old-key");
+    draft.name = "typed-new";
+    // The field is drawn again: its own `previous` starts empty, the typed name is what it holds.
+    names.adopt(key, "typed-new", draft);
+    const restored = names.recall(key, "", "typed-new", draft);
+    expect(restored).toBe("old-key");
+    expect(back(fromFields("typed-new", draft, restored))).toEqual({ mode: "existing", name: "old-key" });
+    // A `previous` the parent passes wins.
+    expect(names.recall(key, "explicit", "typed-new", draft)).toBe("explicit");
+    names.forget(key);
+    expect(names.recall(key, "", "typed-new", draft)).toBe("");
+    expect(names.recall(key, "", "x", null)).toBe("");
+  });
+
+  test("a form the parent opened itself remembers the name the field held, never the typed one", () => {
+    const names = new PreviousNames();
+    const draft = { name: "", kind: "api_key", value: "" };
+    names.adopt("k", "bound", draft);
+    draft.name = "bound-2";
+    names.adopt("k", "bound-2", draft);
+    expect(names.recall("k", "", "bound-2", draft)).toBe("bound");
+    const typed = new PreviousNames();
+    typed.adopt("k", "typed", { name: "typed", kind: "k", value: "" });
+    expect(typed.recall("k", "", "typed", { name: "typed", kind: "k", value: "" })).toBe("");
+  });
+
   test("a failed create leaves the draft to retry", async () => {
     const drafted: SecretBinding = { mode: "draft", draft: { name: "n", kind: "k", value: "v" }, previous: "" };
     await expect(commit(drafted, [], "c", { create: async () => { throw new Error("taken"); }, release: async () => {} })).rejects.toThrow("taken");
@@ -255,6 +367,38 @@ describe("SM-22 save pipeline", () => {
     await runSteps(steps, saved);
     expect(runs).toBe(2);
     expect(doneOf(editing)).toEqual([]);
+  });
+
+  test("an edit to a finished step after a partial failure runs that step (and the ones after it) again", async () => {
+    const ran: string[] = [];
+    let failStart = true;
+    let config = "v1";
+    const steps = () => [
+      { id: "create" as const, key: "name", run: async () => { ran.push("create"); } },
+      { id: "secrets" as const, key: config, run: async () => { ran.push("secrets:" + config); } },
+      { id: "start" as const, run: async () => { ran.push("start"); if (failStart) throw new Error("down"); } },
+    ];
+    const partial = await runSteps(steps(), editing);
+    expect(partial).toEqual({ s: "partial", done: ["create", "secrets"], failedAt: "start", message: "down", keys: { create: "name", secrets: "v1" } });
+    // The operator changes the field the secrets step writes, then retries.
+    config = "v2";
+    failStart = false;
+    const saved = await runSteps(steps(), partial);
+    expect(saved).toMatchObject({ s: "saved", done: ["create", "secrets", "start"], keys: { create: "name", secrets: "v2" } });
+    expect(ran).toEqual(["create", "secrets:v1", "start", "secrets:v2", "start"]);
+  });
+
+  test("invalidate: the edited step and every step after it run again on Retry", async () => {
+    const order = ["create", "secrets", "start"] as const;
+    const partial: SaveState<(typeof order)[number]> = { s: "partial", done: ["create", "secrets"], failedAt: "start", message: "x" };
+    expect(invalidate(partial, "secrets", order)).toEqual({ ...partial, done: ["create"] });
+    expect(invalidate(partial, "create", order)).toEqual({ ...partial, done: [] });
+    // A step that did not go through, or another state: unchanged.
+    expect(invalidate(partial, "start", order)).toBe(partial);
+    expect(invalidate(editing, "create", order)).toBe(editing);
+    const ran: string[] = [];
+    await runSteps(order.map((id) => ({ id, run: async () => { ran.push(id); } })), invalidate(partial, "secrets", order));
+    expect(ran).toEqual(["secrets", "start"]);
   });
 
   test("the error text can be worded by the caller", async () => {
@@ -324,6 +468,22 @@ describe("SM-28 job review", () => {
     expect(canUndo(ready(initialReview(null), review(false)))).toBe(false);
   });
 
+  test("a first check that failed offers no undo, even with a repair on record", () => {
+    let m = initialReview(10);
+    m = reviewReducer(m, { type: "loadFailed", gen: m.gen, message: "down" });
+    expect(m.review).toEqual({ s: "error", message: "down", review: null });
+    expect(canUndo(m)).toBe(false);
+    expect(reviewReducer(m, { type: "undo" })).toBe(m);
+    // Once a check succeeds, the repair on record can be undone.
+    m = reviewReducer(m, { type: "load" });
+    m = ready(m, review(false));
+    expect(canUndo(m)).toBe(true);
+    // An error shown over a review still offers it.
+    m = reviewReducer(m, { type: "load" });
+    m = reviewReducer(m, { type: "loadFailed", gen: m.gen, message: "again" });
+    expect(canUndo(m)).toBe(true);
+  });
+
   test("an older load answer is ignored; a failed load keeps the review", () => {
     let m = ready(initialReview(), review(true));
     m = reviewReducer(m, { type: "load" });
@@ -390,10 +550,10 @@ function notes(events: NoteEvent[], from: NoteEditor = closedNote): NoteEditor {
 
 describe("SM-52 note editor", () => {
   test("open, edit, save: dirty follows the saved text", () => {
-    let editor = notes([{ type: "open", path: "a.md" }]);
+    let editor = notes([{ type: "open", path: "a.md", gen: 1 }]);
     expect(noteBusy(editor)).toBe(true);
     expect(noteReducer(editor, { type: "save" })).toBe(editor);
-    editor = notes([{ type: "opened", path: "a.md", content: "x" }, { type: "edit", content: "xy" }], editor);
+    editor = notes([{ type: "opened", path: "a.md", gen: 1, content: "x" }, { type: "edit", content: "xy" }], editor);
     expect(dirty(editor)).toBe(true);
     editor = noteReducer(editor, { type: "save" });
     expect(editor.s).toBe("saving");
@@ -414,15 +574,30 @@ describe("SM-52 note editor", () => {
   });
 
   test("an answer for another path is ignored; delete and its failure", () => {
-    const opening = notes([{ type: "open", path: "a.md" }]);
-    expect(noteReducer(opening, { type: "opened", path: "b.md", content: "" })).toBe(opening);
-    expect(noteReducer(opening, { type: "openFailed", path: "a.md" })).toEqual(closedNote);
-    let editor = notes([{ type: "opened", path: "a.md", content: "x" }, { type: "delete" }], opening);
+    const opening = notes([{ type: "open", path: "a.md", gen: 1 }]);
+    expect(noteReducer(opening, { type: "opened", path: "b.md", gen: 1, content: "" })).toBe(opening);
+    expect(noteReducer(opening, { type: "openFailed", path: "a.md", gen: 1 })).toEqual(closedNote);
+    let editor = notes([{ type: "opened", path: "a.md", gen: 1, content: "x" }, { type: "delete" }], opening);
     expect(editor.s).toBe("deleting");
     expect(noteReducer(editor, { type: "close" })).toBe(editor);
     expect(noteReducer(editor, { type: "deleteFailed" }).s).toBe("existing");
     editor = noteReducer(editor, { type: "deleted" });
     expect(editor).toEqual(closedNote);
+  });
+
+  test("closing and opening the same path again ignores the answer of the earlier open", () => {
+    const gen = noteGen();
+    const first = gen();
+    let editor = notes([{ type: "open", path: "a.md", gen: first }, { type: "close" }]);
+    expect(editor).toEqual(closedNote);
+    const second = gen();
+    expect(second).toBeGreaterThan(first);
+    editor = noteReducer(editor, { type: "open", path: "a.md", gen: second });
+    // The first open's answer (the text before a save elsewhere) arrives late: not this open's.
+    expect(noteReducer(editor, { type: "opened", path: "a.md", gen: first, content: "old" })).toBe(editor);
+    expect(noteReducer(editor, { type: "openFailed", path: "a.md", gen: first })).toBe(editor);
+    editor = noteReducer(editor, { type: "opened", path: "a.md", gen: second, content: "new" });
+    expect(editor).toEqual({ s: "existing", path: "a.md", saved: "new", content: "new" });
   });
 });
 

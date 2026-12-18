@@ -2,7 +2,7 @@
 import { SvelteSet } from "svelte/reactivity";
 import { t } from "./i18n.svelte";
 import { UndoQueue, type Removal } from "./undo-queue";
-import { guardHash, UnsavedRegistry, type NavRequest } from "./unsaved";
+import { HashGuard, UnsavedRegistry, type NavRequest } from "./unsaved";
 
 /**
  * A button inside a toast (Undo). Running it closes the toast, unless it returns `false`: then it could not do
@@ -230,10 +230,12 @@ export interface DiscardTicket {
  */
 export async function beginDiscard(request: NavRequest): Promise<DiscardTicket | null> {
   const noop: DiscardTicket = { commit() {}, abort() {} };
-  if (unsaved.request(request) === "proceed") return noop;
+  const id = unsaved.ask(request);
+  if (id === null) return noop;
+  // A newer question closes this one as "keep editing"; bound to its id, that answer leaves the newer one alone.
   const ok = await askDiscard();
-  if (!unsaved.resolve(ok)) return null;
-  return { commit: () => unsaved.commit(), abort: () => unsaved.abort() };
+  if (!unsaved.resolve(ok, id)) return null;
+  return { commit: () => unsaved.commit(id), abort: () => unsaved.abort(id) };
 }
 
 /**
@@ -386,10 +388,12 @@ export const route = $state<RouteState>(parseRoute());
  */
 export const navIntent = { forward: false };
 
-/** The address the console itself is moving to (it asked first); any other hash change is the browser's. */
-let consoleTarget: string | null = null;
-/** The address the screen shows: where a refused hash change goes back to. */
-let shownHash = location.hash;
+/**
+ * The browser's own moves (Back, Forward, plain links) with unsaved edits on screen are undone by moving back
+ * through the history (never by rewriting an entry), the operator is asked, and only on "discard" the move is made
+ * again (SM-03).
+ */
+const hashGuard = new HashGuard(history, location.hash, (hash) => location.pathname + location.search + hash);
 
 const hashOf = (to: Route, sub = "") => "#/" + to + (sub ? "/" + sub : "");
 
@@ -397,7 +401,7 @@ const hashOf = (to: Route, sub = "") => "#/" + to + (sub ? "/" + sub : "");
 export function navigateHash(hash: string): void {
   navIntent.forward = true;
   if (location.hash === hash) return;
-  consoleTarget = hash;
+  hashGuard.expect(hash);
   location.hash = hash;
 }
 
@@ -410,28 +414,21 @@ export async function navigateSafely(to: Route, sub = ""): Promise<void> {
   if (await confirmDiscard()) navigate(to, sub);
 }
 
-/**
- * Back, Forward and plain `#/…` links change the hash without asking. With unsaved edits on screen the previous
- * address is put back at once (the screen never changes under them), the operator is asked, and only on
- * "discard" the move is made.
- */
 async function onHashChange(): Promise<void> {
-  const next = location.hash;
-  const fromConsole = consoleTarget === next;
-  consoleTarget = null;
-  if (guardHash(shownHash, next, fromConsole, unsaved.dirty) === "apply") {
-    shownHash = next;
+  const step = hashGuard.change(location.hash, unsaved.dirty);
+  if (step.do === "ignore") return;
+  if (step.do === "apply") {
     Object.assign(route, parseRoute());
     return;
   }
-  const back = shownHash;
-  history.replaceState(history.state, "", location.pathname + location.search + back);
   // A click on a link marked the move as going forward; it did not happen (yet).
   navIntent.forward = false;
-  const ticket = await beginDiscard({ kind: "route", hash: next });
+  const ticket = await beginDiscard({ kind: "route", hash: step.hash });
   if (!ticket) return;
   ticket.commit();
-  navigateHash(next);
+  // A link opens its screen at the top; Back and Forward return to where the screen was.
+  navIntent.forward = step.fresh;
+  if (hashGuard.proceed(step) === "apply") Object.assign(route, parseRoute());
 }
 window.addEventListener("hashchange", () => { void onHashChange(); });
 

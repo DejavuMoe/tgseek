@@ -1,13 +1,21 @@
+<script module lang="ts">
+  import { PreviousNames } from "../lib/secret-binding";
+
+  /** What each field bound before its "new secret" form opened; outlives a remount of the field. */
+  const remembered = new PreviousNames();
+</script>
+
 <script lang="ts">
   import { list } from "../lib/format";
   import { t } from "../lib/i18n.svelte";
-  import { back, boundName, fromFields, previousOf, type SecretBinding } from "../lib/secret-binding";
+  import { back, boundName, fromFields, type SecretBinding } from "../lib/secret-binding";
   import { SECRET_KIND_IDS, SECRET_NAME_RE, type SecretDraft } from "../lib/secrets";
   import type { Secret } from "../lib/types";
   import { secretKindLabel } from "../views/labels";
   import Badge from "./Badge.svelte";
   import Field from "./Field.svelte";
   import Select from "./Select.svelte";
+  import { untrack } from "svelte";
 
   /**
    * Binds one vault secret to a settings field: pick an existing secret by name, or write a new one.
@@ -63,18 +71,33 @@
     draft.kind = next === "custom" ? "" : next;
   }
 
+  /** This field, for what it bound before the form opened (kept across a remount). */
+  const fieldKey = $derived(consumer + "\u0000" + label);
+  // A form the parent opened (or one still open when this field is drawn again): remember what was bound before,
+  // read once as the form appears, before anything is typed into it.
+  $effect.pre(() => {
+    const open = draft;
+    const key = fieldKey;
+    untrack(() => {
+      if (open) remembered.adopt(key, previous || name, open);
+      else remembered.forget(key);
+    });
+  });
+  /** The name "Back to the list" restores: the parent's `previous`, else the one remembered for this field. */
+  const restorable = $derived(remembered.recall(fieldKey, previous, name, draft));
   /** The binding the two bound values stand for. */
-  const binding = $derived(fromFields(name, draft, previous));
+  const binding = $derived(fromFields(name, draft, restorable));
   $effect(() => { onbinding?.(binding); });
 
   function pick(next: string) {
     if (next === NEW) {
       customMode = false;
-      // What was bound stays remembered for "Back to the list".
-      previous = previousOf(binding);
+      // What was bound stays remembered for "Back to the list", also when this field is drawn again.
+      previous = remembered.enter(fieldKey, binding);
       draft = { name: "", kind: suggestedKind || allowedKinds.find((kind) => kind !== "*") || "api_key", value: "" };
       name = "";
     } else {
+      remembered.forget(fieldKey);
       draft = null;
       name = next;
     }
@@ -82,7 +105,9 @@
 
   function backToPick() {
     const restored = back(binding);
+    remembered.forget(fieldKey);
     draft = null;
+    previous = "";
     name = boundName(restored) ?? "";
   }
 </script>

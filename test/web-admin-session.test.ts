@@ -2,11 +2,15 @@
  * Console session boundary (SM-01), the request cache (SM-02) and the request guards and async state that the
  * pages build on. All pure modules of `web-admin/src/lib`, tested without a browser.
  */
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { dataOf, errorOf, fail, idle, loading, settle, type AsyncState } from "../web-admin/src/lib/async-state";
 import { RequestCache } from "../web-admin/src/lib/request-cache";
 import { latest, singleFlight } from "../web-admin/src/lib/request-guard";
-import { END_EFFECTS, initialSession, sessionReducer, type Session, type SessionEvent } from "../web-admin/src/lib/session";
+import {
+  createSignOut, END_EFFECTS, initialSession, sameSession, sessionReducer, type Session, type SessionEvent, type SignOutPorts,
+} from "../web-admin/src/lib/session";
 
 function deferred<T = void>() {
   let resolve!: (value: T) => void;
@@ -297,5 +301,186 @@ describe("AsyncState", () => {
     state = settle(state, 3, [3], 300);
     expect(state).toEqual({ status: "ready", data: [3], at: 300, gen: 3 });
     expect(errorOf(state)).toBe("");
+  });
+});
+
+describe("SM-01 sign-out", () => {
+  const app = (epoch: number): Session => ({ phase: "app", epoch, version: null });
+
+  test("sameSession: only the same signed-in session, neither ended nor replaced", () => {
+    expect(sameSession(app(2), app(2))).toBe(true);
+    expect(sameSession(app(2), app(3))).toBe(false);
+    expect(sameSession(app(2), { phase: "login", epoch: 2, setupRequired: false, note: "" })).toBe(false);
+    expect(sameSession({ phase: "login", epoch: 2, setupRequired: false, note: "" }, { phase: "login", epoch: 2, setupRequired: false, note: "" })).toBe(false);
+  });
+
+  function ports(overrides: Partial<SignOutPorts> = {}) {
+    let session: Session = app(1);
+    const calls: string[] = [];
+    const flush = deferred();
+    const base: SignOutPorts = {
+      session: () => session,
+      beginDiscard: async () => { calls.push("ask"); return { commit: () => calls.push("commit"), abort: () => calls.push("abort") }; },
+      flushRemovals: async () => { calls.push("flush"); await flush.promise; },
+      logout: async () => { calls.push("logout"); },
+      failed: () => calls.push("failed"),
+      signedOut: () => { calls.push("signedOut"); session = { phase: "login", epoch: session.epoch, setupRequired: false, note: "" }; },
+    };
+    return { ports: { ...base, ...overrides }, calls, flush, set: (next: Session) => { session = next; } };
+  }
+
+  test("a second click while a sign-out is on the way does nothing", async () => {
+    const t = ports();
+    const signOut = createSignOut(t.ports);
+    const first = signOut.run();
+    const second = signOut.run();
+    expect(signOut.running).toBe(true);
+    await flush();
+    t.flush.resolve();
+    await Promise.all([first, second]);
+    expect(t.calls).toEqual(["ask", "flush", "logout", "commit", "signedOut"]);
+    expect(signOut.running).toBe(false);
+  });
+
+  test("a 401 that ended the session while the removals went out stops the sign-out there", async () => {
+    const t = ports();
+    const signOut = createSignOut(t.ports);
+    const running = signOut.run();
+    await flush();
+    // The session expired: the console is on the sign-in screen (same epoch, another phase).
+    t.set({ phase: "login", epoch: 1, setupRequired: false, note: "Session expired" });
+    t.flush.resolve();
+    await running;
+    expect(t.calls).toEqual(["ask", "flush", "abort"]);
+  });
+
+  test("a new sign-in during the removals is not signed out by the old click", async () => {
+    const t = ports();
+    const signOut = createSignOut(t.ports);
+    const running = signOut.run();
+    await flush();
+    t.set(app(2));
+    t.flush.resolve();
+    await running;
+    expect(t.calls).not.toContain("logout");
+    expect(t.calls).not.toContain("signedOut");
+  });
+
+  test("a refused sign-out restores the marks and says why; kept editing does nothing", async () => {
+    const t = ports({ logout: async () => { throw new Error("refused"); } });
+    t.flush.resolve();
+    await createSignOut(t.ports).run();
+    expect(t.calls).toEqual(["ask", "flush", "abort", "failed"]);
+    const kept = ports({ beginDiscard: async () => null });
+    await createSignOut(kept.ports).run();
+    expect(kept.calls).toEqual([]);
+  });
+});
+
+// ---- api.ts: cancelled bodies and 401 of an ended session ---------------------------------------
+
+interface ApiModule {
+  api<T = unknown>(path: string, method?: string, body?: unknown, signal?: AbortSignal): Promise<T>;
+  setCsrf(token: string): void;
+  handleUnauthorized(fn: () => void): void;
+  ApiError: new (...args: never[]) => Error & { status: number };
+}
+
+const lib = (name: string) => pathToFileURL(resolve(import.meta.dir, "../web-admin/src/lib", name)).href;
+const SHIMMED = ["$state", "window", "document", "location", "history", "localStorage"] as const;
+const savedGlobals = new Map<string, PropertyDescriptor | undefined>();
+const savedFetch = globalThis.fetch;
+let apiModule: ApiModule;
+
+describe("api requests", () => {
+  beforeAll(async () => {
+    for (const name of SHIMMED) savedGlobals.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
+    const store = new Map<string, string>([["tgseek-admin-lang", "en"]]);
+    const listeners = { addEventListener() {}, removeEventListener() {} };
+    const define = (name: string, value: unknown) => Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+    define("$state", Object.assign(<T>(value: T) => value, { raw: <T>(value: T) => value, snapshot: <T>(value: T) => value }));
+    define("localStorage", {
+      getItem: (key: string) => store.get(key) ?? null, setItem: (key: string, value: string) => void store.set(key, value),
+      removeItem: (key: string) => void store.delete(key),
+    });
+    define("window", listeners);
+    define("document", { ...listeners, documentElement: { lang: "", setAttribute() {}, removeAttribute() {} }, visibilityState: "visible" });
+    define("location", { hash: "", pathname: "/", search: "" });
+    define("history", { state: null, replaceState() {}, go() {} });
+    // A computed specifier: the service's type check does not follow it into the console's DOM code.
+    apiModule = (await import(lib("api.ts"))) as ApiModule;
+  });
+
+  afterAll(() => {
+    for (const name of SHIMMED) {
+      const descriptor = savedGlobals.get(name);
+      if (descriptor) Object.defineProperty(globalThis, name, descriptor);
+      else delete (globalThis as Record<string, unknown>)[name];
+    }
+    globalThis.fetch = savedFetch;
+    apiModule.handleUnauthorized(() => {});
+  });
+
+  type FakeResponse = { ok: boolean; status: number; json(): Promise<unknown> };
+  function respond(answer: (signal: AbortSignal) => FakeResponse | Promise<FakeResponse>) {
+    globalThis.fetch = (async (_url: unknown, init?: RequestInit) => answer(init!.signal!)) as unknown as typeof fetch;
+  }
+  function watch401() {
+    const seen: number[] = [];
+    apiModule.handleUnauthorized(() => seen.push(1));
+    return seen;
+  }
+
+  test("a 2xx body cut off by a cancel is a cancel, never an empty success", async () => {
+    apiModule.setCsrf("c1");
+    const controller = new AbortController();
+    respond((signal) => ({
+      ok: true, status: 200,
+      json: () => new Promise((_, reject) => signal.addEventListener("abort", () => reject(new DOMException("The operation was aborted.", "AbortError")))),
+    }));
+    const pending = apiModule.api("learning/events?limit=1", "GET", undefined, controller.signal);
+    await flush();
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  test("a body read to the end after the caller cancelled is not handed over", async () => {
+    apiModule.setCsrf("c1");
+    const controller = new AbortController();
+    respond(() => ({ ok: true, status: 200, json: async () => { controller.abort(); return { events: [1] }; } }));
+    await expect(apiModule.api("learning/events?limit=2", "GET", undefined, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+  });
+
+  test("a 401 of a request the caller cancelled does not end the session", async () => {
+    apiModule.setCsrf("c1");
+    const seen = watch401();
+    const controller = new AbortController();
+    respond(() => ({ ok: false, status: 401, json: async () => { controller.abort(); return { code: "UNAUTHENTICATED" }; } }));
+    await expect(apiModule.api("learning/events?limit=3", "GET", undefined, controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(seen).toEqual([]);
+  });
+
+  test("a 401 of a request of an earlier session does not end the next one", async () => {
+    apiModule.setCsrf("c1");
+    const seen = watch401();
+    const gate = deferred();
+    // The fetch does not stop on the abort: its 401 arrives after the next sign-in.
+    respond(async () => { await gate.promise; return { ok: false, status: 401, json: async () => ({ code: "UNAUTHENTICATED" }) }; });
+    const pending = apiModule.api("learning/events?limit=4");
+    await flush();
+    apiModule.setCsrf("c2");
+    gate.resolve();
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+    expect(seen).toEqual([]);
+  });
+
+  test("a 401 of the current session still ends it", async () => {
+    apiModule.setCsrf("c1");
+    const seen = watch401();
+    respond(() => ({ ok: false, status: 401, json: async () => ({ code: "UNAUTHENTICATED", error: "Sign in again." }) }));
+    await expect(apiModule.api("learning/events?limit=5")).rejects.toMatchObject({ status: 401 });
+    expect(seen).toEqual([1]);
+    respond(() => ({ ok: true, status: 200, json: async () => { throw new SyntaxError("not json"); } }));
+    expect(await apiModule.api("learning/events?limit=6")).toEqual({});
   });
 });
