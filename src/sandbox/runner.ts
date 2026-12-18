@@ -11,6 +11,7 @@ import { ChatRateLimiter } from "../util/ratelimit";
 import type { SandboxRoute } from "../web/sandbox-proxy";
 import { GIB, ToolboxManager, toolboxEnvironment, toolboxSearchPaths, type ToolboxSummary } from "./toolbox";
 import { SkillScriptMirror, SKILLS_DIR_ENV, type ScriptSet } from "./skill-scripts";
+import { WorkspaceSnapshotManager } from "./snapshots";
 
 export const SANDBOX_DIR = "sandbox";
 /**
@@ -430,6 +431,8 @@ export class SandboxRunner {
   readonly toolbox: string;
   /** Its manifest, size cap and removal (TB-3, TB-4). */
   readonly tools: ToolboxManager;
+  readonly snapshots: WorkspaceSnapshotManager;
+  private startingJobs = 0;
   private readonly base: string;
   private readonly running = new Set<string>();
   /** Long-running jobs (SB-7): they run beside ordinary commands, so they do not hold `running`. */
@@ -442,10 +445,20 @@ export class SandboxRunner {
     this.base = path.resolve(opts.dataDir, SANDBOX_DIR);
     this.root = path.join(this.base, "owner");
     this.toolbox = path.join(this.base, SANDBOX_TOOLBOX_DIR);
+    const busy = () => this.running.has(this.root) || this.startingJobs > 0 || this.jobProcs.size > 0;
     this.tools = new ToolboxManager({
       toolbox: this.toolbox,
       maxBytes: () => Math.floor((opts.settings().sandboxToolboxMaxGiB ?? DEFAULT_RUNTIME_SETTINGS.sandboxToolboxMaxGiB) * GIB),
-      busy: () => this.running.has(this.root) || this.jobProcs.size > 0,
+      busy: () => busy() || this.snapshots.busy,
+      extraBytes: () => this.snapshots.totalBytes,
+    });
+    this.snapshots = new WorkspaceSnapshotManager({
+      dir: path.join(this.base, "snapshots"),
+      // Before v2 migration even "snapshots/.tmp-*" belongs to the old workspace.
+      ready: () => lstatSync(this.base, { throwIfNoEntry: false })?.isDirectory() === true && existsSync(path.join(this.base, ".layout-v2")),
+      owner: () => this.ensureRoot(),
+      toolbox: this.tools,
+      busy,
     });
     this.skillMirror = new SkillScriptMirror(this.base);
   }
@@ -611,6 +624,7 @@ export class SandboxRunner {
   private prepare(actor?: SandboxActor): string {
     if (!this.canUse(actor)) throw new SandboxError("The sandbox is disabled for this caller or conversation.");
     const root = this.workspace(actor);
+    if (root === this.root && this.snapshots.busy) throw new SandboxError("A workspace snapshot operation is running.");
     if (this.running.has(root)) throw new SandboxError("The sandbox workspace already has a running command.");
     return this.ensureRoot(actor);
   }
@@ -743,7 +757,7 @@ export class SandboxRunner {
         "--max-mem", String(limits.maxMemBytes), "--data-limit", String(limits.dataBytes), "--", p.command]
       : [...shell, p.command];
     const env = childEnv(realRoot, toolbox, p.settings.sandboxEnv, route.mode === "proxy" ? route.port : undefined,
-      p.member ? undefined : this.tools.maxBytes);
+      p.member ? undefined : Math.max(1, this.tools.maxBytes - this.snapshots.totalBytes));
     if (p.isolated) env.TGSEEK_SANDBOX_REPORT = report;
     if (skills.dir) env[SKILLS_DIR_ENV] = skills.dir;
     return { argv, env, report, ...(notice ? { notice } : {}) };
@@ -857,6 +871,7 @@ export class SandboxRunner {
    * only an owner's command is accepted.
    */
   async startJob(command: string, opts: SandboxJobOptions, actor?: SandboxActor): Promise<SandboxJobProcess> {
+    if (this.snapshots.busy) throw new SandboxError("A workspace snapshot operation is running.");
     if (!this.canUse(actor)) throw new SandboxError("The sandbox is disabled for this caller or conversation.");
     if (this.memberId(actor) !== null) throw new SandboxError("Long-running jobs are for owners only.");
     if (!JOB_ID_RE.test(opts.jobId)) throw new SandboxError("Invalid job id.");
@@ -886,10 +901,12 @@ export class SandboxRunner {
     const fd = openSync(logFile, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_APPEND | nofollow, 0o600);
     let proc: ReturnType<typeof Bun.spawn>;
     let plan: Awaited<ReturnType<SandboxRunner["plan"]>>;
+    this.startingJobs++;
     try {
       plan = await this.plan({ command, root, mount, member: false, network: true, limits, settings, actor, isolated });
       proc = Bun.spawn(plan.argv, { cwd, env: plan.env, stdin: "ignore", stdout: fd, stderr: fd });
     } finally {
+      this.startingJobs--;
       closeSync(fd);
     }
     const started = performance.now();
@@ -1420,7 +1437,7 @@ export class SandboxRunner {
 
   /** Resets the owner workspace even when execution is disabled. */
   resetWorkspace(): void {
-    if (this.running.has(this.root) || this.jobProcs.size > 0) throw new SandboxError("The owner sandbox workspace has a running command.");
+    if (this.running.has(this.root) || this.startingJobs || this.jobProcs.size || this.snapshots.busy) throw new SandboxError("The owner sandbox workspace has a running command or snapshot operation.");
     this.ensureLayout();
     rmSync(this.root, { recursive: true, force: true });
     this.ensureRoot();

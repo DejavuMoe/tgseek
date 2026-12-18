@@ -23,7 +23,7 @@ import { redact } from "../logger";
 // cannot take the same file as text and as a module (scripts/gen-pkg-embed.ts).
 import { HELPER_SOURCE } from "./tgseek-pkg.embedded";
 import {
-  CLI_FOOTER, MANIFEST_HISTORY_MAX, capRefusal, readDebState, readManifest, removeDeb, toolboxLibraries, treeSize, writeManifest,
+  CLI_FOOTER, MANIFEST_FILE, MANIFEST_HISTORY_MAX, capRefusal, readDebState, readManifest, removeDeb, toolboxLibraries, treeSize, writeManifest,
   type Manifest, type ManifestEntry, type RemovedEntry, type ToolKind,
 } from "./tgseek-pkg";
 
@@ -98,6 +98,7 @@ export interface ToolView {
 }
 
 export interface ToolboxSnapshot {
+  snapshotsBytes: number;
   totalBytes: number;
   maxBytes: number;
   over: boolean;
@@ -120,6 +121,7 @@ export interface ToolboxSummary {
 
 export interface ToolboxManagerOptions {
   toolbox: string;
+  extraBytes?: () => number;
   /** The cap in bytes, read on every use so a console change applies at once. */
   maxBytes: () => number;
   /** True while an owner command runs: a tool is not removed under it. */
@@ -136,9 +138,11 @@ export function safeToolName(name: string): string {
   return redact(name.replace(/[^\w.+@-]/g, "").slice(0, 60));
 }
 
+type ToolboxScan = Omit<ToolboxSnapshot, "snapshotsBytes" | "maxBytes" | "over">;
+
 export class ToolboxManager {
   readonly toolbox: string;
-  private cache: ToolboxSnapshot | null = null;
+  private cache: ToolboxScan | null = null;
   private scanning: Promise<ToolboxSnapshot> | null = null;
   private lastScanAt = 0;
   private signature = "";
@@ -151,6 +155,17 @@ export class ToolboxManager {
 
   get maxBytes(): number {
     return this.opts.maxBytes();
+  }
+
+  currentBytes(): number {
+    return treeSize(this.toolbox) + (this.opts.extraBytes?.() ?? 0);
+  }
+
+  private withUsage(snapshot: ToolboxScan): ToolboxSnapshot {
+    const snapshotsBytes = this.opts.extraBytes?.() ?? 0;
+    const totalBytes = snapshot.totalBytes + snapshotsBytes;
+    const maxBytes = this.maxBytes;
+    return { ...snapshot, snapshotsBytes, totalBytes, maxBytes, over: totalBytes > maxBytes };
   }
 
   /** The layout and the helper. Idempotent; called before every owner or member command. */
@@ -203,7 +218,7 @@ export class ToolboxManager {
     if (!this.cache || Date.now() - this.lastScanAt > SCAN_STALE_MS || this.directorySignature() !== this.signature) this.refreshSoon();
     const snapshot = this.cache;
     const entries = snapshot ? snapshot.tools : this.view(readManifest(this.toolbox));
-    const total = snapshot?.totalBytes ?? entries.reduce((sum, t) => sum + t.sizeBytes, 0);
+    const total = (snapshot?.totalBytes ?? entries.reduce((sum, t) => sum + t.sizeBytes, 0)) + (this.opts.extraBytes?.() ?? 0);
     const recent = (t: ToolView) => Date.parse(t.lastUsedAt ?? t.installedAt) || 0;
     // A dependency installed for another tool is not named: the tool that needed it is.
     const listed = [...entries].filter((t) => !t.auto).sort((a, b) => recent(b) - recent(a) || a.name.localeCompare(b.name));
@@ -219,20 +234,19 @@ export class ToolboxManager {
    */
   async list(opts: { fresh?: boolean } = {}): Promise<ToolboxSnapshot> {
     if (opts.fresh || !this.cache || this.directorySignature() !== this.signature) return this.scan();
-    const cap = this.maxBytes;
-    return { ...this.cache, maxBytes: cap, over: this.cache.totalBytes > cap };
+    return this.withUsage(this.cache);
   }
 
   /** Is the toolbox over its cap, by the last scan? Used for a notice after a command. */
   overCap(): { total: number; cap: number } | null {
-    const total = this.cache?.totalBytes;
-    const cap = this.maxBytes;
-    return total !== undefined && total > cap ? { total, cap } : null;
+    if (!this.cache) return null;
+    const { totalBytes, maxBytes, over } = this.withUsage(this.cache);
+    return over ? { total: totalBytes, cap: maxBytes } : null;
   }
 
   /** Throws the refusal text of `tgseek-pkg` when `extraBytes` more would pass the cap. */
   assertRoom(extraBytes: number): void {
-    const total = treeSize(this.toolbox);
+    const total = this.currentBytes();
     if (total + extraBytes > this.maxBytes) {
       throw new ToolboxError(capRefusal({ total, need: extraBytes, cap: this.maxBytes, entries: readManifest(this.toolbox).entries }), "protected");
     }
@@ -423,6 +437,7 @@ export class ToolboxManager {
     // One walk: the total, and the size of what each root holds.
     const sizes = new Map<string, number>();
     let total = 0;
+    let manifestBytes = 0;
     const inodes = new Set<string>();
     const walk = async (dir: string, rel: string): Promise<void> => {
       let names: import("node:fs").Dirent[];
@@ -444,6 +459,7 @@ export class ToolboxManager {
             inodes.add(key);
           }
           total += st.size;
+          if (relPath === MANIFEST_FILE) manifestBytes = st.size;
           const segments = relPath.split("/");
           for (let k = Math.min(segments.length, 4); k >= 1; k--) {
             const prefix = segments.slice(0, k).join("/");
@@ -474,12 +490,13 @@ export class ToolboxManager {
     const manifest: Manifest = { ...fresh, entries };
     try {
       writeManifest(root, manifest);
+      total += lstatSync(path.join(root, MANIFEST_FILE)).size - manifestBytes;
     } catch (err) {
       this.opts.log?.warn("toolbox manifest not written", { error: (err as Error).message });
     }
     const listed = entries.reduce((sum, e) => sum + e.sizeBytes, 0);
-    const snapshot: ToolboxSnapshot = {
-      totalBytes: total, maxBytes: this.maxBytes, over: total > this.maxBytes, otherBytes: Math.max(0, total - listed),
+    const snapshot: ToolboxScan = {
+      totalBytes: total, otherBytes: Math.max(0, total - listed),
       tools: this.view(manifest), history: manifest.history, scannedAt: new Date().toISOString(),
     };
     this.cache = snapshot;
@@ -493,7 +510,7 @@ export class ToolboxManager {
         this.index.set(key, list);
       }
     }
-    return snapshot;
+    return this.withUsage(snapshot);
   }
 
   // --- removing (D9: only on request)
