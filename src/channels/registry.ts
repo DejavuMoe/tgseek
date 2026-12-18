@@ -93,6 +93,12 @@ export class ChannelRegistry {
     return this.get(instanceId)?.port;
   }
 
+  /** Whether the instance is registered and its adapter says it is connected; an adapter that throws is not. */
+  isRunning(instanceId: string): boolean {
+    const adapter = this.get(instanceId);
+    return adapter ? safeRunning(adapter) : false;
+  }
+
   /** Outbound port of an instance; throws when it is not registered. */
   port(instanceId: string): ChannelPort {
     const a = this.get(instanceId);

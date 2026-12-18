@@ -10,7 +10,7 @@ import {
   denialCorrectionNotice, describeToolLoad, groupRank, groupsForTopic, mayActOnMembers, toolGroupOf, type DeferredGroup, type WithheldKind,
 } from "./groups";
 import { denialSentences, looksLikeToolDenial } from "../llm/guards";
-import { holdsTool, intersectAccess, ToolError, ToolImageOutput, type ToolActivity, type ToolContext, type ToolSpec, type ToolSurface } from "./types";
+import { holdsTool, intersectAccess, ToolError, ToolImageOutput, type ToolActivity, type ToolContext, type ToolRoute, type ToolSpec, type ToolSurface } from "./types";
 
 // biome-ignore lint/suspicious/noExplicitAny: heterogeneous registry of tool specs
 export type AnyToolSpec = ToolSpec<any>;
@@ -69,7 +69,8 @@ export interface ToolFailure {
  */
 export class ToolExecutor {
   private readonly byName = new Map<string, AnyToolSpec>();
-  private readonly schemaCache = new Map<string, Record<string, unknown>>();
+  /** JSON schemas by the zod schema they were made from: two routes of one tool name never share an entry. */
+  private readonly schemaCache = new WeakMap<z.ZodType, Record<string, unknown>>();
   private failureListener: ((failure: ToolFailure) => void) | null = null;
   /** Groups a lane attached with `tool_load`, kept while the lane is in use. Never part of an authorization. */
   private readonly lanes = new Map<string, { groups: Set<string>; at: number }>();
@@ -170,21 +171,18 @@ export class ToolExecutor {
 
   /**
    * Adds a tool at runtime (plugins, §12.2.1). Throws when a tool with the same
-   * name is active. The returned disposer removes exactly this spec and its
-   * cached JSON schema; calling it again, or after the name was re-registered
-   * by someone else, is a no-op.
+   * name is active. The returned disposer removes exactly this spec; calling it
+   * again, or after the name was re-registered by someone else, is a no-op.
    */
   register(spec: AnyToolSpec): () => void {
     if (this.byName.has(spec.name) || spec.name === TOOL_LOAD) throw new Error(`duplicate tool name: ${spec.name}`);
     this.byName.set(spec.name, spec);
-    this.schemaCache.delete(spec.name);
     let disposed = false;
     return () => {
       if (disposed) return;
       disposed = true;
       if (this.byName.get(spec.name) !== spec) return;
       this.byName.delete(spec.name);
-      this.schemaCache.delete(spec.name);
     };
   }
 
@@ -269,7 +267,7 @@ export class ToolExecutor {
   getVisibleTools(ctx: ToolContext, allow?: ReadonlySet<string>): JsonSchemaTool[] {
     return this.visibleSpecs(ctx)
       .filter((s) => !allow || allow.has(s.name))
-      .map((s) => this.definitionOf(s));
+      .map((s) => this.definitionOf(s, ctx));
   }
 
   /**
@@ -318,7 +316,7 @@ export class ToolExecutor {
     return {
       definitions: () => {
         const { offered, deferred } = this.surface(ctx, lane, keep);
-        const tools = offered.map((s) => this.definitionOf(s));
+        const tools = offered.map((s) => this.definitionOf(s, ctx));
         if (deferred.length) tools.push({ ...this.definitionOf(TOOL_LOAD_SPEC), description: describeToolLoad(deferred) });
         return tools;
       },
@@ -418,8 +416,21 @@ export class ToolExecutor {
     else entry.at = this.now();
   }
 
-  private definitionOf(spec: AnyToolSpec): JsonSchemaTool {
-    return { name: spec.name, description: spec.description, parameters: this.jsonSchemaOf(spec) };
+  /** What the model is told about a tool: for a tool with routes, the route of this caller's conversation. */
+  private definitionOf(spec: AnyToolSpec, ctx?: ToolContext): JsonSchemaTool {
+    const route = (ctx && this.routeOf(spec, ctx)) || spec;
+    return { name: spec.name, description: route.description, parameters: this.jsonSchemaOf(route) };
+  }
+
+  /** The part of a tool that describes, parses and runs a call here: its route (`ToolSpec.resolve`), else the spec itself. */
+  // biome-ignore lint/suspicious/noExplicitAny: heterogeneous registry of tool specs
+  private routeOf(spec: AnyToolSpec, ctx: ToolContext): ToolRoute<any> | null {
+    if (!spec.resolve) return spec;
+    try {
+      return spec.resolve(ctx);
+    } catch {
+      return null;
+    }
   }
 
   /** A model may have been waiting since the tools were offered. Never let a revoked grant
@@ -449,7 +460,9 @@ export class ToolExecutor {
     };
     const spec = this.lookup(call.name);
     // Re-check visibility at execution time: a tool the caller cannot see is treated as nonexistent.
-    if (!spec || !this.isVisible(spec, ctx)) {
+    // A tool with routes is parsed and run by the route of this conversation, with that route's own schema, once.
+    const route = spec && this.isVisible(spec, ctx) ? this.routeOf(spec, ctx) : null;
+    if (!spec || !route) {
       this.log.warn("blocked tool call outside caller's visible set", audit);
       return { content: `Tool ${call.name} does not exist or the current user may not use it.`, isError: true, refused: "not_visible" };
     }
@@ -459,14 +472,14 @@ export class ToolExecutor {
     } catch {
       return { content: "The arguments are not valid JSON. Fix them and try again.", isError: true };
     }
-    const parsed = spec.schema.safeParse(rawArgs);
+    const parsed = route.schema.safeParse(rawArgs);
     if (!parsed.success) {
       const content = `Argument validation failed: ${summarizeIssues(parsed.error)}`;
       this.reportFailure(call, ctx, content);
       return { content, isError: true };
     }
     try {
-      const result = await spec.execute(parsed.data, ctx);
+      const result = await route.execute(parsed.data, ctx);
       const data = result instanceof ToolImageOutput ? result.data : result;
       this.log.info("tool executed", { ...audit, ok: true, ms: Math.round(performance.now() - started) });
       return {
@@ -490,15 +503,15 @@ export class ToolExecutor {
     }
   }
 
-  private jsonSchemaOf(spec: AnyToolSpec): Record<string, unknown> {
-    if (spec.parameters) return spec.parameters;
-    let schema = this.schemaCache.get(spec.name);
+  private jsonSchemaOf(source: Pick<ToolRoute, "schema" | "parameters">): Record<string, unknown> {
+    if (source.parameters) return source.parameters;
+    let schema = this.schemaCache.get(source.schema);
     if (!schema) {
-      schema = z.toJSONSchema(spec.schema, { target: "draft-07", io: "input", unrepresentable: "any" }) as Record<
+      schema = z.toJSONSchema(source.schema, { target: "draft-07", io: "input", unrepresentable: "any" }) as Record<
         string,
         unknown
       >;
-      this.schemaCache.set(spec.name, schema);
+      this.schemaCache.set(source.schema, schema);
     }
     return schema;
   }

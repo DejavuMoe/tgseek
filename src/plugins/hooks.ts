@@ -6,7 +6,10 @@
  * every plugin that is switched on in that conversation and handled there one
  * at a time; a handler has two seconds, and when a plugin falls behind, its
  * oldest waiting events are dropped. Nothing a handler returns or throws can
- * block or change a message.
+ * block or change a message. An event for a plugin that is still starting
+ * waits for it within the same two seconds; one it cannot be handed to (the
+ * plugin did not finish starting in time, failed to start, or was stopped
+ * while the event waited) is counted as dropped.
  */
 import { detachedFromJob } from "../util/attribution";
 import type { Logger } from "../logger";
@@ -29,6 +32,17 @@ export type HookKind = keyof HookEvents;
 
 /** Runs one handler of a plugin; `signal` aborts when its time is up. */
 export type HookDeliver<K extends HookKind> = (event: HookEvents[K], signal: AbortSignal) => unknown;
+
+/**
+ * Whether the subscriber can take an event now: resolves once its plugin finished starting (true) or will never
+ * take it (false: the plugin failed to start or was stopped). Waited for at most the handler's time.
+ */
+export type HookReady = () => boolean | Promise<boolean>;
+
+interface Subscriber<K extends HookKind> {
+  deliver: HookDeliver<K>;
+  ready?: HookReady;
+}
 
 /** A slash command as the core runs it: the caller and the conversation come from the channel event. */
 export interface CommandInvocation {
@@ -81,7 +95,7 @@ export interface PluginHooksOptions {
 }
 
 export class PluginHooks {
-  private readonly subscribers: { [K in HookKind]: Map<string, Set<HookDeliver<K>>> } = {
+  private readonly subscribers: { [K in HookKind]: Map<string, Set<Subscriber<K>>> } = {
     message: new Map(),
     member: new Map(),
     reaction: new Map(),
@@ -97,14 +111,18 @@ export class PluginHooks {
     this.queueLimit = options.queueLimit ?? HOOK_QUEUE_LIMIT;
   }
 
-  /** Subscribes a plugin to one kind of event; returns a disposer. */
-  on<K extends HookKind>(kind: K, pluginId: string, deliver: HookDeliver<K>): () => void {
-    const byPlugin = this.subscribers[kind] as Map<string, Set<HookDeliver<K>>>;
+  /**
+   * Subscribes a plugin to one kind of event; returns a disposer. `ready` is asked before each delivery (an event
+   * queued before the disposer ran still asks it), so a subscriber whose plugin is starting or has stopped says so.
+   */
+  on<K extends HookKind>(kind: K, pluginId: string, deliver: HookDeliver<K>, ready?: HookReady): () => void {
+    const byPlugin = this.subscribers[kind] as Map<string, Set<Subscriber<K>>>;
     let set = byPlugin.get(pluginId);
     if (!set) byPlugin.set(pluginId, (set = new Set()));
-    set.add(deliver);
+    const subscriber: Subscriber<K> = { deliver, ...(ready ? { ready } : {}) };
+    set.add(subscriber);
     return () => {
-      set.delete(deliver);
+      set.delete(subscriber);
       if (set.size === 0 && byPlugin.get(pluginId) === set) byPlugin.delete(pluginId);
     };
   }
@@ -116,16 +134,16 @@ export class PluginHooks {
 
   /** Hands an event to every plugin that is switched on in its conversation. Never throws, never waits. */
   emit<K extends HookKind>(kind: K, scopeKey: string, event: HookEvents[K]): void {
-    const byPlugin = this.subscribers[kind] as Map<string, Set<HookDeliver<K>>>;
+    const byPlugin = this.subscribers[kind] as Map<string, Set<Subscriber<K>>>;
     for (const [pluginId, handlers] of byPlugin) {
       if (!this.options.scopes.isEnabled(pluginId, scopeKey)) continue;
       // Its own copy: what one plugin does to an event, no other plugin sees.
       const copy = structuredClone(event);
-      for (const deliver of handlers) this.enqueue(pluginId, kind, scopeKey, (signal) => deliver(copy, signal));
+      for (const { deliver, ready } of handlers) this.enqueue(pluginId, kind, scopeKey, (signal) => deliver(copy, signal), ready);
     }
   }
 
-  private enqueue(pluginId: string, kind: HookKind, scopeKey: string, work: (signal: AbortSignal) => unknown): void {
+  private enqueue(pluginId: string, kind: HookKind, scopeKey: string, work: (signal: AbortSignal) => unknown, ready?: HookReady): void {
     let queue = this.queues.get(pluginId);
     if (!queue) this.queues.set(pluginId, (queue = { items: [], running: false, stats: { delivered: 0, failed: 0, timedOut: 0, dropped: 0 }, warnedAt: 0, stuck: 0 }));
     const q = queue;
@@ -144,6 +162,11 @@ export class PluginHooks {
       // Handlers that ignore their abort signal keep running after their time is up. While several of them
       // are still at it, the plugin gets nothing new, so the work it holds on to stays bounded.
       if (q.stuck >= HOOK_STUCK_LIMIT) {
+        q.stats.dropped++;
+        return;
+      }
+      // A plugin still starting gets the handler's time to finish; one that cannot take the event loses it, counted.
+      if (ready && !(await this.whenReady(ready))) {
         q.stats.dropped++;
         return;
       }
@@ -175,6 +198,19 @@ export class PluginHooks {
     });
     // The queue is shared by every conversation: its drain is never part of a job's run.
     if (!q.running) void detachedFromJob(() => this.drain(q));
+  }
+
+  /** `ready`, or false when it throws or has not answered within the handler's time. */
+  private async whenReady(ready: HookReady): Promise<boolean> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        Promise.resolve().then(ready).then((ok) => ok === true, () => false),
+        new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), this.timeoutMs); }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private async drain(queue: Queue): Promise<void> {

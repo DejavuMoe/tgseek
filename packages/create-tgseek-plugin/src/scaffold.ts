@@ -16,6 +16,8 @@ export const TEMPLATES_DIR = resolve(dirname(fileURLToPath(import.meta.url)), ".
 
 /** Same rule as the host (`PLUGIN_ID_RE`, reserved ids aside). */
 const PLUGIN_ID_RE = /^[a-z][a-z0-9-]{1,31}$/;
+/** Characters that would break a line of source or Markdown, or hide in it: refused in a display name. */
+const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 const TEXT_FILE_RE = /\.(ts|json|md)$|^gitignore$/;
 
 export interface TemplateInfo {
@@ -54,6 +56,22 @@ export interface ScaffoldResult {
 
 const titleCase = (id: string) => id.split("-").filter(Boolean).map((word) => word[0]!.toUpperCase() + word.slice(1)).join(" ");
 
+/**
+ * Writes the new id and name where the template has its own. The name is free text, so it is written the way each
+ * place reads it: a string literal of the template's name becomes the JSON-quoted new name (a valid TypeScript
+ * string, whatever quotes or backslashes it holds), the rest of a source file is comment text in which `*\/` cannot
+ * end the comment, a JSON file gets the escaped text, and Markdown the name as typed. Every replacement is a
+ * function, so `$&`, `$'` and the like in a name are never read as replacement patterns.
+ */
+function personalize(text: string, file: string, info: TemplateInfo, id: string, name: string): string {
+  const out = text.replaceAll(info.id, () => id);
+  const quoted = JSON.stringify(info.name);
+  const literal = JSON.stringify(name);
+  if (file.endsWith(".ts")) return out.replaceAll(quoted, () => literal).replaceAll(info.name, () => name.replaceAll("*/", "* /"));
+  if (file.endsWith(".json")) return out.replaceAll(quoted, () => literal).replaceAll(info.name, () => literal.slice(1, -1));
+  return out.replaceAll(info.name, () => name);
+}
+
 function walk(dir: string, prefix = ""): string[] {
   return readdirSync(dir).flatMap((entry) => {
     const path = join(dir, entry);
@@ -73,6 +91,7 @@ export function scaffold(options: ScaffoldOptions): ScaffoldResult {
   }
   const name = (options.name ?? titleCase(id)).trim();
   if (!name || name.length > 80) throw new ScaffoldError("The display name is 1 to 80 characters.");
+  if (CONTROL_RE.test(name)) throw new ScaffoldError("The display name must be one line without control characters.");
   if (existsSync(dir) && readdirSync(dir).length > 0) throw new ScaffoldError(`${dir} exists and is not empty.`);
 
   const source = join(templatesDir, info.template);
@@ -84,7 +103,7 @@ export function scaffold(options: ScaffoldOptions): ScaffoldResult {
     mkdirSync(dirname(target), { recursive: true });
     const bytes = readFileSync(join(source, file));
     if (TEXT_FILE_RE.test(basename(file))) {
-      writeFileSync(target, bytes.toString("utf8").replaceAll(info.id, id).replaceAll(info.name, name));
+      writeFileSync(target, personalize(bytes.toString("utf8"), basename(file), info, id, name));
     } else {
       writeFileSync(target, bytes);
     }
