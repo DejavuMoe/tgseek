@@ -263,7 +263,7 @@ export class MultimodalClient {
       ok = true;
       return { value, latencyMs: Math.round(performance.now() - started) };
     } catch (err) {
-      failure = usageErrorClass(err, { aborted: signal?.aborted === true, timedOut: timeout.aborted });
+      failure = signal?.aborted ? "cancelled" : timeout.aborted ? "timeout" : mediaFailureClass(err);
       if (deadline.aborted) throw classed(new ToolError(msg("llm.media.timeout")), failure);
       if (err instanceof ToolError) throw err;
       // HTTP bodies, URLs and fetch errors can contain credentials or private media.

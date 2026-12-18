@@ -208,7 +208,7 @@ function parse(raw: AnthropicResponse): Omit<LlmGenerateResult, "latencyMs"> {
     text,
     toolCalls,
     providerBlocks: raw.content.filter((block) => block.type === "thinking" || block.type === "redacted_thinking"),
-    finishReason: raw.stop_reason,
+    finishReason: raw.stop_reason === "max_tokens" ? "length" : raw.stop_reason,
     // What the answer cites comes first; the other pages the search returned follow.
     ...(cited.length || found.length ? { citations: uniqueCitations([...cited, ...found]) } : {}),
     usage: raw.usage
@@ -259,7 +259,7 @@ export const anthropicAdapter: ProtocolAdapter = {
     let stopReason: string | undefined;
     let started = false;
     let stopped = false;
-    for await (const event of response.events) {
+    events: for await (const event of response.events) {
       const data = eventJson<AnthropicEvent>(event);
       if (!data) continue;
       const index = data.index ?? 0;
@@ -304,7 +304,7 @@ export const anthropicAdapter: ProtocolAdapter = {
           break;
         case "message_stop":
           stopped = true;
-          break;
+          break events;
         case "error":
           throw streamError(data.error);
       }

@@ -171,7 +171,7 @@ export class Playground {
     const usage = { inputTokens: 0, outputTokens: 0, cachedTokens: 0 };
     const addUsage = (u?: LlmUsage) => {
       if (!u) return;
-      usage.inputTokens += u.inputTokens;
+      usage.inputTokens += u.promptTokens ?? u.inputTokens;
       usage.outputTokens += u.outputTokens;
       usage.cachedTokens += u.cachedTokens ?? 0;
     };
