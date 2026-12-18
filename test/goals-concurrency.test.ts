@@ -75,6 +75,38 @@ describe("a goal changed while its report is being delivered (BUG-05)", () => {
     expect(f.repos.goals.runs(goal.id)).toHaveLength(1);
   });
 
+  test.each([
+    { stateMd: "Checked" },
+    { title: "New title", objective: "New objective", successCriteria: "Released" },
+    { settings: { activeHours: { start: "08:00", end: "17:00" } } },
+  ])("CV-03 non-scheduling edits during delivery still advance the heartbeat: %j", async (patch) => {
+    const f = fixture();
+    const goal = f.engine.create({
+      scopeKey: GROUP_SCOPE, ownerId: OWNER_ID, byOwner: true, title: "Watch", objective: "Watch it", cadenceMin: 10, nextWakeAt: f.clock.now - 1,
+    });
+    const running = f.engine.runGoal(goal.id, "heartbeat");
+    await f.sending;
+    f.engine.update(goal.id, patch);
+    f.release();
+    await running;
+    expect(f.engine.store.get(goal.id)).toMatchObject({ ...patch, nextWakeAt: f.clock.now + goal.cadenceMin * MIN });
+    f.clock.now += 30_000;
+    expect(f.engine.tick()).toBe(0);
+  });
+
+  test("a cadence change during delivery keeps the explicitly retained wake time", async () => {
+    const f = fixture();
+    const goal = f.engine.create({
+      scopeKey: GROUP_SCOPE, ownerId: OWNER_ID, byOwner: true, title: "Watch", objective: "Watch it", cadenceMin: 10, nextWakeAt: f.clock.now - 1,
+    });
+    const running = f.engine.runGoal(goal.id, "heartbeat");
+    await f.sending;
+    f.engine.update(goal.id, { cadenceMin: 30, nextWakeAt: goal.nextWakeAt });
+    f.release();
+    await running;
+    expect(f.engine.store.get(goal.id)).toMatchObject({ status: "active", cadenceMin: 30, nextWakeAt: goal.nextWakeAt });
+  });
+
   test("a goal paused during the send stays paused", async () => {
     const f = fixture();
     const goal = f.engine.create({

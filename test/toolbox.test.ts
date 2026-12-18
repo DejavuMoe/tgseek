@@ -332,10 +332,12 @@ describe.skipIf(!signing)("tgseek-pkg against a signed local archive", () => {
       await refused(tampered, {}, /does not match the hash in the signed Release file/);
     });
 
-    test("a package whose bytes differ from the signed index", async () => {
+    test.each(["size", "hash"])("a package whose %s differs from the signed index", async (mismatch) => {
       const tampered = copyRepo();
       const file = path.join(tampered.dir, tampered.files.debs.hello!.replace(repo.dir, ""));
-      writeFileSync(file, Buffer.concat([readFileSync(file), Buffer.alloc(8, 1)]));
+      const bytes = readFileSync(file);
+      if (mismatch === "hash") bytes[0] = bytes[0]! ^ 1;
+      writeFileSync(file, mismatch === "hash" ? bytes : Buffer.concat([bytes, Buffer.alloc(8, 1)]));
       const box = toolbox();
       const e = env(box, {}, tampered);
       const r = await run(["install", "hello"], e);

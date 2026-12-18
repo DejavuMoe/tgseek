@@ -48,6 +48,7 @@ function errorText(err: unknown): string {
 
 interface Entry {
   adapter: ChannelAdapter;
+  startToken?: symbol;
   lastError?: string;
   lastInboundAt?: number;
 }
@@ -195,7 +196,10 @@ export class ChannelRegistry {
   }
 
   private async startEntry(e: Entry, handler: InboundHandler): Promise<void> {
+    const token = e.startToken = Symbol();
+    const live = () => this.entries.get(e.adapter.instanceId) === e && e.startToken === token && this.handler === handler;
     await e.adapter.start(async (event) => {
+      if (!live()) return;
       e.lastInboundAt = Date.now();
       try {
         await handler(event);
@@ -204,6 +208,7 @@ export class ChannelRegistry {
         this.log?.error("channel handler failed", { instanceId: e.adapter.instanceId, err });
       }
     });
+    if (!live()) return;
     for (const listener of this.startedListeners) {
       try {
         listener(e.adapter.instanceId);
@@ -221,6 +226,8 @@ export class ChannelRegistry {
 
   /** Stops every channel concurrently; failures are reported, never thrown. */
   async stopAll(): Promise<LifecycleReport> {
+    this.handler = undefined;
+    for (const entry of this.entries.values()) delete entry.startToken;
     return this.each("stop", (e) => e.adapter.stop());
   }
 
