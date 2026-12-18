@@ -604,7 +604,7 @@ describe("member isolation and quotas", () => {
     expect(out.isError).toBe(false);
     expect(out.content).toContain("quota");
     expect((await executor.execute(call("sandbox_exec", { command: "true" }), member)).isError).toBe(true);
-    expect(services.repos.sandboxRuns.list()).toMatchObject([{ exitCode: 0 }]);
+    expect(services.repos.sandboxRuns.list()).toMatchObject([{ exitCode: 0, status: "limit", limitExceeded: "disk" }]);
     expect(sandbox.listFiles(".", undefined, member).entries.some((e) => e.name === "second.txt")).toBe(true);
   });
 });

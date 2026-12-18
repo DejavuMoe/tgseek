@@ -565,7 +565,7 @@ interface TurnInput {
   chatTitle: string;
   caller: PromptInput["caller"];
   /** `/retry`: `msg.text` is the caller's last request of this lane, run again. */
-  retry?: boolean;
+  retryTurnId?: string;
   /** `/skill`: `msg.text` is the request; the skill of this id, enabled for the conversation, is to be read for it. */
   skillId?: string;
 }
@@ -898,9 +898,8 @@ export class InboundPipeline {
     // Nor is what they forward, or the name of another account that happens to contain the word.
     if (wake === "keyword" && scope.type === "chat" && msg.kind !== "media" && !addressesOther && !SLASH_COMMAND.test(commandText)) this.followups.addressed(scope.key, msg.threadId, uid);
     // `/retry`: the caller's last request in their own lane, run again as an ordinary turn (set below).
-    let retry: string | null = null;
+    let retry: { text: string; turnId: string; skillId?: string } | null = null;
     let resend = false;
-    let disabledSkill = false;
     // `/skill <id> <request>`: the request, run as an ordinary turn that is told which skill to read.
     let skilled: { id: string; text: string } | null = null;
     if (command) {
@@ -912,13 +911,7 @@ export class InboundPipeline {
       if (caps.has("chat") && command.kind === "core" && command.name === "retry") {
         const last = this.lastRequest(scope, uid, lane, msg.threadId);
         if (last?.kind === "resend") resend = true;
-        else if (last) {
-          retry = last.text;
-          if (last.skillId) {
-            if (this.deps.skills?.activeFor?.(scope.key).some((skill) => skill.id === last.skillId)) skilled = { id: last.skillId, text: retry };
-            else disabledSkill = true;
-          }
-        }
+        else if (last) retry = last;
       }
       if (caps.has("chat") && command.kind === "core" && command.name === "skill") {
         // Only a skill that is enabled for this conversation, looked up here and not by the model; with anything
@@ -1016,15 +1009,11 @@ export class InboundPipeline {
     }
 
     const isAdmin = scope.type === "chat" && uid !== null ? await this.deps.admins.isAdmin(scope, uid) : uid === null;
-    if (disabledSkill) {
-      this.background(() => port.sendHtml(scope.key, this.text(scope.key, "chat.command.retry.disabledSkill"),
-        { replyTo: msg.messageId, threadId: msg.threadId, record: false }), "retry skill notice");
-    }
     const input: TurnInput = {
       // The command's own message stays the one that is answered; its words are those of the request.
-      msg: retry !== null ? { ...msg, text: retry, replyTo: undefined } : skilled ? { ...msg, text: skilled.text } : msg,
-      ...(retry === null ? {} : { retry: true }),
-      ...(skilled ? { skillId: skilled.id } : {}),
+      msg: retry !== null ? { ...msg, text: retry.text, replyTo: undefined } : skilled ? { ...msg, text: skilled.text } : msg,
+      retryTurnId: retry?.turnId,
+      skillId: retry?.skillId ?? skilled?.id,
       me,
       scope,
       caps,
@@ -1155,11 +1144,17 @@ export class InboundPipeline {
       createdAt: msg.timestampMs,
     };
     // What the turn works on and records is the request, not the word `/retry`.
-    const trigger: StoredMessage = t.retry || t.skillId ? { ...found, content: msg.text } : found;
+    const trigger: StoredMessage = t.retryTurnId || t.skillId ? { ...found, content: msg.text } : found;
     const persona = personaFor(repos.settings, scope.key);
     // Notes that do not depend on which history is shown; the reply notes are added per assembly.
     const annotations: string[] = [];
-    if (t.retry) annotations.push(`${RETRY_NOTE} ${indentBody(msg.text)}`);
+    if (t.retryTurnId) annotations.push(`${RETRY_NOTE} ${indentBody(msg.text)}`);
+    // A skill named in the transcript can be switched off while this turn waits in the queue.
+    if (t.retryTurnId && t.skillId && !deps.skills?.activeFor?.(scope.key).some(skill => skill.id === t.skillId)) {
+      delete t.skillId;
+      this.background(() => port.sendHtml(scope.key, this.text(scope.key, "chat.command.retry.disabledSkill"),
+        { replyTo: msg.messageId, threadId: msg.threadId, record: false }), "retry skill notice");
+    }
     // The id was checked against the skills enabled here; reading it still goes through `skill_read` and its own check.
     if (t.skillId) annotations.push(`[note: the sender sent /skill ${t.skillId}: read the skill "${t.skillId}" with skill_read first and follow it for this request. The request:] ${indentBody(msg.text)}`);
     let images: LlmImagePart[] = [];
@@ -1746,7 +1741,7 @@ export class InboundPipeline {
    * the request was more than its words. Never throws.
    */
   private lastRequest(scope: Scope, callerId: string | null, lane: string, threadId?: string):
-    { kind: "text"; text: string; skillId?: string } | { kind: "resend" } | null {
+    { kind: "text"; text: string; turnId: string; skillId?: string } | { kind: "resend" } | null {
     if (callerId === null && scope.type !== "dm") return null;
     try {
       const { sessionEvents } = this.deps.repos;
@@ -1755,12 +1750,12 @@ export class InboundPipeline {
       const [turn] = sessionEvents.laneTurns(lane, 1, after, normalizeThreadId(threadId));
       const asked = turn?.events.find((e) => e.kind === "user");
       // A direct chat is one lane across its topics: a request is done again only in the topic it was made in.
-      if (!asked || asked.threadId !== normalizeThreadId(threadId)) return null;
+      if (!asked || asked.callerId !== callerId || asked.threadId !== normalizeThreadId(threadId)) return null;
       // Only the words were kept. A picture, a file, a voice message or the message it replied to (who a moderator
       // meant, say) cannot be brought back, and the model must not guess them: the sender sends it again.
       if (asked.meta.more !== false) return { kind: "resend" };
       const text = asked.content.trim();
-      return text ? { kind: "text", text, ...(typeof asked.meta.skillId === "string" ? { skillId: asked.meta.skillId } : {}) } : null;
+      return text ? { kind: "text", text, turnId: asked.turnId, ...(typeof asked.meta.skillId === "string" ? { skillId: asked.meta.skillId } : {}) } : null;
     } catch (err) {
       this.deps.log.debug("reading the last request failed", { lane, err });
       return null;
@@ -1947,6 +1942,7 @@ export class InboundPipeline {
         // Whoever may manage this conversation's memory may also set its rules by saying them.
         callerCanManage: caller.isOwner || t.caps.has("mod") || isOwnDirectChat(scope, caller.id),
         wake: t.wake,
+        retryTurnId: t.retryTurnId,
         userText: msg.text,
         endedAt: this.now(),
       });

@@ -74,6 +74,8 @@ export interface FinishedTurn {
   isOwnerDm: boolean;
   /** Why the agent woke; a random interjection is recorded but never learned from. */
   wake: string;
+  /** Transcript turn selected by /retry before the request entered the queue. */
+  retryTurnId?: string;
   status: TurnStatus;
   userText: string;
   reply: string;
@@ -292,8 +294,10 @@ export class LearningPipeline {
     // The caller asked the same thing again right away: the answer before did not help.
     const recent = previous && turn.startedAt - previous.endedAt <= REPHRASE_WINDOW_MS ? previous : null;
     if (recent && !recent.retried && turn.userText.trim()) {
-      const before = sessionEvents.turn(recent.turnId).find((e) => e.kind === "user")?.content ?? "";
-      if (isRephrase(before, turn.userText) && outcomes.markRetried(recent.turnId)) {
+      const repeated = turn.retryTurnId !== undefined
+        ? turn.retryTurnId === recent.turnId
+        : isRephrase(sessionEvents.turn(recent.turnId).find((e) => e.kind === "user")?.content ?? "", turn.userText);
+      if (repeated && outcomes.markRetried(recent.turnId)) {
         // Asked again right away: the lessons that turn carried did not help (counted once per turn).
         this.countFeedback(recent, -1);
         if (record) {
