@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { z } from "zod";
 import { AdminCache, AuthService, OwnerDirectory } from "../src/auth";
-import { ChannelUnavailableError } from "../src/channels/registry";
+import { ChannelDriverRegistry } from "../src/channels/drivers";
+import { ChannelManager } from "../src/channels/manager";
+import { ChannelRegistry, ChannelUnavailableError } from "../src/channels/registry";
+import { ChannelToolResult, defineChannelTool } from "../src/sdk";
+import { wrapPluginTool } from "../src/sdk/tool-wrap";
 import { purgeDepartedChat } from "../src/db/repo/chat-purge";
 import { TOOL_AUDIT_RETENTION_MS } from "../src/db/repo/tool-audits";
 import { FAILURE_NOTICES_OFF, type NewJob, type ScheduledJob } from "../src/db/repo/jobs";
@@ -282,6 +286,71 @@ describe("matrix B: required tools and how a run ended (DU-109, DU-110)", () => 
     const w = world((i) => (i === 0 ? { toolCalls: [w.read] } : { text: "brief", toolsDropped: true, model: "flash" } as Reply));
     expect(await w.runner.run(w.job({ requires: [{ tool: "sandbox_read_file", args: { path: FILE } }] }))).toMatchObject({ status: "done", outcome: "done" });
   });
+
+  test("a feature plugin's ChannelToolResult stays ordinary model data and cannot claim delivery", async () => {
+    const name = "feature_post";
+    const w = world((i) => i === 0 ? { toolCalls: [{ id: "f", name, argumentsJson: "{}" }] } : { text: "brief" });
+    const data = new ChannelToolResult("feature result", { kind: "text", certainty: "sent", targetScopeKey: CHANNEL_SCOPE });
+    w.executor.register(wrapPluginTool({
+      name, description: "Feature tool", schema: z.object({}), anyOf: ["chat"], async execute() { return data; },
+    }, "test-feature", {
+      signal: new AbortController().signal, active: () => true, track: (work) => work(),
+    }, { storageFor: () => ({} as never), httpFor: () => ({} as never) }));
+    const out = await w.runner.run(w.job({ deliveryScopeKey: CHANNEL_SCOPE, allowedTools: [name] }));
+    expect(out).toMatchObject({ outcome: "done", facts: { delivery: "sent" } });
+    expect(w.fake.sent.map((m) => m.chatId)).toEqual([CHANNEL_ID]);
+    const result = w.llm.calls[1]!.messages.find((m) => m.role === "tool");
+    expect(JSON.parse(String(result?.content))).toEqual({ data: data.data, post: data.post });
+  });
+
+  for (const [kind, certainty, targetScopeKey, outcome] of [
+    ["text", "sent", CHANNEL_SCOPE, "done_by_tools"],
+    ["media", "sent", CHANNEL_SCOPE, "done"],
+    ["text", "sent", undefined, "done"],
+    ["text", "uncertain", CHANNEL_SCOPE, "delivery_uncertain"],
+    ["media", "uncertain", CHANNEL_SCOPE, "delivery_uncertain"],
+    ["text", "uncertain", GROUP_SCOPE, "done"],
+  ] as const) {
+    test(`native ${kind} post (${certainty}) to ${targetScopeKey ?? "current chat"}: ${outcome}`, async () => {
+      const name = "native_post";
+      const native = { id: "n", name, argumentsJson: "{}" };
+      // Even a second send already requested in this round must not retry an ambiguous post.
+      const toolCalls = outcome === "delivery_uncertain" ? [native, { ...native, id: "retry" }] : [native];
+      const w = world((i) => i === 0 ? { toolCalls } : { text: "brief" });
+      const channels = new ChannelRegistry(silentLog);
+      const drivers = new ChannelDriverRegistry(channels, w.repos.channels, {}, silentLog, {}, w.executor);
+      const manager = new ChannelManager({ drivers, repo: w.repos.channels, channels, log: silentLog });
+      const posts: string[] = [];
+      drivers.register({
+        pluginId: "native-plugin", hosts: [], toolPermissions: [name],
+        context: (base) => ({ instanceId: base.instance.id, signal: base.signal }) as never,
+        driver: {
+          platform: PLATFORM, name: "native", description: "test driver", capabilities: w.fake.capabilities,
+          instanceConfigSchema: z.object({}),
+          createInstance: () => ({
+            async start() {}, async stop() {}, port: w.fake.port,
+            tools: [defineChannelTool({
+              name, description: "Post directly", schema: z.object({}), anyOf: ["chat"],
+              async execute(_, ctx) {
+                posts.push(targetScopeKey ?? ctx.chat.scopeKey);
+                return new ChannelToolResult("native result", { kind, certainty, targetScopeKey });
+              },
+            })],
+          }),
+        },
+      });
+      try {
+        await manager.create({ id: INSTANCE, platform: PLATFORM, name: "Native", enabled: true });
+        const run = w.runner.run(w.job({ deliveryScopeKey: CHANNEL_SCOPE, allowedTools: [name] }));
+        if (outcome === "delivery_uncertain") await expect(run).rejects.toMatchObject({ code: outcome, facts: { delivery: "uncertain" } });
+        else expect(await run).toMatchObject({ outcome, facts: { delivery: outcome === "done" ? "sent" : "by_tool" } });
+        expect(posts).toEqual([targetScopeKey ?? OWNER_DM]);
+        expect(w.fake.sent.map((m) => m.chatId)).toEqual(outcome === "done" ? [CHANNEL_ID] : []);
+      } finally {
+        await drivers.stopAll();
+      }
+    });
+  }
 
   test("a post of the run's own tools that may have arrived is uncertain: the result is not posted after it, with or without [SKIP]", async () => {
     for (const last of ["<b>brief</b>", "[SKIP]"]) {

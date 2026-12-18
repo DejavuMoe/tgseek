@@ -18,6 +18,30 @@ import type { ChatType, PlatformId } from "./scope";
 
 export type { PlatformId } from "./scope";
 
+const CHANNEL_TOOL_RESULT_BRAND = Symbol.for("tgseek.ChannelToolResult");
+
+/**
+ * Return from a native channel tool that posted its result outside the core sending port.
+ * Only data goes to the model. Report an ambiguous send as uncertain instead of retrying it.
+ * Since SDK 2.4.0.
+ */
+export class ChannelToolResult {
+  readonly [CHANNEL_TOOL_RESULT_BRAND] = true;
+
+  /** Recognizes results across copies of the SDK. */
+  static is(value: unknown): value is ChannelToolResult {
+    return typeof value === "object" && value !== null && CHANNEL_TOOL_RESULT_BRAND in value && value[CHANNEL_TOOL_RESULT_BRAND] === true;
+  }
+
+  constructor(readonly data: unknown, readonly post: {
+    /** Defaults to the calling conversation. Must belong to this channel instance. */
+    targetScopeKey?: string;
+    /** Text replaces the scheduled final reply. Media can still need a separate answer. */
+    kind: "text" | "media";
+    certainty: "sent" | "uncertain";
+  }) {}
+}
+
 /** How a stored message came in: plain text, a caption, media without words, or a channel post. */
 export type MessageKind = "text" | "caption" | "media" | "channel_post";
 
@@ -303,9 +327,11 @@ export interface InboundSender {
   /**
    * `user` (default) is a person or a bot account. `anonymous_admin` is an
    * administrator posting as the chat itself; `chat` is a post made on behalf
-   * of a channel or another chat. For the last two `id` is not a user id.
+   * of a channel or another chat. Only `user` carries a real user id.
+   * `anonymous_member`: the platform confirms an ordinary anonymous member.
+   * Its id groups messages for flood control, never for user actions. Since SDK 2.4.0.
    */
-  kind?: "user" | "anonymous_admin" | "chat";
+  kind?: "user" | "anonymous_admin" | "anonymous_member" | "chat";
   /**
    * For kind `chat`: the chat is the group's own linked channel (a post the platform copies into the discussion
    * group, or a comment written as that channel). The core's group rules never act on it. Since SDK 2.3.0.
@@ -355,6 +381,8 @@ export interface InboundMessage {
   kind: MessageKind;
   /** Plain text (or a caption / media placeholder such as `[photo]`). */
   text: string;
+  /** Platform link targets, including masked links. The link lock checks the first 50. Since SDK 2.4.0. */
+  links?: string[];
   /** The message this one replies to, as far as the platform reports it. */
   replyTo?: InboundReplyTarget;
   forwardedFrom?: InboundForward;
