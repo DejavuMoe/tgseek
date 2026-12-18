@@ -24,7 +24,7 @@ import { maskedModel, maskedUrl, ProviderUrlKeyError, MAX_EXTRA_API_KEYS, MAX_SL
 import { chatBudget, CONTEXT_BUDGET_PRESETS, DEFAULT_CONTEXT_BUDGET } from "../agent/context";
 import { ENGAGEMENT_MODES, FOLLOWUP_WINDOW_MAX_SEC, FOLLOWUP_WINDOW_MIN_SEC, SELF_DELETE_LIMIT_MIN, BUSY_MODES, SELF_MUTE_LIMIT_SEC, STREAMING_MODES, VOICE_REPLY_MODES, type ChatConfig } from "../db/repo/settings";
 import type { BudgetService } from "../llm/budget";
-import { kindMismatch, mediaKindOf, modelCapabilities, slotKind } from "../llm/model-catalog";
+import { catalogStatus, kindMismatch, mediaKindOf, modelCapabilities, refreshModelCatalog, resetCatalogOverlay, slotKind } from "../llm/model-catalog";
 import type { ActionTokenStore } from "../format/action-tokens";
 import { ChannelDriverError, type ChannelDriverRegistry } from "../channels/drivers";
 import type { ChannelManager } from "../channels/manager";
@@ -97,6 +97,7 @@ export interface AdminSummary {
 }
 
 export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "kbIndex" | "kbImport" | "embeddingModel" | "kbMaxChunks" | "background" | "sandboxJobs" | "goals" | "reflection" | "proxyTest"> {
+  fetchCatalogText?: (url: string) => Promise<string>;
   repos: Pick<Repos, "db" | "usage" | "settings" | "providers" | "acl" | "memories" | "jobs" | "taskStates" | "channels" | "owners"> & Partial<Pick<Repos, "episodes" | "learningEvents" | "lessons" | "outcomes" | "plugins" | "moderation" | "toolAudits">> & {
     summaries?: {
       list(limit?: number, scopeKey?: string): AdminSummary[];
@@ -809,6 +810,23 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
   }
   const method = req.method;
   const json = Response.json;
+  if (resource === "models" && id === "catalog") {
+    if (!action && method === "GET") return json(catalogStatus());
+    if (!action && method === "DELETE") {
+      resetCatalogOverlay(repos.settings);
+      return json(catalogStatus());
+    }
+    if (action === "refresh" && method === "POST") {
+      const fetchText = available(deps.fetchCatalogText);
+      try {
+        return json(await refreshModelCatalog({ fetchText, settings: repos.settings }));
+      } catch (err) {
+        const reason = err instanceof SyntaxError || err instanceof z.ZodError ? "Invalid catalog data" : redact(errorText(err, locale)).slice(0, 200);
+        log.warn("model catalog refresh failed", { reason });
+        throw new ApiError(503, msg("api.server.unavailable"), "CATALOG_REFRESH_FAILED");
+      }
+    }
+  }
   const query = url.searchParams;
   const scope = () => validate(scopeKey, query.get("scope") ?? "global");
   const limit = () => validate(z.coerce.number().int().min(1).max(200), query.get("limit") ?? 50);

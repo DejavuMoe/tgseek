@@ -25,6 +25,7 @@ import { VERIFY_LIBRARY_KEY, VerifyPool } from "./features/verify-pool";
 import { ActionTokenStore } from "./format/action-tokens";
 import { createKernel } from "./kernel";
 import { FallbackManager } from "./llm/fallback";
+import { loadCatalogOverlay, MAX_CATALOG_RESPONSE_BYTES } from "./llm/model-catalog";
 import { setLlmEgress } from "./llm/adapters/http";
 import { MultimodalClient } from "./llm/multimodal";
 import { rememberChatSearchDialect } from "./llm/search-dialects";
@@ -112,6 +113,7 @@ async function main(): Promise<void> {
 
   // ---- storage, master key, admin account -----------------------------------
   const { db, repos, schema } = openStorage(config);
+  loadCatalogOverlay(repos.settings);
   const settings = new RuntimeSettings(repos.settings);
   setLogLevel(settings.logLevel);
   setDefaultLocale(settings.values.defaultLocale);
@@ -768,6 +770,7 @@ async function main(): Promise<void> {
   const menuInterval = setInterval(publishCommandMenus, 5 * 60_000);
   menuInterval.unref?.();
   const webAdminDeps: WebAdminDeps = {
+    fetchCatalogText: (url) => web.fetchJsonText(url, { byOwner: true, maxBytes: MAX_CATALOG_RESPONSE_BYTES }),
     budget,
     verifyPool: pool,
     tools: executor,
