@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { Db } from "../client";
 
 /**
@@ -48,7 +49,7 @@ export interface DurableTask {
   finishedAt: number | null;
   createdAt: number;
   updatedAt: number;
-  /** An interrupted task whose chat has not been told yet. */
+  /** An interruption notice or saved result awaiting recovery. */
   noticePending: boolean;
 }
 
@@ -69,6 +70,8 @@ export interface NewDurableTask {
 }
 
 export interface DurableTaskPatch {
+  /** Exact scrubbed Markdown awaiting delivery. Cleared when the send settles. */
+  pendingDelivery?: string | null;
   status?: DurableTaskStatus;
   /** Replaces the payload (a job's outcome beside its command). */
   payload?: Record<string, unknown>;
@@ -170,9 +173,22 @@ function toTask(row: Row): DurableTask {
  * chat is told once (`noticePending`). Nothing resumes in the middle.
  */
 export class DurableTasksRepo {
+  private readonly jobAttempt = new AsyncLocalStorage<{ id: string; token: string }>();
+
   constructor(private readonly db: Db) {}
 
   insert(task: NewDurableTask, now = Date.now()): DurableTask {
+    const claim = task.kind === "sandbox_job" && this.jobAttempt.getStore();
+    if (!claim) return this.insertRow(task, now);
+    // The sandbox allocates its own id asynchronously. Bind it in the same commit as the job row.
+    return this.db.transaction(() => {
+      const row = this.insertRow(task, now);
+      this.settleRerun(claim.id, task.id, now, claim.token);
+      return row;
+    })();
+  }
+
+  private insertRow(task: NewDurableTask, now: number): DurableTask {
     const row = this.db
       .query<Row, Record<string, string | number | null>>(
         `INSERT INTO durable_tasks (id, kind, scope_key, instance_id, chat_id, thread_id, title, payload_json, caller_json, status,
@@ -215,6 +231,12 @@ export class DurableTasksRepo {
       sets.push("payload_json = $payload");
       params.payload = JSON.stringify(patch.payload);
     }
+    if (patch.pendingDelivery === null) {
+      sets.push("payload_json = json_remove(payload_json, '$.pendingDelivery')");
+    } else if (patch.pendingDelivery !== undefined) {
+      sets.push("payload_json = json_set(payload_json, '$.pendingDelivery', $delivery)");
+      params.delivery = patch.pendingDelivery;
+    }
     if (patch.steps !== undefined) {
       sets.push("steps_json = $steps");
       params.steps = JSON.stringify(patch.steps.slice(-DURABLE_TASK_MAX_STEPS));
@@ -256,6 +278,15 @@ export class DurableTasksRepo {
    */
   markInterruptedRunning(now = Date.now()): DurableTask[] {
     return this.db.transaction(() => {
+      // A claim waiting for authority has launched nothing. Legacy empty rerunAs and an in-flight
+      // sandbox launch are ambiguous, so neither is safe to release automatically.
+      this.db.run(`UPDATE durable_tasks SET payload_json = json_remove(payload_json, '$.rerunAttempt')
+        WHERE status = 'interrupted' AND json_valid(payload_json)
+          AND json_type(payload_json, '$.rerunAttempt') = 'text' AND json_type(payload_json, '$.rerunAs') IS NULL`);
+      // Only boot promotes unfinished delivery to the retry queue. A live send may still be in flight.
+      this.db.run(`UPDATE durable_tasks SET payload_json = json_set(payload_json, '$.noticePending', json('true'))
+        WHERE kind = 'background' AND status IN ('done', 'failed') AND json_valid(payload_json)
+          AND json_type(payload_json, '$.pendingDelivery') = 'text'`);
       const rows = this.db
         .query<Row, [string, string]>("SELECT * FROM durable_tasks WHERE status IN (?, ?) ORDER BY created_at")
         .all(OPEN_STATUSES[0]!, OPEN_STATUSES[1]!);
@@ -270,13 +301,13 @@ export class DurableTasksRepo {
   }
 
   /**
-   * Interrupted tasks whose chat has not been told yet, the oldest first, one page at a time: pass the last task of
+   * Interruption notices and saved results awaiting recovery, the oldest first, one page at a time: pass the last task of
    * a page as `after` to read the next one, so tasks still waiting for their channel never hide newer ones.
    */
   pendingNotices(limit = 50, after?: Pick<DurableTask, "createdAt" | "id">): DurableTask[] {
     return this.db
       .query<Row, [number, string, number]>(
-        `SELECT * FROM durable_tasks WHERE status = 'interrupted' AND json_valid(payload_json)
+        `SELECT * FROM durable_tasks WHERE (status = 'interrupted' OR (kind = 'background' AND status IN ('done', 'failed'))) AND json_valid(payload_json)
            AND json_extract(payload_json, '$.noticePending') = 1
            AND (created_at > ?1 OR (created_at = ?1 AND id > ?2))
          ORDER BY created_at, id LIMIT ?3`,
@@ -289,7 +320,7 @@ export class DurableTasksRepo {
   noticeSent(id: string, now = Date.now()): void {
     this.db
       .query(
-        `UPDATE durable_tasks SET payload_json = json_remove(payload_json, '$.noticePending'), updated_at = ?
+        `UPDATE durable_tasks SET payload_json = json_remove(payload_json, '$.noticePending', '$.pendingDelivery'), updated_at = ?
          WHERE id = ? AND json_valid(payload_json)`,
       )
       .run(now, id);
@@ -299,21 +330,46 @@ export class DurableTasksRepo {
    * Claims an interrupted task for one "Run again" press: true for the first claim only, so two presses never start
    * it twice. `rerunAs` names the new task once it started (or is released when it could not start).
    */
-  claimRerun(id: string, now = Date.now()): boolean {
-    return this.db
-      .query(
-        `UPDATE durable_tasks SET payload_json = json_set(payload_json, '$.rerunAs', ''), updated_at = ?
-         WHERE id = ? AND status = 'interrupted' AND json_valid(payload_json) AND json_type(payload_json, '$.rerunAs') IS NULL`,
-      )
-      .run(now, id).changes > 0;
+  claimRerun(id: string, now = Date.now(), token: string = crypto.randomUUID()): boolean {
+    return this.db.query(
+      `UPDATE durable_tasks SET payload_json = json_set(payload_json, '$.rerunAttempt', ?), updated_at = ?
+       WHERE id = ? AND status = 'interrupted' AND json_valid(payload_json)
+         AND json_type(payload_json, '$.rerunAs') IS NULL AND json_type(payload_json, '$.rerunAttempt') IS NULL`,
+    ).run(token, now, id).changes > 0;
   }
 
-  /** Records the task that ran again in place of an interrupted one, or (null) releases the claim. */
-  settleRerun(id: string, rerunAs: string | null, now = Date.now()): void {
-    const sql = rerunAs === null
-      ? "UPDATE durable_tasks SET payload_json = json_remove(payload_json, '$.rerunAs'), updated_at = $now WHERE id = $id AND json_valid(payload_json)"
-      : "UPDATE durable_tasks SET payload_json = json_set(payload_json, '$.rerunAs', $rerun), updated_at = $now WHERE id = $id AND json_valid(payload_json)";
-    this.db.query(sql).run(rerunAs === null ? { id, now } : { id, now, rerun: rerunAs });
+  /** Bind the replacement row or schedule claim in the same SQLite transaction as its launch. */
+  launchRerun(id: string, token: string, launch: () => string | null): string | null {
+    return this.db.transaction(() => {
+      if (this.get(id)?.payload.rerunAttempt !== token) return null;
+      const started = launch();
+      this.settleRerun(id, started, Date.now(), token);
+      return started;
+    })();
+  }
+
+  /** The process can start before its job row exists. Fence that interval before yielding to the launcher. */
+  async launchJob(id: string, token: string, start: () => Promise<{ id: string }>): Promise<string | null> {
+    const marked = this.db.query(
+      `UPDATE durable_tasks SET payload_json = json_set(payload_json, '$.rerunAs', '')
+       WHERE id = ? AND json_extract(payload_json, '$.rerunAttempt') = ? AND json_type(payload_json, '$.rerunAs') IS NULL`,
+    ).run(id, token);
+    if (!marked.changes) return null;
+    const job = await this.jobAttempt.run({ id, token }, start);
+    // A launcher without a durable store still returns its id.
+    this.settleRerun(id, job.id, Date.now(), token);
+    return job.id;
+  }
+
+  /** A delayed completion must never release another press or an already bound replacement. */
+  settleRerun(id: string, rerunAs: string | null, now = Date.now(), token?: string): void {
+    this.db.query(
+      `UPDATE durable_tasks SET payload_json = CASE WHEN ?1 IS NULL
+         THEN json_remove(payload_json, '$.rerunAttempt', '$.rerunAs')
+         ELSE json_set(json_remove(payload_json, '$.rerunAttempt'), '$.rerunAs', ?1) END, updated_at = ?2
+       WHERE id = ?3 AND json_valid(payload_json) AND json_type(payload_json, '$.rerunAttempt') = 'text'
+         AND (?4 IS NULL OR json_extract(payload_json, '$.rerunAttempt') = ?4)`,
+    ).run(rerunAs, now, id, token ?? null);
   }
 
   list(filter: DurableTaskFilter = {}): DurableTask[] {
