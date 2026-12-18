@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import type { FinishedTurn } from "../src/learning/pipeline";
 import { scriptsWrittenAndRun } from "../src/learning/skills";
+import { EpisodeWriter } from "../src/memory/episodes";
 import { groupScope, INSTANCE, OWNER_DM, OWNER_ID, PLATFORM } from "./helpers";
 import { closeAll, DAY, ledgerSetup, learningWorld, outcome, ownerTurn, sessionEvent, storeEpisode, T0 } from "./learning-helpers";
 
@@ -202,8 +203,24 @@ test("AL-16 automatic JSON repair requires remaining budget", async () => {
   expect(w.llm.calls).toHaveLength(1);
 });
 
+test("AL-16 episode repair stops when the first request consumes the daily allowance", async () => {
+  const w = learningWorld({ settings: { learningDailyTokens: 100 } });
+  for (const event of ownerTurn("summary", "Write the weekly report").events) w.repos.sessionEvents.append(event);
+  w.state.respond = () => {
+    w.repos.usage.record({ slot: "fast", purpose: "learning", providerId: "p", modelId: "m", inputTokens: 100, outputTokens: 0, createdAt: T0 });
+    return "invalid";
+  };
+  const writer = new EpisodeWriter({
+    repos: w.repos, llm: w.llm, mode: () => "summary", scrub: text => text,
+    summaryAvailable: () => w.learning.budget.allow(), now: () => T0 + DAY,
+  });
+  expect(await writer.sweep()).toMatchObject({ written: 1, summarized: 0 });
+  expect(w.llm.calls).toHaveLength(1);
+});
+
 const tool = { kind: "tool", scopeKey: "global", subject: "web_fetch" } as const;
 const ctx = { author: { origin: "owner", userId: OWNER_ID, scopeKey: OWNER_DM }, source: "turn", eventSource: "turn" } as const;
+const filler = { kind: "lesson", action: "add", status: "pending", scopeKey: "global", origin: "owner", source: "turn", summary: "Some proposal" } as const;
 function proposal(w: World, replaces?: number) {
   const result = w.learning.lessons.propose({ text: "Collect dates before formatting the release notes", about: "tool",
     subject: tool.subject, basis: "correction", replaces }, ctx);
@@ -215,6 +232,44 @@ function pending() {
   const old = w.repos.lessons.add({ ...tool, origin: "owner", source: "turn", confidence: 0.6, text: "Count pear trees separately" }).lesson;
   return { w, old, event: proposal(w, old.id) };
 }
+test("AL-17 older lesson snapshots support undo and approval without new state fields", () => {
+  const w = learningWorld();
+  const { lesson } = w.repos.lessons.add({ kind: "global", scopeKey: "global", text: "List the release date", origin: "owner", source: "turn", confidence: 0.6 });
+  const before = { lessonId: lesson.id, kind: lesson.kind, scopeKey: lesson.scopeKey, subject: "", text: lesson.text,
+    origin: lesson.origin, source: lesson.source, confidence: lesson.confidence };
+  const base = { ...filler, targetId: String(lesson.id) };
+  const add = w.learning.ledger.record({ ...base, status: "applied", after: before });
+  const update = w.learning.ledger.record({ ...base, action: "update", before, after: { ...before, text: "Include the release date and time", confidence: 0.8 } });
+  expect(w.learning.ledger.approve(update.id, "owner").status).toBe("applied");
+  expect(w.learning.ledger.undo(update.id, "owner").status).toBe("undone");
+  expect(w.learning.ledger.undo(add.id, "owner").status).toBe("undone");
+  expect(w.repos.lessons.getAny(lesson.id)?.retiredReason).toBe("undone");
+});
+test("AL-17 praise while a rewrite waits survives both approval and undo", () => {
+  const { w, old, event } = pending();
+  w.learning.lessons.onTurnFeedback([old.id], 1);
+  expect(w.repos.lessons.get(old.id)?.confidence).toBeCloseTo(0.65);
+  w.learning.ledger.approve(event.id, "owner");
+  expect(w.repos.lessons.get(old.id)?.confidence).toBeCloseTo(0.85);
+  w.learning.lessons.onTurnFeedback([old.id], -1);
+  w.learning.ledger.undo(event.id, "owner");
+  expect(w.repos.lessons.get(old.id)?.confidence).toBeCloseTo(0.55);
+});
+test("AL-17 routine feedback does not block retirement or merging", () => {
+  for (const merge of [false, true]) {
+    const w = learningWorld({ settings: { lessonLearningMode: "confirm" } });
+    const add = (text: string) => w.repos.lessons.add({ ...tool, text, origin: "owner", source: "turn" }).lesson;
+    const old = add("Count pear trees separately");
+    const mergedInto = merge ? add("List each orchard separately").id : null;
+    expect(w.learning.lessons.reviewRetire(old.id, { author: ctx.author, mergedInto })).toBe("pending");
+    const event = w.repos.learningEvents.list()[0]!;
+    w.learning.lessons.onTurnFeedback([old.id], 1);
+    w.learning.ledger.approve(event.id, "owner");
+    expect(w.repos.lessons.getAny(old.id)).toMatchObject({ retiredReason: merge ? "merged" : "replaced", supersededBy: mergedInto });
+    w.learning.ledger.undo(event.id, "owner");
+    expect(w.repos.lessons.get(old.id)?.confidence).toBeCloseTo(old.confidence + 0.05);
+  }
+});
 test("AL-17 stale lesson approval and undo preserve manual edits", () => {
   for (const approve of [false, true]) {
     const { w, old, event } = pending();
@@ -276,7 +331,23 @@ test("AL-20 tool approvals require and save the proposed fingerprint", () => {
   w.toolVersions.set(tool.subject, "v2");
   expect(() => w.learning.ledger.approve(event.id, "owner")).toThrow();
 });
-const filler = { kind: "lesson", action: "add", status: "pending", scopeKey: "global", origin: "owner", source: "turn", summary: "Some proposal" } as const;
+test("AL-20 legacy tool updates retain a known fingerprint and reject a changed tool", () => {
+  for (const changed of [false, true]) {
+    const w = learningWorld();
+    const before = { ...tool, text: "Read the title", origin: "owner", source: "turn", confidence: 0.6 } as const;
+    const { lesson } = w.repos.lessons.add({ ...before, subjectVersion: "v1" });
+    const event = w.learning.ledger.record({ ...filler, targetId: String(lesson.id), action: "update",
+      before: { ...before, lessonId: lesson.id }, after: { ...before, text: "Read the date too" } });
+    if (changed) {
+      w.toolVersions.set(tool.subject, "v2");
+      expect(() => w.learning.ledger.approve(event.id, "owner")).toThrow();
+    } else {
+      w.learning.ledger.approve(event.id, "owner");
+      w.learning.ledger.undo(event.id, "owner");
+    }
+    expect(w.repos.lessons.get(lesson.id)).toMatchObject({ text: before.text, subjectVersion: "v1" });
+  }
+});
 test("AL-21 pending duplicates fold across pages", () => {
   const w = learningWorld({ settings: { lessonLearningMode: "confirm" } });
   const first = proposal(w);
@@ -297,7 +368,9 @@ test("AL-22 expiration closes the oldest draft on page two", () => {
 });
 test("AL-22 a failed rejection remains pending and legacy orphan drafts close", () => {
   const w = learningWorld();
+  w.skills.create({ id: "orchard", content: md("Trees") });
   const draft = skillDraft(w);
+  expect(w.repos.skills.draftBase(draft.id)).toBeTruthy();
   const event = w.repos.learningEvents.list()[0]!;
   const reject = w.skills.rejectDraft;
   w.skills.rejectDraft = () => { throw Error("temporary failure"); };
@@ -305,7 +378,10 @@ test("AL-22 a failed rejection remains pending and legacy orphan drafts close", 
   expect(w.learning.ledger.get(event.id)?.status).toBe("pending");
   w.skills.rejectDraft = reject;
   w.repos.learningEvents.resolve(event.id, "pending", "rejected", "expired");
+  const live = skillDraft(w);
   w.repos.learningEvents.reconcileExpiredDrafts();
+  expect(w.repos.skills.draftBase(draft.id)).toBeNull();
+  expect(w.repos.skills.draftBase(live.id)).toBeTruthy();
   expect(w.skills.getDraft(draft.id)?.status).toBe("rejected");
   expect(() => w.skills.approveDraft(draft.id)).toThrow();
 });
@@ -322,12 +398,42 @@ test("AL-23 create and update drafts conflict after manual writes", () => {
     expect(w.skills.get("orchard")?.content).toBe(md("Garden"));
   }
 });
+test("AL-23 stale update drafts report a localized conflict even after deletion", () => {
+  for (const deleted of [false, true]) {
+    const w = learningWorld();
+    w.skills.create({ id: "orchard", content: md("Trees") });
+    const draft = skillDraft(w);
+    if (deleted) w.skills.delete("orchard");
+    else w.skills.update("orchard", { content: md("Garden") });
+    expect(() => w.skills.approveDraft(draft.id)).toThrow(expect.objectContaining({
+      status: 409, code: "SKILL_DRAFT_STALE", msg: expect.objectContaining({ key: deleted ? "skills.error.deleted" : "skills.error.draftStale" }),
+    }));
+    if (deleted) expect(w.skills.get("orchard")).toBeNull();
+  }
+});
+test("AL-24 a legacy skill creation can be undone only while its recorded revision matches", () => {
+  for (const edited of [false, true]) {
+    const w = learningWorld();
+    w.skills.create({ id: "orchard", content: md() });
+    const revisionId = w.repos.skillRevisions.latest("orchard")!.id;
+    const event = w.learning.ledger.record({ ...filler, kind: "skill", action: "create", targetId: "orchard", status: "applied",
+      after: { skillId: "orchard", revisionId } });
+    if (edited) {
+      w.skills.update("orchard", { content: md("Garden") });
+      expect(() => w.learning.ledger.undo(event.id, "owner")).toThrow();
+    } else {
+      expect(w.learning.ledger.undo(event.id, "owner").status).toBe("undone");
+    }
+    expect(w.skills.get("orchard")?.enabled).toBe(edited);
+  }
+});
 test("AL-24 undo binds to the applied skill revision and generation", () => {
   for (const update of [false, true]) {
     const w = learningWorld();
     if (update) w.skills.create({ id: "orchard", content: md("Trees") });
     w.skills.proposeOrApply({ skillId: "orchard", mode: "auto", source: "learning", content: md() });
     const event = w.repos.learningEvents.list()[0]!;
+    expect(event.after?.version).toBeTruthy();
     if (update) w.skills.update("orchard", { content: md("Garden") });
     else {
       w.skills.delete("orchard");

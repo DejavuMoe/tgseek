@@ -468,20 +468,13 @@ export class SkillManager {
       : td("skills.revision.draft", { id: draft.id.slice(0, 8) });
     // The draft carries the whole skill: its SKILL.md and its script files are applied together.
     const fields = { content: draft.content, files: draft.files, scopes: draft.scopes, source: "agent" as const, note };
-    let skill: SkillDetail;
     const existing = this.opts.repo.get(draft.skillId);
     if (draft.action === "create" && existing) throw new SkillError(msg("skills.error.idTaken"), 409, "SKILL_EXISTS");
-    if (draft.action === "update" && existing && this.opts.repo.draftBase(draft.id) !== this.version(draft.skillId)) {
-      throw new SkillError("The skill changed since this draft was created.", 409, "SKILL_DRAFT_STALE");
+    if (draft.action === "update" && (!existing || this.opts.repo.draftBase(draft.id) !== this.version(draft.skillId))) {
+      throw new SkillError(msg(existing ? "skills.error.draftStale" : "skills.error.deleted"), 409, "SKILL_DRAFT_STALE");
     }
     const previousRevisionId = existing ? this.ensureBaseline(existing) : null;
-    if (existing) {
-      skill = this.update(draft.skillId, fields);
-    } else if (draft.action === "update") {
-      throw new SkillError(msg("skills.error.deleted"), 409, "SKILL_NOT_FOUND");
-    } else {
-      skill = this.create({ ...fields, id: draft.skillId, enabled: true });
-    }
+    const skill = existing ? this.update(draft.skillId, fields) : this.create({ ...fields, id: draft.skillId, enabled: true });
     drafts.resolve(draft.id, "approved");
     const revisionId = this.opts.revisions?.latest(draft.skillId)?.id ?? null;
     this.opts.repo.forgetDraft(draft.id);

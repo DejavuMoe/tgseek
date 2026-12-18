@@ -615,8 +615,11 @@ export class LessonStore {
   private requireState(id: number, expected: LearningEvent["before"]): Lesson {
     const current = this.deps.repos.lessons.getAny(id);
     if (!current || !expected || current.id !== expected.lessonId || current.text !== expected.text
-      || current.subjectVersion !== expected.subjectVersion || current.retiredAt !== expected.retiredAt
-      || current.retiredReason !== expected.retiredReason || current.supersededBy !== expected.mergedInto) {
+      || current.kind !== expected.kind || current.scopeKey !== expected.scopeKey || current.subject !== expected.subject
+      || (Object.hasOwn(expected, "subjectVersion") && current.subjectVersion !== expected.subjectVersion)
+      || (Object.hasOwn(expected, "retiredAt") && current.retiredAt !== expected.retiredAt)
+      || (Object.hasOwn(expected, "retiredReason") && current.retiredReason !== expected.retiredReason)
+      || (Object.hasOwn(expected, "mergedInto") && current.supersededBy !== expected.mergedInto)) {
       throw new LedgerError("the lesson has changed since this entry", "WRONG_STATUS");
     }
     return current;
@@ -632,29 +635,30 @@ export class LessonStore {
     // Approval does not widen the reach: the origin recorded with the proposal still bounds it.
     if (!mayReach(event.origin, kind, scopeKey)) throw new LedgerError("this origin may not write a lesson of that reach", "FAILED", 403);
     const { lessons } = this.deps.repos;
-    if (event.action !== "add") {
-      const current = this.requireState(Number(event.targetId), event.before);
-      if (current.confidence !== event.before?.confidence) throw new LedgerError("the lesson confidence has changed", "WRONG_STATUS");
+    const current = event.action === "add" ? null : this.requireState(Number(event.targetId), event.before);
+    if (current && (current.retiredAt !== null || current.kind !== kind || current.scopeKey !== scopeKey || current.subject !== subject)) {
+      throw new LedgerError("the lesson is no longer active in this reach", "WRONG_STATUS");
     }
     if (event.action === "retire" || event.action === "merge") {
       const id = Number(event.targetId);
-      const lesson = lessons.get(id);
       const by = typeof after.mergedInto === "number" ? after.mergedInto : null;
-      if (!lesson || !lessons.retire(id, event.action === "merge" ? "merged" : "replaced", { by })) throw new LedgerError("the lesson is already retired", "FAILED");
-      this.changed(lesson);
+      if (!current || !lessons.retire(id, event.action === "merge" ? "merged" : "replaced", { by })) throw new LedgerError("the lesson is already retired", "FAILED");
+      this.changed(current);
       return { targetId: String(id), after: lessonState(lessons.getAny(id)!) };
     }
-    const subjectVersion = typeof after.subjectVersion === "string" ? after.subjectVersion : "";
-    if (kind === "tool" && (this.deps.toolExists?.(subject) === false || !subjectVersion
-      || this.deps.toolVersion?.(subject, scopeKey) !== subjectVersion)) {
+    const liveVersion = kind === "tool" ? this.deps.toolVersion?.(subject, scopeKey) : null;
+    const subjectVersion = Object.hasOwn(after, "subjectVersion") ? after.subjectVersion : current?.subjectVersion || liveVersion || "";
+    if (typeof subjectVersion !== "string" || (kind === "tool" && (this.deps.toolExists?.(subject) === false
+      || !subjectVersion || liveVersion !== subjectVersion))) {
       throw new LedgerError("the tool schema has changed since this proposal", "WRONG_STATUS");
     }
     const confidence = typeof after.confidence === "number" ? after.confidence : LESSON_CONFIDENCE.correction;
-    if (event.action === "update" && event.targetId) {
-      const updated = lessons.update(Number(event.targetId), { text, confidence, subjectVersion });
+    if (event.action === "update" && current) {
+      const feedback = typeof event.before?.confidence === "number" ? current.confidence - event.before.confidence : 0;
+      const updated = lessons.update(current.id, { text, confidence: confidence + feedback, subjectVersion });
       if (!updated) throw new LedgerError("the lesson this proposal rewrites no longer exists", "FAILED");
       this.changed(updated);
-      return { targetId: String(updated.id), after: lessonState(updated) };
+      return { targetId: String(updated.id), after: { ...lessonState(updated), previousConfidence: current.confidence } };
     }
     const duplicate = lessons.findDuplicate({ kind, scopeKey, subject }, text);
     // The lesson was there before this proposal: the entry names none, so undoing it cannot retire that lesson.
@@ -674,15 +678,21 @@ export class LessonStore {
     const { lessons } = this.deps.repos;
     if (!Number.isSafeInteger(id) || id <= 0) throw new LedgerError("this entry names no lesson", "FAILED");
     const applied = this.requireState(id, event.after);
+    if ((event.action === "add" || event.action === "update") && applied.retiredAt !== null) {
+      throw new LedgerError("the lesson is already retired", "WRONG_STATUS");
+    }
     if (event.action === "add") {
       lessons.retire(id, "undone");
     } else if (event.action === "update") {
       const before = typeof event.before?.text === "string" ? event.before.text : null;
-      if (before === null || typeof event.before?.confidence !== "number" || typeof event.after?.confidence !== "number"
-        || typeof event.before.subjectVersion !== "string") throw new LedgerError("incomplete lesson history", "FAILED");
+      const previousConfidence = event.after?.previousConfidence ?? event.before?.confidence;
+      if (before === null || typeof previousConfidence !== "number" || typeof event.after?.confidence !== "number") {
+        throw new LedgerError("incomplete lesson history", "FAILED");
+      }
       // Reverse only this rewrite's confidence change, keeping subsequent feedback.
-      const confidence = event.before.confidence + (applied.confidence - event.after.confidence);
-      lessons.update(id, { text: before, confidence, subjectVersion: event.before.subjectVersion });
+      const confidence = previousConfidence + (applied.confidence - event.after.confidence);
+      const subjectVersion = typeof event.before?.subjectVersion === "string" ? event.before.subjectVersion : applied.subjectVersion;
+      if (!lessons.update(id, { text: before, confidence, subjectVersion })) throw new LedgerError("the lesson no longer exists", "FAILED");
     } else if (event.action === "retire" || event.action === "merge") {
       if (!lessons.restore(id)) throw new LedgerError("the lesson is in use again or was deleted", "FAILED");
       // Put back by a person after nightly care retired it: it starts afresh, or the next night would retire it again.
