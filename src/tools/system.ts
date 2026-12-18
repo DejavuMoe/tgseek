@@ -562,12 +562,11 @@ export const sysInspectChats = defineTool({
       acl: repos.acl.list(scopeKey),
     };
     const { recentMessages, memories, acl } = detail;
-    if (!trimInspection(detail, [recentMessages, memories, acl], recentMessages)) return detail;
-    // A persona or rule set can exceed the budget even without any history.
-    if (JSON.stringify(detail).length > INSPECT_BUDGET) {
-      return { ...detail, config: { chatId: cfg.chatId, chatType: cfg.chatType }, truncated: true };
-    }
-    return { ...detail, truncated: true };
+    // Keep the history when a large persona or rule set crowds it out.
+    const compact = JSON.stringify(detail.config).length > 8_000 && JSON.stringify(detail).length > INSPECT_BUDGET;
+    const payload = compact ? { ...detail, config: { chatId: cfg.chatId, chatType: cfg.chatType } } : detail;
+    const trimmed = trimInspection(payload, [recentMessages, memories, acl], recentMessages);
+    return compact || trimmed ? { ...payload, truncated: true } : payload;
   },
 });
 

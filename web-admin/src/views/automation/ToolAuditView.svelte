@@ -9,9 +9,12 @@
   /** The tool record of one turn or run: a conclusion line first, the details under it. Names, codes and counts only. */
   let { audit }: { audit: ToolAudit } = $props();
 
-  const offered = $derived(audit.availability.offered.length);
-  const called = $derived(audit.calls.length + (audit.moreCalls ?? 0));
-  const errors = $derived(audit.calls.filter((c) => c.status === "error").length);
+  const offered = $derived(audit.availability?.offered?.length ?? 0);
+  const calls = $derived(Array.isArray(audit.calls) ? audit.calls.filter(Boolean) : []);
+  const requests = $derived(Array.isArray(audit.requests) ? audit.requests.filter(Boolean) : []);
+  const deferred = $derived(audit.availability?.deferred);
+  const called = $derived(calls.length + (audit.moreCalls ?? 0));
+  const errors = $derived(calls.filter((c) => c.status === "error").length);
   const KINDS: Record<ToolAudit["runKind"], Key> = { live: "aud.kind.live", job: "aud.kind.job", goal: "aud.kind.goal", bg: "aud.kind.bg" };
   const ROLES: Record<ToolAudit["identity"]["role"], Key> = { owner: "aud.role.owner", moderator: "aud.role.moderator", member: "aud.role.member", none: "aud.role.none" };
   const EXCLUDED: Record<string, Key> = {
@@ -30,7 +33,7 @@
     const key = Object.hasOwn(EXCLUDED, reason) ? EXCLUDED[reason] : Object.hasOwn(EXCLUDED, base) ? EXCLUDED[base] : undefined;
     return key ? t(key) + (reason.includes(":") ? ` (${reason.split(":").slice(1).join(":")})` : "") : reason;
   };
-  const excluded = $derived(Object.entries(audit.availability.excluded).filter(([, names]) => names.length));
+  const excluded = $derived(Object.entries(audit.availability?.excluded ?? {}).filter(([, names]) => Array.isArray(names) && names.length));
 </script>
 
 <details class="disclosure audit">
@@ -38,7 +41,7 @@
     {#if audit.verdict}
       <span class="meta break-anywhere">
         <strong><span class="sr-only">{t("aud.verdict")}</span>{outcomeLabel(audit.verdict.outcome)}</strong>
-        {#if audit.verdict.basis.length}<span class="fg-2">{t("aud.verdictBasis", { basis: audit.verdict.basis.join(t("common.sep")) })}</span>{/if}
+        {#if Array.isArray(audit.verdict.basis) && audit.verdict.basis.length}<span class="fg-2">{t("aud.verdictBasis", { basis: audit.verdict.basis.join(t("common.sep")) })}</span>{/if}
       </span>
     {/if}
     <span>{t("aud.title")}</span>
@@ -46,31 +49,31 @@
     {#if errors}<Badge tone="danger">{t("aud.call.error")} {errors}</Badge>{/if}
   </summary>
   <div class="audit-body">
-    <p class="fg-2">{t("aud.run", { kind: t(KINDS[audit.runKind] ?? "aud.kind.live"), initiator: initiatorLabel(audit.initiator), role: t(ROLES[audit.identity.role] ?? "aud.role.none") })}</p>
+    <p class="fg-2">{t("aud.run", { kind: t(KINDS[audit.runKind] ?? "aud.kind.live"), initiator: initiatorLabel(audit.initiator), role: t(ROLES[audit.identity?.role] ?? "aud.role.none") })}</p>
     <dl class="kv compact">
       <dt>{t("aud.offered")}</dt>
-      <dd>{#if offered}<span class="chips">{#each audit.availability.offered as name (name)}<Badge mono>{name}</Badge>{/each}</span>{:else}<span class="fg-2">{t("aud.none")}</span>{/if}</dd>
+      <dd>{#if offered}<span class="chips">{#each audit.availability?.offered as name (name)}<Badge mono>{name}</Badge>{/each}</span>{:else}<span class="fg-2">{t("aud.none")}</span>{/if}</dd>
       {#each excluded as [reason, names] (reason)}
         <dt>{t("aud.excluded")}</dt>
         <dd><span class="stack"><span class="fg-2">{excludedLabel(reason)}</span><span class="chips">{#each names as name (name)}<Badge mono outline>{name}</Badge>{/each}</span></span></dd>
       {/each}
-      {#if audit.availability.missing.length}
+      {#if audit.availability?.missing?.length}
         <dt>{t("aud.missing")}</dt>
-        <dd><span class="chips">{#each audit.availability.missing as name (name)}<Badge mono tone="warn">{name}</Badge>{/each}</span></dd>
+        <dd><span class="chips">{#each audit.availability?.missing as name (name)}<Badge mono tone="warn">{name}</Badge>{/each}</span></dd>
       {/if}
-      {#if audit.availability.deferred.length}
+      {#if Array.isArray(deferred) && deferred.length}
         <dt>{t("aud.deferred")}</dt>
-        <dd><span class="stack">{#each audit.availability.deferred as g (g.group)}<span><span class="mono">{g.group}</span> <span class="fg-2">({g.tools.join(", ")})</span></span>{/each}</span></dd>
+        <dd><span class="stack">{#each deferred.filter(g => Array.isArray(g?.tools)) as g (g.group)}<span><span class="mono">{g.group}</span> <span class="fg-2">({g.tools.join(", ")})</span></span>{/each}</span></dd>
       {/if}
       {#if audit.warmed?.length}<dt>{t("aud.warmed")}</dt><dd><span class="chips">{#each audit.warmed as g (g)}<Badge mono>{g}</Badge>{/each}</span></dd>{/if}
-      {#if audit.loaded.length}<dt>{t("aud.loaded")}</dt><dd><span class="chips">{#each audit.loaded as g (g)}<Badge mono>{g}</Badge>{/each}</span></dd>{/if}
-      {#if audit.requests.length}
+      {#if audit.loaded?.length}<dt>{t("aud.loaded")}</dt><dd><span class="chips">{#each audit.loaded as g (g)}<Badge mono>{g}</Badge>{/each}</span></dd>{/if}
+      {#if requests.length}
         <dt>{t("aud.requests")}</dt>
         <dd>
           <span class="stack">
-            {#each audit.requests as r, i (i)}
+            {#each requests as r, i (i)}
               <span class="row wrap">
-                <span>{t("aud.request", { n: i + 1, model: r.model ?? "?", tools: audit.offeredSets[r.set]?.length ?? 0, calls: r.toolCalls })}</span>
+                <span>{t("aud.request", { n: i + 1, model: r.model ?? "?", tools: audit.offeredSets?.[r.set]?.length ?? 0, calls: r.toolCalls })}</span>
                 {#if r.fallback}<Badge tone="warn">{t("aud.fallback")}</Badge>{/if}
                 {#if r.toolsDropped}<Badge tone="warn">{t("aud.toolsDropped")}</Badge>{/if}
                 {#if !r.ok}<Badge tone="danger">{t("aud.failed")}</Badge>{/if}
@@ -80,11 +83,11 @@
           </span>
         </dd>
       {/if}
-      {#if audit.calls.length}
+      {#if calls.length}
         <dt>{t("aud.calls")}</dt>
         <dd>
           <span class="stack">
-            {#each audit.calls as c, i (i)}
+            {#each calls as c, i (i)}
               <span class="row wrap">
                 <span class="mono break-anywhere">{c.name}</span>
                 <Badge tone={c.status === "ok" ? "ok" : c.status === "error" ? "danger" : "neutral"}>{t(CALL[c.status] ?? "aud.call.ok")}</Badge>
