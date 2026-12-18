@@ -127,9 +127,14 @@ const sourceScope = z.string().refine((key) => key === GLOBAL_SCOPE_KEY || (isVa
 const settingsObject = z.record(z.string(), z.unknown());
 const interval = z.number().int().min(KB_SYNC_MIN_INTERVAL_MIN).max(KB_SYNC_MAX_INTERVAL_MIN);
 
-function runtimeView(pluginId: string, deps: PluginRuntimeApiDeps) {
+function installedPlugin(pluginId: string, deps: PluginRuntimeApiDeps) {
   const plugin = need(deps.engine).get(pluginId);
   if (!plugin) throw new PluginRouteError(404, msg("api.common.notFound"), "NOT_FOUND");
+  return plugin;
+}
+
+function runtimeView(pluginId: string, deps: PluginRuntimeApiDeps) {
+  const plugin = installedPlugin(pluginId, deps);
   const permissions = plugin.permissions;
   const chats = new Map(deps.repos.settings.listChats().map((chat) => [chat.scopeKey, chat]));
   const overrides = (deps.scopes?.overridesFor(pluginId) ?? []).map((row) => {
@@ -228,7 +233,7 @@ export async function handleDevUpload(req: Request, deps: DevUploadDeps): Promis
   const manifestPart = form?.get("manifest");
   const bundlePart = form?.get("bundle");
   if (!form || manifestPart === null || manifestPart === undefined || !(bundlePart instanceof Blob)) return fail(400, t(locale, "api.plugins.partsRequired"), "PARTS_REQUIRED");
-  const manifestSize = typeof manifestPart === "string" ? manifestPart.length : manifestPart.size;
+  const manifestSize = typeof manifestPart === "string" ? Buffer.byteLength(manifestPart, "utf8") : manifestPart.size;
   if (bundlePart.size > MAX_BUNDLE_BYTES || manifestSize > MAX_MANIFEST_BYTES) return fail(413, t(locale, "api.common.tooLarge"), "TOO_LARGE");
   let manifest: unknown;
   try {
@@ -263,16 +268,17 @@ async function pluginRoutes(req: Request, pluginId: string, action: string, deps
   if (action === "scopes" && method === "PUT") {
     const scopes = need(deps.scopes);
     const id = validate(pluginIdSchema, pluginId, "id");
-    if (!need(deps.engine).get(id)) throw new PluginRouteError(404, msg("api.common.notFound"), "NOT_FOUND");
     const { scopeKey, enabled } = await body(req, z.strictObject({ scopeKey: conversationKey, enabled: z.boolean().nullable() }));
     // Switching on needs a conversation the bot is known to be in; an old decision can always be changed or cleared.
     if (enabled === true && !deps.repos.settings.getChat(scopeKey)) throw new PluginRouteError(404, msg("api.pluginScopes.unknownChat"), "UNKNOWN_CHAT", "scopeKey");
+    installedPlugin(id, deps);
     scopes.set(id, scopeKey, enabled, ADMIN_ACTOR);
     return json({ runtime: runtimeView(id, deps) });
   }
   if (action === "llm-budget" && method === "PUT") {
     const id = validate(pluginIdSchema, pluginId, "id");
     const { tokens } = await body(req, z.strictObject({ tokens: z.number().int().min(0).max(PLUGIN_LLM_BUDGET_MAX).nullable() }));
+    installedPlugin(id, deps);
     if (!need(deps.repos.plugins).setLlmBudget(id, tokens)) throw new PluginRouteError(404, msg("api.common.notFound"), "NOT_FOUND");
     return json({ runtime: runtimeView(id, deps) });
   }

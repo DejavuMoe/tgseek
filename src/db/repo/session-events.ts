@@ -228,10 +228,11 @@ export class SessionEventsRepo {
     if (turnIds.length === 0) return [];
     const marks = turnIds.map(() => "?").join(",");
     const events = this.db
-      .query<Row, string[]>(`SELECT * FROM session_events WHERE turn_id IN (${marks}) ORDER BY id ASC`)
-      .all(...turnIds)
+      .query<Row, string[]>(`SELECT * FROM session_events WHERE scope_key = ? AND turn_id IN (${marks}) ORDER BY id ASC`)
+      .all(scopeKey, ...turnIds)
       .map(toEvent);
-    return groupTurns(events).reverse();
+    const byTurn = new Map(groupTurns(events).map((turn) => [turn.turnId, turn]));
+    return turnIds.map((id) => byTurn.get(id)!);
   }
 
   /** Conversations that have a transcript, most recently active first. */

@@ -517,7 +517,8 @@ export class ProvidersRepo {
    * operator has listed, without touching what a more trusted source set: a
    * field is written only while it is unset. Returns whether a row changed.
    */
-  fillModelMeta(providerId: string, modelId: string, meta: Partial<ModelMeta>, source: MetaSource): boolean {
+  fillModelMeta(providerId: string, modelId: string, meta: Partial<ModelMeta>, source: MetaSource,
+    limits?: Pick<ProviderModelInput, "contextWindow" | "maxOutputTokens">): boolean {
     const current = this.getModel(providerId, modelId);
     if (!current) return false;
     const patch: Partial<ModelMeta> = {};
@@ -526,10 +527,26 @@ export class ProvidersRepo {
       if (value === undefined || value === null || current[key] !== null) continue;
       (patch as Record<string, unknown>)[key] = value;
     }
-    if (Object.keys(patch).length === 0) return false;
+    const context = current.contextWindow ?? limits?.contextWindow ?? null;
+    const output = current.maxOutputTokens ?? limits?.maxOutputTokens ?? null;
+    const hasMeta = Object.keys(patch).length > 0;
+    if (!hasMeta && context === current.contextWindow && output === current.maxOutputTokens) return false;
     const rank = (s: MetaSource) => META_SOURCES.indexOf(s);
-    this.upsertModel({ ...current, ...patch, metaSource: rank(current.metaSource) <= rank(source) ? current.metaSource : source });
-    return true;
+    const origin = hasMeta && rank(source) < rank(current.metaSource) ? source : current.metaSource;
+    return this.db.query(
+      `UPDATE provider_models SET
+         context_window = COALESCE(context_window, ?), max_output_tokens = COALESCE(max_output_tokens, ?),
+         supports_tools = COALESCE(supports_tools, ?), supports_streaming = COALESCE(supports_streaming, ?),
+         supports_documents = COALESCE(supports_documents, ?), supports_reasoning = COALESCE(supports_reasoning, ?),
+         supports_json_schema = COALESCE(supports_json_schema, ?), native_search = COALESCE(native_search, ?),
+         price_in = COALESCE(price_in, ?), price_out = COALESCE(price_out, ?), price_cached = COALESCE(price_cached, ?),
+         kind = COALESCE(kind, ?), price_per_mchars = COALESCE(price_per_mchars, ?), meta_source = ?, updated_at = ?
+       WHERE provider_id = ? AND model_id = ?`,
+    ).run(context, output, flagValue(patch.supportsTools ?? null), flagValue(patch.supportsStreaming ?? null),
+      flagValue(patch.supportsDocuments ?? null), flagValue(patch.supportsReasoning ?? null),
+      flagValue(patch.supportsJsonSchema ?? null), flagValue(patch.nativeSearch ?? null),
+      price(patch.priceIn), price(patch.priceOut), price(patch.priceCached), modelKind(patch.kind),
+      price(patch.pricePerMChars), origin, Date.now(), providerId, modelId).changes > 0;
   }
 
   /** Sets one capability flag from an observation (a probe), whatever was stored. */
