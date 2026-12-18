@@ -94,6 +94,8 @@ export interface InstanceBase {
   instance: ChannelInstance;
   config: unknown;
   signal: AbortSignal;
+  /** Fires after adapter.stop has finished flushing instance data. */
+  disposed: AbortSignal;
   http: ChannelHttp;
   /** Outbound WebSockets: only the plugin's hosts, through the proxy the instance's mode asks for. */
   ws: ChannelWebSocket;
@@ -159,7 +161,7 @@ function errorText(err: unknown): string {
 }
 
 /** The core channel of one driver instance: split ports folded into one `ChannelPort`. */
-export function composeChannelAdapter(instanceId: string, driver: AnyChannelDriver, adapter: DriverAdapter): ChannelAdapter {
+export function composeChannelAdapter(instanceId: string, driver: AnyChannelDriver, adapter: DriverAdapter, stop = () => adapter.stop()): ChannelAdapter {
   const source = adapter.port;
   if (typeof adapter.start !== "function" || typeof adapter.stop !== "function" || typeof source?.send !== "function") {
     throw new ChannelDriverError(`driver ${driver.platform} returned an adapter without start, stop or port.send`);
@@ -211,7 +213,7 @@ export function composeChannelAdapter(instanceId: string, driver: AnyChannelDriv
     },
     async stop() {
       started = false;
-      await adapter.stop();
+      await stop();
     },
   };
 }
@@ -571,6 +573,7 @@ export class ChannelDriverRegistry {
     if (!registration || registration.pluginId !== row.pluginId) return this.saveStatus(instanceId, { state: "unavailable", error: "its channel plugin is not enabled" });
 
     const controller = new AbortController();
+    const disposed = new AbortController();
     let reported = false;
     let core: ChannelAdapter;
     let adapter: DriverAdapter;
@@ -582,6 +585,7 @@ export class ChannelDriverRegistry {
         instance: row,
         config,
         signal: controller.signal,
+        disposed: disposed.signal,
         http: this.httpFor(registration, row),
         ws: this.wsFor(registration, row),
         webhookPath: channelWebhookPath(row.id),
@@ -608,12 +612,18 @@ export class ChannelDriverRegistry {
       } finally {
         this.creating.delete(controller);
       }
-      if (controller.signal.aborted || this.drivers.get(row.platform) !== registration) {
+      // Shutdown and driver removal may ask the same adapter to stop concurrently.
+      let stopping: Promise<void> | undefined;
+      const stop = () => stopping ??= (async () => {
         controller.abort();
-        await adapter.stop();
+        try { await adapter.stop(); }
+        finally { disposed.abort(); }
+      })();
+      if (controller.signal.aborted || this.drivers.get(row.platform) !== registration) {
+        await stop();
         return this.saveStatus(instanceId, { state: "unavailable" });
       }
-      core = composeChannelAdapter(row.id, registration.driver, adapter);
+      core = composeChannelAdapter(row.id, registration.driver, adapter, stop);
       ({ unbind: unbindTools, names: toolNames } = this.bindTools(registration, base, adapter));
       try {
         this.channels.register(core);
@@ -622,6 +632,7 @@ export class ChannelDriverRegistry {
         throw err;
       }
     } catch (err) {
+      disposed.abort();
       if (controller.signal.aborted) return this.saveStatus(instanceId, { state: "unavailable" });
       controller.abort(err);
       this.log?.warn("channel instance was not created", { instanceId, platform: row.platform, err });

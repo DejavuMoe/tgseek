@@ -121,6 +121,8 @@ export function toPluginDefinition(plugin: AnyPlugin, options: PluginDefinitionO
     async apply(ctx: Context, config: unknown) {
       const mounted = none();
       const controller = new AbortController();
+      const disposed = new AbortController();
+      const disposers: Array<() => unknown> = [];
       const ready = Promise.withResolvers<void>();
       const pending = new Set<Promise<unknown>>();
       let active = false;
@@ -129,6 +131,8 @@ export function toPluginDefinition(plugin: AnyPlugin, options: PluginDefinitionO
       const waiting = new Set<() => void>();
       const lifetime = {
         ready: ready.promise,
+        disposed: disposed.signal,
+        disposers,
         signal: controller.signal,
         active: () => active && !controller.signal.aborted,
         waitReady(signal: AbortSignal): Promise<boolean> {
@@ -163,12 +167,17 @@ export function toPluginDefinition(plugin: AnyPlugin, options: PluginDefinitionO
         ]);
         clearTimeout(timer);
       };
-      // Registered first, so it runs last on dispose.
-      ctx.effect(() => () => {
+      // Cordis runs independent effects concurrently. Keep storage and logging until all cleanup has settled.
+      ctx.effect(() => async () => {
         controller.abort();
+        const results = await Promise.allSettled(disposers.reverse().map(async (dispose) => dispose()));
+        disposed.abort();
         if (live === mounted) {
           live = none();
           drain = undefined;
+        }
+        for (const result of results) {
+          if (result.status === "rejected") ctx.log.error("plugin cleanup failed", { plugin: plugin.id, err: result.reason });
         }
       }, "contributions");
       try {
@@ -200,6 +209,8 @@ function pluginLog(log: PluginLogger, signal: AbortSignal): PluginLogger {
 
 interface MountLifetime {
   ready: Promise<void>;
+  disposed: AbortSignal;
+  disposers: Array<() => unknown>;
   signal: AbortSignal;
   active(): boolean;
   /** Resolves when set-up has finished (whether the mount is active then) or `signal` aborts (whether it is active now). */
@@ -216,11 +227,11 @@ function createPluginApi(
   descriptions?: PluginManifest["descriptions"],
 ): PluginApi {
   const pluginId = plugin.id;
-  const log = pluginLog(ctx.log.child({ plugin: pluginId }), lifetime.signal);
+  const log = pluginLog(ctx.log.child({ plugin: pluginId }), lifetime.disposed);
   const allow = (domain: PermissionDomain, entry: string) => {
     if (!permits(domain, grant.permissions[domain], entry)) throw new PluginPermissionError(pluginId, domain, entry);
   };
-  const storageFor = (scopeKey: string, scope: "plugin" | "chat", signal = lifetime.signal) =>
+  const storageFor = (scopeKey: string, scope: "plugin" | "chat", signal = scope === "plugin" ? lifetime.disposed : lifetime.signal) =>
     createStorage(ctx.repos.pluginKv, pluginId, scopeKey, signal, () => {
       allow("storage", scope);
       // A handle kept from an earlier call stops working once the plugin is switched off in that conversation.
@@ -728,14 +739,14 @@ function createPluginApi(
       }
       const registry = ctx.channelDrivers;
       if (!registry) throw new Error(`plugin ${pluginId}: channel drivers are not available in this runtime`);
-      ctx.effect(() => registry.register({
+      lifetime.disposers.push(registry.register({
         pluginId,
         driver,
         hosts: grant.permissions.network,
         secretKinds: grant.permissions.secrets,
         ...(descriptions && grant.permissions.channel.length === 1 ? { descriptions } : {}),
         toolPermissions: grant.permissions.tools,
-        context: (base) => createInstanceContext(ctx, pluginId, grant, base, lifetime.signal),
+        context: (base) => createInstanceContext(ctx, pluginId, grant, base, lifetime),
         // A channel tool lives as long as both the plugin and its instance.
         wrapTool: (spec, base) => {
           const signal = combineSignals(lifetime.signal, base.signal);
@@ -746,7 +757,7 @@ function createPluginApi(
             httpFor: (owner, name) => httpFor(owner, name, signal),
           });
         },
-      }), `channel-driver:${driver.platform}`);
+      }));
       contributions.channels.push(driver.platform);
     },
 
@@ -788,7 +799,7 @@ function createPluginApi(
 
     onDispose(fn) {
       requireOpen(lifetime.signal);
-      ctx.effect(() => () => fn(), "plugin:dispose");
+      lifetime.disposers.push(fn);
     },
   };
 }
@@ -818,9 +829,10 @@ function validateCommand(spec: PluginCommandSpec, where: string): void {
 }
 
 /** Everything one channel instance gets: its own log, storage namespace, vault consumer and platform HTTP. */
-function createInstanceContext(ctx: Context, pluginId: string, grant: PermissionGrant, base: InstanceBase, mount: AbortSignal): ChannelInstanceContext {
+function createInstanceContext(ctx: Context, pluginId: string, grant: PermissionGrant, base: InstanceBase, mount: MountLifetime): ChannelInstanceContext {
   const { instance } = base;
-  const signal = combineSignals(mount, base.signal);
+  const signal = combineSignals(mount.signal, base.signal);
+  const disposed = combineSignals(mount.disposed, base.disposed);
   requireOpen(signal);
   const consumer = channelConsumer(instance.id);
   const secrets: ChannelSecrets = {
@@ -840,9 +852,9 @@ function createInstanceContext(ctx: Context, pluginId: string, grant: Permission
     name: instance.name,
     config: base.config,
     proxyMode: instance.proxyMode,
-    log: pluginLog(ctx.log.child({ plugin: pluginId, channel: instance.id }), signal),
+    log: pluginLog(ctx.log.child({ plugin: pluginId, channel: instance.id }), disposed),
     // `channel` can never be an instance id, so this namespace cannot collide with a chat scope key.
-    storage: createStorage(ctx.repos.pluginKv, pluginId, `channel:${instance.id}`, signal, () => {
+    storage: createStorage(ctx.repos.pluginKv, pluginId, `channel:${instance.id}`, disposed, () => {
       if (!permits("storage", grant.permissions.storage, "plugin")) throw new PluginPermissionError(pluginId, "storage", "plugin");
     }),
     secrets,
