@@ -48,7 +48,7 @@ import { LlmError } from "../llm/types";
 import type { MultimodalClient } from "../llm/multimodal";
 import { log, redact, registerSecret } from "../logger";
 import { describeTemplate, PlaybookRunner, type PlaybookRunnerDeps, type PlaybookRegistry, TemplateError, validateTemplateParams } from "../playbooks";
-import type { JobControl } from "../scheduler/jobs";
+import { type JobControl, JobRunningError } from "../scheduler/jobs";
 import { CurfewLockedError } from "../scheduler/schedule";
 import { inspectCron, MIN_CRON_GAP_MS, ScheduleError } from "../scheduler/schedule";
 import {
@@ -70,7 +70,7 @@ import {
 import { SANDBOX_VIEW_AREAS, SandboxError, type SandboxRunner } from "../sandbox/runner";
 import { ToolboxError } from "../sandbox/toolbox";
 import { runtimeSettingsSchema, RuntimeSettingsError, type RuntimeSettings, type RuntimeSettingsValues } from "../settings";
-import { MAX_JOBS_TOTAL } from "../tools/jobs";
+import { activationRefusal, MAX_JOBS_TOTAL } from "../tools/jobs";
 import { ToolError } from "../tools/types";
 import { mcpConsumer, pluginConsumer, secretWriteSchema, SecretVaultError, templateConsumer, toolConsumer, type SecretsVault } from "../secrets/vault";
 import { McpManagerError, type McpManager } from "../mcp/manager";
@@ -152,7 +152,7 @@ export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "kbIndex" | "kbI
   verifyPool?: Pick<VerifyPool, "status" | "generate" | "rotate">;
   /** Live plugin status, for views that only name plugins (vault consumers, templates). */
   plugins?: Pick<PluginManager, "status">;
-  jobs: Pick<JobControl, "runNow" | "setEnabled" | "nextRun"> & Partial<Pick<JobControl, "create" | "update" | "remove">> & {
+  jobs: Pick<JobControl, "runNow" | "setEnabled" | "nextRun"> & Partial<Pick<JobControl, "create" | "update" | "remove" | "isRunning">> & {
     detachPurgedJob?(id: string): void;
   };
   /** Reviews jobs read-only and applies a fix a person confirmed (DU-111). */
@@ -595,6 +595,11 @@ function jobView(deps: WebAdminDeps, job: ScheduledJob, now = Date.now()) {
     // Whether the console may point the job's result or failure notices elsewhere (an owner's job, DU-108, DU-114).
     creatorIsOwner: deps.owners.isOwner(job.channelInstanceId, job.createdBy),
   };
+}
+
+/** A one-time job in the middle of its run is not moved (BUG-09); anything else passes through. */
+function jobChangeError(err: unknown): unknown {
+  return err instanceof JobRunningError ? new ApiError(409, msg("api.jobs.running"), "JOB_RUNNING") : err;
 }
 
 /** A repair that could not be applied or undone, as the console words it. */
@@ -1670,28 +1675,36 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
   if (resource === "jobs" && id && !action && method === "PATCH") {
     const input = await read(req, z.union([
       z.strictObject({ params: jsonObject }),
-      // An agent job's name and instruction (DU-94); the job still runs under its creator's permissions.
-      z.strictObject({ title: z.string().trim().min(1).max(40).optional(), instruction: z.string().trim().min(1).max(2000).optional() })
-        .refine((v) => v.title !== undefined || v.instruction !== undefined),
-      // Where an agent job posts, where its failures are told and what every run must use (DU-108, DU-109, DU-114).
-      // Where it runs and its tool list change only through a reviewed fix (`/repair`).
+      // One edit of everything the console may change (DU-118f): an agent job's name and instruction (DU-94), where its
+      // result is posted, where its failures are told and what every run must use (DU-108, DU-109, DU-114). Every
+      // field is checked before anything is written, and all of it is written at once. Where it runs and its tool
+      // list change only through a reviewed fix (`/repair`); the job still runs under its creator's permissions.
       z.strictObject({
+        title: z.string().trim().min(1).max(40).optional(),
+        instruction: z.string().trim().min(1).max(2000).optional(),
         deliveryScopeKey: scopeKey.refine((key) => key !== GLOBAL_SCOPE_KEY).nullable().optional(),
         failureScopeKey: z.union([scopeKey.refine((key) => key !== GLOBAL_SCOPE_KEY), z.literal(FAILURE_NOTICES_OFF)]).nullable().optional(),
         requires: z.array(z.strictObject({
           tool: z.string().trim().min(1).max(64),
           args: z.record(z.string(), z.union([z.string().max(1024), z.number(), z.boolean()])).optional(),
         })).max(MAX_JOB_REQUIREMENTS).optional(),
-      }).refine((v) => v.deliveryScopeKey !== undefined || v.failureScopeKey !== undefined || v.requires !== undefined),
+      }).refine((v) => Object.values(v).some((value) => value !== undefined)),
     ]));
     const job = found(repos.jobs.get(id));
-    if ("deliveryScopeKey" in input || "failureScopeKey" in input || "requires" in input) {
-      const routing = input as { deliveryScopeKey?: string | null; failureScopeKey?: string | null; requires?: JobRequirement[] };
+    if (!("params" in input)) {
+      const edit = input as {
+        title?: string; instruction?: string; deliveryScopeKey?: string | null; failureScopeKey?: string | null; requires?: JobRequirement[];
+      };
       const creatorIsOwner = deps.owners.isOwner(job.channelInstanceId, job.createdBy);
       const patch: JobPatch = {};
-      if (routing.deliveryScopeKey !== undefined) {
+      if (edit.title !== undefined) patch.title = edit.title;
+      if (edit.instruction !== undefined) {
+        if (job.jobKind !== "agent") throw new ApiError(400, msg("api.jobs.instructionAgentOnly"));
+        patch.instructionPrompt = edit.instruction;
+      }
+      if (edit.deliveryScopeKey !== undefined) {
         if (job.jobKind !== "agent") throw new ApiError(400, msg("api.jobs.agentOnly"));
-        const key = routing.deliveryScopeKey === job.scopeKey ? null : routing.deliveryScopeKey;
+        const key = edit.deliveryScopeKey === job.scopeKey ? null : edit.deliveryScopeKey;
         if (key !== null) {
           if (instanceIdOfScope(key) !== job.channelInstanceId) throw new ApiError(400, msg("api.jobs.deliveryOtherInstance"));
           if (!creatorIsOwner) throw new ApiError(400, msg("api.jobs.deliveryOwnerOnly"));
@@ -1699,8 +1712,8 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         }
         patch.deliveryScopeKey = key;
       }
-      if (routing.failureScopeKey !== undefined) {
-        const key = routing.failureScopeKey;
+      if (edit.failureScopeKey !== undefined) {
+        const key = edit.failureScopeKey;
         if (key !== null && key !== FAILURE_NOTICES_OFF) {
           const chat = found(repos.settings.getChat(key), msg("api.common.chatUnknown"));
           if (chat.instanceId !== job.channelInstanceId || chat.chatType === "channel") throw new ApiError(400, msg("api.jobs.failureTargetInvalid"));
@@ -1712,24 +1725,19 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         }
         patch.failureScopeKey = key;
       }
-      if (routing.requires !== undefined) {
+      if (edit.requires !== undefined) {
         if (job.jobKind !== "agent") throw new ApiError(400, msg("api.jobs.agentOnly"));
         // The console declares what a run must use; it gives a job no tool (that is a reviewed fix).
-        const outside = [...new Set(routing.requires.map((req) => req.tool))].filter((tool) => !job.allowedTools.includes(tool));
+        const outside = [...new Set(edit.requires.map((req) => req.tool))].filter((tool) => !job.allowedTools.includes(tool));
         if (outside.length) throw new ApiError(400, msg("api.jobs.requireNotInJob", { tools: outside.join(", ") }));
-        patch.requires = routing.requires;
+        patch.requires = edit.requires;
       }
       const update = available(jobs.update?.bind(jobs));
-      return json(jobView(deps, found(await update(id, patch))));
-    }
-    if (!("params" in input)) {
-      const meta = input as { title?: string; instruction?: string };
-      if (meta.instruction !== undefined && job.jobKind !== "agent") throw new ApiError(400, msg("api.jobs.instructionAgentOnly"));
-      const update = available(jobs.update?.bind(jobs));
-      return json(jobView(deps, found(await update(id, {
-        ...(meta.title === undefined ? {} : { title: meta.title }),
-        ...(meta.instruction === undefined ? {} : { instructionPrompt: meta.instruction }),
-      }))));
+      try {
+        return json(jobView(deps, found(await update(id, patch))));
+      } catch (err) {
+        throw jobChangeError(err);
+      }
     }
     const { params } = input;
     if (job.jobKind !== "playbook") throw new ApiError(400, msg("api.jobs.paramsTemplateOnly"));
@@ -1764,7 +1772,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         const done = await reviewer.repair(id, fingerprint, (jobId, patch) => update(jobId, patch));
         return json({ job: jobView(deps, done.job), applied: done.proposal });
       } catch (err) {
-        throw repairError(err);
+        throw repairError(jobChangeError(err));
       }
     }
     if (action === "undo-repair" && method === "POST") {
@@ -1773,7 +1781,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       try {
         return json({ job: jobView(deps, await reviewer.undo(id, (jobId, patch) => update(jobId, patch))) });
       } catch (err) {
-        throw repairError(err);
+        throw repairError(jobChangeError(err));
       }
     }
     if (action === "run" && method === "POST") {
@@ -1788,13 +1796,22 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       if (mayHavePosted(repos.taskStates.lastRun(id)) && !("confirm" in opts && opts.confirm)) {
         throw new ApiError(409, msg("api.jobs.uncertainConfirm"), "RUN_UNCERTAIN");
       }
+      // A run in progress would swallow this one (BUG-25): it is refused rather than acknowledged.
+      if (jobs.isRunning?.(id)) throw new ApiError(409, msg("api.jobs.runBusy"), "RUN_BUSY");
       if (!jobs.runNow(id)) throw new ApiError(409, msg("api.jobs.cannotRun"));
       return json({ accepted: true }, { status: 202 });
     }
     if ((action === "toggle" || action === "reload") && method === "POST") {
       const { enabled } = await read(req, enabledPatch);
+      // Switching a job on is held to the same limits as in chat (BUG-13); one that is on stays as it is.
+      if (enabled) {
+        const refusal = activationRefusal(repos.jobs, job, true);
+        if (refusal?.code === "twin") throw new ApiError(409, msg("api.jobs.twinEnabled"), "JOB_LIMIT");
+        if (refusal) throw new ApiError(409, msg("api.jobs.limit", { n: MAX_JOBS_TOTAL }), "JOB_LIMIT");
+      }
       const saved = found(await jobs.setEnabled(id, enabled));
-      return json({ id: saved.id, enabled: saved.enabled });
+      // What switching it on did (DU-118c): a one-time job whose time passed runs at once, or is closed as missed.
+      return json({ id: saved.id, enabled: saved.enabled, ...(saved.scheduling ? { scheduling: saved.scheduling } : {}) });
     }
     if (action === "state" && method === "GET") return json({ state: repos.taskStates.getState(id) });
     if (action === "state" && method === "DELETE") return json({ deleted: repos.taskStates.resetState(id) });
