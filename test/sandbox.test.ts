@@ -167,11 +167,11 @@ describe("tool visibility and executor re-check", () => {
     const group = toolCtx(services, { scopeKey: GROUP_SCOPE });
     const job = { ...owner, job: { id: "scheduled", title: "Owner job" }, isOwnerDm: false };
     // An owner keeps `sandbox_history` (records), wherever the sandbox itself is off.
-    expect(executor.visibleNames(owner)).toEqual([...SANDBOX_TOOL_NAMES, "sandbox_history"]);
+    expect(executor.visibleNames(owner)).toEqual([...SANDBOX_TOOL_NAMES, "sandbox_history", "sandbox_snapshot"]);
     for (const ctx of [group, job]) expect(executor.visibleNames(ctx)).toEqual(["sandbox_history"]);
     settings.update({ sandboxMode: "owner_anywhere" });
     for (const ctx of [owner, group, job]) {
-      expect(executor.visibleNames(ctx)).toEqual([...SANDBOX_TOOL_NAMES, "sandbox_history"]);
+      expect(executor.visibleNames(ctx)).toEqual([...SANDBOX_TOOL_NAMES, "sandbox_history", ...(ctx === job ? [] : ["sandbox_snapshot"])]);
       const out = await executor.execute(call("sandbox_exec", { command: "echo hello" }), ctx);
       expect(out.isError).toBe(false);
       expect(JSON.parse(out.content)).toMatchObject({ exitCode: 0, stdout: "hello\n", timedOut: false });
@@ -518,6 +518,14 @@ describe("member isolation and quotas", () => {
     const member = toolCtx(services, { scopeKey: GROUP_SCOPE, callerId: "2000", caps: ["code"] });
     const differentScope = toolCtx(services, { scopeKey: scopeKeyOf(member.scope.instanceId, "chat", "other"), callerId: "2000", caps: ["code"] });
     sandbox.writeFile("owner.txt", "private-sandbox");
+    await sandbox.snapshots.create("private");
+    const saved = path.join(dataDir, "sandbox", "snapshots", "private", "payload", "owner.txt");
+    for (const actor of [member, toolCtx(services)]) {
+      const denied = await sandbox.exec(`cat '${saved}'; echo changed > '${saved}'`, {}, actor);
+      expect(denied.stdout).toBe("");
+      expect(denied.stderr).toContain("Permission denied");
+      expect(readFileSync(saved, "utf8")).toBe("private-sandbox");
+    }
     sandbox.writeFile("other.txt", "private-scope", differentScope);
     sandbox.writeFile("@workspace/external.txt", "private-mount");
     for (const name of ["skills", "plugins", "memory"]) {
@@ -813,6 +821,10 @@ describe("paths and workspace files", () => {
     const v1 = path.join(dataDir, "sandbox");
     mkdirSync(path.join(v1, "scopes"), { recursive: true });
     writeFileSync(path.join(v1, "scopes", "legacy.txt"), "keep me");
+    mkdirSync(path.join(v1, "snapshots"));
+    writeFileSync(path.join(v1, "snapshots", ".tmp-legacy"), "keep me too");
+    expect(r.snapshots.list()).toEqual([]);
+    expect(r.readFile("snapshots/.tmp-legacy").content).toBe("keep me too");
     expect(r.readFile("scopes/legacy.txt").content).toBe("keep me");
     expect(existsSync(path.join(v1, "scopes", "legacy.txt"))).toBe(false);
     expect(r.readFile("scopes/legacy.txt").content).toBe("keep me");
