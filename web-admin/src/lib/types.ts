@@ -213,6 +213,12 @@ export interface SandboxEnvironment {
   available: boolean; landlockAbi: number; procVisible: boolean; proxyKernelEnforced: boolean; signalScope: boolean;
   network: "direct" | "proxy" | "blocked";
 }
+export interface SnapshotInfo {
+  name: string; note: string; sizeBytes: number; fileCount: number; createdAt: string;
+}
+export interface WorkspaceSnapshots {
+  snapshots: SnapshotInfo[]; totalBytes: number; maxBytes: number; maxSnapshots: number; busy: boolean;
+}
 /** One installed tool of the shared sandbox toolbox (`GET /api/sandbox/toolbox`). */
 export interface ToolboxTool {
   id: string; name: string; version: string; kind: "deb" | "npm" | "uv" | "binary" | "browser" | "other";
