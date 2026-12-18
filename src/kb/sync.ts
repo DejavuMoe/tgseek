@@ -91,9 +91,17 @@ export interface KbCoreDocument {
   sourceRef: string;
 }
 
+export function sourceDocumentHash(format: string, title: string | undefined, body: string | Uint8Array, sourceUrl = ""): string {
+  return createHash("sha256").update(`${format}\n${sourceTitle(title)}\n${sourceUrl}\n`).update(body).digest("hex");
+}
+
+function sourceTitle(title: unknown): string {
+  return typeof title === "string" ? title.replace(/\s+/g, " ").trim().slice(0, 200) : "";
+}
+
 export interface KbCoreFetchResult {
   documents: KbCoreDocument[];
-  /** Paths that still exist and did not change (the hash of their content matches `previous`). */
+  /** Paths whose `sourceDocumentHash` matches `previous`. */
   unchanged?: string[];
   complete: boolean;
   /** Items the importer left out for a reason it states in `notes`. */
@@ -389,7 +397,7 @@ export class KbSyncService {
       if (signal.aborted) throw new KbSyncError("KB_SOURCE_TIMEOUT", "The run was stopped.", 504);
       const available = new Map<string, string>();
       for (const [path, doc] of previous) {
-        if (kb.getDocument(source.scopeKey, doc.kbPath)) available.set(path, doc.contentHash);
+        if (kb.getDocument(source.scopeKey, doc.kbPath)) available.set(path, registration.core ? doc.hash : doc.contentHash);
       }
       const result = await Promise.race([
         registration.fetch(parsed.data, { signal, previous: available }),
@@ -439,11 +447,9 @@ export class KbSyncService {
           continue;
         }
         taken.add(kbPath);
-        const title = typeof doc.title === "string" ? doc.title.replace(/\s+/g, " ").trim().slice(0, 200) : "";
+        const title = sourceTitle(doc.title);
         const sourceUrl = !core && typeof doc.sourceUrl === "string" && /^https?:\/\//i.test(doc.sourceUrl) ? doc.sourceUrl.slice(0, 2048) : "";
-        const hash = text !== null
-          ? createHash("sha256").update(`${format}\n${title}\n${sourceUrl}\n${text}`).digest("hex")
-          : createHash("sha256").update(`${format}\n${title}\n${sourceUrl}\n`).update(bytes!).digest("hex");
+        const hash = sourceDocumentHash(format, doc.title, text ?? bytes!, sourceUrl);
         const before = previous.get(rawPath);
         if (before && before.hash === hash && before.kbPath === kbPath && kb.getDocument(source.scopeKey, kbPath)) {
           stats.unchanged++;
@@ -468,7 +474,7 @@ export class KbSyncService {
           });
           if (imported.replaced) stats.updated++;
           else stats.added++;
-          // The importer gets the hash of the content alone back: that is what it can compute itself.
+          // Plugin importers still receive the hash of the content alone.
           kbSources.putDoc(id, { path: rawPath, kbPath, hash, contentHash: createHash("sha256").update(text ?? bytes!).digest("hex") });
         } catch (err) {
           if (!(err instanceof KbImportError)) throw err;

@@ -21,7 +21,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { detectKind } from "../kb/convert";
-import { KbSyncError, type KbCoreDocument, type KbCoreImporterRegistration } from "../kb/sync";
+import { KbSyncError, sourceDocumentHash, type KbCoreDocument, type KbCoreImporterRegistration } from "../kb/sync";
 import { MCP_MAX_RESOURCES, type McpResource, type McpResourceContent } from "./client";
 import type { McpManager, McpResourceUnavailable } from "./manager";
 
@@ -150,9 +150,6 @@ function bodyOf(contents: McpResourceContent[], uri: string, name: string, liste
   return content !== null && content.trim() ? { kind, content } : null;
 }
 
-const hashOf = (body: { content?: string; bytes?: Uint8Array }) =>
-  createHash("sha256").update(body.content ?? body.bytes!).digest("hex");
-
 /** The importer "MCP resources" over `manager`'s sessions. */
 export function mcpResourceImporter(manager: Pick<McpManager, "resourceSession">): KbCoreImporterRegistration {
   return {
@@ -220,7 +217,8 @@ export function mcpResourceImporter(manager: Pick<McpManager, "resourceSession">
         }
         const path = resourcePath(resource.uri, prefix, body.kind, taken);
         taken.add(path);
-        const hash = hashOf(body);
+        const title = resource.title ?? resource.name;
+        const hash = sourceDocumentHash(body.kind, title, body.content ?? body.bytes!);
         if (previous.get(path) === hash) {
           unchanged.push(path);
           continue;
@@ -233,7 +231,6 @@ export function mcpResourceImporter(manager: Pick<McpManager, "resourceSession">
           break;
         }
         held += size;
-        const title = resource.title ?? resource.name;
         documents.push({
           path,
           format: body.kind,

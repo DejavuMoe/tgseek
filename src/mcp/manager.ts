@@ -361,12 +361,17 @@ export class McpManager {
     };
     this.running.set(id, running);
     try {
-      const client = new McpClient(server, this.options, (error) => this.sessionDied(id, running, error), (method) => {
+      let death: Error | undefined;
+      const client = new McpClient(server, this.options, (error) => {
+        death = error;
+        this.sessionDied(id, running, error);
+      }, (method) => {
         // Only the method counts; the parameters are the server's and go nowhere.
         if (method === LIST_CHANGED) this.toolsChanged(id, running);
       });
       running.client = client;
       const tools = await client.discover();
+      if (death) throw death;
       if (this.running.get(id) === running) {
         server = this.adoptReadTools(server, tools);
         this.registerTools(id, server, server, running, client, tools);

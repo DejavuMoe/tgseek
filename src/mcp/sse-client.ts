@@ -66,8 +66,12 @@ export class SseTransport implements McpTransport {
     signal.addEventListener("abort", onAbort, { once: true });
     try {
       await this.post({ jsonrpc: "2.0", id, method, ...(params !== undefined ? { params } : {}) }, signal);
-      return await answer;
+      const result = await answer;
+      // The GET can end between the answer and the POST acknowledgement.
+      if (this.failure) throw this.failure;
+      return result;
     } catch (error) {
+      if (this.failure) throw this.failure;
       if (signal.aborted) throw new Error("MCP request timed out or was cancelled.");
       if (error instanceof Error && error.message.startsWith("MCP ")) throw error;
       throw new Error("MCP request failed.");
@@ -82,6 +86,7 @@ export class SseTransport implements McpTransport {
     try {
       await this.post({ jsonrpc: "2.0", method, ...(params !== undefined ? { params } : {}) }, signal);
     } catch (error) {
+      if (this.failure) throw this.failure;
       if (signal.aborted) throw new Error("MCP request timed out or was cancelled.");
       if (error instanceof Error && error.message.startsWith("MCP ")) throw error;
       throw new Error("MCP request failed.");
@@ -140,12 +145,13 @@ export class SseTransport implements McpTransport {
             continue;
           }
           // A notification (a method and no id); one larger than an ordinary message is dropped.
-          if (event.data.length <= MCP_MAX_BYTES && deliverNotification((m, p) => this.onNotification?.(m, p), payload)) continue;
+          const bytes = Buffer.byteLength(event.data);
+          if (bytes <= MCP_MAX_BYTES && deliverNotification((m, p) => this.onNotification?.(m, p), payload)) continue;
           const message = rpcResponse.safeParse(payload);
           if (!message.success || typeof message.data.id !== "number") continue;
           const entry = this.pending.get(message.data.id);
           if (!entry) continue;
-          if (event.data.length > entry.maxBytes) {
+          if (bytes > entry.maxBytes) {
             entry.reject(new Error(`MCP response exceeded ${sizeLabel(entry.maxBytes)}.`));
             continue;
           }
@@ -160,6 +166,7 @@ export class SseTransport implements McpTransport {
         const failure = error instanceof Error && error.message.startsWith("MCP ") ? error : new Error("MCP event stream failed.");
         endpoint.reject(failure);
         this.fail(failure);
+        this.abort.abort(); // A POST acknowledgement may still be outstanding.
         // The stream carries every response: once it is gone the session is dead.
         if (!this.closing) this.onDead?.(failure);
       }
