@@ -3,7 +3,8 @@ import fs from "node:fs";
 import { copyFile, lstat, mkdir, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
-import { redact } from "../logger";
+import { log, redact } from "../logger";
+import { treeSize } from "./tgseek-pkg";
 import type { ToolboxManager } from "./toolbox";
 
 export const MAX_SNAPSHOTS = 10;
@@ -27,6 +28,18 @@ function checkName(name: string) {
 
 function directory(dir: string) {
   if (!fs.lstatSync(dir).isDirectory()) throw new SnapshotError("Invalid snapshot directory.");
+}
+
+function readEntry(folder: string, name: string): WorkspaceSnapshot {
+  checkName(name);
+  directory(folder);
+  const file = join(folder, ".meta.json");
+  const st = fs.lstatSync(file);
+  if (!st.isFile() || st.nlink !== 1 || st.size > 4096) throw new SnapshotError("Invalid snapshot manifest.");
+  const entry = meta.parse(JSON.parse(fs.readFileSync(file, "utf8")));
+  if (entry.name !== name) throw new SnapshotError("Snapshot manifest name mismatch.");
+  directory(join(folder, "payload"));
+  return { ...entry, note: redact(entry.note).slice(0, MAX_SNAPSHOT_NOTE) };
 }
 
 // With no destination this is the preflight measurement. Never traverse links or open special files.
@@ -55,6 +68,8 @@ async function walk(root: string, dest?: string) {
 
 export class WorkspaceSnapshotManager {
   private active = false;
+  private staging?: string;
+  private warnedCount = 0;
   get busy(): boolean { return this.active; }
 
   constructor(private readonly opts: {
@@ -65,42 +80,63 @@ export class WorkspaceSnapshotManager {
     busy: () => boolean;
   }) {}
 
-  list(): WorkspaceSnapshot[] {
+  private scan() {
     const { dir } = this.opts;
-    if (!this.opts.ready() || !fs.lstatSync(dir, { throwIfNoEntry: false })) return [];
-    directory(dir);
     const entries: WorkspaceSnapshot[] = [];
-    for (let name of fs.readdirSync(dir)) {
-      // A restart between the two overwrite renames must not discard the previous snapshot.
-      if (!this.active && name.startsWith(".replace-")) {
-        const backup = join(dir, name);
-        name = name.slice(".replace-".length);
-        checkName(name);
-        if (fs.lstatSync(join(dir, name), { throwIfNoEntry: false })) {
-          fs.rmSync(backup, { recursive: true });
+    let totalBytes = 0;
+    if (!this.opts.ready() || !fs.lstatSync(dir, { throwIfNoEntry: false })) return { entries, totalBytes };
+    directory(dir);
+    let skipped = 0;
+    for (const name of fs.readdirSync(dir)) {
+      const folder = join(dir, name);
+      if (folder === this.staging) continue;
+      try {
+        if (!this.active && name.startsWith(".tmp-")) {
+          fs.rmSync(folder, { recursive: true, force: true });
           continue;
         }
-        fs.renameSync(backup, join(dir, name));
+        if (!this.active && name.startsWith(".replace-")) {
+          // Recover a restart between overwrite renames. Only discard a backup for a valid replacement.
+          const original = name.slice(".replace-".length);
+          checkName(original);
+          const target = join(dir, original);
+          if (fs.lstatSync(target, { throwIfNoEntry: false })) {
+            readEntry(target, original);
+            fs.rmSync(folder, { recursive: true });
+            continue;
+          }
+          const entry = readEntry(folder, original);
+          fs.renameSync(folder, target);
+          entries.push(entry);
+          totalBytes += entry.sizeBytes;
+          continue;
+        }
+        const entry = readEntry(folder, name);
+        entries.push(entry);
+        totalBytes += entry.sizeBytes;
+      } catch {
+        // A .restore-old-* directory may hold the only remaining copy of the owner's files.
+        skipped++;
+        try {
+          const st = fs.lstatSync(folder, { throwIfNoEntry: false });
+          if (st?.isDirectory()) totalBytes += treeSize(folder);
+          else if (st?.isFile()) totalBytes += st.size;
+        } catch {
+          totalBytes += this.opts.toolbox.maxBytes;
+        }
       }
-      const folder = join(dir, name);
-      if (name.startsWith(".")) {
-        if (!this.active && name.startsWith(".tmp-")) fs.rmSync(folder, { recursive: true, force: true });
-        continue;
-      }
-      checkName(name);
-      directory(folder);
-      const file = join(folder, ".meta.json");
-      const st = fs.lstatSync(file);
-      if (!st.isFile() || st.nlink !== 1 || st.size > 4096) throw new SnapshotError("Invalid snapshot manifest.");
-      const entry = meta.parse(JSON.parse(fs.readFileSync(file, "utf8")));
-      if (entry.name !== name) throw new SnapshotError("Snapshot manifest name mismatch.");
-      entries.push({ ...entry, note: redact(entry.note).slice(0, MAX_SNAPSHOT_NOTE) });
     }
-    return entries.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    if (skipped && skipped !== this.warnedCount) log.warn("Skipped invalid or recovery entries in sandbox snapshots", { skipped });
+    this.warnedCount = skipped;
+    return { entries, totalBytes };
+  }
+
+  list(): WorkspaceSnapshot[] {
+    return this.scan().entries.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
 
   get totalBytes(): number {
-    return this.list().reduce((total, entry) => total + entry.sizeBytes, 0);
+    return this.scan().totalBytes;
   }
 
   private async change<T>(name: string, fn: (owner: string, folder: string, entries: WorkspaceSnapshot[], current?: WorkspaceSnapshot) => Promise<T>) {
@@ -108,10 +144,14 @@ export class WorkspaceSnapshotManager {
     if (this.active || this.opts.busy()) throw new SnapshotError("The owner workspace is busy.");
     const owner = this.opts.owner();
     const entries = this.list();
+    const folder = join(this.opts.dir, name);
+    const current = entries.find(e => e.name === name);
+    if (!current && fs.lstatSync(folder, { throwIfNoEntry: false })) throw new SnapshotError("Invalid snapshot.");
     this.active = true;
     try {
-      return await fn(owner, join(this.opts.dir, name), entries, entries.find(e => e.name === name));
+      return await fn(owner, folder, entries, current);
     } finally {
+      this.staging = undefined;
       this.active = false;
     }
   }
@@ -134,6 +174,7 @@ export class WorkspaceSnapshotManager {
       const { dir } = this.opts;
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
       const stage = fs.mkdtempSync(join(dir, ".tmp-"));
+      this.staging = stage;
       const old = join(dir, ".replace-" + name);
       try {
         const copied = await walk(owner, join(stage, "payload"));
@@ -148,7 +189,10 @@ export class WorkspaceSnapshotManager {
           if (current) fs.renameSync(old, folder);
           throw err;
         }
-        if (current) await rm(old, { recursive: true });
+        if (current) {
+          this.staging = old;
+          await rm(old, { recursive: true });
+        }
         return entry;
       } finally {
         await rm(stage, { recursive: true, force: true });
@@ -160,6 +204,7 @@ export class WorkspaceSnapshotManager {
     return this.change(name, async (owner, folder, _entries, current) => {
       if (!current) throw new SnapshotError("Snapshot not found.");
       const stage = fs.mkdtempSync(join(this.opts.dir, ".tmp-"));
+      this.staging = stage;
       try {
         const next = join(stage, "next");
         const copied = await walk(join(folder, "payload"), next);
@@ -194,6 +239,7 @@ export class WorkspaceSnapshotManager {
       if (!current) throw new SnapshotError("Snapshot not found.");
       const trash = join(this.opts.dir, ".tmp-" + randomUUID());
       fs.renameSync(folder, trash);
+      this.staging = trash;
       await rm(trash, { recursive: true });
       return { deleted: name };
     });

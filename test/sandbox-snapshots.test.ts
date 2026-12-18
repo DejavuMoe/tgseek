@@ -2,7 +2,7 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { registerSecret } from "../src/logger";
+import { log, registerSecret } from "../src/logger";
 import { SandboxRunner, type SandboxSettings } from "../src/sandbox/runner";
 import { GIB } from "../src/sandbox/toolbox";
 import { DEFAULT_RUNTIME_SETTINGS } from "../src/settings";
@@ -104,6 +104,53 @@ test("toolbox totals, cached reads, cap and overwrite credit agree", async () =>
   expect(runner.tools.overCap()?.total).toBe(base + 4);
   await snapshots.delete("a");
   expect((await runner.tools.list()).totalBytes).toBe(base);
+});
+
+test("an abandoned rollback keeps the original files and charges them to the shared cap", async () => {
+  const { runner, snapshots, store, settings, root } = fixture();
+  const base = (await runner.tools.scan()).totalBytes;
+  const old = join(store, ".restore-old-zz");
+  mkdirSync(old, { recursive: true });
+  writeFileSync(join(old, "original"), Buffer.alloc(5000));
+  symlinkSync(root, join(old, "link"), "dir");
+  writeFileSync(join(root, "a"), "a");
+  expect(snapshots.list()).toEqual([]);
+  expect(snapshots.totalBytes).toBe(5000);
+  expect((await runner.tools.list()).totalBytes).toBe(base + 5000);
+  settings.sandboxToolboxMaxGiB = (base + 5000) / GIB;
+  await expect(snapshots.create("full")).rejects.toThrow(/cap/i);
+  expect(readFileSync(join(old, "original"))).toHaveLength(5000);
+  writeFileSync(join(store, ".replace-BAD"), "xx");
+  settings.sandboxToolboxMaxGiB = (base + 5002) / GIB;
+  await expect(snapshots.create("still-full")).rejects.toThrow(/cap/i);
+});
+
+test("stray entries count toward usage without blocking owner commands, jobs or valid snapshots", async () => {
+  const { runner, snapshots, root, store } = fixture();
+  writeFileSync(join(root, "a"), "owner");
+  const first = await snapshots.create("first");
+  mkdirSync(join(store, "stray"));
+  writeFileSync(join(store, "stray", "file"), "abc");
+  mkdirSync(join(store, "broken"));
+  writeFileSync(join(store, "broken", ".meta.json"), "{");
+  writeFileSync(join(store, "BAD"), "xx");
+  writeFileSync(join(store, "plain"), "y");
+  symlinkSync(root, join(store, "external"), "dir");
+  const warn = spyOn(log, "warn").mockImplementation(() => {});
+  cleanup.push(() => warn.mockRestore());
+  expect(snapshots.list()).toEqual([first]);
+  expect(warn).toHaveBeenCalled();
+  expect(snapshots.totalBytes).toBe(5 + 7);
+  expect((await runner.exec("echo ok")).stdout.trim()).toBe("ok");
+  const job = await runner.startJob("echo ok", { jobId: "job_11111111", timeoutSec: 60 });
+  expect((await job.done).exitCode).toBe(0);
+  await expect(snapshots.create("stray", { overwrite: true })).rejects.toThrow();
+  await expect(snapshots.restore("broken")).rejects.toThrow();
+  await expect(snapshots.delete("broken")).rejects.toThrow();
+  await snapshots.create("second");
+  await snapshots.delete("first");
+  expect(snapshots.list().map(entry => entry.name)).toEqual(["second"]);
+  expect(snapshots.totalBytes).toBe(5 + 7);
 });
 
 test("interrupted overwrite restores the previous snapshot and rejects tampered payloads", async () => {
