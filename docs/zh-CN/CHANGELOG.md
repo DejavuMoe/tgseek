@@ -6,6 +6,35 @@
 
 ## [Unreleased]
 
+## [v0.6.13] - 2026-12-19
+
+### 新增
+
+- `sandbox_read_file` 支持用 `since_last` 续读增长中的文件，用 `cursor_reset` 重读。游标按调用者和会话隔离，文件末尾尚未写完的敏感值会暂缓返回。
+- 模型页显示七天提示缓存占比和冷却原因。缓存占比过低或群规则反复执行失败时会显示健康提示。关闭状态保存在服务端，控制台可恢复。
+- 群规则页显示机器人的管理能力、群内身份和近期失败。会话设置可调整与 `/think` 共用的思考强度。
+
+### 变更
+
+- `@tgseek/sdk` 和 `create-tgseek-plugin` 升级至 `2.4.0`，六个模板同步更新。`plugins/` 更新至 `f624e4d`。使用新版 Discord、OneBot、Slack 或 Telegram 驱动前，请先升级核心至 `0.6.13`。
+- 搜索模式为 `auto` 时，诊断信息会解释为何改用供应商的原生搜索。
+
+### 修复
+
+- 原生通道工具通过 `ChannelToolResult` 报告发送结果。定时任务不再重复发送已投递的文字，目标投递结果不明时停止后续工具调用。
+- 链接限制检查 `InboundMessage.links` 中的隐藏地址。OneBot 将匿名普通成员报告为 `anonymous_member`，群规则只能删除违规消息。
+- 工具箱自动发现解包后 Debian 软件包的私有库目录，后续命令可直接加载这些共享库。
+
+### 配置变更
+
+- `compose.yaml` 无变更，数据库结构仍为 `v14`。控制台新增运行时设置 `nativeSearchProviders`，按供应商选择 `auto`、`on` 或 `off`。默认值 `{}` 保留自动策略。
+- `.env.example` 更新镜像标签。固定版本的部署请先更新 `.env` 中的 `TGSEEK_VERSION`，再拉取镜像并重建容器。
+
+```diff
+-TGSEEK_VERSION=v0.6.12
++TGSEEK_VERSION=v0.6.13
+```
+
 ## [v0.6.12] - 2026-12-19
 
 ### 变更

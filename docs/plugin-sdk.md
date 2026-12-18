@@ -2,7 +2,7 @@
 
 English | [简体中文](zh-CN/plugin-sdk.md)
 
-> **Status**: SDK `2.3` (`@tgseek/sdk` on npm, API v2), plugin manifest `schemaVersion: 2`, database schema `v14` (the plugin tables `installed_plugins`, `channel_instances` and `plugin_kv` exist since `v1`; `plugin_scopes` and `kb_sources` since `v9`). A plugin built with SDK `2.3` needs tgseek `0.6.4` or newer; one that declares `names` or `descriptions` needs `0.6.9`.
+> **Status**: SDK `2.4.0` (`@tgseek/sdk` on npm, API v2), plugin manifest `schemaVersion: 2`, database schema `v14` (the plugin tables `installed_plugins`, `channel_instances` and `plugin_kv` exist since `v1`; `plugin_scopes` and `kb_sources` since `v9`). The default minimum core is `0.6.4`. Localized `names` or `descriptions` require `0.6.9`. Drivers using the new channel APIs must set `tgseek.minCoreVersion` in `package.json` to `0.6.13`.
 > **Scope**: feature plugins and channel driver plugins, installed at runtime as ES module bundles. Remote plugins over MCP are on the [roadmap](roadmap.md) and not implemented.
 > **Reference**: [permission entries, limits and error codes](reference/plugin-permissions.md) and [every declaration of the SDK](reference/plugin-api.md) are generated from the code. This page explains how the pieces fit.
 
@@ -582,6 +582,12 @@ The core uses the field only when `mentionsSelf` is `true`, the message is not a
 **Links on plain-text platforms** (core ≥ `0.6.3`). For a driver that declares `richFormat: "plain"`, the core appends the address of every web link to its text as `title (https://…)`. A plain-text driver needs to do nothing for it, and must not rewrite links itself.
 
 **Inbound reactions** (core ≥ `0.6.2`). A driver may report a reaction on a message with `{ type: "reaction", reaction }`, where `InboundReaction` holds `instanceId`, `platform`, `chatId`, `chatType`, `messageId`, `user` (an `InboundSender`), `added` and `removed` (emoji or the platform's short names such as `+1`; optionally `current`, the person's whole set after the change) and `timestampMs`. Use the chat id and message id you use for messages and for the result of `send`, so the core can match the reaction to its own reply. Send at most `MAX_REACTIONS_PER_EVENT` (20) entries of at most `MAX_REACTION_CHARS` (64) characters, and do not report the bot's own reactions. The event is optional. The core uses it for one thing: a like or dislike on one of the bot's replies, from the person the reply was for or from an owner, is feedback on that turn (spec §10.5). A reaction on any other message is dropped and nothing is stored.
+
+**Channel drivers in SDK `2.4.0`**. Set `minCoreVersion` to `0.6.13` when using these additions.
+
+- After a native tool posts outside the core sending port, return `new ChannelToolResult(data, { kind: "text", certainty: "sent" })`. Only `data` reaches the model. The target defaults to the calling conversation. Set `targetScopeKey` for another conversation on the same instance. A scheduled job skips its final reply if text already reached its destination. Media alone (`kind: "media"`) can still need a written answer. If delivery is unclear, report `certainty: "uncertain"` and avoid retrying. For the job's destination this aborts the run before the next tool.
+- Populate `InboundMessage.links` with platform link targets, including URLs masked by display text. The link lock checks the text and the first 50 targets.
+- Set `InboundSender.kind: "anonymous_member"` when the platform confirms an ordinary anonymous member. The ID groups messages for flood control only. Rules can delete offending messages but cannot mute or ban a person by that ID. Keep `anonymous_admin` for anonymous administrators.
 
 **Service messages, channel posts and sender chats** (core ≥ `0.6.9`, SDK `2.3.0`). These serve the core's group rules (spec §12); a driver reports what its platform tells and decides nothing itself.
 
