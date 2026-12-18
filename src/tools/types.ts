@@ -257,6 +257,11 @@ export interface ToolSpec<S extends z.ZodType = z.ZodType> {
    * spec's capabilities, scopes and `visible` are checked first, as for any tool.
    */
   resolve?: (ctx: ToolContext) => ToolRoute | null;
+  /**
+   * Every route of a tool with `resolve`, by channel instance id: the tool's schema version (DU-97) is taken over
+   * them, per conversation or across all of them. Read for that fingerprint only; it decides nothing.
+   */
+  routes?: () => ReadonlyMap<string, ToolRoute>;
   execute(args: z.output<S>, ctx: ToolContext): Promise<unknown>;
 }
 

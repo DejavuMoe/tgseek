@@ -26,7 +26,7 @@ import type {
   ChannelWebSocketOptions,
 } from "../sdk/types";
 import type { AnyToolSpec } from "../tools/executor";
-import { holdsTool, ToolError, type ToolContext } from "../tools/types";
+import { holdsTool, ToolError, type ToolContext, type ToolRoute } from "../tools/types";
 import type { EgressRoute } from "../web/proxy-router";
 import type { ChannelRegistry } from "./registry";
 import { inboundInstanceId, type ChannelAdapter, type ChannelCapabilities, type ChannelPort, type InboundEvent, type InboundSink } from "./types";
@@ -509,6 +509,10 @@ export class ChannelDriverRegistry {
     const primary = routes[0];
     if (!primary || !this.tools) return;
     const routeOf = (ctx: ToolContext) => entry.routes.get(ctx.scope.instanceId);
+    const asRoute = (route: AnyToolSpec): ToolRoute => ({
+      description: route.description, schema: route.schema, ...(route.parameters ? { parameters: route.parameters } : {}),
+      execute: (args, at) => route.execute(args, at),
+    });
     const dispatcher: AnyToolSpec = {
       name,
       description: primary.description,
@@ -532,8 +536,10 @@ export class ChannelDriverRegistry {
       // route of the caller's instance, after the checks above.
       resolve: (ctx) => {
         const route = routeOf(ctx);
-        return route ? { description: route.description, schema: route.schema, ...(route.parameters ? { parameters: route.parameters } : {}), execute: (args, at) => route.execute(args, at) } : null;
+        return route ? asRoute(route) : null;
       },
+      // The tool's schema version (DU-97) is taken over these, per conversation or across every instance.
+      routes: () => new Map([...entry.routes].map(([instanceId, route]) => [instanceId, asRoute(route)])),
       async execute(args, ctx) {
         // The executor runs the resolved route; a caller that does not resolve gets the route without a second parse.
         const route = routeOf(ctx);

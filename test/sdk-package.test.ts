@@ -124,7 +124,8 @@ describe("create-tgseek-plugin", () => {
     const names = ['Office "A"', "Back\\slash", "Team $&", "a */ b", "Dollar $' $` $$ $1", `All "of" \\ $& */ it`];
     let n = 0;
     for (const { template, name: original } of listTemplates()) {
-      for (const name of names) {
+      // The template's own name inside the new one is written once, not replaced again (review of BUG-22).
+      for (const name of [...names, `${original} "Pro"`, `${original} \\ $& */ ${original}`]) {
         const id = `name-check-${n++}`;
         const made = scaffold({ dir: join(root, id), template, id, name });
         expect(made.name).toBe(name);
@@ -135,7 +136,7 @@ describe("create-tgseek-plugin", () => {
         const literals = [...source.matchAll(/\bname: ("(?:[^"\\\n]|\\.)*")/g)].map((match) => JSON.parse(match[1]!) as string);
         expect(literals[0], `${template} / ${name}`).toBe(name);
         expect(literals).not.toContain(original);
-        expect(source).not.toContain(original);
+        if (!name.includes(original)) expect(source).not.toContain(original);
         // The header comment is still one comment, and still names the plugin.
         const header = source.slice(0, source.indexOf("*/") + 2);
         expect(header.startsWith("/**")).toBe(true);

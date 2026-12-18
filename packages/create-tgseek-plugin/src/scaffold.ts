@@ -64,12 +64,15 @@ const titleCase = (id: string) => id.split("-").filter(Boolean).map((word) => wo
  * function, so `$&`, `$'` and the like in a name are never read as replacement patterns.
  */
 function personalize(text: string, file: string, info: TemplateInfo, id: string, name: string): string {
-  const out = text.replaceAll(info.id, () => id);
   const quoted = JSON.stringify(info.name);
   const literal = JSON.stringify(name);
-  if (file.endsWith(".ts")) return out.replaceAll(quoted, () => literal).replaceAll(info.name, () => name.replaceAll("*/", "* /"));
-  if (file.endsWith(".json")) return out.replaceAll(quoted, () => literal).replaceAll(info.name, () => literal.slice(1, -1));
-  return out.replaceAll(info.name, () => name);
+  const prose = file.endsWith(".ts") ? name.replaceAll("*/", "* /") : file.endsWith(".json") ? literal.slice(1, -1) : name;
+  const code = file.endsWith(".ts") || file.endsWith(".json");
+  // One pass over the template's own text: what was put in is never searched again, so a name that contains the
+  // template's name (or its id) is written once, as itself.
+  const tokens = [...(code ? [quoted] : []), info.name, info.id];
+  const pattern = new RegExp(tokens.map((token) => token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g");
+  return text.replace(pattern, (match) => (match === info.id ? id : match === quoted && code ? literal : prose));
 }
 
 function walk(dir: string, prefix = ""): string[] {

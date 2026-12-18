@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { ToolRunOutcome, ToolRunner } from "../llm/agent-loop";
 import type { JsonSchemaTool, LlmToolCall } from "../llm/types";
 import type { Logger } from "../logger";
-import type { Capability } from "../scope";
+import { instanceIdOfScope, type Capability } from "../scope";
 import {
   CORE_GROUP, DEFER_ABOVE, LANE_GROUPS_IDLE_MS, MAX_SURFACE_LANES, SELF_SERVICE_KINDS, TOOL_LOAD, TOOL_LOAD_SPEC, WITHHELD_KINDS,
   denialCorrectionNotice, describeToolLoad, groupRank, groupsForTopic, mayActOnMembers, toolGroupOf, type DeferredGroup, type WithheldKind,
@@ -116,11 +116,30 @@ export class ToolExecutor {
   /**
    * A short fingerprint of a registered tool's argument schema, or `null` when no tool has the name: a tool lesson is
    * bound to it and retired when it changes (DU-97). The description is left out; rewording does not change a tool.
+   *
+   * A tool with routes (a channel tool on several instances) has one schema per route. With the `scopeKey` of a
+   * conversation the fingerprint is that conversation's route (`null` when its instance has none); without one, or
+   * for `global`, it is taken over the distinct schemas of every route, sorted, so it does not depend on the order
+   * the instances started in and changes when any of them changes. One distinct schema gives the plain fingerprint.
    */
-  schemaVersion(name: string): string | null {
+  schemaVersion(name: string, scopeKey?: string): string | null {
     const spec = this.lookup(name);
     if (!spec) return null;
-    return createHash("sha256").update(JSON.stringify(schemaShape(this.jsonSchemaOf(spec)))).digest("hex").slice(0, 16);
+    const routes = spec.resolve ? spec.routes?.() : undefined;
+    if (!routes) return this.fingerprint(spec);
+    const instanceId = scopeKey === undefined ? null : instanceIdOfScope(scopeKey);
+    if (instanceId !== null) {
+      const route = routes.get(instanceId);
+      return route ? this.fingerprint(route) : null;
+    }
+    const versions = [...new Set([...routes.values()].map((route) => this.fingerprint(route)))].sort();
+    if (versions.length === 0) return null;
+    if (versions.length === 1) return versions[0]!;
+    return createHash("sha256").update(JSON.stringify(versions)).digest("hex").slice(0, 16);
+  }
+
+  private fingerprint(source: Pick<ToolRoute, "schema" | "parameters">): string {
+    return createHash("sha256").update(JSON.stringify(schemaShape(this.jsonSchemaOf(source)))).digest("hex").slice(0, 16);
   }
 
   /** A registered tool, or the executor's own `tool_load` (never part of `specs()`: it exists only in a turn with deferred groups). */
@@ -209,6 +228,8 @@ export class ToolExecutor {
       }
       return code ? `unavailable:${code}` : "unavailable";
     }
+    // A tool with routes and none for this conversation is not offered, listed or loaded here: `execute` refuses it.
+    if (spec.resolve && !this.routeOf(spec, ctx)) return "unavailable:no_route";
     return null;
   }
 
