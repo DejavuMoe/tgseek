@@ -13,11 +13,12 @@
 </script>
 
 <script lang="ts">
-  let { items, compact = false }: { items: StatItem[]; compact?: boolean } = $props();
+  /** `compact` is accepted and changes nothing: every stat row has one size. The prop goes with the views (Batch C). */
+  let { items }: { items: StatItem[]; /** @deprecated No effect. */ compact?: boolean } = $props();
 </script>
 
 <!-- Plain a/div branches, not <svelte:element>: its dynamic-attribute runtime ships inline-style code the CSP test forbids. -->
-<div class="stats cols-{items.length}" class:compact>
+<div class="stats cols-{items.length}">
   {#each items as item (item.label)}
     {#if item.href}
       <a class="stat" href={item.href} title={item.title}>{@render body(item)}</a>
@@ -30,7 +31,7 @@
 {#snippet body(item: StatItem)}
   <span class="stat-label">
     <span class="truncate">{item.label}</span>
-    {#if item.dot}<span class="dot stat-dot {item.dot}" class:live={item.dot === "ok"}></span>{/if}
+    {#if item.dot}<span class="dot stat-dot {item.dot}"></span>{/if}
   </span>
   <span class="stat-value">
     <span class="truncate">{item.value}</span>{#if item.unit}<span class="unit">{item.unit}</span>{/if}

@@ -74,7 +74,7 @@
   // ---- Matching -------------------------------------------------------------------
 
   /** Lower case, no spaces, punctuation or separators: "Agent & RBAC" and "agent/rbac" both give "agentrbac". */
-  const fold = (text: string) => text.toLowerCase().replace(/[\s&/·:：,，.。\-_>›()（）]+/g, "");
+  const fold = (text: string) => text.toLowerCase().replace(/[\s&/\xb7:：,，.。\-_>›()（）]+/g, "");
 
   const otherTable = $derived((i18n.lang === "en" ? ZH : EN) as Record<string, string>);
 
@@ -218,7 +218,7 @@
       <!-- svelte-ignore a11y_click_events_have_key_events -->
       <div class="palette-option" class:active={index === active} id="palette-opt-{index}" data-index={index} role="option" aria-selected={index === active}
         tabindex="-1" onpointermove={() => (active = index)} onclick={() => run(index)}>
-        <span class="palette-icon"><Icon name={entry.command.icon} size={15} /></span>
+        <span class="palette-icon"><Icon name={entry.command.icon} /></span>
         <span class="palette-label truncate">
           {#if entry.command.parent}<span class="palette-parent">{t(entry.command.parent)}</span><Icon name="chevron-right" size={12} />{/if}
           {labelOf(entry.command)}

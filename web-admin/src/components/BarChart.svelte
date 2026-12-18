@@ -12,7 +12,7 @@
 
   const PAD_X = 20;
   const H = 200;
-  const PAD_L = 44;
+  const PAD_L = 48;
   const PAD_B = 24;
   const PAD_T = 8;
   const MAX_BAR = 24;

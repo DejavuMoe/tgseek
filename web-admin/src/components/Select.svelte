@@ -37,7 +37,7 @@
   } = $props();
 
   const id = "select-" + ++seq;
-  const ROW = 34;
+  const ROW = 32;
   const MAX_HEIGHT = 288;
 
   let open = $state(false);
