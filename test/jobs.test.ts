@@ -8,6 +8,7 @@ import { JobPermanentError, JobRunner, type JobRunnerDeps, restrictLinks } from 
 import { CURFEW_RETRY_DELAYS_MS, CurfewLockedError, JobRunningError, JobScheduler, MAX_CONSECUTIVE_FAILURES } from "../src/scheduler/jobs";
 import { dailyCron, inDailyWindow, inspectCron, parseLocalDateTime, ScheduleError } from "../src/scheduler/schedule";
 import { CAPABILITIES, type Capability, scopeKeyOf } from "../src/scope";
+import { SkillManager } from "../src/skills/manager";
 import { createToolExecutor } from "../src/tools";
 import type { ToolContext, ToolServices } from "../src/tools/types";
 import { TaskTracker } from "../src/util/tasks";
@@ -304,6 +305,54 @@ function runnerWorld(
 }
 
 describe("JobRunner", () => {
+  test("article pushes remember a skipped summary and only reconsider changed content", async () => {
+    const r = runnerWorld(i => ({ text: i === 0 ? "[SKIP]" : "Updated story" }));
+    const url = "https://news.example/story";
+    const page: CleanResult = { ...feed(url, []), kind: "article", text: "first version" };
+    r.pages.set(url, page);
+    const j = r.job({ jobKind: "web_push", params: { urls: [url] } });
+    const current = () => r.repos.jobs.get(j.id)!;
+    expect(await r.runner.run(j)).toMatchObject({ status: "skipped", detail: "the model found nothing worth pushing" });
+    const first = current().state.seen;
+    expect(first).toHaveLength(1);
+    expect(await r.runner.run(current())).toMatchObject({ status: "skipped", detail: "no new items" });
+    expect(r.llm.calls).toHaveLength(1);
+    expect(r.fake.sent).toHaveLength(0);
+    page.text = "second version";
+    expect((await r.runner.run(current())).status).toBe("done");
+    expect(current().state.seen).toEqual([expect.any(String), ...(first as string[])]);
+    expect(r.llm.calls).toHaveLength(2);
+    expect(r.fake.sent).toMatchObject([{ chatId: GROUP_ID, text: "Updated story" }]);
+  });
+
+  test("curfew on a channel without moderation fails permanently without taking a lock", async () => {
+    const r = runnerWorld();
+    Reflect.deleteProperty(r.fake.port, "moderation");
+    const j = r.job({ jobKind: "mod_curfew", cronExpr: null, params: { start: "23:00", end: "06:00" } });
+    await expect(r.runner.run(j)).rejects.toBeInstanceOf(JobPermanentError);
+    expect(r.repos.jobs.get(j.id)!.state).toEqual({});
+    expect(r.fake.sent).toHaveLength(0);
+  });
+
+  test("learning sees only successful skill reads and cannot undo a delivered agent run", async () => {
+    const runs: AutonomousRun[] = [];
+    const toolCalls = ["brief", "missing"].map(id => ({ id, name: "skill_read", argumentsJson: JSON.stringify({ id }) }));
+    const r = runnerWorld(i => i === 0 ? { toolCalls } : { text: "Brief ready" }, {
+      autonomous(run) {
+        runs.push(run);
+        throw new Error("learning unavailable");
+      },
+    });
+    const skills = new SkillManager({ repo: r.repos.skills, log: silentLog });
+    skills.create({ id: "brief", scopes: [GROUP_SCOPE], content: "---\nname: Brief\ndescription: Summarize\n---\nWrite a summary." });
+    r.executor.register(skills.tool());
+    const j = r.job({ jobKind: "agent", instructionPrompt: "Summarize", allowedTools: ["skill_read"] });
+    expect((await r.runner.run(j)).status).toBe("done");
+    expect(r.fake.sent).toMatchObject([{ chatId: GROUP_ID, text: "Brief ready" }]);
+    expect(runs).toMatchObject([{ status: "ok", skillIds: ["brief"], toolRuns: [{ isError: false }, { isError: true }] }]);
+    expect(r.repos.toolAudits.get(runs[0]!.turnId)?.audit.calls).toMatchObject([{ status: "ok" }, { status: "error" }]);
+  });
+
   test("digest posts the generated HTML and re-checks the creator", async () => {
     const r = runnerWorld();
     const j = r.job({ params: { hours: 168, sourceScopeKey: CHANNEL_SCOPE } });
