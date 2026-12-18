@@ -443,7 +443,7 @@
           <dt>{t("fb.mode")}</dt>
           <dd>{#if overview.fallback}<Badge tone={overview.fallback.mode === "off" ? "neutral" : "accent"}>{t(overview.fallback.mode === "auto" ? "fb.auto" : overview.fallback.mode === "manual" ? "fb.manual" : "fb.off")}</Badge>{:else}<Badge>{t("fb.disabled")}</Badge>{/if}</dd>
           <dt>{t("fb.current")}</dt>
-          <dd>{#if overview.fallback?.modelId}<span class="dot ok"></span><ModelName provider={overview.fallback.providerId ?? ""} model={overview.fallback.modelId} />{:else}<span class="fg-2">{t("fb.none")}</span>{/if}</dd>
+          <dd>{#if overview.fallback?.modelId}<span class="row"><span class="dot ok"></span><ModelName provider={overview.fallback.providerId ?? ""} model={overview.fallback.modelId} /></span>{:else}<span class="fg-2">{t("fb.none")}</span>{/if}</dd>
           <dt>{t("fb.backups")}</dt>
           <dd>
             {#if overview.fallback?.backups.length}
@@ -459,9 +459,9 @@
           <dd>
             {#each cooling as item (item.target)}
               {@const target = splitModelKey(item.target)}
-              <span class="row" title={datetimeFull(item.until)}>
+              <span class="row wrap rest" title={datetimeFull(item.until)}>
                 <ModelName provider={target.provider} model={target.model} />
-                {#if item.reason}<span>{usageErrorClassLabel(item.reason)}</span>{/if}
+                {#if item.reason}<span class="fg-2 nowrap">{usageErrorClassLabel(item.reason)}</span>{/if}
                 <Badge tone="warn">{t("fb.cooldownEnds", { when: relative(item.until, now) })}</Badge>
               </span>
             {:else}<span class="fg-2">{t("fb.noCooldowns")}</span>{/each}
@@ -470,10 +470,10 @@
             <dt>{t("keys.resting")}</dt>
             <dd>
               {#each restingKeys as item (item.providerId)}
-                <span class="row" title={datetimeFull(item.until)}>
+                <span class="row wrap rest" title={datetimeFull(item.until)}>
                   <span class="mono">{item.providerId}</span>
                   {#each Object.entries(item.reasons ?? {}) as [reason, count]}
-                    <span class="tnum">{usageErrorClassLabel(reason)} ({count})</span>
+                    <span class="fg-2 nowrap tnum">{t("keys.restingWhy", { reason: usageErrorClassLabel(reason), n: count })}</span>
                   {/each}
                   <Badge tone="warn">{t("keys.restingOf", { n: item.resting, total: item.keys, when: relative(item.until, now) })}</Badge>
                 </span>
@@ -515,18 +515,21 @@
     </div>
   </Section>
 
-  <Section title={t("providers.title")} description={t("providers.desc")}>
+  <!-- The catalog the prices and capabilities come from, and its two actions; the pair wraps as one, never a button alone. -->
+  {#snippet catalogActions()}
     {#if catalog}
-      <div class="row wrap">
-        <span class="fg-2 tnum">{t("catalog.active", { date: catalog.overlayDate ?? catalog.bundledDate })}</span>
+      <span class="updated tnum">{t("catalog.active", { date: catalog.overlayDate ?? catalog.bundledDate })}</span>
+      <span class="row">
         <button class="btn sm" type="button" disabled={catalogBusy} onclick={() => requestCatalog("POST")}>
           <span class:spin={catalogBusy}><Icon name="refresh" size={14} /></span>{t("catalog.refresh")}
         </button>
         {#if catalog.overlayDate}
-          <button class="btn sm ghost" type="button" disabled={catalogBusy} onclick={() => requestCatalog("DELETE")}>{t("catalog.reset")}</button>
+          <button class="btn sm" type="button" disabled={catalogBusy} onclick={() => requestCatalog("DELETE")}>{t("catalog.reset")}</button>
         {/if}
-      </div>
+      </span>
     {/if}
+  {/snippet}
+  <Section title={t("providers.title")} description={t("providers.desc")} actions={catalog ? catalogActions : undefined}>
     {#each providers as provider (provider.id)}
       <div class="card">
         <div class="card-header">

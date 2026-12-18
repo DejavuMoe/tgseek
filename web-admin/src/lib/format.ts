@@ -31,11 +31,18 @@ export function bytes(n: number): string {
   return Math.round(n / 1024 ** 2) + " MB";
 }
 
-/** File and text sizes: B, KiB, MiB (the units the service limits use). */
+/** A number stays on one line with its unit ("8 GiB", "2 min"): the space between them never breaks. */
+const NBSP = String.fromCharCode(0xa0);
+
+/** File and text sizes: B, KiB, MiB, GiB (the units the service limits use). */
 export function size(n: number): string {
-  if (n < 1024) return n + " B";
-  if (n < 1024 ** 2) return (n / 1024).toFixed(n < 10 * 1024 ? 1 : 0).replace(/\.0$/, "") + " KiB";
-  return (n / 1024 ** 2).toFixed(1).replace(/\.0$/, "") + " MiB";
+  if (n < 1024) return n + NBSP + "B";
+  const kib = n / 1024;
+  if (kib < 1023.5) return Number(kib.toFixed(kib < 10 ? 1 : 0)) + NBSP + "KiB";
+  const mib = kib / 1024;
+  if (mib < 1023.95) return Number(mib.toFixed(1)) + NBSP + "MiB";
+  const gib = mib / 1024;
+  return Number(gib.toFixed(gib < 10 ? 2 : 1)) + NBSP + "GiB";
 }
 
 /** Items joined the way the interface language lists them: "a, b and c" / "a、b和c"; `or` for alternatives. */
@@ -114,7 +121,7 @@ export function relative(ts: number | null | undefined, now = Date.now()): strin
   if (abs < 5) return t("common.justNow");
   const [n, unit] = abs < 60 ? [abs, t("common.unitSec")] : abs < 3600 ? [Math.round(abs / 60), t("common.unitMin")]
     : abs < 86400 ? [Math.round(abs / 3600), t("common.unitHour")] : [Math.round(abs / 86400), t("common.unitDay")];
-  return t(diff < 0 ? "common.ago" : "common.inFuture", { n, unit });
+  return t(diff < 0 ? "common.ago" : "common.inFuture", { amount: n + NBSP + unit });
 }
 
 export function datetime(ts: number | null | undefined): string {

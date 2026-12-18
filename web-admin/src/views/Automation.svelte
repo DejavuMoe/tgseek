@@ -295,11 +295,11 @@
               <td>
                 {#if job.jobKind === "agent" && job.deliveryScopeKey && job.deliveryScopeKey !== job.scopeKey}
                   <span class="cell">
-                    <span class="truncate job-target" title={job.deliveryScopeKey}>{scopeLabel(job.deliveryScopeKey, chats)}</span>
+                    <span class="clamp-2" title={job.deliveryScopeKey}>{scopeLabel(job.deliveryScopeKey, chats)}</span>
                     <span class="cell-sub"><span class="truncate job-target" title={job.scopeKey}>{t("jobx.runsIn", { run: scopeLabel(job.scopeKey, chats) })}</span></span>
                   </span>
                 {:else}
-                  <span class="truncate job-target" title={job.scopeKey}>{target?.title || job.scopeKey}</span>
+                  <span class="clamp-2" title={job.scopeKey}>{target?.title || job.scopeKey}</span>
                 {/if}
               </td>
               <td class="tnum">
@@ -335,20 +335,25 @@
                 </div>
               </td>
               <td class="cell-actions">
-                <div class="row-actions">
-                  <button class="btn ghost" type="button" disabled={!job.enabled || blocked(job) || !!pending[job.id]}
-                    title={blocked(job) ? t("auto.blockedHint") : !job.enabled ? t("auto.runNeedsEnable") : t("auto.runTip")} onclick={() => runJob(job)}>{t("auto.run")}</button>
-                  {#if job.playbookId}
-                    <button class="btn ghost" type="button" disabled={blocked(job)} title={blocked(job) ? t("auto.blockedHint") : t("auto.dryRunTip")} onclick={() => (overlay = { kind: "preview", job })}>{t("auto.dryRun")}</button>
-                    <button class="btn ghost" type="button" disabled={!template} title={template ? t("auto.editParamsTip") : templateState.status === "error" ? templateState.message : t("auto.blockedHint")} onclick={() => editParams(job)}>{t("auto.editParams")}</button>
-                  {/if}
-                  {#if !job.playbookId && job.jobKind !== "mod_curfew"}
-                    <button class="btn ghost" type="button" onclick={() => (overlay = { kind: "edit", job })}>{t("auto.edit")}</button>
-                  {/if}
-                  {#if job.jobKind === "agent"}<button class="btn ghost" type="button" title={t("jobx.checkTip")} onclick={() => (overlay = { kind: "review", job })}>{t("jobx.check")}</button>{/if}
-                  <button class="btn ghost" type="button" onclick={() => (overlay = { kind: "history", job })}>{t("auto.history")}</button>
-                  <HoldButton class="btn ghost sm danger" label={t("common.delete")} name={t("common.deleteNamed", { name: job.title })} hint={t("auto.deleteHint")}
-                    action={() => api("jobs/" + enc(job.id), "DELETE")} ondone={load} />
+                <!-- Two lines in every row: what the job does on the first, its record and removal on the second. -->
+                <div class="job-actions">
+                  <div class="row-actions">
+                    <button class="btn ghost" type="button" disabled={!job.enabled || blocked(job) || !!pending[job.id]}
+                      title={blocked(job) ? t("auto.blockedHint") : !job.enabled ? t("auto.runNeedsEnable") : t("auto.runTip")} onclick={() => runJob(job)}>{t("auto.run")}</button>
+                    {#if job.playbookId}
+                      <button class="btn ghost" type="button" disabled={blocked(job)} title={blocked(job) ? t("auto.blockedHint") : t("auto.dryRunTip")} onclick={() => (overlay = { kind: "preview", job })}>{t("auto.dryRun")}</button>
+                      <button class="btn ghost" type="button" disabled={!template} title={template ? t("auto.editParamsTip") : templateState.status === "error" ? templateState.message : t("auto.blockedHint")} onclick={() => editParams(job)}>{t("auto.editParams")}</button>
+                    {/if}
+                    {#if !job.playbookId && job.jobKind !== "mod_curfew"}
+                      <button class="btn ghost" type="button" onclick={() => (overlay = { kind: "edit", job })}>{t("auto.edit")}</button>
+                    {/if}
+                    {#if job.jobKind === "agent"}<button class="btn ghost" type="button" title={t("jobx.checkTip")} onclick={() => (overlay = { kind: "review", job })}>{t("jobx.check")}</button>{/if}
+                  </div>
+                  <div class="row-actions">
+                    <button class="btn ghost" type="button" onclick={() => (overlay = { kind: "history", job })}>{t("auto.history")}</button>
+                    <HoldButton class="btn ghost sm danger" label={t("common.delete")} name={t("common.deleteNamed", { name: job.title })} hint={t("auto.deleteHint")}
+                      action={() => api("jobs/" + enc(job.id), "DELETE")} ondone={load} />
+                  </div>
                 </div>
               </td>
             </tr>

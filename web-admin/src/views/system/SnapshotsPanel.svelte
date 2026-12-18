@@ -3,12 +3,13 @@
   import Empty from "../../components/Empty.svelte";
   import Field from "../../components/Field.svelte";
   import HoldButton from "../../components/HoldButton.svelte";
+  import Icon from "../../components/Icon.svelte";
   import Notice from "../../components/Notice.svelte";
   import Section from "../../components/Section.svelte";
   import Setting from "../../components/Setting.svelte";
   import { ApiError, api, errorText } from "../../lib/api";
   import { dataOf, fail, idle, loading, settle, type AsyncState } from "../../lib/async-state";
-  import { relative, size } from "../../lib/format";
+  import { count, relative, size } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import { latest } from "../../lib/request-guard";
   import type { WorkspaceSnapshots } from "../../lib/types";
@@ -95,19 +96,27 @@
   }
 </script>
 
-<Section title={t("snap.title")}>
+{#snippet refreshAction()}
+  <button class="btn sm" type="button" disabled={saving || state.status === "loading"} onclick={load}>
+    <span class:spin={state.status === "loading"}><Icon name="refresh" size={14} /></span>{t("common.refresh")}
+  </button>
+{/snippet}
+
+<Section title={t("snap.title")} description={t("snap.desc")} actions={data ? refreshAction : undefined}>
   {#if state.status === "error"}
-    <Notice tone="danger">{state.message} <button class="btn sm" type="button" onclick={load}>{t("common.retry")}</button></Notice>
+    <Notice tone="danger">
+      <div class="notice-row"><span class="grow">{state.message}</span><button class="btn sm" type="button" onclick={load}>{t("common.retry")}</button></div>
+    </Notice>
   {:else if !data}
     <div class="card card-body muted">{t("common.loading")}</div>
   {/if}
   {#if data}
     <div class="card">
       <form class="card-body form" onsubmit={(event) => { event.preventDefault(); void save(); }}>
-        <div class="row wrap">
-          <span class="grow tnum">{t("snap.usage", { count: data.snapshots.length, limit: data.maxSnapshots, used: size(data.totalBytes), cap: size(data.maxBytes) })}</span>
-          <button class="btn sm" type="button" disabled={saving || state.status === "loading"} onclick={load}>{t("common.refresh")}</button>
-        </div>
+        <span class="row wrap usage tnum">
+          <span>{t("snap.usage", { count: data.snapshots.length, limit: data.maxSnapshots, used: size(data.totalBytes) })}</span>
+          <span class="fg-2">{t("snap.usageCap", { cap: size(data.maxBytes) })}</span>
+        </span>
         {#if data.busy}<Notice tone="warn">{t("snap.busy")}</Notice>{/if}
         {#if error}<Notice tone="danger">{error}</Notice>{/if}
         <div class="form-grid">
@@ -122,18 +131,18 @@
           <button class="btn primary" type="submit" disabled={disabled || !name || (!exists && data.snapshots.length >= data.maxSnapshots)}>{t("snap.create")}</button>
         </div>
       </form>
-      <div class="settings">
+      <div class="settings snapshot-rows">
         {#each data.snapshots as item (item.name)}
           <Setting title={item.name} description={item.note}>
             {#snippet heading()}<span class="break-anywhere">{item.name}</span>{/snippet}
             {#snippet extra()}
               <span class="row wrap field-hint tnum">
                 <span>{size(item.sizeBytes)}</span>
-                <span>{t("snap.files", { count: item.fileCount })}</span>
+                <span>{t("snap.files", { n: count(item.fileCount) })}</span>
                 <time datetime={item.createdAt}>{relative(Date.parse(item.createdAt))}</time>
               </span>
             {/snippet}
-            <button class="btn sm" type="button" disabled={disabled} onclick={() => save(item.name)}>{t("snap.restore")}</button>
+            <button class="btn sm" type="button" disabled={disabled} aria-label={t("snap.restoreNamed", { name: item.name })} onclick={() => save(item.name)}>{t("snap.restore")}</button>
             <HoldButton class="btn ghost sm danger" label={t("common.delete")} name={t("common.deleteNamed", { name: item.name })}
               disabled={disabled} action={() => remove(item.name)} ondone={() => { onchange(); void load(); }} />
           </Setting>
@@ -144,3 +153,13 @@
     </div>
   {/if}
 </Section>
+
+<style>
+  /* What is used, then the cap it counts against: each stays whole when the line wraps. */
+  .row.wrap.usage { gap: 2px 12px; }
+  /* On a phone every row reads the same way: what the snapshot is, then its actions under it. */
+  @media (max-width: 640px) {
+    .snapshot-rows :global(.setting) { flex-direction: column; align-items: stretch; }
+    .snapshot-rows :global(.setting-control > .btn.ghost:last-child) { margin-left: -4px; }
+  }
+</style>

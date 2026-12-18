@@ -533,7 +533,7 @@
 
   <!-- 2. What needs a look: set-up gaps that make the bot seem broken although nothing failed, and models that are cooling down. -->
   {#if attention.length > 0 || dismissed > 0}
-    <section class="card hints-card" aria-label={t("dash.hints.title")}>
+    <section class="card hints-card" class:quiet={attention.length === 0} aria-label={t("dash.hints.title")}>
       <div class="card-header">
         <Icon name="alert" size={16} />
         <h3 class="card-title grow">{t("dash.hints.title")}</h3>
@@ -542,20 +542,23 @@
           <button class="btn ghost sm" type="button" disabled={changingHints.size > 0} onclick={() => changeHints(null)}>{t("dash.hint.restore", { n: dismissed })}</button>
         {/if}
       </div>
-      <div class="list">
-        {#each attention as item, index (index)}
-          <div class="list-item">
-            <div class="list-body"><span class="list-text tnum">{item.text}</span>{#if item.reason}<Badge tone="warn">{item.reason}</Badge>{/if}</div>
-            <div class="row-actions">
-              {#if item.id}
-                {@const id = item.id}
-                <button class="btn ghost sm" type="button" disabled={changingHints.has(null) || changingHints.has(id)} onclick={() => changeHints(id)}>{t("dash.hint.dismiss")}</button>
-              {/if}
-              <button class="btn sm" type="button" onclick={item.go}>{item.cta}<Icon name="arrow-right" size={14} /></button>
+      <!-- With every hint dismissed only the header stays: it carries the button that brings them back. -->
+      {#if attention.length}
+        <div class="list">
+          {#each attention as item, index (index)}
+            <div class="list-item">
+              <div class="list-body"><span class="list-text tnum">{item.text}</span>{#if item.reason}<Badge tone="warn">{item.reason}</Badge>{/if}</div>
+              <div class="row-actions">
+                {#if item.id}
+                  {@const id = item.id}
+                  <button class="btn ghost sm" type="button" disabled={changingHints.has(null) || changingHints.has(id)} onclick={() => changeHints(id)}>{t("dash.hint.dismiss")}</button>
+                {/if}
+                <button class="btn sm" type="button" onclick={item.go}>{item.cta}<Icon name="arrow-right" size={14} /></button>
+              </div>
             </div>
-          </div>
-        {/each}
-      </div>
+          {/each}
+        </div>
+      {/if}
     </section>
   {/if}
 
@@ -821,4 +824,19 @@
 <style>
   .hints-card { margin-bottom: 24px; }
   .hints-card .card-header :global(svg) { color: var(--warn-fg); }
+  /* Nothing listed: the icon alerts to nothing, and the header is the card's last row. */
+  .hints-card.quiet .card-header :global(svg) { color: var(--fg-2); }
+  .hints-card .card-header:last-child { border-bottom: 0; }
+  /* One grid for the whole list: every Dismiss stands in one column, every button to a page in the next, all of one width. */
+  @media (min-width: 641px) {
+    .hints-card .list { grid-template-columns: minmax(0, 1fr) auto auto; }
+    .hints-card .list-item { display: grid; grid-template-columns: subgrid; grid-column: 1 / -1; column-gap: 8px; }
+    .hints-card .row-actions { display: contents; }
+    .hints-card .row-actions > .btn.ghost { grid-column: 2; }
+    .hints-card .row-actions > .btn:last-child { grid-column: 3; }
+  }
+  /* Phones: the actions sit under the text, and the label of the borderless first one starts where the text starts. */
+  @media (max-width: 640px) {
+    .hints-card .row-actions > .btn.ghost:first-child { margin-left: -8px; }
+  }
 </style>

@@ -103,6 +103,12 @@
     return text === key ? value : text;
   };
 
+  /** The log sits below the rules: the failure notice scrolls to it. */
+  let logCard = $state<HTMLElement>();
+  function showLog() {
+    logCard?.scrollIntoView({ block: "start", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  }
+
   void sync();
   void loadLog();
 </script>
@@ -114,17 +120,28 @@
       <span class="cell-sub">{t("rules.desc")}</span>
     </div>
   </div>
-  {#if error}<div class="card-body"><Notice tone="danger">{error} <button class="btn sm" type="button" onclick={() => sync()}>{t("common.retry")}</button></Notice></div>{/if}
+  {#if error}
+    <div class="card-body">
+      <Notice tone="danger">
+        <div class="notice-row"><span class="grow">{error}</span><button class="btn sm" type="button" onclick={() => sync()}>{t("common.retry")}</button></div>
+      </Notice>
+    </div>
+  {/if}
   {#if view && draft}
     {#if !view.channel.moderation}
       <div class="card-body"><Notice tone="warn">{t("rules.noModeration")}</Notice></div>
     {:else}
-      {#if view.channel.botStatus === "member" || view.channel.botStatus === "not_member"}
-        <div class="card-body"><Notice tone="warn">{t("rules.needsAdmin")}</Notice></div>
-      {/if}
+      {@const needsAdmin = view.channel.botStatus === "member" || view.channel.botStatus === "not_member"}
       {@const failures = view.channel.recentFailures ?? 0}
-      {#if failures > 0}
-        <div class="card-body"><Notice tone="warn">{t("rules.failures", { n: failures })}</Notice></div>
+      {#if needsAdmin || failures > 0}
+        <div class="card-body">
+          {#if needsAdmin}<Notice tone="warn">{t("rules.needsAdmin")}</Notice>{/if}
+          {#if failures > 0}
+            <Notice tone="warn">
+              <div class="notice-row"><span class="grow">{t("rules.failures", { n: failures })}</span><button class="btn sm" type="button" onclick={showLog}>{t("rules.failuresLog")}</button></div>
+            </Notice>
+          {/if}
+        </div>
       {/if}
     {/if}
     <div class="settings">
@@ -235,7 +252,7 @@
   {/if}
 </div>
 
-<div class="card">
+<div class="card anchor-target" bind:this={logCard}>
   <div class="card-header">
     <div class="cell grow">
       <h3>{t("rules.log")}</h3>

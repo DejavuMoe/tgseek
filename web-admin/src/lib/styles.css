@@ -307,7 +307,7 @@ body {
 h1, h2, h3, p, dl, dd { margin: 0; }
 /* Headings break into even lines; running text never ends on a single orphaned word or character. */
 h1, h2, h3, .empty-title, .card-title, .setup-title, .setup-desc { text-wrap: balance; }
-p, .field-hint, .setting-desc, .empty-hint, .check-desc, .notice-body, .dialog-body p { text-wrap: pretty; hanging-punctuation: first allow-end; }
+p, .field-hint, .setting-desc, .empty-hint, .check-desc, .notice-body, .dialog-body p, .list-text { text-wrap: pretty; hanging-punctuation: first allow-end; }
 /* A centred hint: lines of even length. Text that starts at the left edge fills its measure instead (balanced, it would stop at half of it). */
 .empty-hint { text-wrap: balance; }
 a { color: inherit; }
@@ -547,9 +547,11 @@ a.btn { text-decoration: none; }
 .field-hint { font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--fg-2); overflow-wrap: anywhere; }
 /* A note under a field with one action, e.g. an endpoint path pasted into a base address and a button to cut it. */
 .field-note { display: flex; align-items: center; gap: 8px; margin-top: 6px; padding: 6px 6px 6px 10px; border-radius: var(--r-sm); background: var(--warn-soft); color: var(--warn-fg); font-size: var(--text-sm); line-height: var(--lh-sm); overflow-wrap: anywhere; }
+.field-hint.warn-fg { color: var(--warn-fg); }
 .field-error { font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--danger-fg); overflow-wrap: anywhere; }
-.field.invalid :is(.input, .textarea, .select-trigger), :is(.input, .textarea)[aria-invalid="true"] { border-color: var(--danger-line); }
-.field.invalid :is(.input, .textarea):focus, :is(.input, .textarea)[aria-invalid="true"]:focus { border-color: var(--danger-line); outline-color: var(--danger-fill); }
+/* A hairline has to carry the state by its colour alone: the solid red, not the paler line red of a hovered button. */
+.field.invalid :is(.input, .textarea, .select-trigger), :is(.input, .textarea)[aria-invalid="true"] { border-color: var(--danger); }
+.field.invalid :is(.input, .textarea):focus, :is(.input, .textarea)[aria-invalid="true"]:focus { border-color: var(--danger); outline-color: var(--danger-fill); }
 .form-error {
   display: flex; gap: 8px; align-items: flex-start; padding: 8px 12px; border-radius: var(--r-sm);
   background: var(--danger-soft); color: var(--danger-fg); font-size: var(--text); line-height: var(--lh); overflow-wrap: anywhere;
@@ -696,6 +698,8 @@ a.btn { text-decoration: none; }
 .card { background: var(--bg); border: var(--hairline) solid var(--border); border-radius: var(--r); overflow: hidden; }
 .card + .card { margin-top: 16px; }
 .card + .notice { margin-top: 12px; }
+/* Two notices in one card body are one group: closer to each other than to what is around them. */
+.card-body > .notice:has(+ .notice) { margin-bottom: 12px; }
 /* On a raised surface a card is only a frame: the sheet's own luminance shows through. */
 :is(.drawer, .dialog) .card { background: transparent; }
 .card-body + .settings, .settings + .card-body, .kv + .card-body { border-top: var(--hairline) solid var(--border); }
@@ -878,6 +882,8 @@ table.table { width: 100%; border-collapse: collapse; font-size: var(--text); }
 .list-item { display: flex; gap: 12px; align-items: flex-start; padding: 16px 20px; }
 .list-item + .list-item { border-top: var(--hairline) solid var(--border); }
 .list-body { display: grid; gap: 6px; flex: 1 1 auto; min-width: 0; }
+/* A badge under the text is as wide as its label, not as wide as the row. */
+.list-body > .badge { justify-self: start; }
 .list-text { white-space: pre-wrap; word-break: break-word; line-height: var(--lh-prose); }
 .list-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; color: var(--fg-2); font-size: var(--text-sm); line-height: var(--lh-sm); }
 .list-meta > * { min-width: 0; overflow-wrap: anywhere; }
@@ -1321,14 +1327,17 @@ a.tile:hover { border-color: var(--border-hover); }
 .usage-trend > .stats + .chart { border-top: var(--hairline) solid var(--border); }
 
 /* Sign-in & setup */
-.login { min-height: 100dvh; display: grid; place-items: center; padding: 24px 16px; position: relative; background: var(--bg-chrome); }
+/* Both grids keep their one column inside the window: a long button label must not widen the card past its margin. */
+.login { min-height: 100dvh; display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; padding: 24px 16px; position: relative; background: var(--bg-chrome); }
 .login-tools { position: absolute; top: 16px; right: 16px; display: flex; align-items: center; gap: 8px; }
 .login-inner { width: min(400px, 100%); }
 .login-inner.wide { width: min(460px, 100%); }
-.login-card { display: grid; gap: 24px; padding: 32px; background: var(--bg); border: var(--hairline) solid var(--border); border-radius: var(--r-lg); }
+.login-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; padding: 32px; background: var(--bg); border: var(--hairline) solid var(--border); border-radius: var(--r-lg); }
 .login-card .brand { padding: 0; margin: 0; }
 .login-card h1 { font-size: var(--text-lg); font-weight: 600; line-height: var(--lh-lg); letter-spacing: var(--tracking-tight); }
 .login-card .lead { margin-top: 4px; color: var(--fg-2); font-size: var(--text-sm); line-height: var(--lh-sm); }
+/* In the narrow card two even lines read better than a full one over a single word. */
+.login-card :is(.lead, .field-hint) { text-wrap: balance; }
 .login-card .btn.primary, .login-card .btn:not(.ghost):not(.sm) { width: 100%; height: var(--h-lg); }
 /* Read-only values (authenticator key, otpauth link, a secret's fixed name) look different from fields to fill in. */
 .login-card .input[readonly], .totp-setup .input[readonly], #secret-form .input[readonly] { background: var(--bg-subtle); }
@@ -1389,6 +1398,8 @@ a.tile:hover { border-color: var(--border-hover); }
   /* Phones: a step's button goes under its text instead of squeezing the text into a narrow column. */
   .setup-step { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; row-gap: 10px; }
   .setup-step > .btn { grid-column: 2 / -1; justify-self: start; }
+  /* Phones: the card starts under the language and theme switches instead of sliding beneath them. */
+  .login { align-items: start; padding-top: 64px; }
   /* Phones: more room for the step indicator and the recovery codes. */
   .login-card { padding: 24px 20px; }
   .recovery-codes { grid-template-columns: minmax(0, 1fr); }
@@ -1492,13 +1503,19 @@ a.tile:hover { border-color: var(--border-hover); }
 .automation-table .col-elapsed { width: 108px; }
 .automation-table .col-status { width: 132px; }
 .automation-table.tasks .col-actions { width: 164px; }
-/* The job table has the most columns, so its short ones are narrower than the goals'. */
+/* The job table has the most columns, so its short ones are narrower than the goals'. The schedule keeps
+   "Every 6 hours (at :30)" on one line, and the actions keep the three of a playbook job on theirs. */
 .automation-table.jobs .col-target { width: 136px; }
-.automation-table.jobs .col-time { width: 148px; }
-.automation-table.jobs .col-next { width: 104px; }
+.automation-table.jobs .col-time { width: 160px; }
+.automation-table.jobs .col-next { width: 100px; }
 .automation-table.jobs .col-latest { width: 116px; }
 .automation-table.jobs .col-spend { width: 88px; }
 .automation-table.jobs .col-status { width: 112px; }
+.automation-table.jobs .col-actions { width: 232px; }
+/* The columns are fixed, so the job's name takes what is left: 172px in a 1440px window, where a long title is cut after two lines. */
+.automation-table.jobs td.cell-primary > .cell { min-width: 0; }
+/* A job has up to five actions, more than one line holds: every row puts the same ones on the same line. */
+.automation-table .job-actions { display: grid; gap: 2px; justify-items: end; }
 .automation-table .job-target { display: block; max-width: 100%; }
 .automation-table .row-actions { flex-wrap: wrap; }
 .automation-table .hold-wrap { flex-shrink: 0; }
@@ -1512,6 +1529,8 @@ a.tile:hover { border-color: var(--border-hover); }
 .model-name .sep { margin: 0 6px; color: var(--fg-disabled); }
 .model-chain { display: grid; gap: 6px; min-width: 0; margin: 0; padding: 0; list-style: none; }
 .model-chain li { display: flex; align-items: center; gap: 8px; min-width: 0; }
+/* A model or a key that rests: its name, why, and until when. The entry wraps between its parts, never inside one. */
+.rest > :is(.badge, .nowrap) { flex: none; white-space: nowrap; }
 .chain-editor { gap: 4px; }
 .chain-editor li { min-height: var(--h-lg); padding: 4px 4px 4px 10px; border: var(--hairline) solid var(--border); border-radius: var(--r); background: var(--bg-subtle); } /* 8 outer = 4 inner + 4 padding */
 .chain-editor li > .badge, .chain-editor .row-actions { flex-shrink: 0; }

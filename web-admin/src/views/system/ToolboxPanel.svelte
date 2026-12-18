@@ -2,6 +2,7 @@
   import { untrack } from "svelte";
   import Badge from "../../components/Badge.svelte";
   import Empty from "../../components/Empty.svelte";
+  import Icon from "../../components/Icon.svelte";
   import Notice from "../../components/Notice.svelte";
   import Section from "../../components/Section.svelte";
   import { ApiError, api, errorText } from "../../lib/api";
@@ -98,16 +99,18 @@
   });
 </script>
 
-<Section title={t("tbx.title")} description={t("tbx.desc")}>
+{#snippet rescanAction()}
+  <button class="btn sm" type="button" disabled={busy} aria-busy={op?.s === "scan"} onclick={rescan}>
+    <span class:spin={op?.s === "scan"}><Icon name="refresh" size={14} /></span>{t("tbx.rescan")}
+  </button>
+{/snippet}
+
+<Section title={t("tbx.title")} description={t("tbx.desc")} actions={toolbox ? rescanAction : undefined}>
   {#if error}<Notice tone="danger">{error}</Notice>{/if}
   {#if toolbox}
     <div class="card">
       <div class="card-body form">
-        <div class="row">
-          <span class="tnum">{t("tbx.usage", { used: size(toolbox.totalBytes), cap: size(toolbox.maxBytes) })}</span>
-          <span class="grow"></span>
-          <button class="btn" type="button" disabled={busy} aria-busy={op?.s === "scan"} onclick={rescan}>{t("tbx.rescan")}</button>
-        </div>
+        <span class="tnum">{t("tbx.usage", { used: size(toolbox.totalBytes), cap: size(toolbox.maxBytes) })}</span>
         <progress class="share-bar" max="100" value={percent} aria-label={t("tbx.title")}>{percent}%</progress>
         {#if toolbox.over}<Notice tone="warn">{t("tbx.over")}</Notice>{/if}
         {#if toolbox.otherBytes > 0}<span class="field-hint">{t("tbx.other", { size: size(toolbox.otherBytes) })}</span>{/if}
