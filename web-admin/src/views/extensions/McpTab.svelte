@@ -8,48 +8,60 @@
   import Section from "../../components/Section.svelte";
   import Switch from "../../components/Switch.svelte";
   import { api, ApiError, enc, errorText } from "../../lib/api";
-  import { relative } from "../../lib/format";
+  import { dataOf, errorOf, fail, idle, loading as loadingState, settle, type AsyncState } from "../../lib/async-state";
+  import { joinList, relative } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
+  import { closeIf, none, type Overlay } from "../../lib/overlay";
   import type { McpServerStatus, McpServerView, McpToolView } from "../../lib/types";
   import { confirmAction, toast } from "../../lib/ui.svelte";
   import { capLabel, proxyModeLabel } from "../labels";
   import McpServerDrawer from "./McpServerDrawer.svelte";
 
-  let servers = $state<McpServerView[] | null>(null);
+  /** What is on top of the list: the drawer for a new server or for one that exists, never both. */
+  type OverMap = { add: object; edit: { server: McpServerView } };
+  type Over = Overlay<OverMap>;
+
+  /** Every answer carries the next number: an older one never replaces a newer (a reload over a drawer's save). */
+  let counter = 0;
+  let listState = $state<AsyncState<McpServerView[]>>(idle);
   let supported = $state(true);
-  let error = $state("");
-  let editing = $state<McpServerView | null>(null);
-  let adding = $state(false);
+  let overlay = $state<Over>(none);
+  const servers = $derived(dataOf(listState));
+  const error = $derived(errorOf(listState));
+  const loading = $derived(listState.status === "loading");
   let open = $state<Record<string, boolean>>({});
   let busy = $state<Record<string, boolean>>({});
   /** Only a sync spins the sync icon; toggling or deleting just disables the row. */
   let syncing = $state<Record<string, boolean>>({});
-  let loading = $state(false);
 
   async function load() {
-    loading = true;
+    const mine = ++counter;
+    listState = loadingState(listState, mine);
     try {
-      servers = (await api<{ servers: McpServerView[] }>("mcp/servers")).servers;
+      const next = (await api<{ servers: McpServerView[] }>("mcp/servers")).servers;
+      listState = settle(listState, mine, next, Date.now());
       supported = true;
-      error = "";
     } catch (err) {
-      if (err instanceof ApiError && err.status === 404) { supported = false; servers = []; return; }
-      // Keeps `servers` null on a first failure, so the page shows a retry instead of "no servers yet".
-      error = errorText(err);
-    } finally {
-      loading = false;
+      if (err instanceof ApiError && err.status === 404) { supported = false; listState = settle(listState, mine, [], Date.now()); return; }
+      // The list on screen stays; on a first failure there is none, so the page shows a retry instead of "no servers yet".
+      listState = fail(listState, mine, errorText(err));
     }
   }
   void load();
 
+  /** The list after a change the service just confirmed: newer than any reload that was on the way. */
+  function change(update: (current: McpServerView[]) => McpServerView[]) {
+    listState = settle(listState, ++counter, update(servers ?? []), Date.now());
+  }
+
   /** A drawer may have created a server before a later step failed; the list is reloaded so it shows up. */
   function closeAdd() {
-    adding = false;
+    overlay = closeIf<OverMap>(overlay, "add");
     void load();
   }
 
   function replace(next: McpServerView) {
-    servers = (servers ?? []).map((s) => (s.id === next.id ? next : s));
+    change((current) => current.map((s) => (s.id === next.id ? next : s)));
   }
 
   const STATUS: Record<McpServerStatus, { tone: "ok" | "warn" | "danger" | "neutral"; label: () => string; tip: () => string }> = {
@@ -130,7 +142,7 @@
 
 <Section title={t("mcp.title")} description={t("mcp.desc")}>
   <!-- Adding waits for the list: the drawer checks a new id against the servers that already exist. -->
-  {#snippet actions()}<button class="btn sm primary" type="button" disabled={!supported || servers === null} onclick={() => (adding = true)}><Icon name="plus" size={14} />{t("mcp.add")}</button>{/snippet}
+  {#snippet actions()}<button class="btn sm primary" type="button" disabled={!supported || servers === null} onclick={() => (overlay = { kind: "add" })}><Icon name="plus" size={14} />{t("mcp.add")}</button>{/snippet}
 
   {#if error && servers}<Notice tone="danger">{t("common.loadFailedWith", { error })}</Notice>{/if}
   {#if !supported}
@@ -146,7 +158,7 @@
   {:else if servers.length === 0}
     <div class="card">
       <Empty icon="server" title={t("mcp.empty")} hint={t("mcp.emptyHint")}>
-        {#snippet action()}<button class="btn" type="button" onclick={() => (adding = true)}><Icon name="plus" size={14} />{t("mcp.add")}</button>{/snippet}
+        {#snippet action()}<button class="btn" type="button" onclick={() => (overlay = { kind: "add" })}><Icon name="plus" size={14} />{t("mcp.add")}</button>{/snippet}
       </Empty>
     </div>
   {:else}
@@ -157,7 +169,7 @@
           <div class="mcp-head">
             <div class="grow stack">
               <span class="setting-title">
-                <span class="dot {st.tone === 'neutral' ? 'off' : st.tone}" class:live={server.status === "connected"}></span><span class="break-anywhere">{server.name}</span>
+                <span class="dot {st.tone === 'neutral' ? 'off' : st.tone}"></span><span class="break-anywhere">{server.name}</span>
                 <Badge mono>{server.id}</Badge>
                 <Badge tone={st.tone} title={st.tip()}>{st.label()}</Badge>
                 <Badge outline>{transportLabel(server.transport)}</Badge>
@@ -177,8 +189,8 @@
                   <Badge outline title={t("mcpd.proxy")}>{proxyModeLabel(server.proxyMode)}</Badge>
                 {/if}
                 <Badge outline>{t("mcp.timeout", { n: Math.round(server.timeoutMs / 1000) })}</Badge>
-                <Badge outline title={t("mcp.caps")}><Icon name="shield" size={12} />{server.capabilities.map(capLabel).join(" · ")}</Badge>
-                {#if server.lastSyncAt}<span class="fg-3">{t("mcp.lastSync", { when: relative(server.lastSyncAt) })}</span>{/if}
+                <Badge outline title={t("mcp.caps")}><Icon name="shield" size={12} />{joinList(server.capabilities.map(capLabel))}</Badge>
+                {#if server.lastSyncAt}<span class="fg-2 tnum">{t("mcp.lastSync", { when: relative(server.lastSyncAt) })}</span>{/if}
               </span>
               {#if server.lastError}<span class="plugin-note danger"><Icon name="alert" size={14} /><span>{t("mcp.failed", { error: server.lastError })}</span></span>{/if}
             </div>
@@ -186,9 +198,9 @@
               <button class="btn sm" type="button" disabled={busy[server.id] || !server.enabled} title={server.enabled ? t("mcp.syncTip") : t("mcp.syncOff")} onclick={() => sync(server)}>
                 <span class:spin={syncing[server.id]}><Icon name="refresh" size={14} /></span>{syncing[server.id] ? t("mcp.syncing") : t("mcp.sync")}
               </button>
-              <button class="btn sm" type="button" disabled={busy[server.id]} onclick={() => (editing = server)}>{t("common.configure")}</button>
-              <HoldButton class="btn ghost icon sm danger-fg" icon="trash" iconOnly label={t("common.deleteNamed", { name: server.name })} hint={t("common.deleteNamed", { name: server.name }) + " · " + t("mcp.deleteBody", { n: server.tools.length })} disabled={busy[server.id]}
-                action={() => remove(server)} ondone={() => { servers = (servers ?? []).filter((s) => s.id !== server.id); }} />
+              <button class="btn sm" type="button" disabled={busy[server.id]} onclick={() => (overlay = { kind: "edit", server })}>{t("common.configure")}</button>
+              <HoldButton class="btn ghost icon sm danger" icon="trash" iconOnly label={t("common.deleteNamed", { name: server.name })} hint={t("mcp.deleteBody", { n: server.tools.length })} disabled={busy[server.id]}
+                action={() => remove(server)} ondone={() => change((current) => current.filter((s) => s.id !== server.id))} />
               <Switch checked={server.enabled} disabled={busy[server.id]} label={t(server.enabled ? "inst.disableLabel" : "inst.enableLabel", { name: server.name })} onchange={(v) => toggle(server, v)} />
             </div>
           </div>
@@ -241,5 +253,5 @@
   {/if}
 </Section>
 
-{#if adding}<McpServerDrawer existingIds={(servers ?? []).map((s) => s.id)} onclose={closeAdd} onsaved={(server) => { adding = false; servers = [...(servers ?? []).filter((s) => s.id !== server.id), server]; }} />{/if}
-{#if editing}<McpServerDrawer server={editing} onclose={() => (editing = null)} onsaved={(server) => { editing = null; replace(server); }} />{/if}
+{#if overlay.kind === "add"}<McpServerDrawer existingIds={(servers ?? []).map((s) => s.id)} onclose={closeAdd} onsaved={(server) => { overlay = closeIf<OverMap>(overlay, "add"); change((current) => [...current.filter((s) => s.id !== server.id), server]); }} />{/if}
+{#if overlay.kind === "edit"}<McpServerDrawer server={overlay.server} onclose={() => (overlay = closeIf<OverMap>(overlay, "edit"))} onsaved={(server) => { overlay = closeIf<OverMap>(overlay, "edit"); replace(server); }} />{/if}

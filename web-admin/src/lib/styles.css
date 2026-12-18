@@ -1552,7 +1552,8 @@ a.tile:hover { border-color: var(--border-hover); }
 .plugin-note.warn { background: var(--warn-soft); }
 .plugin-note.warn > svg { color: var(--warn-fg); }
 .plugin-note > span { min-width: 0; overflow-wrap: anywhere; }
-.plugin-note-meta { display: block; font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--fg-2); }
+/* The error code and its time are two facts in `.meta`; the row sits under the message. */
+.plugin-note-meta { display: flex; font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--fg-2); }
 .plugin-times { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 2px; font-size: var(--text-sm); line-height: var(--lh-sm); }
 .store-toolbar { flex-wrap: wrap; margin-bottom: 16px; }
 .store-toolbar .search { min-width: 220px; }

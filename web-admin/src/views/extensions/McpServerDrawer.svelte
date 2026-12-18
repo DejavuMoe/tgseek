@@ -14,8 +14,13 @@
   import SecretBinder from "../../components/SecretBinder.svelte";
   import Segmented from "../../components/Segmented.svelte";
   import Select from "../../components/Select.svelte";
+  import { untrack } from "svelte";
   import { api, enc, errorText } from "../../lib/api";
+  import { dataOf, fail, idle, loading, settle, type AsyncState } from "../../lib/async-state";
   import { t } from "../../lib/i18n.svelte";
+  import { latest } from "../../lib/request-guard";
+  import { editing as editingSave, invalidate, isSaving, runSteps, stepDone, type SaveState, type SaveStep } from "../../lib/save-pipeline";
+  import { boundName, commit, fromFields } from "../../lib/secret-binding";
   import { createSecret, draftValid, releaseSecret, type SecretDraft } from "../../lib/secrets";
   import type { McpServerView, McpTransport, ProxyMode, Secret } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
@@ -39,6 +44,10 @@
   const ENV_NAME_RE = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
   const RESERVED_ENV_RE = /^(?:PATH|HOME|PWD|LD_[A-Z_]*|DYLD_[A-Z_]*|NODE_OPTIONS|BUN_OPTIONS|PYTHONPATH|PYTHONSTARTUP)$/i;
   const editing = server !== null;
+  /** The steps of a save, in order: a retry resumes after the last one that went through. */
+  type Step = "create" | "grant" | "enable" | "patch";
+  const STEP_ORDER: readonly Step[] = ["create", "grant", "enable", "patch"];
+  const DEFAULT_COMMANDS = ["bunx", "npx", "uvx", "bun", "node", "uv", "python3"];
   const TRANSPORTS: McpTransport[] = ["streamable-http", "sse", "stdio"];
 
   const lines = (map: Record<string, string>, glue: string) => Object.entries(map).map(([key, value]) => key + glue + value).join("\n");
@@ -52,8 +61,11 @@
   let env = $state(lines(server?.env ?? {}, "="));
   let envSecrets = $state(lines(server?.envSecrets ?? {}, "="));
   let headers = $state(lines(server?.headers ?? {}, ": "));
+  // The secret field's bound values; `binding` is what they stand for (SM-16).
   let secretName = $state(server?.secretName ?? "");
   let secretDraft = $state<SecretDraft | null>(null);
+  let secretPrevious = $state("");
+  const binding = $derived(fromFields(secretName, secretDraft, secretPrevious));
   let headerName = $state(server?.headerName ?? "Authorization");
   let headerScheme = $state(server?.headerScheme ?? "Bearer");
   let proxyMode = $state<ProxyMode>(server?.proxyMode ?? "inherit");
@@ -65,30 +77,72 @@
   let trusted = $state(server?.trusted ?? false);
   let resources = $state(server?.resources ?? false);
   let enabled = $state(server?.enabled ?? false);
-  let busy = $state(false);
+  /** SM-41: how far the save got; a failure part-way leaves the steps that went through in `done`. */
+  let saveState = $state<SaveState<Step>>(editingSave);
+  const busy = $derived(isSaving(saveState));
+  /** The answer of a field check (validation), before anything is sent. */
   let error = $state("");
+  const shownError = $derived(error || (saveState.s === "partial" ? saveState.message : ""));
   /** Field errors of the last save attempt, by field. */
   let errors = $state<Record<string, string>>({});
-  /** Set once the server exists: a retry after a later step failed updates it instead of creating it again. */
-  let savedId = $state<string | null>(server?.id ?? null);
+  /** The id the server was created with: once that step went through, a retry updates it instead of creating it again. */
+  let createdId = $state<string | null>(null);
+  const savedId = $derived(server?.id ?? (stepDone(saveState, "create") ? createdId : null));
 
   const snapshot = () => JSON.stringify([id, name, transport, url, command, args, env, envSecrets, headers, secretName, secretDraft, headerName, headerScheme, proxyMode, allowPrivateNetwork, timeoutSec, capabilities, scopes, ownerDmOnly, trusted, resources, enabled]);
   const initial = snapshot();
   const dirty = $derived(snapshot() !== initial);
 
-  let secrets = $state<Secret[]>([]);
-  let vaultReady = $state(true);
-  let commands = $state<string[]>(["bunx", "npx", "uvx", "bun", "node", "uv", "python3"]);
-  api<{ configured: boolean; secrets: Secret[] }>("secrets").then((data) => { secrets = data.secrets; vaultReady = data.configured; }).catch(() => { vaultReady = false; });
+  // The vault and the allowed commands keep their last good answer: a failed reload never hides the secret picker
+  // or the command list in the middle of an edit.
+  let secretsState = $state<AsyncState<{ configured: boolean; secrets: Secret[] }>>(idle);
+  const secretsGuard = latest({ abortPrevious: false });
+  async function loadSecrets() {
+    const ticket = secretsGuard.begin();
+    secretsState = loading(secretsState, ticket.gen);
+    try {
+      const data = await api<{ configured: boolean; secrets: Secret[] }>("secrets");
+      secretsState = settle(secretsState, ticket.gen, { configured: data.configured, secrets: data.secrets }, Date.now());
+    } catch (err) {
+      secretsState = fail(secretsState, ticket.gen, errorText(err));
+    }
+  }
+  void loadSecrets();
+  const secrets = $derived(dataOf(secretsState)?.secrets ?? []);
+  /** Not ready only when the vault says so, or when it could not be asked at all and nothing was ever read. */
+  const vaultReady = $derived(dataOf(secretsState)?.configured ?? secretsState.status !== "error");
+
+  let commandsState = $state<AsyncState<{ commands: string[]; missing: string[] }>>(idle);
+  const commandsGuard = latest({ abortPrevious: false });
+  async function loadCommands() {
+    const ticket = commandsGuard.begin();
+    commandsState = loading(commandsState, ticket.gen);
+    try {
+      const data = await api<{ stdioCommands?: string[]; stdioMissing?: string[] }>("mcp/transports");
+      commandsState = settle(commandsState, ticket.gen, { commands: data.stdioCommands?.length ? data.stdioCommands : DEFAULT_COMMANDS, missing: data.stdioMissing ?? [] }, Date.now());
+    } catch (err) {
+      commandsState = fail(commandsState, ticket.gen, errorText(err));
+    }
+  }
+  void loadCommands();
+  const commands = $derived(dataOf(commandsState)?.commands ?? DEFAULT_COMMANDS);
   /** Allowed commands the image cannot start now (no Python until an owner installs one into the toolbox). */
-  let missing = $state<string[]>([]);
-  api<{ stdioCommands?: string[]; stdioMissing?: string[] }>("mcp/transports").then((data) => {
-    if (data.stdioCommands?.length) commands = data.stdioCommands;
-    missing = data.stdioMissing ?? [];
-  }).catch(() => {});
+  const missing = $derived(dataOf(commandsState)?.missing ?? []);
 
   const consumer = $derived("mcp:" + (id.trim() || "<id>"));
   const http = $derived(transport !== "stdio");
+
+  /** What the grant step releases: the field's secret and the environment secrets. An edit of either after the step went through runs it again. */
+  const grantKey = $derived(JSON.stringify([http ? boundName(binding) : null, envSecrets.trim()]));
+  let seenGrantKey = untrack(() => grantKey);
+  $effect(() => {
+    const key = grantKey;
+    untrack(() => {
+      if (key === seenGrantKey) return;
+      seenGrantKey = key;
+      saveState = invalidate(saveState, "grant", STEP_ORDER);
+    });
+  });
 
   function toggle<T>(list: T[], item: T, on: boolean): T[] {
     return on ? [...new Set([...list, item])] : list.filter((entry) => entry !== item);
@@ -129,6 +183,7 @@
 
   async function save(event: SubmitEvent) {
     event.preventDefault();
+    if (isSaving(saveState)) return;
     error = "";
     const stdio = transport === "stdio";
     const found: Record<string, string> = {};
@@ -160,56 +215,72 @@
     errors = Object.fromEntries(Object.entries(found).filter(([, text]) => text));
     if (Object.keys(errors).length) { error = t("mcpd.errFix"); return; }
 
-    busy = true;
+    // A vault list that failed to load is read again before anything is released.
+    if (secretsState.status !== "ready") await loadSecrets();
     const target = "mcp:" + serverId;
+    const bound = http ? boundName(binding) : null;
     const body: McpServerInput = {
       name: name.trim() || serverId, transport,
       url: http ? url.trim() : null,
       command: stdio ? command : null,
       args: stdio ? args.split("\n").map((line) => line.trim()).filter(Boolean) : [],
       env: envParsed.map, envSecrets: secretParsed.map, headers: headerParsed.map,
-      secretName: http && (secretDraft?.name || secretName) ? (secretDraft?.name || secretName) : null,
+      secretName: bound,
       headerName: headerName.trim() || "Authorization", headerScheme: headerScheme.trim(),
       proxyMode, allowPrivateNetwork, timeoutMs: timeout * 1000,
       capabilities, scopes, ownerDmOnly, trusted, resources, enabled,
     };
+    const needsGrant = bound !== null || Object.keys(secretParsed.map).length > 0;
+    let result = null as McpServerView | null;
+
     /** Releases the chosen secrets to this server; only ever called once the id belongs to it. */
-    async function grant() {
-      if (http && secretDraft && draftValid(secretDraft)) await createSecret(secretDraft, target);
-      else if (http && secretName) {
-        const secret = secrets.find((item) => item.name === secretName);
-        if (secret) await releaseSecret(secret, target);
-      }
-      for (const secretRef of Object.values(secretParsed.map)) {
-        const secret = secrets.find((item) => item.name === secretRef);
-        if (secret) await releaseSecret(secret, target);
-      }
-    }
-    const needsGrant = (http && Boolean(secretDraft || secretName)) || Object.keys(secretParsed.map).length > 0;
-    try {
-      let result: { server: McpServerView };
-      if (!savedId) {
-        // Create first (switched off when secrets follow), so a secret is never released to an id the
-        // service refuses or that belongs to another server; then grant, then switch on.
-        result = await api<{ server: McpServerView }>("mcp/servers", "POST", { id: serverId, ...body, enabled: needsGrant ? false : enabled });
-        savedId = serverId;
-        if (needsGrant) {
-          await grant();
-          if (enabled) result = await api<{ server: McpServerView }>("mcp/servers/" + enc(serverId), "PATCH", { enabled: true });
+    const grantStep: SaveStep<Step> = {
+      id: "grant",
+      key: grantKey,
+      async run() {
+        if (http) {
+          // A drafted secret is created once: it ends bound as an existing one, so a retry never creates it again.
+          const before = binding;
+          const committed = await commit(before, secrets, target, { create: createSecret, release: releaseSecret });
+          if (before.mode === "draft" && committed.binding.mode === "existing") {
+            secretDraft = null;
+            secretPrevious = "";
+            secretName = committed.binding.name;
+          }
         }
-      } else {
-        // The id already belongs to this server: grant before saving so its next sync can read the secrets.
-        await grant();
-        result = await api<{ server: McpServerView }>("mcp/servers/" + enc(serverId), "PATCH", body);
+        for (const secretRef of Object.values(secretParsed.map)) {
+          const secret = secrets.find((item) => item.name === secretRef);
+          if (secret) await releaseSecret(secret, target);
+        }
+      },
+    };
+    const steps: SaveStep<Step>[] = [];
+    if (savedId === null) {
+      // Create first (switched off when secrets follow), so a secret is never released to an id the
+      // service refuses or that belongs to another server; then grant, then switch on.
+      steps.push({
+        id: "create",
+        async run() {
+          result = (await api<{ server: McpServerView }>("mcp/servers", "POST", { id: serverId, ...body, enabled: needsGrant ? false : enabled })).server;
+          createdId = serverId;
+        },
+      });
+      if (needsGrant) {
+        steps.push(grantStep);
+        if (enabled) steps.push({ id: "enable", async run() { result = (await api<{ server: McpServerView }>("mcp/servers/" + enc(serverId), "PATCH", { enabled: true })).server; } });
       }
-      if (result.server.status === "error") toast(t("mcpd.savedFailed", { name: result.server.name, error: result.server.lastError ?? t("mcp.unknownError") }), "danger");
-      else toast(t("mcpd.saved", { name: result.server.name }));
-      onsaved(result.server);
-    } catch (err) {
-      error = errorText(err);
-    } finally {
-      busy = false;
+    } else {
+      // The id already belongs to this server: grant before saving so its next sync can read the secrets.
+      steps.push(grantStep);
+      steps.push({ id: "patch", async run() { result = (await api<{ server: McpServerView }>("mcp/servers/" + enc(serverId), "PATCH", body)).server; } });
     }
+
+    const outcome = await runSteps(steps, saveState, (next) => { saveState = next; }, errorText);
+    const finished: McpServerView | null = result;
+    if (outcome.s !== "saved" || finished === null) return;
+    if (finished.status === "error") toast(t("mcpd.savedFailed", { name: finished.name, error: finished.lastError ?? t("mcp.unknownError") }), "danger");
+    else toast(t("mcpd.saved", { name: finished.name }));
+    onsaved(finished);
   }
 </script>
 
@@ -226,7 +297,7 @@
 
     {#if http}
       <Field label={t("mcpd.url")} hint={t("mcpd.urlHint")} error={errors.url}><input class="input mono" type="url" bind:value={url} placeholder="https://mcp.example.com/mcp" required maxlength="2048" /></Field>
-      <SecretBinder label={t("mcpd.secret")} hint={t("mcpd.secretHint", { id: id || "…" })} bind:name={secretName} bind:draft={secretDraft} {secrets} {consumer} configured={vaultReady} />
+      <SecretBinder label={t("mcpd.secret")} hint={t("mcpd.secretHint", { id: id || "…" })} bind:name={secretName} bind:draft={secretDraft} bind:previous={secretPrevious} {secrets} {consumer} configured={vaultReady} />
       {#if errors.secret}<p class="form-error" role="alert">{errors.secret}</p>{/if}
       <div class="form-grid">
         <Field label={t("mcpd.headerName")} error={errors.headerName}><input class="input mono" bind:value={headerName} maxlength="128" spellcheck="false" /></Field>
@@ -268,7 +339,7 @@
       <Checkbox bind:checked={resources} label={t("mcpd.resources")} description={t("mcpd.resourcesHint")} />
       <Checkbox bind:checked={enabled} label={t("mcpd.enabled")} description={t("mcpd.enabledHint")} />
     </div>
-    {#if error}<p class="form-error" role="alert">{error}</p>{/if}
+    {#if shownError}<p class="form-error" role="alert">{shownError}</p>{/if}
   </form>
   {#snippet footer()}
     <button class="btn" type="button" disabled={busy} onclick={onclose}>{t("common.cancel")}</button>

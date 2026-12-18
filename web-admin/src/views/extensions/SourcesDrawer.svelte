@@ -79,17 +79,17 @@
               {#if source.builtin}<Badge tone="accent">{t("src.official")}</Badge>{:else}<Badge outline>{t("src.custom")}</Badge>{/if}
               {#if source.error}<Badge tone="danger" dot>{t("src.failed")}</Badge>{:else if source.fetchedAt}<Badge tone="ok" dot>{t("src.updated", { when: relative(source.fetchedAt) })}</Badge>{/if}
             </span>
-            <span class="mono fg-3 truncate" title={source.url}>{source.url}</span>
+            <span class="mono fg-2 truncate" title={source.url}>{source.url}</span>
             {#if source.error}<span class="field-hint danger-fg">{source.error}</span>{/if}
           </span>
           {#if !source.builtin}
-            <HoldButton class="btn ghost danger-fg icon sm" icon="trash" iconOnly label={t("src.removeLabel", { name: source.name })} hint={t("src.removeLabel", { name: source.name }) + " · " + t("src.removeBody")} disabled={busy[source.id]}
+            <HoldButton class="btn ghost icon sm danger" icon="trash" iconOnly label={t("src.removeLabel", { name: source.name })} hint={t("src.removeBody")} disabled={busy[source.id]}
               action={() => remove(source)} ondone={() => { if (afterRemoval) apply(afterRemoval); afterRemoval = null; }} />
           {/if}
           <Switch checked={source.enabled} disabled={busy[source.id]} label={t(source.enabled ? "src.disableLabel" : "src.enableLabel", { name: source.name })} onchange={(v) => toggle(source, v)} />
         </div>
       {:else}
-        <div class="picker-item fg-3">{t("src.none")}</div>
+        <div class="picker-item fg-2">{t("src.none")}</div>
       {/each}
     </div>
 
