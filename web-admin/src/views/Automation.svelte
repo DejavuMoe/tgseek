@@ -13,7 +13,8 @@
   import { api, loadTemplates, ApiError, enc, errorText } from "../lib/api";
   import { cronText, datetime, relative, tokensShort } from "../lib/format";
   import { t } from "../lib/i18n.svelte";
-  import type { Chat, Job, JobReview, JobStatus, Playbook } from "../lib/types";
+  import { allReviews } from "../lib/job-review";
+  import type { Chat, Job, JobReview, JobReviewPage, JobStatus, Playbook } from "../lib/types";
   import { confirmAction, navigateSafely, route, toast } from "../lib/ui.svelte";
   import BackgroundTasksTab from "./automation/BackgroundTasksTab.svelte";
   import GoalsTab from "./automation/GoalsTab.svelte";
@@ -72,8 +73,12 @@
   $effect(() => tick(30_000, (time) => (now = time)));
 
   const guard = latest();
-  onDestroy(() => guard.cancel());
+  const reviewGuard = latest();
+  onDestroy(() => { guard.cancel(); reviewGuard.cancel(); });
   async function load() {
+    reviewGuard.cancel();
+    checkingAll = false;
+    attention = null;
     const ticket = guard.begin();
     const { gen, signal } = ticket;
     chatState = loading(chatState, gen);
@@ -156,16 +161,22 @@
 
   async function checkAll() {
     if (checkingAll) return;
+    const ticket = reviewGuard.begin();
     checkingAll = true;
+    attention = null;
     try {
-      const { reviews } = await api<{ reviews: JobReview[] }>("jobs/review");
+      const reviews = await allReviews((after) => api<JobReviewPage>(
+        "jobs/review?limit=200" + (after ? "&after=" + enc(after) : ""), "GET", undefined, ticket.signal,
+      ), ticket.signal);
+      if (!ticket.current()) return;
+      if (!reviews) { toast(t("jobx.checkIncomplete"), "danger"); return; }
       const needs = reviews.filter((r) => r.proposal || r.findings.some((f) => f.severity !== "info"));
       attention = needs;
       if (!needs.length) toast(t("jobx.checkAllClean"));
     } catch (err) {
-      toast(t("jobx.checkAllFailed", { error: errorText(err) }), "danger");
+      if (ticket.current()) toast(t("jobx.checkAllFailed", { error: errorText(err) }), "danger");
     } finally {
-      checkingAll = false;
+      if (ticket.current()) checkingAll = false;
     }
   }
 

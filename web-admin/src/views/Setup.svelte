@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onMount } from "svelte";
   import Appearance from "../components/Appearance.svelte";
   import Checkbox from "../components/Checkbox.svelte";
   import CopyButton from "../components/CopyButton.svelte";
@@ -12,7 +13,7 @@
   import { downloadText } from "../lib/ui.svelte";
   import { groupedKey, MIN_ADMIN_PASSWORD_LENGTH, passwordLength, RECOVERY_CODES_FILE } from "./labels";
 
-  let { ondone, oncancel }: { ondone: (state: AuthState) => void; oncancel: () => void } = $props();
+  let { initialUsername, ondone, oncancel }: { initialUsername?: string; ondone: (state: AuthState) => void; oncancel: () => void } = $props();
 
   /**
    * Where the setup stands. `authenticator` holds the key the service issued for one username (`forUser`): the entry
@@ -25,11 +26,20 @@
     | { s: "recovery"; state: AuthState; saved: boolean };
 
   let step = $state<SetupStep>({ s: "account" });
-  let username = $state("admin");
+  let editedUsername = $state<string>();
+  let fetchedUsername = $state("");
+  const username = $derived(editedUsername ?? (initialUsername || fetchedUsername));
   let password = $state("");
   let confirm = $state("");
   let confirmTouched = $state(false);
   let error = $state("");
+  // Token login omits the account name. A reload already has it from auth/me.
+  onMount(() => {
+    if (initialUsername) return;
+    api<AuthState>("auth/me").then((me) => {
+      fetchedUsername = me.username || "admin";
+    }).catch((err) => { error = errorText(err); });
+  });
   let busy = $state(false);
 
   /** Shown once the second entry is complete or left, not on every keystroke. */
@@ -44,7 +54,7 @@
 
   /** The authenticator key was issued for one username: another one starts again from the account step. */
   function typeUsername(event: Event & { currentTarget: HTMLInputElement }) {
-    username = event.currentTarget.value;
+    editedUsername = event.currentTarget.value;
     if (step.s === "authenticator" && username.trim() !== step.forUser) step = { s: "account" };
   }
 

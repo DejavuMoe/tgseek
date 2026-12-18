@@ -50,7 +50,12 @@ describe("SM-01 session reducer", () => {
 
   test("signedIn with setup_only goes to the account setup", () => {
     const { session } = run([{ type: "booted", me: null }, { type: "signedIn", state: { authenticated: true, scope: "setup_only", csrfToken: "t" } }]);
-    expect(session).toEqual({ phase: "setup", epoch: 1 });
+    expect(session).toEqual({ phase: "setup", epoch: 1, username: undefined });
+  });
+
+  test("a reload during setup carries the preserved username", () => {
+    const me = { authenticated: true, scope: "setup_only" as const, csrfToken: "t", username: "owner" };
+    expect(run([{ type: "booted", me }]).session).toEqual({ phase: "setup", epoch: 1, username: "owner" });
   });
 
   test("every sign-in starts a new epoch", () => {

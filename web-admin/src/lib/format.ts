@@ -1,6 +1,20 @@
 import { i18n, t } from "./i18n.svelte";
+import type { Overview } from "./types";
 
 const pad = (n: number) => String(n).padStart(2, "0");
+
+/** A rolling day includes both partial hours. Older servers omit empty buckets and window bounds. */
+export function usageHours({ usageTrendHourly = [], windowStart, windowEnd }: Pick<Overview, "usageTrendHourly" | "windowStart" | "windowEnd">): Date[] {
+  const hour = 3_600_000;
+  if (windowStart === undefined && windowEnd === undefined && usageTrendHourly.length === 25) {
+    return usageTrendHourly.map(({ date }) => new Date(date.replace(" ", "T") + ":00Z"));
+  }
+  const end = windowEnd ?? (windowStart === undefined ? Date.now() : windowStart + 24 * hour);
+  const start = Math.floor((windowStart ?? end - 24 * hour) / hour) * hour;
+  const hours = [];
+  for (let at = start; at <= end && hours.length < 25; at += hour) hours.push(new Date(at));
+  return hours;
+}
 
 export function compact(n: number | null | undefined): string {
   const v = Number(n ?? 0);
