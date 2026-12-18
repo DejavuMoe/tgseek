@@ -244,7 +244,7 @@
             <div class="picker-item">
               <span class="mono truncate">{binding.consumer}</span>
               <span class="mono fg-2 grow truncate">{binding.origin}</span>
-              {#if binding.header}<span class="mono fg-3">{binding.header}</span>{/if}
+              {#if binding.header}<span class="mono fg-2">{binding.header}</span>{/if}
             </div>
           {/each}
         </div>

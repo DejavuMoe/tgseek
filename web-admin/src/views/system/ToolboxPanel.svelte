@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import Badge from "../../components/Badge.svelte";
   import Empty from "../../components/Empty.svelte";
   import Notice from "../../components/Notice.svelte";
@@ -6,6 +7,7 @@
   import { ApiError, api, errorText } from "../../lib/api";
   import { relative, size } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
+  import { latest } from "../../lib/request-guard";
   import type { ToolboxSnapshot, ToolboxTool } from "../../lib/types";
   import { confirmAction, toast } from "../../lib/ui.svelte";
 
@@ -13,7 +15,10 @@
   let { reloadKey = 0 }: { reloadKey?: number } = $props();
 
   let toolbox = $state<ToolboxSnapshot | null>(null);
-  let busy = $state(false);
+  const requests = latest();
+  let op = $state<{ s: "scan" } | { s: "remove"; id: string } | null>(null);
+  const busy = $derived(op !== null);
+  let reloadPending = false;
   let error = $state("");
 
   const KINDS = ["deb", "npm", "uv", "binary", "browser", "other"] as const;
@@ -23,17 +28,21 @@
   const tools = $derived([...(toolbox?.tools ?? [])].sort((a, b) => b.sizeBytes - a.sizeBytes));
 
   async function load() {
+    reloadPending = false;
+    const ticket = requests.begin();
     error = "";
     try {
-      toolbox = (await api<{ toolbox: ToolboxSnapshot }>("sandbox/toolbox")).toolbox;
+      const data = await api<{ toolbox: ToolboxSnapshot }>("sandbox/toolbox", "GET", undefined, ticket.signal);
+      if (ticket.current()) toolbox = data.toolbox;
     } catch (err) {
-      error = errorText(err);
+      if (ticket.current()) error = errorText(err);
     }
   }
 
   async function rescan() {
     if (busy) return;
-    busy = true;
+    requests.cancel();
+    op = { s: "scan" };
     error = "";
     try {
       toolbox = (await api<{ toolbox: ToolboxSnapshot }>("sandbox/toolbox/scan", "POST")).toolbox;
@@ -41,14 +50,17 @@
     } catch (err) {
       error = errorText(err);
     } finally {
-      busy = false;
+      op = null;
+      if (reloadPending) void load();
     }
   }
 
   async function remove(tool: ToolboxTool) {
     const body = tool.installCmd ? t("tbx.removeBody", { size: size(tool.sizeBytes), cmd: tool.installCmd }) : t("tbx.removeBodyNoCmd", { size: size(tool.sizeBytes) });
     if (!(await confirmAction({ title: t("tbx.removeTitle", { name: tool.name }), body, confirmLabel: t("common.remove"), danger: true }))) return;
-    busy = true;
+    if (busy) return;
+    requests.cancel();
+    op = { s: "remove", id: tool.id };
     error = "";
     try {
       toolbox = await removeTool(tool, false);
@@ -68,7 +80,8 @@
         error = errorText(err);
       }
     } finally {
-      busy = false;
+      op = null;
+      if (reloadPending) void load();
     }
   }
 
@@ -79,7 +92,9 @@
 
   $effect(() => {
     reloadKey;
-    void load();
+    if (untrack(() => busy)) reloadPending = true;
+    else void load();
+    return () => { requests.cancel(); reloadPending = false; };
   });
 </script>
 
@@ -91,7 +106,7 @@
         <div class="row">
           <span class="tnum">{t("tbx.usage", { used: size(toolbox.totalBytes), cap: size(toolbox.maxBytes) })}</span>
           <span class="grow"></span>
-          <button class="btn" type="button" disabled={busy} onclick={rescan}>{t("tbx.rescan")}</button>
+          <button class="btn" type="button" disabled={busy} aria-busy={op?.s === "scan"} onclick={rescan}>{t("tbx.rescan")}</button>
         </div>
         <progress class="share-bar" max="100" value={percent} aria-label={t("tbx.title")}>{percent}%</progress>
         {#if toolbox.over}<Notice tone="warn">{t("tbx.over")}</Notice>{/if}
@@ -123,7 +138,7 @@
                   <td class="num tnum cell-nowrap">{size(tool.sizeBytes)}</td>
                   <td class="cell-nowrap">{tool.lastUsedAt ? relative(Date.parse(tool.lastUsedAt)) : t("tbx.neverUsed")}</td>
                   <td class="mono">{tool.installCmd || "—"}</td>
-                  <td class="cell-nowrap"><button class="btn danger" type="button" disabled={busy} onclick={() => remove(tool)}>{t("common.remove")}</button></td>
+                  <td class="cell-nowrap"><button class="btn danger" type="button" disabled={busy} aria-busy={op?.s === "remove" && op.id === tool.id} onclick={() => remove(tool)}>{t("common.remove")}</button></td>
                 </tr>
               {/each}
             </tbody>
