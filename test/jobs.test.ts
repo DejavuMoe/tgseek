@@ -5,7 +5,7 @@ import type { NewJob, ScheduledJob } from "../src/db/repo/jobs";
 import { errorText, msg, setDefaultLocale } from "../src/i18n";
 import type { LlmRegistry } from "../src/llm/registry";
 import { JobPermanentError, JobRunner, type JobRunnerDeps, restrictLinks } from "../src/scheduler/job-runner";
-import { CURFEW_RETRY_DELAYS_MS, CurfewLockedError, JobScheduler, MAX_CONSECUTIVE_FAILURES } from "../src/scheduler/jobs";
+import { CURFEW_RETRY_DELAYS_MS, CurfewLockedError, JobRunningError, JobScheduler, MAX_CONSECUTIVE_FAILURES } from "../src/scheduler/jobs";
 import { dailyCron, inDailyWindow, inspectCron, parseLocalDateTime, ScheduleError } from "../src/scheduler/schedule";
 import { CAPABILITIES, type Capability, scopeKeyOf } from "../src/scope";
 import { createToolExecutor } from "../src/tools";
@@ -328,7 +328,8 @@ describe("JobRunner", () => {
       await r.runner.run(r.repos.jobs.get(j.id)!);
     }
     const seen = r.repos.jobs.get(j.id)!.state.seen as string[];
-    expect(seen).toEqual(expect.arrayContaining(["q1", "q2", "q3"]));
+    // A feed's own ids are remembered under its link (BUG-18).
+    expect(seen).toEqual(expect.arrayContaining(["q1", "q2", "q3"].map((id) => `${quiet}\n${id}`)));
     expect(seen.length).toBeLessThanOrEqual(500);
     // Nothing new anywhere: the quiet link's old entries are not news again.
     expect((await r.runner.run(r.repos.jobs.get(j.id)!)).detail).toBe("no new items");
@@ -344,13 +345,14 @@ describe("JobRunner", () => {
     const sent = r.fake.sent[0]!.text;
     expect(sent).toContain('href="https://news.example/n1"');
     expect(sent).not.toContain("evil.example");
-    expect(r.repos.jobs.get(j.id)?.state.seen).toEqual(["n1", "n2", "n3", "n4"]);
+    const key = (id: string) => `${url}\n${id}`;
+    expect(r.repos.jobs.get(j.id)?.state.seen).toEqual(["n1", "n2", "n3", "n4"].map(key));
 
     expect((await r.runner.run(r.repos.jobs.get(j.id)!)).detail).toBe("no new items");
     r.pages.set(url, feed(url, ["n0", "n1"]));
     expect((await r.runner.run(r.repos.jobs.get(j.id)!)).status).toBe("done");
     expect(r.llm.calls.at(-1)?.messages[1]?.content).toContain("1 new item:");
-    expect(r.repos.jobs.get(j.id)?.state.seen).toEqual(expect.arrayContaining(["n0", "n1", "n4"]));
+    expect(r.repos.jobs.get(j.id)?.state.seen).toEqual(expect.arrayContaining(["n0", "n1", "n4"].map(key)));
 
     r.pages.delete(url);
     const failed = await r.runner.run(r.repos.jobs.get(j.id)!).catch((err: unknown) => err);
@@ -995,7 +997,7 @@ describe("JobScheduler", () => {
     expect(after.scheduler.rerunOneShot(moved.id)).toBe(false);
   });
 
-  test("a one-time job changed or moved in the middle of its run keeps its mark and is not taken for an interrupted one", async () => {
+  test("a one-time job changed in the middle of its run keeps its mark and is not taken for an interrupted one; it is not moved until the run ends", async () => {
     let release = (): void => {};
     const s = schedulerWorld(() => new Promise((resolve) => (release = () => resolve({ status: "done", detail: "ok" }))));
     s.scheduler.start();
@@ -1004,9 +1006,10 @@ describe("JobScheduler", () => {
     await Bun.sleep(20);
     await s.scheduler.update(once.id, { title: "Renamed" });
     expect(s.repos.jobs.get(once.id)).toMatchObject({ enabled: true, lastError: null, failCount: 0 });
-    await s.scheduler.update(once.id, { scopeKey: ELSEWHERE });
+    // Its run record belongs to the conversation it started in (BUG-09): moving it waits for the end of the run.
+    await expect(s.scheduler.update(once.id, { scopeKey: ELSEWHERE })).rejects.toBeInstanceOf(JobRunningError);
     expect(typeof s.repos.jobs.get(once.id)?.state.runStartedAt).toBe("number");
-    expect(s.repos.jobs.get(once.id)).toMatchObject({ enabled: true, lastError: null });
+    expect(s.repos.jobs.get(once.id)).toMatchObject({ enabled: true, lastError: null, scopeKey: GROUP_SCOPE });
     release();
     await s.tasks.idle(2000);
     expect(s.repos.jobs.get(once.id)).toMatchObject({ enabled: false, state: {}, lastError: null });
