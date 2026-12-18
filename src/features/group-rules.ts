@@ -79,7 +79,6 @@ export const groupRulesSchema = z.strictObject({
   unpinChannelPosts: flag,
 });
 export type GroupRules = z.output<typeof groupRulesSchema>;
-export type GroupRulesInput = z.input<typeof groupRulesSchema>;
 
 export const DEFAULT_GROUP_RULES: GroupRules = groupRulesSchema.parse({});
 

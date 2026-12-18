@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { decodeVerifyAction, encodeVerifyAction, VerificationService } from "../src/features/verify";
-import { cnNumber, generateLocalQuestion, parseAiQuestion, POOL_MAX, RETIRE_AFTER_USES, shuffleQuestion, VerifyPool } from "../src/features/verify-pool";
+import { parseJsonAnswer } from "../src/llm/structured";
+import { aiQuestionSchema, cnNumber, generateLocalQuestion, type PoolStore, POOL_MAX, RETIRE_AFTER_USES, shuffleQuestion, VerifyPool } from "../src/features/verify-pool";
 import { dmScope, FakeChannel, FakeLlm, freshRepos, GROUP_ID, GROUP_SCOPE, INSTANCE, makePort, PLATFORM, silentLog } from "./helpers";
 
 describe("local question bank", () => {
@@ -51,22 +52,26 @@ describe("local question bank", () => {
 });
 
 describe("AI question parsing", () => {
+  const schema = aiQuestionSchema("zh-CN");
   test("accepts valid JSON, even wrapped in prose", () => {
-    const q = parseAiQuestion('好的：```json\n{"question":"把冰放在太阳下会怎样？","options":["融化","变大","结冰","发光"],"answerIndex":0}\n```');
-    expect(q?.options).toEqual(["融化", "变大", "结冰", "发光"]);
-    expect(q?.source).toBe("ai");
+    const q = { question: "把冰放在太阳下会怎样？", options: ["融化", "变大", "结冰", "发光"], answerIndex: 0 };
+    expect(parseJsonAnswer(`好的：\`\`\`json\n${JSON.stringify(q)}\n\`\`\``, schema)).toMatchObject({ ok: true, value: q });
   });
 
   test("rejects malformed questions", () => {
-    expect(parseAiQuestion("no json")).toBeNull();
-    expect(parseAiQuestion('{"question":"短","options":["a","b","c","d"],"answerIndex":0}')).toBeNull();
-    expect(parseAiQuestion('{"question":"一个正常的题目吗","options":["a","a","c","d"],"answerIndex":0}')).toBeNull();
-    expect(parseAiQuestion('{"question":"一个正常的题目吗","options":["a","b","c"],"answerIndex":0}')).toBeNull();
-    expect(parseAiQuestion('{"question":"一个正常的题目吗","options":["a","b","c","d"],"answerIndex":4}')).toBeNull();
+    const q = { question: "一个正常的题目吗", options: ["a", "b", "c", "d"], answerIndex: 0 };
+    expect(parseJsonAnswer("no json", schema).ok).toBe(false);
+    expect(schema.safeParse({ ...q, question: "短" }).success).toBe(false);
+    expect(schema.safeParse({ ...q, options: ["a", "a", "c", "d"] }).success).toBe(false);
+    expect(schema.safeParse({ ...q, options: ["a", "b", "c"] }).success).toBe(false);
+    expect(schema.safeParse({ ...q, answerIndex: 4 }).success).toBe(false);
   });
 });
 
 describe("verify pool (§7.2)", () => {
+  const fastPool = (llm: FakeLlm, capacity: number, store?: PoolStore, ready?: () => boolean) =>
+    new VerifyPool(llm, () => "s", silentLog, capacity, ready, store, Math.random, { minGapMs: 5 });
+
   test("take() never waits for the model", async () => {
     const hanging = new FakeLlm(() => new Promise(() => undefined));
     const pool = new VerifyPool(hanging, () => "s", silentLog);
@@ -83,7 +88,7 @@ describe("verify pool (§7.2)", () => {
     const llm = new FakeLlm(() => ({
       text: JSON.stringify({ question: `第${n++}道测试题目内容`, options: ["甲", "乙", "丙", "丁"], answerIndex: 1 }),
     }));
-    const pool = new VerifyPool(llm, () => "s", silentLog, 2);
+    const pool = fastPool(llm, 2);
     pool.refill();
     for (let i = 0; i < 100 && pool.size < 2; i++) await Bun.sleep(50);
     expect(pool.size).toBe(2);
@@ -99,13 +104,15 @@ describe("verify pool (§7.2)", () => {
     const llm = new FakeLlm(() => ({
       text: JSON.stringify({ question: "永远是同一道测试题目", options: ["甲", "乙", "丙", "丁"], answerIndex: 0 }),
     }));
-    const pool = new VerifyPool(llm, () => "s", silentLog, 2);
+    const pool = fastPool(llm, 2);
     pool.refill();
-    for (let i = 0; i < 200 && llm.calls.length < 4; i++) await Bun.sleep(50);
-    await Bun.sleep(100);
+    const paused = () => pool.status().some((s) => s.pausedUntil > Date.now());
+    for (let i = 0; i < 200 && !paused(); i++) await Bun.sleep(5);
+    expect(paused()).toBe(true);
+    // One accepted question and six duplicates before the shelf pauses.
+    expect(llm.calls).toHaveLength(7);
     pool.refill();
-    await Bun.sleep(50);
-    expect(llm.calls.length).toBe(4);
+    expect(llm.calls).toHaveLength(7);
     expect(pool.size).toBe(1);
     pool.stop();
   }, 15_000);
@@ -140,7 +147,7 @@ describe("verify pool (§7.2)", () => {
   test("questions an owner asks for count against that owner; topping up on its own does not", async () => {
     const llm = numbered();
     const { box, store } = memoryStore();
-    const pool = new VerifyPool(llm, () => "s", silentLog, 2, () => true, store);
+    const pool = fastPool(llm, 2, store);
     pool.refill();
     await filled(pool, 2);
     pool.generate("zh-CN", 2, { scopeKey: "main:dm:1", callerKey: "main:1" });
@@ -160,7 +167,7 @@ describe("verify pool (§7.2)", () => {
   test("a full library is asked again without the model, and survives a restart", async () => {
     const llm = numbered();
     const { box, store } = memoryStore();
-    const pool = new VerifyPool(llm, () => "s", silentLog, 4, () => true, store);
+    const pool = fastPool(llm, 4, store);
     pool.refill();
     await filled(pool, 4);
     const asked = Array.from({ length: 12 }, () => pool.take());
@@ -184,11 +191,10 @@ describe("verify pool (§7.2)", () => {
 
   test("a question is retired after enough uses and a new one is written", async () => {
     const llm = numbered();
-    const pool = new VerifyPool(llm, () => "s", silentLog, 2);
+    const pool = fastPool(llm, 2);
     pool.refill();
     await filled(pool, 2);
     for (let i = 0; i < RETIRE_AFTER_USES * 2; i++) pool.take();
-    await Bun.sleep(1_800);
     await filled(pool, 2);
     expect(llm.calls.length).toBeGreaterThan(2);
     expect(llm.calls.length).toBeLessThanOrEqual(4);
@@ -197,7 +203,7 @@ describe("verify pool (§7.2)", () => {
 
   test("the owner can ask for more questions or have the most used replaced", async () => {
     const llm = numbered();
-    const pool = new VerifyPool(llm, () => "s", silentLog, 2);
+    const pool = fastPool(llm, 2);
     expect(pool.status().find((s) => s.locale === "zh-CN")?.oldestAt).toBeUndefined();
     const before = Date.now();
     pool.refill();
@@ -225,7 +231,7 @@ describe("verify pool (§7.2)", () => {
     let n = 0;
     const llm = new FakeLlm(() => ({ text: JSON.stringify({ question: `第${n++ % 3}道测试题目内容`, options: ["甲", "乙", "丙", "丁"], answerIndex: 1 }) }));
     const { box, store } = memoryStore();
-    const pool = new VerifyPool(llm, () => "s", silentLog, 3, () => true, store);
+    const pool = fastPool(llm, 3, store);
     pool.refill();
     await filled(pool, 3);
     expect(pool.rotate("zh-CN", 1)).toMatchObject({ removed: 1, size: 2 });
@@ -234,7 +240,7 @@ describe("verify pool (§7.2)", () => {
     expect(pool.size).toBe(2);
     pool.stop();
     expect(JSON.parse(box.json!).shelves["zh-CN"].retired).toHaveLength(1);
-    const again = new VerifyPool(llm, () => "s", silentLog, 3, () => true, store);
+    const again = fastPool(llm, 3, store);
     again.refill();
     await Bun.sleep(400);
     expect(again.size).toBe(2);
@@ -243,9 +249,9 @@ describe("verify pool (§7.2)", () => {
 
   test("asking for more while the library is being filled is served in the same go", async () => {
     const llm = numbered();
-    const pool = new VerifyPool(llm, () => "s", silentLog, 3);
+    const pool = fastPool(llm, 3);
     pool.refill();
-    await filled(pool, 2);
+    expect(pool.size).toBeLessThan(3);
     expect(pool.generate("zh-CN", 2).target).toBe(5);
     await filled(pool, 5);
     pool.stop();
@@ -253,7 +259,7 @@ describe("verify pool (§7.2)", () => {
 
   test("without a model nothing is rotated away", async () => {
     let configured = true;
-    const pool = new VerifyPool(numbered(), () => "s", silentLog, 2, () => configured);
+    const pool = fastPool(numbered(), 2, undefined, () => configured);
     pool.refill();
     await filled(pool, 2);
     configured = false;

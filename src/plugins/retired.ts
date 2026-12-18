@@ -22,7 +22,6 @@ export const RETIREMENT_REASONS = [
   /** The core does this by itself now. */
   "builtin",
 ] as const;
-export type RetirementReason = (typeof RETIREMENT_REASONS)[number];
 
 /** A skill id may be longer than a plugin id and may start with a digit (`skillIdSchema`). */
 const SKILL_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;

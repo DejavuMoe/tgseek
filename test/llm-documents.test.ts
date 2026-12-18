@@ -44,6 +44,7 @@ describe("document parts in adapters", () => {
   test("anthropic", async () => {
     captured.length = 0;
     await anthropicAdapter.generate(request("anthropic")).catch(() => {});
+    expect(captured).toHaveLength(1);
     const blocks = captured[0]!.body.messages[0].content;
     expect(blocks[0].type).toBe("image");
     expect(blocks[1]).toEqual({ type: "document", source: { type: "base64", media_type: "application/pdf", data: PDF } });
@@ -53,6 +54,7 @@ describe("document parts in adapters", () => {
   test("gemini", async () => {
     captured.length = 0;
     await geminiAdapter.generate(request("gemini")).catch(() => {});
+    expect(captured).toHaveLength(1);
     const parts = captured[0]!.body.contents[0].parts;
     expect(parts[1]).toEqual({ inlineData: { mimeType: "application/pdf", data: PDF } });
     expect(parts[2]).toEqual({ text: "read" });
@@ -61,6 +63,7 @@ describe("document parts in adapters", () => {
   test("openai chat completions", async () => {
     captured.length = 0;
     await openAiAdapter.generate(request("openai")).catch(() => {});
+    expect(captured).toHaveLength(1);
     const parts = captured[0]!.body.messages[0].content;
     expect(parts[0].type).toBe("image_url");
     expect(parts[1]).toEqual({ type: "file", file: { filename: "abc.pdf", file_data: `data:application/pdf;base64,${PDF}` } });
@@ -69,6 +72,7 @@ describe("document parts in adapters", () => {
   test("openai responses", async () => {
     captured.length = 0;
     await openAiResponsesAdapter.generate(request("openai-responses")).catch(() => {});
+    expect(captured).toHaveLength(1);
     const parts = captured[0]!.body.input[0].content;
     expect(parts[0].type).toBe("input_image");
     expect(parts[1]).toEqual({ type: "input_file", filename: "abc.pdf", file_data: `data:application/pdf;base64,${PDF}` });

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { registerSecret } from "../src/logger";
-import { HIDDEN, PrivacyGuard } from "../src/privacy";
+import { hiddenMarker, PrivacyGuard } from "../src/privacy";
 import { createToolExecutor } from "../src/tools";
 import { dmScope, freshRepos, GROUP_SCOPE, makePort, makeServices, OWNER_DM, silentLog, toolCtx } from "./helpers";
 
@@ -32,7 +32,7 @@ describe("privacy guard (§6.5)", () => {
       "::ffff:203.0.113.45",
     ]) {
       expect(g.hideServerDetails(text)).not.toMatch(/45(?!\d)/);
-      expect(g.hideServerDetails(text)).toContain(HIDDEN);
+      expect(g.hideServerDetails(text)).toContain(hiddenMarker());
     }
     // Neighbours and longer numbers stay.
     for (const text of ["203.0.113.4", "203.0.113.450", "1203.0.113.45", "版本 203.0.113.46", "8.8.8.8"]) {
@@ -50,10 +50,10 @@ describe("privacy guard (§6.5)", () => {
       "address:2a01:4f8:c17:1234::1.",
     ]) {
       const out = g.hideServerDetails(text);
-      expect(out).toContain(HIDDEN);
+      expect(out).toContain(hiddenMarker());
       expect(out).not.toMatch(/1234/);
     }
-    expect(g.hideServerDetails("[2a01:4f8:c17:1234::1]:443")).toBe(`[${HIDDEN}]:443`);
+    expect(g.hideServerDetails("[2a01:4f8:c17:1234::1]:443")).toBe(`[${hiddenMarker()}]:443`);
     for (const text of ["2a01:4f8:c17:9999::1", "12:30:45", "fe80::1", "::1", "a:b:c"]) {
       expect(g.hideServerDetails(text)).toBe(text);
     }
@@ -66,20 +66,20 @@ describe("privacy guard (§6.5)", () => {
     expect(g.add(" vps.example.org ")).toBe(true);
     expect(g.add("VPS.example.org")).toBe(false);
     expect(g.size).toBe(1);
-    expect(g.hideServerDetails("登录 VPS.Example.ORG 看看")).toBe(`登录 ${HIDDEN} 看看`);
+    expect(g.hideServerDetails("登录 VPS.Example.ORG 看看")).toBe(`登录 ${hiddenMarker()} 看看`);
   });
 
   test("secrets are masked everywhere; server details only outside the owner's chat", () => {
     const g = guard();
     registerSecret("tok-very-secret-value-42");
     const text = `ip ${SERVER_V4} key tok-very-secret-value-42 sk-abcdefghijklmnop`;
-    expect(g.forChat(OWNER_DM, text)).toBe(`ip ${SERVER_V4} key ${HIDDEN} ${HIDDEN}`);
-    expect(g.forChat(GROUP_SCOPE, text)).toBe(`ip ${HIDDEN} key ${HIDDEN} ${HIDDEN}`);
-    expect(g.forChat(dmScope("4242"), text)).toBe(`ip ${HIDDEN} key ${HIDDEN} ${HIDDEN}`); // someone else's private chat
+    expect(g.forChat(OWNER_DM, text)).toBe(`ip ${SERVER_V4} key ${hiddenMarker()} ${hiddenMarker()}`);
+    expect(g.forChat(GROUP_SCOPE, text)).toBe(`ip ${hiddenMarker()} key ${hiddenMarker()} ${hiddenMarker()}`);
+    expect(g.forChat(dmScope("4242"), text)).toBe(`ip ${hiddenMarker()} key ${hiddenMarker()} ${hiddenMarker()}`); // someone else's private chat
     // The same user id on another channel instance is somebody else.
-    expect(g.forChat(dmScope("1000", "other"), text)).toBe(`ip ${HIDDEN} key ${HIDDEN} ${HIDDEN}`);
-    expect(g.forModel(text, true)).toBe(`ip ${SERVER_V4} key ${HIDDEN} ${HIDDEN}`);
-    expect(g.forModel(text, false)).toBe(`ip ${HIDDEN} key ${HIDDEN} ${HIDDEN}`);
+    expect(g.forChat(dmScope("1000", "other"), text)).toBe(`ip ${hiddenMarker()} key ${hiddenMarker()} ${hiddenMarker()}`);
+    expect(g.forModel(text, true)).toBe(`ip ${SERVER_V4} key ${hiddenMarker()} ${hiddenMarker()}`);
+    expect(g.forModel(text, false)).toBe(`ip ${hiddenMarker()} key ${hiddenMarker()} ${hiddenMarker()}`);
   });
 
   test("detects public egress addresses directly, bypassing proxies", async () => {
@@ -94,7 +94,7 @@ describe("privacy guard (§6.5)", () => {
     g.stop();
     expect(inits).toHaveLength(2);
     expect(inits.every((i) => (i as { proxy?: unknown }).proxy === false)).toBe(true);
-    expect(g.forChat(GROUP_SCOPE, "我的 IP 是 198.51.100.200")).toBe(`我的 IP 是 ${HIDDEN}`);
+    expect(g.forChat(GROUP_SCOPE, "我的 IP 是 198.51.100.200")).toBe(`我的 IP 是 ${hiddenMarker()}`);
   });
 
   test("the send gateway scrubs messages to public chats", async () => {
@@ -106,7 +106,7 @@ describe("privacy guard (§6.5)", () => {
     await port.sendHtml(OWNER_DM, `<b>服务器</b> ${SERVER_V4}`);
     await port.editHtml(GROUP_SCOPE, "1", `改成 ${SERVER_V6}`);
     const texts = fake.calls.map((c) => (c.args[c.method === "edit" ? 2 : 1] as { text: string }).text);
-    expect(texts).toEqual([`<b>服务器</b> ${HIDDEN}`, `登录 ${HIDDEN}`, `<b>服务器</b> ${SERVER_V4}`, `改成 ${HIDDEN}`]);
+    expect(texts).toEqual([`<b>服务器</b> ${hiddenMarker()}`, `登录 ${hiddenMarker()}`, `<b>服务器</b> ${SERVER_V4}`, `改成 ${hiddenMarker()}`]);
     // The stored copy (later context for the model) is scrubbed too.
     const stored = repos.db.query<{ content: string }, [string]>("SELECT content FROM messages WHERE scope_key = ? ORDER BY message_id").all(GROUP_SCOPE);
     expect(stored.length).toBeGreaterThan(0);
@@ -122,7 +122,7 @@ describe("privacy guard (§6.5)", () => {
     const save = await executor.execute({ id: "1", name: "memory_save", argumentsJson: JSON.stringify({ fact: `机房在 ${SERVER_V4}` }) }, group);
     expect(save.isError).toBe(false);
     const found = await executor.execute({ id: "2", name: "memory_search", argumentsJson: JSON.stringify({ keyword: "机房" }) }, group);
-    expect(found.content).toContain(HIDDEN);
+    expect(found.content).toContain(hiddenMarker());
     expect(found.content).not.toContain(SERVER_V4);
 
     const dm = toolCtx(services, { caps: ["chat"] });

@@ -99,11 +99,6 @@ export function serializeRuleLimits(limits: RuleLimits): string | null {
   return Object.keys(tidyLimits).length ? JSON.stringify(tidyLimits) : null;
 }
 
-/** Whether a rule limits `capability` in any way (a tool list or a bound). */
-export function isLimited(limits: RuleLimits, capability: Capability): boolean {
-  return (limits as Partial<Record<Capability, CapabilityLimits>>)[capability] !== undefined;
-}
-
 /** A rule as the access computation reads it. */
 interface LimitedRule {
   capabilities: readonly Capability[];

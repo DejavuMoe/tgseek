@@ -3,7 +3,7 @@ import { defaultLocale, isLocale, type Locale } from "../i18n";
 import { LOCAL_QUESTION_BANKS, pick, type LocalQuestion, type Rand } from "../i18n/verify-questions";
 import { BudgetExhaustedError } from "../llm/budget";
 import { GUARD_SYSTEM_PROMPT, guardUserPrompt } from "../llm/prompts";
-import { generateStructured, parseJsonAnswer } from "../llm/structured";
+import { generateStructured } from "../llm/structured";
 import type { LlmClient } from "../llm/types";
 import type { Logger } from "../logger";
 
@@ -43,7 +43,7 @@ const AI_LIMITS: Record<Locale, { question: number; option: number }> = {
   en: { question: 160, option: 32 },
 };
 
-function aiQuestionSchema(locale: Locale) {
+export function aiQuestionSchema(locale: Locale) {
   const limits = AI_LIMITS[locale];
   return z
     .object({
@@ -83,12 +83,6 @@ export function generateLocalQuestion(locale: Locale = defaultLocale(), rand: Ra
     if (q.options.length === 4 && new Set(q.options).size === 4) return shuffleQuestion(q, rand);
   }
   return shuffleQuestion(local(bank.fallback(rand)), rand);
-}
-
-/** Extracts and validates a question object from model output. */
-export function parseAiQuestion(text: string, locale: Locale = defaultLocale()): VerifyQuestion | null {
-  const parsed = parseJsonAnswer(text, aiQuestionSchema(locale));
-  return parsed.ok ? { ...parsed.value, source: "ai" } : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -198,6 +192,7 @@ export class VerifyPool {
     private readonly ready: () => boolean = () => true,
     private readonly store?: PoolStore,
     private readonly rand: Rand = Math.random,
+    private readonly options: { minGapMs?: number } = {},
   ) {
     this.restore();
   }
@@ -409,7 +404,7 @@ export class VerifyPool {
         this.log.warn("verify pool got too many duplicate questions, pausing refill", { pool: shelf.entries.length, locale });
         continue;
       }
-      const gap = this.lastAiCallAt + MIN_GAP_BETWEEN_AI_CALLS_MS - now;
+      const gap = this.lastAiCallAt + (this.options.minGapMs ?? MIN_GAP_BETWEEN_AI_CALLS_MS) - now;
       if (gap > 0) await Bun.sleep(gap);
       if (this.stopped) return;
       this.lastAiCallAt = Date.now();

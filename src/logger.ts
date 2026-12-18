@@ -109,11 +109,6 @@ export function subscribeLogs(fn: (entry: LogEntry) => void): () => void {
   return () => subscribers.delete(fn);
 }
 
-/** Number of live subscribers (tests, diagnostics). */
-export function logSubscriberCount(): number {
-  return subscribers.size;
-}
-
 function record(level: LogLevel, redactedLine: string): void {
   let parsed: Record<string, unknown>;
   try {

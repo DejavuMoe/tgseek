@@ -197,10 +197,12 @@ describe("memory tools", () => {
     repos.memories.save({ scopeKey: OTHER, targetUserId: null, fact: "别的群的秘密计划", createdBy: "1" });
     const ctx = ctxFor("7", ["chat"]);
     const saved = await run("memory_save", { fact: "记在本群", scopeKey: OTHER, scope_key: OTHER, chatId: "-100456", chat_id: "-100456" }, ctx);
-    if (!saved.isError) expect(repos.memories.get(GROUP_SCOPE, saved.json.memory.id)).not.toBeNull();
+    expect(saved.isError).toBe(false);
+    expect(repos.memories.get(GROUP_SCOPE, saved.json.memory.id)).not.toBeNull();
     expect(repos.memories.countByScope(OTHER)).toBe(1);
     const found = await run("memory_search", { keyword: "秘密", scopeKey: OTHER, chat_id: "-100456" }, ctx);
-    if (!found.isError) expect(found.json.count).toBe(0);
+    expect(found.isError).toBe(false);
+    expect(found.json.count).toBe(0);
     expect((await run("memory_search", { keyword: "秘密", scope: OTHER }, ctx)).isError).toBe(true);
     expect((await run("memory_list", {}, ctx)).content).not.toContain("秘密计划");
   });

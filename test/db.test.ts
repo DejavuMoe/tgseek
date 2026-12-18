@@ -678,10 +678,6 @@ describe("v1 repositories", () => {
     expect(repos.summaries.get(other.scopeKey)).toBeNull();
     expect(repos.summaries.delete(GROUP_SCOPE, "topic-a")).toBe(true);
     expect(repos.summaries.list()).toHaveLength(1);
-
-    expect(repos.settings.deleteChat(GROUP_SCOPE)).toBe(true);
-    expect(repos.settings.getChat(GROUP_SCOPE)).toBeNull();
-    expect(repos.settings.getChat(other.scopeKey)).not.toBeNull();
   });
 
   test("ACL rules, known users and memories", () => {

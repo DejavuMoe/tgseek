@@ -58,6 +58,7 @@ export class Runner {
   }
 
   start(): void {
+    if (this.timers.length) return;
     void this.sweep();
     this.housekeeping();
     this.deps.pool.refill();
@@ -90,8 +91,8 @@ export class Runner {
 
   /**
    * Once per local day after 04:00: drop messages, usage and self-learning traces
-   * older than 30 days and playbook runs older than 90, checkpoint, then start
-   * the daily reflection pass.
+   * older than 30 days, playbook runs and resolved skill drafts older than
+   * 90 days, checkpoint, then start the daily reflection pass.
    */
   housekeeping(now = Date.now()): boolean {
     const { repos, timeZone, log } = this.deps;
@@ -116,6 +117,12 @@ export class Runner {
       const purgedModeration = repos.moderation.prune(now);
       // DU-112: the tool records of turns and runs are kept two weeks.
       const purgedToolAudits = repos.toolAudits.pruneOlderThan(now - TOOL_AUDIT_RETENTION_MS);
+      let purgedSkillDrafts = 0;
+      try {
+        purgedSkillDrafts = repos.skillDrafts.pruneResolved(now - 90 * 86_400_000);
+      } catch (err) {
+        log.warn("removing old skill drafts failed", { err });
+      }
       let purgedJobLogs = 0;
       try {
         purgedJobLogs = this.deps.sandboxJobs?.pruneLogs(now) ?? 0;
@@ -138,6 +145,7 @@ export class Runner {
         purgedTasks,
         purgedModeration,
         purgedToolAudits,
+        purgedSkillDrafts,
         purgedJobLogs,
       });
       this.deps.compaction?.startNightly(now);

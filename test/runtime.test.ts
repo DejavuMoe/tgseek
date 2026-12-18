@@ -69,6 +69,63 @@ describe("runner housekeeping", () => {
   const runnerFor = (repos: Repos) =>
     new Runner({ repos, verification: { expireDue: async () => 0 }, pool: { refill: () => undefined }, timeZone: "Asia/Shanghai", log: silentLog });
 
+  test("prunes only drafts resolved more than 90 days ago", () => {
+    const repos = freshRepos();
+    using _db = repos.db;
+    const now = Date.now() + 100 * DAY;
+    const draft = () => repos.skillDrafts.create({ skillId: "example", action: "update", content: "test", scopes: [] });
+    const pending = draft();
+    const approved = draft();
+    const rejected = draft();
+    const recent = draft();
+    repos.skillDrafts.resolve(approved.id, "approved");
+    repos.skillDrafts.resolve(rejected.id, "rejected");
+    repos.skillDrafts.resolve(recent.id, "approved");
+    repos.db.query("UPDATE skill_drafts SET resolved_at = ? WHERE id = ?").run(now - 90 * DAY, recent.id);
+
+    expect(runnerFor(repos).housekeeping(now)).toBe(true);
+    expect(repos.skillDrafts.get(approved.id)).toBeNull();
+    expect(repos.skillDrafts.get(rejected.id)).toBeNull();
+    expect(repos.skillDrafts.get(pending.id)?.status).toBe("pending");
+    expect(repos.skillDrafts.get(recent.id)?.status).toBe("approved");
+  });
+
+  test("draft pruning failure still allows pairing cleanup and daily completion", () => {
+    const repos = freshRepos();
+    using _db = repos.db;
+    const prune = spyOn(repos.skillDrafts, "pruneResolved").mockImplementation(() => { throw new Error("drafts unavailable"); });
+    const pairing = spyOn(repos.pairingCodes, "purgeExpired");
+    try {
+      expect(runnerFor(repos).housekeeping()).toBe(true);
+      expect(prune).toHaveBeenCalledTimes(1);
+      expect(pairing).toHaveBeenCalledTimes(1);
+      expect(repos.settings.get("last_housekeeping_date")).not.toBeNull();
+    } finally {
+      prune.mockRestore();
+      pairing.mockRestore();
+    }
+  });
+
+  test("repeated starts and stops run one refill per active period", () => {
+    const repos = freshRepos();
+    using _db = repos.db;
+    let refills = 0;
+    const runner = new Runner({
+      repos, verification: { expireDue: async () => 0 }, pool: { refill: () => refills++ }, timeZone: "UTC", log: silentLog,
+    });
+    try {
+      runner.start();
+      runner.start();
+      expect(refills).toBe(1);
+      runner.stop();
+      runner.stop();
+      runner.start();
+      expect(refills).toBe(2);
+    } finally {
+      runner.stop();
+    }
+  });
+
   test("runs once per local day after 04:00 and purges old messages, usage and playbook runs", () => {
     const repos = freshRepos();
     using _db = repos.db;
