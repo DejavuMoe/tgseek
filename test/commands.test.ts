@@ -5,7 +5,10 @@
  * `anyOf`, `scopes` and `ownerDmOnly`); replies are notices in the reader's
  * language that are never recorded; anything else takes the ordinary path.
  */
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { CommandRouter, CORE_COMMANDS, parseCommand, type CommandCall } from "../src/agent/commands";
 import { turnQueueKey } from "../src/agent/conversation";
 import { startFreshContext } from "../src/agent/fresh-context";
@@ -21,6 +24,7 @@ import { PluginHooks, type CommandInvocation, type PluginCommandEntry } from "..
 import { PluginScopes } from "../src/plugins/scopes";
 import { scopeFromKey, type Capability, type Scope } from "../src/scope";
 import { PluginToolError } from "../src/sdk/errors";
+import { SkillManager } from "../src/skills/manager";
 import { createToolExecutor } from "../src/tools";
 import { TaskTracker } from "../src/util/tasks";
 import {
@@ -30,7 +34,8 @@ import { fullPermissions } from "./plugin-bundles";
 
 const ALICE = "7";
 const BOB = "8";
-const OTHER_GROUP = groupScope("-100777");
+const OTHER_GROUP_ID = "-100777";
+const OTHER_GROUP = groupScope(OTHER_GROUP_ID);
 const OBSERVER = fullPermissions({ automation: ["observe:message", "command:watch"] });
 const TOOLS_ONLY = fullPermissions({ automation: ["command:hello"] });
 
@@ -714,10 +719,9 @@ describe("the command menu", () => {
 
 // ---------------------------------------------------------------- through the inbound pipeline
 
-type ListedSkill = { id: string; name: string; description: string };
-
-function pipeline(opts: { compaction?: boolean; onPrepare?: (repos: Repos) => void; skills?: (scopeKey: string) => ListedSkill[] } = {}) {
+function pipeline(opts: { compaction?: boolean; onPrepare?: (repos: Repos) => void; dataDir?: string } = {}) {
   const repos = freshRepos();
+  const skills = new SkillManager({ repo: repos.skills, dataDir: opts.dataDir, log: silentLog });
   const { port, fake, channels } = makePort(repos);
   const admins = new AdminCache(channels, silentLog);
   const owners = new OwnerDirectory(repos.owners);
@@ -732,11 +736,11 @@ function pipeline(opts: { compaction?: boolean; onPrepare?: (repos: Repos) => vo
   const commands = new CommandRouter({
     repos, port, profiles: new ProfileStore(repos), hooks, log: silentLog,
     freshContext: (scope, callerId, threadId) => startFreshContext(repos, scope, callerId, threadId),
-    ...(opts.skills ? { skills: { activeFor: opts.skills } } : {}),
+    skills,
   });
   const inboundPipeline = new InboundPipeline({
     timeZone: "UTC", repos, port, llm, auth, admins, executor, services, tasks, shutdown: shutdown.signal, log: silentLog, commands, hooks,
-    ...(opts.skills ? { skills: { catalogFor: () => null, activeFor: opts.skills } } : {}),
+    skills,
     verification: {
       startMemberVerification: async () => undefined,
       startJoinRequestVerification: async () => undefined,
@@ -753,7 +757,7 @@ function pipeline(opts: { compaction?: boolean; onPrepare?: (repos: Repos) => vo
     await inboundPipeline.handle({ type: "message", message: inbound({ text, sender: from, ...over }) });
     expect(await tasks.idle(5_000)).toBe(true);
   };
-  return { repos, fake, llm, scopes, hooks, deliver, shutdown };
+  return { repos, fake, llm, scopes, hooks, deliver, shutdown, skills };
 }
 
 describe("/new", () => {
@@ -959,12 +963,76 @@ describe("/retry", () => {
 
 describe("/skill", () => {
   const said = (p: ReturnType<typeof pipeline>) => JSON.stringify(p.llm.calls.at(-1)!.messages);
-  const NOTES: ListedSkill = { id: "release-notes", name: "Release Notes", description: "Writes <release> notes" };
-  // Enabled in the owner's direct chat only.
-  const skills = (scopeKey: string) => (scopeKey === OWNER_DM ? [NOTES] : []);
+  const notes = { id: "release-notes", content: "---\nname: Release Notes\ndescription: Writes <release> notes\n---\nWrite notes.", scopes: [OWNER_DM] };
+
+  describe("SkillManager", () => {
+    let dataDir: string;
+    let p: ReturnType<typeof pipeline>;
+    beforeEach(() => {
+      dataDir = mkdtempSync(join(tmpdir(), "tgseek-commands-"));
+      p = pipeline({ dataDir });
+    });
+    afterEach(() => {
+      p.shutdown.abort();
+      p.repos.db.close();
+      rmSync(dataDir, { recursive: true, force: true });
+    });
+
+    async function check(chatId: string, id: string, allowed: boolean) {
+      const send = (text: string) => p.deliver(text, sender(OWNER_ID), { chatId, chatType: "group" });
+      const before = p.llm.calls.length;
+      const sent = p.fake.sentTexts.length;
+      await send("/skill");
+      expect(p.llm.calls).toHaveLength(before);
+      await send(`/skill ${id} summarize this`);
+      const replies = p.fake.sentTexts.slice(sent);
+      if (allowed) {
+        expect(replies[0]).toContain(`<code>${id}</code>`);
+        expect(p.llm.calls).toHaveLength(before + 1);
+        expect(said(p)).toContain(`the sender sent /skill ${id}`);
+      } else {
+        const empty = t(defaultLocale(), "chat.command.skill.empty");
+        expect(replies).toEqual([empty, empty]);
+        expect(p.llm.calls).toHaveLength(before);
+      }
+    }
+
+    test("a global skill is listed and accepted in both groups", async () => {
+      p.skills.create({ ...notes, scopes: ["global"] });
+      await check(GROUP_ID, notes.id, true);
+      await check(OTHER_GROUP_ID, notes.id, true);
+    });
+
+    test("a disabled skill becomes available only in its allowed group when enabled", async () => {
+      p.skills.create({ ...notes, enabled: false, scopes: [GROUP_SCOPE] });
+      await check(GROUP_ID, notes.id, false);
+      p.skills.update(notes.id, { enabled: true });
+      await check(GROUP_ID, notes.id, true);
+      await check(OTHER_GROUP_ID, notes.id, false);
+    });
+
+    test("narrowing a global skill to one group removes it from the other immediately", async () => {
+      p.skills.create({ ...notes, scopes: ["global"] });
+      await check(OTHER_GROUP_ID, notes.id, true);
+      p.skills.update(notes.id, { scopes: [GROUP_SCOPE] });
+      await check(GROUP_ID, notes.id, true);
+      await check(OTHER_GROUP_ID, notes.id, false);
+    });
+
+    test("a plugin skill follows the plugin's conversation opt-in", async () => {
+      p.scopes.declare("notes", OBSERVER);
+      p.scopes.set("notes", GROUP_SCOPE, true, OWNER_ID);
+      p.skills.registerPluginSkill("notes", {
+        id: "brief", name: "Brief", description: "Summarize notes", content: "Write a summary.",
+      }, (scopeKey) => p.scopes.isEnabled("notes", scopeKey));
+      await check(GROUP_ID, "notes-brief", true);
+      await check(OTHER_GROUP_ID, "notes-brief", false);
+    });
+  });
 
   test("a request for a skill enabled here runs as a turn that is told to read it; the request is what is recorded", async () => {
-    const p = pipeline({ compaction: true, skills });
+    const p = pipeline({ compaction: true });
+    p.skills.create(notes);
     await p.deliver("/skill release-notes write the notes for 1.2\n- fixes first");
     expect(p.llm.calls).toHaveLength(1);
     expect(p.llm.calls[0]!.messages.some((m) => typeof m.content === "string" && m.content.includes("write the notes for 1.2\n"))).toBe(true);
@@ -976,7 +1044,8 @@ describe("/skill", () => {
   });
 
   test("without a request, or for a skill that is not enabled here, code answers with the list and no model runs", async () => {
-    const p = pipeline({ compaction: true, skills });
+    const p = pipeline({ compaction: true });
+    p.skills.create(notes);
     await p.deliver("/skill");
     expect(p.fake.sentTexts.at(-1)).toContain(t(defaultLocale(), "chat.command.skill.usage"));
     expect(p.fake.sentTexts.at(-1)).toContain("<code>release-notes</code> — Release Notes: Writes &lt;release&gt; notes");
@@ -1468,12 +1537,12 @@ test("a DM reset in A leaves B's request and tool work available", async () => {
 });
 
 test("retry rechecks the original skill before asking for it again", async () => {
-  let enabled = true;
-  const p = pipeline({ compaction: true, skills: () => enabled ? [{ id: "brief", name: "Brief", description: "Summarize" }] : [] });
+  const p = pipeline({ compaction: true });
+  p.skills.create({ id: "brief", content: "---\nname: Brief\ndescription: Summarize\n---\nWrite a summary." });
   await p.deliver("/skill brief summarize this");
   await p.deliver("/retry");
   expect(JSON.stringify(p.llm.calls.at(-1)!.messages)).toContain("the sender sent /skill brief");
-  enabled = false;
+  p.skills.update("brief", { enabled: false });
   await p.deliver("/retry");
   expect(p.llm.calls).toHaveLength(3);
   expect(p.fake.sentTexts).toContain(t(defaultLocale(), "chat.command.retry.disabledSkill"));

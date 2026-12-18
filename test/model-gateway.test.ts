@@ -718,6 +718,21 @@ describe("reasoning effort and sampling (MG-2)", () => {
     expect(seen.map((r) => [r.body.reasoning_effort, r.body.output_config, r.body.thinking])).toEqual(Array(3).fill([undefined, undefined, undefined]));
   });
 
+  test("Anthropic omits temperature only for adaptive thinking on variable-sampling models", async () => {
+    reset();
+    const claude = target("anthropic", "anthropic/claude-sonnet-4-6");
+    await anthropicAdapter.generate(request(claude, "medium"));
+    await anthropicAdapter.generate(request(claude, "off"));
+    await anthropicAdapter.generate(request(claude, undefined));
+    await anthropicAdapter.generate(request(target("anthropic", "kimi-k3"), "medium"));
+    expect(seen.map(({ body }) => [body.thinking, body.output_config, body.temperature])).toEqual([
+      [{ type: "adaptive" }, { effort: "medium" }, undefined],
+      [undefined, { effort: "low" }, 0.5],
+      [undefined, undefined, 0.5],
+      [undefined, undefined, 0.5],
+    ]);
+  });
+
   test("a model that answers with fixed sampling is sent no temperature", async () => {
     reset();
     const fixed = { reasoning: false, fixedSampling: true, jsonSchema: false };
