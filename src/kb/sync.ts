@@ -191,6 +191,7 @@ export function sourceDocPath(folder: string, raw: string): string | null {
 export class KbSyncService {
   private readonly importers = new Map<string, ImporterEntry>();
   private readonly running = new Map<number, Promise<KbSourceStats>>();
+  private readonly removing = new Set<number>();
   private timer: ReturnType<typeof setInterval> | undefined;
 
   constructor(private readonly deps: KbSyncDeps) {}
@@ -335,20 +336,26 @@ export class KbSyncService {
     const { kbSources } = this.deps.repos;
     const source = kbSources.get(id);
     if (!source) throw new KbSyncError("KB_SOURCE_NOT_FOUND", "This source does not exist.", 404);
-    await this.running.get(id)?.catch(() => undefined);
-    let documents = 0;
-    if (options.deleteDocuments) {
-      for (const doc of kbSources.docs(id)) {
-        const result = this.removeFile(source.scopeKey, doc.kbPath);
-        if (!result) {
-          throw new KbSyncError(SOURCE_FAILED, "A synced document could not be removed.", 500);
+    if (this.removing.has(id)) throw new KbSyncError(SOURCE_FAILED, "This source is being removed.", 409);
+    this.removing.add(id);
+    try {
+      await this.running.get(id)?.catch(() => undefined);
+      let documents = 0;
+      if (options.deleteDocuments) {
+        for (const doc of kbSources.docs(id)) {
+          const result = this.removeFile(source.scopeKey, doc.kbPath);
+          if (!result) {
+            throw new KbSyncError(SOURCE_FAILED, "A synced document could not be removed.", 500);
+          }
+          kbSources.removeDoc(id, doc.path);
+          if (result === "removed") documents++;
         }
-        kbSources.removeDoc(id, doc.path);
-        if (result === "removed") documents++;
       }
+      kbSources.delete(id);
+      return { removed: true, documents };
+    } finally {
+      this.removing.delete(id);
     }
-    kbSources.delete(id);
-    return { removed: true, documents };
   }
 
   private removeFile(scopeKey: string, path: string): "removed" | "missing" | false {
@@ -366,6 +373,7 @@ export class KbSyncService {
 
   /** Pulls one source now. A pull that is already under way is joined, not started twice. */
   run(id: number): Promise<KbSourceStats> {
+    if (this.removing.has(id)) return Promise.reject(new KbSyncError(SOURCE_FAILED, "This source is being removed.", 409));
     const active = this.running.get(id);
     if (active) return active;
     const run = this.pull(id).finally(() => {
@@ -396,11 +404,15 @@ export class KbSyncService {
       // Already stopping: an `abort` listener added now would never fire.
       if (signal.aborted) throw new KbSyncError("KB_SOURCE_TIMEOUT", "The run was stopped.", 504);
       const available = new Map<string, string>();
+      const aliases = Map.groupBy(previous.values(), doc => doc.kbPath);
       for (const [path, doc] of previous) {
-        if (kb.getDocument(source.scopeKey, doc.kbPath)) available.set(path, registration.core ? doc.hash : doc.contentHash);
+        // Old databases may have several hashes for one file. None proves which body survived.
+        if (aliases.get(doc.kbPath)!.length === 1 && kb.getDocument(source.scopeKey, doc.kbPath)?.status === "ready") {
+          available.set(path, registration.core ? doc.hash : doc.contentHash);
+        }
       }
       const result = await Promise.race([
-        registration.fetch(parsed.data, { signal, previous: available }),
+        registration.fetch(parsed.data, { signal, previous: new Map(available) }),
         new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(new KbSyncError("KB_SOURCE_TIMEOUT", "The source did not answer in time.", 504)), { once: true })),
       ]);
       if (!result || !Array.isArray(result.documents)) throw new KbSyncError("KB_SOURCE_RESULT", "The importer returned no list of documents.", 502);
@@ -423,6 +435,15 @@ export class KbSyncService {
       }
       const seen = new Set<string>();
       const taken = new Set<string>();
+      const unchanged = Array.isArray(result.unchanged) ? result.unchanged : [];
+      // Reserve an existing owner's path before processing a competing name, in either delivery order.
+      const listed = new Set(documents.map(item => (item as Partial<KbCoreDocument> | null)?.path));
+      for (const path of unchanged) if (available.has(path)) listed.add(path);
+      const owners = new Map<string, string>();
+      for (const [path, docs] of aliases) {
+        const owner = docs.find(doc => listed.has(doc.path)) ?? (!complete ? docs[0] : undefined);
+        if (owner) owners.set(path, owner.path);
+      }
       for (const item of documents) {
         if (signal.aborted) throw new KbSyncError("KB_SOURCE_TIMEOUT", "The run was stopped.", 504);
         const doc = (item && typeof item === "object" ? item : {}) as Partial<KbCoreDocument> & { sourceUrl?: unknown };
@@ -441,7 +462,7 @@ export class KbSyncService {
         }
         // The source still has it, whatever happens to this copy.
         seen.add(rawPath);
-        if (taken.has(kbPath)) {
+        if (taken.has(kbPath) || (owners.has(kbPath) && owners.get(kbPath) !== rawPath)) {
           stats.skipped++;
           note(`${rawPath}: another document of this run has the same path`);
           continue;
@@ -451,7 +472,7 @@ export class KbSyncService {
         const sourceUrl = !core && typeof doc.sourceUrl === "string" && /^https?:\/\//i.test(doc.sourceUrl) ? doc.sourceUrl.slice(0, 2048) : "";
         const hash = sourceDocumentHash(format, doc.title, text ?? bytes!, sourceUrl);
         const before = previous.get(rawPath);
-        if (before && before.hash === hash && before.kbPath === kbPath && kb.getDocument(source.scopeKey, kbPath)) {
+        if (before && before.hash === hash && before.kbPath === kbPath && available.has(rawPath)) {
           stats.unchanged++;
           continue;
         }
@@ -476,13 +497,22 @@ export class KbSyncService {
           else stats.added++;
           // Plugin importers still receive the hash of the content alone.
           kbSources.putDoc(id, { path: rawPath, kbPath, hash, contentHash: createHash("sha256").update(text ?? bytes!).digest("hex") });
+          // Also clean up partial runs and aliases listed as unchanged.
+          for (const alias of aliases.get(kbPath) ?? []) {
+            if (alias.path === rawPath) continue;
+            kbSources.removeDoc(id, alias.path);
+            previous.delete(alias.path);
+            available.delete(alias.path);
+          }
         } catch (err) {
           if (!(err instanceof KbImportError)) throw err;
+          // A failed transfer must not orphan the old file or make an ambiguous hash trustworthy.
+          for (const alias of aliases.get(kbPath) ?? []) seen.add(alias.path);
           stats.skipped++;
           note(`${rawPath}: ${err.message}`);
         }
       }
-      for (const path of Array.isArray(result.unchanged) ? result.unchanged : []) {
+      for (const path of unchanged) {
         if (typeof path === "string" && available.has(path) && !seen.has(path)) {
           seen.add(path);
           stats.unchanged++;
