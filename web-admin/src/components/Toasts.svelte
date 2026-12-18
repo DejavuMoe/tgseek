@@ -1,10 +1,16 @@
 <script lang="ts">
   import { t } from "../lib/i18n.svelte";
-  import { dismissToast, holdToast, toasts, type Toast } from "../lib/ui.svelte";
+  import { dismissToast, holdToast, toasts, updateToastAction, type Toast } from "../lib/ui.svelte";
   import Icon from "./Icon.svelte";
 
+  /**
+   * Runs the toast's action and closes it. An action that answers `false` could not do what it offered any more
+   * (the delete went out before Undo was pressed): the button goes and the toast stays, so what holds is shown.
+   */
   function act(item: Toast) {
-    item.action?.run();
+    const action = item.action;
+    if (!action) return;
+    if (action.run() === false) { updateToastAction(item.id); return; }
     dismissToast(item.id);
   }
 </script>

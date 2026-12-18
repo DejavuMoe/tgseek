@@ -12,6 +12,7 @@
 </script>
 
 <script lang="ts" generics="T extends string | number | boolean | null">
+  import { untrack } from "svelte";
   import Icon from "./Icon.svelte";
 
   /**
@@ -19,14 +20,17 @@
    * Button trigger + listbox panel; focus stays on the trigger and the active
    * option is announced through aria-activedescendant.
    * Keys: Up/Down/Home/End move, Enter/Space pick, Escape/Tab close, letters jump.
+   * `controlled`: an `onchange` that returns `false` refuses the pick and the old value stays (no version counter
+   * needed to revert); without it the return value is ignored, so `(v) => (flag = v)` keeps working.
    */
   let {
-    options, value = $bindable(), onchange, placeholder, label = "", disabled = false,
+    options, value = $bindable(), onchange, controlled = false, placeholder, label = "", disabled = false,
     size = "md", mono = false, class: extra = "",
   }: {
     options: Array<SelectOption<T>>;
     value?: T;
-    onchange?: (value: T) => void;
+    onchange?: (value: T) => unknown;
+    controlled?: boolean;
     placeholder?: string;
     /** Accessible name when no visible label wraps the control. */
     label?: string;
@@ -40,9 +44,15 @@
   const ROW = 32;
   const MAX_HEIGHT = 288;
 
-  let open = $state(false);
-  let up = $state(false);
-  let active = $state(-1);
+  /** SM-11: the menu is closed, or open with the active option and the side it opens to. */
+  type Listbox = { open: false } | { open: true; active: number; up: boolean };
+  let listbox = $state<Listbox>({ open: false });
+  const open = $derived(listbox.open);
+  const up = $derived(listbox.open && listbox.up);
+  const active = $derived(listbox.open ? listbox.active : -1);
+  function setActive(index: number) {
+    if (listbox.open) listbox = { ...listbox, active: index };
+  }
   let root = $state<HTMLElement>();
   let trigger = $state<HTMLButtonElement>();
   let menu = $state<HTMLElement>();
@@ -77,13 +87,11 @@
     if (disabled || open) return;
     const { above, below } = room();
     const needed = Math.min(Math.max(options.length, 1) * ROW + 8, MAX_HEIGHT) + 12;
-    up = below < needed && above > below;
-    active = selectedIndex >= 0 ? selectedIndex : step(-1, 1);
-    open = true;
+    listbox = { open: true, up: below < needed && above > below, active: selectedIndex >= 0 ? selectedIndex : step(-1, 1) };
   }
 
   function hide(refocus = false) {
-    open = false;
+    listbox = { open: false };
     if (refocus) trigger?.focus();
   }
 
@@ -92,9 +100,22 @@
     if (!option || option.disabled) return;
     hide(true);
     if (option.value === value) return;
+    const before = value;
     value = option.value;
-    onchange?.(option.value);
+    const answer = onchange?.(option.value);
+    if (controlled && answer === false) value = before;
   }
+
+  // A control that turns disabled closes its menu; a list that shrank keeps the active option inside it.
+  $effect(() => {
+    if (!listbox.open) return;
+    if (disabled) { untrack(() => hide()); return; }
+    const last = options.length - 1;
+    if (listbox.active <= last) return;
+    // The last enabled option; none left: no active option.
+    const clamped = step(last + 1, -1);
+    untrack(() => setActive(clamped > last ? -1 : clamped));
+  });
 
   /** Typed characters within a short pause form one search string ("ope" finds "openai"). */
   let typed = "";
@@ -111,7 +132,7 @@
     const from = Math.max(wanted.length > 1 ? active : active + 1, 0);
     const rotated = [...order.slice(from), ...order.slice(0, from)];
     const hit = rotated.find((index) => !options[index]!.disabled && options[index]!.label.toLowerCase().startsWith(wanted));
-    if (hit !== undefined) active = hit;
+    if (hit !== undefined) setActive(hit);
   }
 
   function onkeydown(event: KeyboardEvent) {
@@ -127,10 +148,10 @@
       event.preventDefault();
       event.stopPropagation();
       hide();
-    } else if (key === "ArrowDown") { event.preventDefault(); active = step(active, 1); }
-    else if (key === "ArrowUp") { event.preventDefault(); active = step(active, -1); }
-    else if (key === "Home") { event.preventDefault(); active = step(-1, 1); }
-    else if (key === "End") { event.preventDefault(); active = step(options.length, -1); }
+    } else if (key === "ArrowDown") { event.preventDefault(); setActive(step(active, 1)); }
+    else if (key === "ArrowUp") { event.preventDefault(); setActive(step(active, -1)); }
+    else if (key === "Home") { event.preventDefault(); setActive(step(-1, 1)); }
+    else if (key === "End") { event.preventDefault(); setActive(step(options.length, -1)); }
     else if (key === "Enter" || key === " ") { event.preventDefault(); pick(active); }
     else if (key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) jumpTo(key);
   }
@@ -191,7 +212,7 @@
           aria-selected={option.value === value}
           aria-disabled={option.disabled ? "true" : undefined}
           onclick={() => pick(index)}
-          onpointermove={() => { if (!option.disabled) active = index; }}
+          onpointermove={() => { if (!option.disabled && index !== active) setActive(index); }}
         >
           <span class="select-option-text">
             <span class:mono>{option.label}</span>

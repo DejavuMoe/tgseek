@@ -6,7 +6,7 @@
 <script lang="ts">
   import { i18n, LANGS, setLang, t, type Key } from "../lib/i18n.svelte";
   import { EN, ZH } from "../lib/i18n/index";
-  import { applyTheme, navigateSafely, route, setTerminal, terminal, type Route } from "../lib/ui.svelte";
+  import { applyTheme, dialog, navigateSafely, route, setTerminal, terminal, type Route } from "../lib/ui.svelte";
   import Icon from "./Icon.svelte";
 
   /**
@@ -165,6 +165,11 @@
   $effect(() => {
     void active;
     listbox?.querySelector<HTMLElement>(`[data-index="${active}"]`)?.scrollIntoView({ block: "nearest" });
+  });
+
+  // Never over the confirm dialog: a command behind an open question would act before it is answered.
+  $effect(() => {
+    if (dialog.current) onclose();
   });
 
   // Focus goes into the box on open and back where it was on close (unless a command moved it on purpose).
