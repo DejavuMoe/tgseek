@@ -10,18 +10,26 @@ import { scopeFromKey } from "../src/scope";
 import { GroupRuleEngine, groupRulesSchema } from "../src/features/group-rules";
 import { SkillManager } from "../src/skills/manager";
 import { ChatRateLimiter } from "../src/util/ratelimit";
-import { TOOL_AUDIT_MAX_CHARS } from "../src/db/repo/tool-audits";
+import { MAX_AUDIT_JSON_BYTES } from "../src/db/repo/tool-audits";
 import { ActionTokenStore } from "../src/format/action-tokens";
 import { createToolExecutor } from "../src/tools";
-import { ToolAuditRecorder } from "../src/tools/audit";
+import { type ToolAudit, ToolAuditRecorder } from "../src/tools/audit";
 import { TaskTracker } from "../src/util/tasks";
 import {
   FakeLlm, freshRepos, GROUP_ID, GROUP_SCOPE, inbound, INSTANCE, makePort, makeServices, OWNER_DM, OWNER_ID, PLATFORM, sender, silentLog, toolCtx,
 } from "./helpers";
 
-test("only the owner DM can inspect the first 100 of 101 chats and their bounded history", async () => {
+function inspection() {
   const repos = freshRepos();
   const services = makeServices(repos, makePort(repos).port);
+  const executor = createToolExecutor(silentLog);
+  const inspect = (args: object, ctx = toolCtx(services)) =>
+    executor.execute({ id: "i", name: "sys_inspect_chats", argumentsJson: JSON.stringify(args) }, ctx);
+  return { repos, services, inspect };
+}
+
+test("only the owner DM can inspect the first 100 of 101 chats and their bounded history", async () => {
+  const { repos, services, inspect } = inspection();
   for (let i = 1; i <= 100; i++) {
     repos.settings.ensureChat({ instanceId: INSTANCE, platform: PLATFORM, chatId: String(i), chatType: "group", title: "Group " + i });
   }
@@ -29,16 +37,15 @@ test("only the owner DM can inspect the first 100 of 101 chats and their bounded
     recordInbound(repos, inbound({ chatId: GROUP_ID, messageId: id, text: id.repeat(301), chatUsername: "target" }));
   }
   repos.acl.grant(GROUP_SCOPE, "role", "everyone", ["chat"], OWNER_ID);
-  const executor = createToolExecutor(silentLog);
-  const inspect = (args: object, ctx = toolCtx(services)) =>
-    executor.execute({ id: "i", name: "sys_inspect_chats", argumentsJson: JSON.stringify(args) }, ctx);
   for (const ctx of [toolCtx(services, { scopeKey: GROUP_SCOPE }), toolCtx(services, { callerId: "7" })]) {
-    expect((await inspect({ chat: GROUP_SCOPE }, ctx)).isError).toBe(true);
+    expect(await inspect({ chat: GROUP_SCOPE }, ctx)).toMatchObject({
+      isError: true, refused: "not_visible", content: "Tool sys_inspect_chats does not exist or the current user may not use it.",
+    });
   }
   const list = await inspect({});
   expect(list.isError).toBe(false);
-  const { count, chats } = JSON.parse(list.content);
-  expect(count).toBe(101);
+  const { count, shown, truncated, chats } = JSON.parse(list.content);
+  expect({ count, shown, truncated }).toEqual({ count: 101, shown: 100, truncated: true });
   expect(chats.map((c: { scopeKey: string }) => c.scopeKey)).toEqual(repos.settings.listChats().slice(0, 100).map(c => c.scopeKey));
   expect(chats).toContainEqual(expect.objectContaining({ scopeKey: GROUP_SCOPE, username: "@target", messagesStored: 3 }));
   const detail = JSON.parse((await inspect({ chat: "@target", messages: 2 })).content);
@@ -46,6 +53,52 @@ test("only the owner DM can inspect the first 100 of 101 chats and their bounded
   expect(detail.config).not.toHaveProperty("sessionUuid");
   expect(detail.acl).toEqual(repos.acl.list(GROUP_SCOPE));
   expect(detail.recentMessages).toEqual(["2", "3"].map(id => expect.objectContaining({ msgId: id, text: id.repeat(300) })));
+});
+
+test("chat listings clip long titles and drop only complete trailing entries when escaped JSON is too large", async () => {
+  const { repos, inspect } = inspection();
+  for (const title of ["a".repeat(128), "\n".repeat(128)]) {
+    for (let i = 0; i < 100; i++) {
+      repos.settings.ensureChat({ ...group, chatId: "-10012345678" + i, title, username: "u".repeat(32) });
+    }
+    const result = await inspect({});
+    expect(result.isError).toBe(false);
+    expect(result.content.length).toBeLessThan(32_000);
+    const { chats, shown, count, truncated } = JSON.parse(result.content);
+    expect({ count, truncated }).toEqual({ count: 100, truncated: true });
+    expect(shown).toBe(chats.length);
+    expect(shown).toBeGreaterThan(0);
+    if (title.startsWith("a")) expect(shown).toBe(100);
+    else expect(shown).toBeLessThan(100);
+    expect(chats[0].title.length).toBeLessThanOrEqual(80);
+    expect(chats.map((c: { chatId: string }) => c.chatId)).toEqual(repos.settings.listChats().slice(0, shown).map(c => c.chatId));
+  }
+});
+
+test("large chat details keep the newest complete messages and still parse when the config alone exceeds the cap", async () => {
+  const { repos, inspect } = inspection();
+  for (let i = 1; i <= 50; i++) {
+    recordInbound(repos, inbound({ ...group, messageId: String(i), text: "x".repeat(400), timestampMs: i }));
+  }
+  for (let i = 0; i < 20; i++) {
+    repos.memories.save({ scopeKey: GROUP_SCOPE, targetUserId: null, fact: i + "f".repeat(500), createdBy: OWNER_ID });
+  }
+  for (const size of [6000, 40_000]) {
+    repos.settings.updateChatConfig(GROUP_SCOPE, { personaOverride: { rules: "r".repeat(size) } });
+    const result = await inspect({ chat: GROUP_SCOPE, messages: 50 });
+    expect(result.isError).toBe(false);
+    expect(result.content.length).toBeLessThan(32_000);
+    const detail = JSON.parse(result.content);
+    expect(detail).toMatchObject({ scopeKey: GROUP_SCOPE, truncated: true });
+    expect(detail.config).not.toHaveProperty("sessionUuid");
+    if (size === 6000) {
+      const n = detail.recentMessages.length;
+      expect(n).toBeGreaterThan(0);
+      expect(n).toBeLessThan(50);
+      expect(detail.recentMessages.map((m: { msgId: string }) => m.msgId)).toEqual(Array.from({ length: n }, (_, i) => String(51 - n + i)));
+      expect(detail.memories).toHaveLength(20);
+    }
+  }
 });
 
 const availability = { offered: [], deferred: [], excluded: {}, missing: [] };
@@ -74,17 +127,55 @@ test("audit keeps the first 40 requests and 80 calls, counts overflow and surviv
   expect(warnings).toEqual([expect.objectContaining({ turnId: "turn" })]);
 });
 
-test("oversized audits shed offered and excluded lists before losing the turn's calls", () => {
+const auditRow = { turnId: "large", laneKey: "lane", scopeKey: GROUP_SCOPE, runKind: "live", jobId: null, createdAt: 10 };
+const sampleAudit = {
+  v: 1, runKind: "live", initiator: "message", identity: { callerId: OWNER_ID, role: "owner" }, executionScope: GROUP_SCOPE,
+  slot: "chat", availability, offeredSets: [["skill_read"]], requests: [{ set: 0, toolCalls: 1, ok: true }],
+  loaded: ["admin"], calls: [{ name: "skill_read", status: "ok" }],
+} satisfies ToolAudit;
+
+test("stored audit stages shed optional lists and then the full catalogue before trimming calls by UTF-8 bytes", () => {
   const repos = freshRepos();
-  const row = { turnId: "large", laneKey: "lane", scopeKey: GROUP_SCOPE, runKind: "live", jobId: null, createdAt: 10 };
-  const huge = "x".repeat(TOOL_AUDIT_MAX_CHARS);
-  const calls = [{ name: "skill_read", status: "ok" }];
-  repos.toolAudits.save({ ...row, audit: { v: 1, calls, availability: { ...availability, excluded: { scope: [huge] } }, offeredSets: [["skill_read"]] } });
-  expect(repos.toolAudits.get(row.turnId)).toEqual({ ...row, audit: { v: 1, truncated: true, calls, availability } });
-  repos.toolAudits.save({ ...row, audit: { v: 1, calls: [huge] } });
-  expect(repos.toolAudits.get(row.turnId)).toEqual({ ...row, audit: { v: 1, truncated: true } });
+  const store = (audit: ToolAudit) => {
+    repos.toolAudits.save({ ...auditRow, audit: { ...audit } });
+    const raw = repos.db.query<{ audit_json: string }, []>("SELECT audit_json FROM tool_audits").get()!.audit_json;
+    expect(Buffer.byteLength(raw)).toBeLessThanOrEqual(MAX_AUDIT_JSON_BYTES);
+    const saved: ToolAudit = JSON.parse(raw);
+    expect(repos.toolAudits.get(auditRow.turnId)).toEqual({ ...auditRow, audit: { ...saved } });
+    return saved;
+  };
+  const trimmed = { ...sampleAudit, truncated: true, offeredSets: [] };
+  const first = { ...availability, offered: ["skill_read"], missing: ["old_tool"] };
+  expect(store({ ...sampleAudit, availability: { ...first, excluded: { scope: ["界".repeat(6000)] } } }))
+    .toEqual({ ...trimmed, availability: first });
+  const tools = Array.from({ length: 400 }, (_, i) => "mcp:" + "a".repeat(40) + i);
+  expect(store({ ...sampleAudit, availability: { ...first, offered: tools } })).toEqual(trimmed);
+  expect(store({ ...sampleAudit, availability: { ...first, deferred: [{ group: "mcp", tools }] } })).toEqual(trimmed);
+  const calls = tools.map(name => ({ name, status: "ok" as const }));
+  const capped = store({ ...sampleAudit, calls, moreCalls: 2 });
+  expect(capped.calls.length).toBeGreaterThan(0);
+  expect(capped.calls.length).toBeLessThan(calls.length);
+  expect(capped).toMatchObject({ ...trimmed, requests: [], loaded: [], calls: calls.slice(0, capped.calls.length), moreCalls: calls.length + 2 - capped.calls.length });
+});
+
+test("both audit readers repair legacy truncated rows without rewriting them", () => {
+  const repos = freshRepos();
+  repos.toolAudits.save({ ...auditRow, audit: { ...sampleAudit } });
+  const { offeredSets: _sets, ...legacy } = sampleAudit;
+  for (const audit of [{ ...legacy, truncated: true }, { v: 1, truncated: true }]) {
+    const raw = JSON.stringify(audit);
+    repos.db.query("UPDATE tool_audits SET audit_json = ?").run(raw);
+    const row = repos.toolAudits.get(auditRow.turnId)!;
+    expect(repos.toolAudits.forTurns([auditRow.turnId]).get(auditRow.turnId)).toEqual(row);
+    expect(row.audit).toMatchObject({
+      ...audit, runKind: "live", identity: expect.any(Object), slot: expect.any(String), initiator: expect.any(String),
+      executionScope: GROUP_SCOPE, offeredSets: [], availability,
+      ...("calls" in audit ? {} : { requests: [], loaded: [], calls: [] }),
+    });
+    expect(repos.db.query("SELECT audit_json FROM tool_audits").get()).toEqual({ audit_json: raw });
+  }
   repos.db.run("UPDATE tool_audits SET audit_json = '{'");
-  expect(repos.toolAudits.get(row.turnId)).toEqual({ ...row, audit: {} });
+  expect(repos.toolAudits.get(auditRow.turnId)).toEqual({ ...auditRow, audit: {} });
 });
 
 const group = { instanceId: INSTANCE, platform: PLATFORM, chatId: GROUP_ID, chatType: "group" } as const;
