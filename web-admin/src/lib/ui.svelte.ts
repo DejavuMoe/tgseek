@@ -1,9 +1,14 @@
 /** Shared UI state: toasts, undo, confirm dialog, theme + accent, hash routes and the log terminal. */
 import { SvelteSet } from "svelte/reactivity";
 import { t } from "./i18n.svelte";
+import { UndoQueue, type Removal } from "./undo-queue";
+import { guardHash, UnsavedRegistry, type NavRequest } from "./unsaved";
 
-/** A button inside a toast (Undo). Running it closes the toast. */
-export interface ToastAction { label: string; run: () => void }
+/**
+ * A button inside a toast (Undo). Running it closes the toast, unless it returns `false`: then it could not do
+ * what it offers any more (the delete went out already), the button goes and the toast stays to say what holds.
+ */
+export interface ToastAction { label: string; run: () => void | boolean }
 export interface Toast { id: number; kind: "ok" | "danger" | "info"; text: string; action?: ToastAction }
 export const toasts = $state<Toast[]>([]);
 let seq = 0;
@@ -57,6 +62,23 @@ export function toast(text: string, kind: Toast["kind"] = "ok", action?: ToastAc
   return id;
 }
 
+/**
+ * Replaces (or, with none, removes) the action of a toast that is still shown; `text` rewords it. A toast whose
+ * action went keeps the rest of its time.
+ */
+export function updateToastAction(id: number, action?: ToastAction, text?: string): void {
+  const item = toasts.find((entry) => entry.id === id);
+  if (!item) return;
+  if (action) item.action = action;
+  else delete item.action;
+  if (text !== undefined) item.text = text;
+}
+
+/** Session end: a toast that offers an action (Undo, a restore) would act in the next session; it goes. */
+export function dropActionToasts(): void {
+  for (const item of toasts.filter((entry) => entry.action)) dismissToast(item.id);
+}
+
 const errorMessage = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 // ---- Undo instead of confirm ------------------------------------------------------
@@ -70,9 +92,10 @@ export function undoToast(text: string, undo: () => Promise<unknown>): void {
   toast(text, "ok", {
     label: t("common.undo"),
     run: () => {
-      if (used) return;
+      if (used) return false;
       used = true;
       undo().then(() => toast(t("common.undone")), (err) => toast(errorMessage(err), "danger"));
+      return true;
     },
   });
 }
@@ -80,10 +103,28 @@ export function undoToast(text: string, undo: () => Promise<unknown>): void {
 /**
  * Keys (`memory:12`) of items removed in the console: hidden at once, while their delete request is still
  * waiting and after it went through. Lists filter on it, so a reload in the meantime cannot bring one back.
+ * A mirror of `removals.hidden()` that views can read reactively.
  */
 export const removed = new SvelteSet<string>();
-/** Delete requests still waiting for their Undo window to end. */
-const waiting = new Map<string, () => Promise<void>>();
+
+/** Deletes the service cannot take back, each with its own state (SM-04). */
+export const removals = new UndoQueue({
+  now: () => Date.now(),
+  schedule: (fn, ms) => { const handle = setTimeout(fn, ms); return () => clearTimeout(handle); },
+}, UNDO_MS);
+/** The Undo toast of each pending removal. */
+const removalToasts = new Map<string, number>();
+
+removals.subscribe((removal: Removal) => {
+  if (removals.hidden(removal.key)) removed.add(removal.key);
+  else removed.delete(removal.key);
+  if (removal.state === "pending") return;
+  // Undo cannot do anything any more: the toast loses the button the moment it stops being true.
+  const id = removalToasts.get(removal.key);
+  removalToasts.delete(removal.key);
+  if (id !== undefined && removal.state !== "undone") updateToastAction(id);
+  if (removal.state === "failed") toast(removal.message, "danger");
+});
 
 /**
  * Undo for a delete the service cannot take back: the item disappears at once (`removed`), the request is
@@ -91,39 +132,21 @@ const waiting = new Map<string, () => Promise<void>>();
  * brings the item back and says why. `done` runs after the request went through (refresh counters).
  */
 export function removeWithUndo(key: string, text: string, commit: () => Promise<unknown>, done?: () => void): void {
-  if (waiting.has(key) || removed.has(key)) return;
-  removed.add(key);
-  let settled = false;
-  const send = async () => {
-    if (settled) return;
-    settled = true;
-    clearTimeout(timer);
-    waiting.delete(key);
-    try {
-      await commit();
-      done?.();
-    } catch (err) {
-      removed.delete(key);
-      toast(errorMessage(err), "danger");
-    }
-  };
-  const timer = setTimeout(() => void send(), UNDO_MS);
-  waiting.set(key, send);
-  toast(text, "ok", {
-    label: t("common.undo"),
-    run: () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      waiting.delete(key);
-      removed.delete(key);
-    },
-  });
+  if (!removals.add(key, commit, done)) return;
+  const id = toast(text, "ok", { label: t("common.undo"), run: () => removals.undo(key) === "undone" });
+  removalToasts.set(key, id);
 }
 
-/** Sends every delete still inside its Undo window (before signing out; the page closing does it too). */
-export async function flushRemovals(): Promise<void> {
-  await Promise.all([...waiting.values()].map((send) => send()));
+/** Sends the deletes still inside their Undo window now (only `keys` when given); before signing out, a "delete all". */
+export async function flushRemovals(keys?: readonly string[]): Promise<void> {
+  await removals.flush(keys);
+}
+
+/** Session end: pending deletes are forgotten unsent (the session that could send them is gone). */
+export function disposeRemovals(): void {
+  removals.dispose();
+  removalToasts.clear();
+  removed.clear();
 }
 // The page is going away: what the operator removed is removed (DELETE requests are sent with `keepalive`).
 window.addEventListener("pagehide", () => { void flushRemovals(); });
@@ -135,50 +158,120 @@ export interface ConfirmRequest {
 /**
  * The open confirm request. Raw state on purpose: a deep `$state` proxy would hand back a proxy of the request,
  * which never equals the object `confirmAction` created, so `resolve` could not tell its own request is open and
- * the dialog stayed on screen after every choice.
+ * the dialog stayed on screen after every choice. `epoch` counts `closeAll()`: a request made for an earlier
+ * epoch (a component of a session that ended) is answered "no" at once.
  */
 class DialogState {
   current = $state.raw<ConfirmRequest | null>(null);
+  epoch = $state(0);
+
+  /** Closes the dialog as cancelled (session end); later requests of the old epoch are refused. */
+  closeAll(): void {
+    this.epoch++;
+    this.current?.resolve(false);
+    this.current = null;
+  }
 }
 export const dialog = new DialogState();
 
-export function confirmAction(options: Omit<ConfirmRequest, "resolve">): Promise<boolean> {
+export function confirmAction(options: Omit<ConfirmRequest, "resolve">, epoch = dialog.epoch): Promise<boolean> {
+  if (epoch !== dialog.epoch) return Promise.resolve(false);
   // A second request never leaves the first caller waiting forever: the first one counts as cancelled.
   dialog.current?.resolve(false);
   return new Promise((resolve) => {
-    const request: ConfirmRequest = { ...options, resolve: (ok) => { if (dialog.current === request) dialog.current = null; resolve(ok); } };
+    let answered = false;
+    const request: ConfirmRequest = {
+      ...options,
+      resolve: (ok) => {
+        if (dialog.current === request) dialog.current = null;
+        if (answered) return;
+        answered = true;
+        resolve(ok);
+      },
+    };
     dialog.current = request;
   });
 }
 
 // ---- Unsaved changes --------------------------------------------------------------
 
-/** Editors with unsaved changes, by a key of their choosing. Leaving the page or the tab asks first. */
-const unsaved = new Set<string>();
-
 function beforeUnload(event: BeforeUnloadEvent): void {
   event.preventDefault();
   event.returnValue = "";
 }
 
+/** Editors with unsaved changes, by an owner key of their choosing (SM-03). Leaving the page or the tab asks first. */
+export const unsaved = new UnsavedRegistry((dirty) => {
+  if (dirty) window.addEventListener("beforeunload", beforeUnload);
+  else window.removeEventListener("beforeunload", beforeUnload);
+});
+
 export function markUnsaved(key: string, dirty: boolean): void {
-  const before = unsaved.size;
-  if (dirty) unsaved.add(key);
-  else unsaved.delete(key);
-  if (!before && unsaved.size) window.addEventListener("beforeunload", beforeUnload);
-  if (before && !unsaved.size) window.removeEventListener("beforeunload", beforeUnload);
+  unsaved.set(key, dirty);
 }
 
 export function clearUnsaved(): void {
-  for (const key of [...unsaved]) markUnsaved(key, false);
+  unsaved.clear();
 }
 
-/** True when nothing is unsaved or the operator agreed to discard it (which clears every mark). */
-export async function confirmDiscard(): Promise<boolean> {
-  if (!unsaved.size) return true;
-  const ok = await confirmAction({ title: t("common.discardTitle"), body: t("common.discardBody"), confirmLabel: t("common.discard"), danger: true });
-  if (ok) clearUnsaved();
-  return ok;
+const askDiscard = () => confirmAction({ title: t("common.discardTitle"), body: t("common.discardBody"), confirmLabel: t("common.discard"), danger: true });
+
+/** A discard the operator agreed to; the caller says whether the move that drops the edits went through. */
+export interface DiscardTicket {
+  /** The edits are gone (the page changed, the editor closed). */
+  commit(): void;
+  /** The move failed (sign-out refused): every mark comes back. */
+  abort(): void;
+}
+
+/**
+ * Two-phase discard: asks when the request would drop unsaved edits and returns a ticket once the operator
+ * agreed (or nothing was unsaved), `null` when they kept editing.
+ */
+export async function beginDiscard(request: NavRequest): Promise<DiscardTicket | null> {
+  const noop: DiscardTicket = { commit() {}, abort() {} };
+  if (unsaved.request(request) === "proceed") return noop;
+  const ok = await askDiscard();
+  if (!unsaved.resolve(ok)) return null;
+  return { commit: () => unsaved.commit(), abort: () => unsaved.abort() };
+}
+
+/**
+ * True when nothing is unsaved or the operator agreed to discard it. `owners`: only these editors are dropped
+ * (an in-page switch); without it every editor is (a route change).
+ */
+export async function confirmDiscard(owners?: readonly string[]): Promise<boolean> {
+  const ticket = await beginDiscard(owners ? { kind: "inPage", owners } : { kind: "route", hash: location.hash });
+  ticket?.commit();
+  return ticket !== null;
+}
+
+// ---- Session end ------------------------------------------------------------------
+
+/** Stores that live outside a page (background imports) and must forget the session when it ends. */
+const sessionCleanups = new Set<() => void>();
+
+/** Registers `fn` to run when the session ends (SM-01 `cleanupStores`); returns the unregister. */
+export function registerSessionCleanup(fn: () => void): () => void {
+  sessionCleanups.add(fn);
+  return () => { sessionCleanups.delete(fn); };
+}
+
+export function runSessionCleanups(): void {
+  for (const fn of [...sessionCleanups]) {
+    try { fn(); } catch { /* one store failing does not keep the others */ }
+  }
+}
+
+/** The page's own visibility, for a `createPoller`. */
+export function documentVisibility(): { visible(): boolean; onVisibility(listener: () => void): () => void } {
+  return {
+    visible: () => document.visibilityState === "visible",
+    onVisibility: (listener) => {
+      document.addEventListener("visibilitychange", listener);
+      return () => document.removeEventListener("visibilitychange", listener);
+    },
+  };
 }
 
 // ---- Connection -------------------------------------------------------------------
@@ -286,7 +379,6 @@ function parseRoute(): RouteState {
 }
 
 export const route = $state<RouteState>(parseRoute());
-window.addEventListener("hashchange", () => { Object.assign(route, parseRoute()); });
 
 /**
  * Set by every navigation the console makes (a link, a tab, a command); a hash change without it came from the
@@ -294,15 +386,54 @@ window.addEventListener("hashchange", () => { Object.assign(route, parseRoute())
  */
 export const navIntent = { forward: false };
 
-export function navigate(to: Route, sub = ""): void {
+/** The address the console itself is moving to (it asked first); any other hash change is the browser's. */
+let consoleTarget: string | null = null;
+/** The address the screen shows: where a refused hash change goes back to. */
+let shownHash = location.hash;
+
+const hashOf = (to: Route, sub = "") => "#/" + to + (sub ? "/" + sub : "");
+
+/** Moves to `hash` as the console's own navigation (no second question). */
+export function navigateHash(hash: string): void {
   navIntent.forward = true;
-  location.hash = "#/" + to + (sub ? "/" + sub : "");
+  if (location.hash === hash) return;
+  consoleTarget = hash;
+  location.hash = hash;
+}
+
+export function navigate(to: Route, sub = ""): void {
+  navigateHash(hashOf(to, sub));
 }
 
 /** `navigate`, but asks before unsaved edits on the current screen are dropped. */
 export async function navigateSafely(to: Route, sub = ""): Promise<void> {
   if (await confirmDiscard()) navigate(to, sub);
 }
+
+/**
+ * Back, Forward and plain `#/…` links change the hash without asking. With unsaved edits on screen the previous
+ * address is put back at once (the screen never changes under them), the operator is asked, and only on
+ * "discard" the move is made.
+ */
+async function onHashChange(): Promise<void> {
+  const next = location.hash;
+  const fromConsole = consoleTarget === next;
+  consoleTarget = null;
+  if (guardHash(shownHash, next, fromConsole, unsaved.dirty) === "apply") {
+    shownHash = next;
+    Object.assign(route, parseRoute());
+    return;
+  }
+  const back = shownHash;
+  history.replaceState(history.state, "", location.pathname + location.search + back);
+  // A click on a link marked the move as going forward; it did not happen (yet).
+  navIntent.forward = false;
+  const ticket = await beginDiscard({ kind: "route", hash: next });
+  if (!ticket) return;
+  ticket.commit();
+  navigateHash(next);
+}
+window.addEventListener("hashchange", () => { void onHashChange(); });
 
 /** Query part of the hash route: `#/agent/rbac?scope=chat:-100…` gives `scope`. */
 export function hashParams(): URLSearchParams {
