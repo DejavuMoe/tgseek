@@ -417,7 +417,7 @@ describe.skipIf(!signing)("tgseek-pkg against a signed local archive", () => {
     const result = await run(["install", "libprivate"], env(box, {}, repo));
     expect(result.code).toBe(0);
     expect(result.out).toContain("LD_LIBRARY_PATH: " + path.join(box, dir));
-    expect(toolboxSearchPaths(box).LD_LIBRARY_PATH.split(":")).toContain(path.join(box, dir));
+    expect(toolboxSearchPaths(box).LD_LIBRARY_PATH.endsWith(":" + path.join(box, dir))).toBe(true);
   });
 
   test("a dependency that is already there is still recorded, so autoremove never takes it from another package (TB-2)", async () => {
@@ -638,6 +638,17 @@ describe("the toolbox manager (TB-1, TB-3, TB-4)", () => {
     expect(help.stdout).toContain("tgseek-pkg install");
     const bad = spawnSync(process.execPath, [source, "frobnicate"], { env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot }, encoding: "utf8" });
     expect(bad.status).toBe(2);
+  });
+
+  test("only directories containing libraries count toward the private path limit", () => {
+    const box = fresh("private-limit");
+    const base = path.join(box, "usr/lib/x86_64-linux-gnu");
+    for (let i = 0; i < 70; i++) mkdirSync(path.join(base, "doc" + i), { recursive: true });
+    const pulse = path.join(base, "pulseaudio");
+    mkdirSync(pulse);
+    writeFileSync(path.join(pulse, "libpulsecommon.so"), "");
+    expect(toolboxLibraries(box).privateDirs).toEqual([pulse]);
+    expect(toolboxSearchPaths(box).LD_LIBRARY_PATH.endsWith(":" + pulse)).toBe(true);
   });
 
   test.skipIf(!posix)("private libraries follow primary paths, without links, hidden or nested directories", () => {

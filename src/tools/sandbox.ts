@@ -27,19 +27,30 @@ export const SANDBOX_JOB_TOOL_NAMES = ["sandbox_job_start", "sandbox_job_tail", 
 
 const ACCESS = { anyOf: ["system", "code"], scopes: ["dm", "chat"], phase: 1 } as const;
 
-const CURSORS = "sandbox.read_cursors";
-const MAX_CURSORS = 200;
+const warnedCursorStores = new WeakSet<object>();
+const MAX_CURSORS = 64;
 const cursorList = z.array(z.object({ key: z.string(), identity: z.string(), offset: z.number().int().nonnegative() })).max(MAX_CURSORS);
 
 /** A synchronous read and save. Keep only recent offsets, never file contents, paths or caller names. */
 function resumeFile(ctx: ToolContext, reset: boolean) {
   if (!ctx.caller.id) throw new ToolError("A file cursor needs an identified caller.");
-  const settings = ctx.services.repos.settings;
+  const { settings } = ctx.services.repos;
+  const partition = createHash("sha256").update(JSON.stringify([ctx.caller.id, ctx.scope.key])).digest("hex");
+  const store = settings.sandboxCursors(ctx.caller.isOwner, partition);
   return (file: string, identity: string, size: number) => {
     const key = createHash("sha256").update(JSON.stringify([
-      ctx.caller.isOwner, ctx.caller.id, ctx.scope.key, ctx.turn?.threadId, ctx.job?.id, ctx.goalId, ctx.backgroundTaskId, file,
+      ctx.turn?.threadId, ctx.job?.id, ctx.goalId, ctx.backgroundTaskId, file,
     ])).digest("hex");
-    const entries = cursorList.parse(JSON.parse(settings.get(CURSORS) ?? "[]"));
+    const raw = store.get();
+    let entries: z.infer<typeof cursorList> = [];
+    try {
+      if (raw !== null) entries = cursorList.parse(JSON.parse(raw));
+    } catch {
+      if (!warnedCursorStores.has(settings)) {
+        warnedCursorStores.add(settings);
+        ctx.log.warn("Invalid sandbox file cursors. Restarting reads in the affected conversation.");
+      }
+    }
     const saved = entries.find((entry) => entry.key === key);
     const reason = reset ? "manual" : saved && size < saved.offset ? "file_shrank"
       : saved && saved.identity !== identity ? "file_replaced" : undefined;
@@ -48,7 +59,7 @@ function resumeFile(ctx: ToolContext, reset: boolean) {
       reason,
       save(offset: number) {
         const recent = entries.filter((entry) => entry.key !== key).slice(1 - MAX_CURSORS);
-        settings.set(CURSORS, JSON.stringify([...recent, { key, identity, offset }]));
+        store.save(JSON.stringify([...recent, { key, identity, offset }]));
       },
     };
   };
@@ -155,6 +166,7 @@ export function createSandboxTools(runner: SandboxRunner, options: SandboxToolOp
     defineTool({
       name: "sandbox_read_file",
       activity: "code",
+      readOnly: true,
       description:
         "Read a workspace-relative UTF-8 file with sensitive information redacted. " +
         `Pages default to ${SANDBOX_READ_PAGE_BYTES} bytes (max ${SANDBOX_MAX_READ_BYTES}). Continue with offset=nextOffset unless null, or use tail for the last bytes. ` +

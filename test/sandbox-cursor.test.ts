@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { appendFileSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -7,10 +7,11 @@ import { migrate } from "../src/db/migrations";
 import { createRepos } from "../src/db/repo";
 import { redact, registerSecret } from "../src/logger";
 import { SANDBOX_READ_PAGE_BYTES, SandboxRunner } from "../src/sandbox/runner";
+import { JobRunner } from "../src/scheduler/job-runner";
 import { RuntimeSettings } from "../src/settings";
 import { ToolExecutor } from "../src/tools/executor";
 import { createSandboxTools } from "../src/tools/sandbox";
-import { addOwner, GROUP_SCOPE, makePort, makeServices, silentLog, toolCtx } from "./helpers";
+import { addOwner, FakeLlm, GROUP_SCOPE, INSTANCE, makePort, makeServices, OWNER_DM, OWNER_ID, PLATFORM, silentLog, toolCtx } from "./helpers";
 
 const cleanup: (() => void)[] = [];
 afterEach(() => { while (cleanup.length) cleanup.pop()!(); });
@@ -44,7 +45,7 @@ function fixture() {
       expect(result.isError).toBe(false);
       return JSON.parse(result.content.split("\n").at(-1)!);
     }
-    return { runner, file, services, owner, read, call, restart: start };
+    return { runner, file, services, owner, read, call, executor, restart: start };
   }
   return start();
 }
@@ -66,11 +67,11 @@ test("resume after restart, no advance on error, manual reset, shrink and larger
   expect(await read({ cursor_reset: true, length: 2 })).toMatchObject({ cursorReset: true, cursorNext: 2, content: "1\n" });
   for (const args of [{ offset: 0 }, { tail: 2 }]) expect((await call(args)).isError).toBe(true);
   expect(await read()).toMatchObject({ cursorStart: 2, cursorNext: 10 });
-  writeFileSync(file, "new");
-  expect(await read()).toMatchObject({ cursorReset: true, reason: "file_shrank", cursorStart: 0, content: "new" });
+  writeFileSync(file, "new\n");
+  expect(await read()).toMatchObject({ cursorReset: true, reason: "file_shrank", cursorStart: 0, content: "new\n" });
   renameSync(file, file + ".old");
-  writeFileSync(file, "replacement");
-  expect(await read()).toMatchObject({ cursorReset: true, reason: "file_replaced", cursorStart: 0, content: "replacement" });
+  writeFileSync(file, "replacement\n");
+  expect(await read()).toMatchObject({ cursorReset: true, reason: "file_replaced", cursorStart: 0, content: "replacement\n" });
 });
 
 test("appended pages keep whole lines and mask a protected value crossing the page edge", async () => {
@@ -99,27 +100,101 @@ test("appended pages keep whole lines and mask a protected value crossing the pa
 
 test("callers, conversations, threads and autonomous lanes each keep a separate cursor", async () => {
   const { file, runner, owner, read, call, services } = fixture();
-  writeFileSync(file, "owner");
-  runner.writeFile("other", "separate");
-  expect(await read({ path: "other" })).toMatchObject({ cursorStart: 0, cursorNext: 8 });
+  writeFileSync(file, "owner\n");
+  runner.writeFile("other", "separate\n");
+  expect(await read({ path: "other" })).toMatchObject({ cursorStart: 0, cursorNext: 9 });
   for (const ctx of [owner, toolCtx(services), toolCtx(services, { scopeKey: GROUP_SCOPE, callerId: "222" }),
     { ...owner, turn: { threadId: "1" } }, { ...owner, turn: { threadId: "2" } },
     { ...owner, job: { id: "a", title: "job" } }, { ...owner, job: { id: "b", title: "job" } },
     { ...owner, goalId: "a" }, { ...owner, backgroundTaskId: "a" }]) {
-    expect(await read({}, ctx)).toMatchObject({ cursorStart: 0, content: "owner" });
-    expect(await read({}, ctx)).toMatchObject({ cursorStart: 5, unchanged: true });
+    expect(await read({}, ctx)).toMatchObject({ cursorStart: 0, content: "owner\n" });
+    expect(await read({}, ctx)).toMatchObject({ cursorStart: 6, unchanged: true });
   }
   const member = toolCtx(services, { scopeKey: GROUP_SCOPE, callerId: "333", caps: ["code"] });
-  runner.writeFile("log", "member", member);
-  expect(await read({}, member)).toMatchObject({ cursorStart: 0, content: "member" });
+  runner.writeFile("log", "member\n", member);
+  expect(await read({}, member)).toMatchObject({ cursorStart: 0, content: "member\n" });
   for (const path of ["@workspace/log", "../owner/log"]) expect((await call({ path }, member)).isError).toBe(true);
 });
 
-test("cursor storage evicts the oldest of more than 200 entries", async () => {
+test("the cursor waits for an unfinished secret at EOF, including across a page edge", async () => {
+  const { file, read } = fixture();
+  const secret = "probe-secret-value-123";
+  registerSecret(secret);
+  writeFileSync(file, "old\n");
+  await read();
+  appendFileSync(file, "新 token=probe-secret-val");
+  const start = Buffer.byteLength("old\n新 token=");
+  expect(await read()).toMatchObject({ content: "新 token=", nextOffset: start, cursorNext: start });
+  for (const args of [{}, { length: 5 }]) {
+    expect(await read(args)).toMatchObject({ content: "", nextOffset: start, cursorStart: start, cursorNext: start, unchanged: false });
+  }
+  appendFileSync(file, "ue-123\n");
+  expect(await read()).toMatchObject({ content: redact(secret) + "\n", cursorStart: start, cursorNext: start + secret.length + 1 });
+  expect((await read()).unchanged).toBe(true);
+});
+
+test("a cursor read alone leaves a scheduled [SKIP] skipped", async () => {
+  const { runner, file, services, executor } = fixture();
+  expect(createSandboxTools(runner).find((s) => s.name === "sandbox_read_file")?.readOnly).toBe(true);
+  writeFileSync(file, "entry\n");
+  const { repos, port, auth, owners, digest, web, timeZone } = services;
+  repos.settings.ensureChat({ instanceId: INSTANCE, platform: PLATFORM, chatId: OWNER_ID, chatType: "private", title: "owner" });
+  const llm = new FakeLlm((_, i) => i ? { text: "[SKIP]" } : {
+    toolCalls: [{ id: "r", name: "sandbox_read_file", argumentsJson: JSON.stringify({ path: "log", since_last: true }) }],
+  });
+  const jobs = new JobRunner({ repos, port, auth, owners, digest, web, timeZone, services, executor, llm, log: silentLog });
+  const job = repos.jobs.create({
+    title: "watch", scopeKey: OWNER_DM, jobKind: "agent", cronExpr: "20 7 * * *", runAt: null,
+    instructionPrompt: "Read the log", allowedTools: ["sandbox_read_file"], params: {}, createdBy: OWNER_ID,
+    requires: [{ tool: "sandbox_read_file", args: { path: "log" } }],
+  });
+  expect(await jobs.run(job)).toMatchObject({ status: "skipped", outcome: "skipped", facts: { toolCalls: 1, toolErrors: 0 } });
+});
+
+test("a member cannot evict the owner's cursor", async () => {
+  const { file, runner, services, read } = fixture();
+  writeFileSync(file, "entry\n");
+  await read();
+  const member = toolCtx(services, { scopeKey: GROUP_SCOPE, callerId: "333", caps: ["code"] });
+  for (let i = 0; i < 205; i++) {
+    const name = "log-" + i;
+    runner.writeFile(name, "entry\n", member);
+    await read({ path: name }, member);
+  }
+  expect((await read()).unchanged).toBe(true);
+  expect((await read({ path: "log-0" }, member)).cursorStart).toBe(0);
+  const { settings, db } = services.repos;
+  for (let i = 0; i < 130; i++) settings.sandboxCursors(false, String(i)).save("[]");
+  expect(db.query("SELECT count(*) AS n FROM kv_settings WHERE key GLOB 'sandbox.read_cursors.member.*'").get()).toEqual({ n: 128 });
+  expect((await read()).unchanged).toBe(true);
+});
+
+test("corrupt cursor state recovers on a read or explicit reset and warns only once", async () => {
+  const { file, services, owner, read } = fixture();
+  writeFileSync(file, "entry\n");
+  await read();
+  const { db, settings } = services.repos;
+  const row = db.query<{ key: string }, []>("SELECT key FROM kv_settings WHERE key GLOB 'sandbox.read_cursors*'").get()!;
+  const warn = spyOn(owner.log, "warn");
+  try {
+    for (const cursor_reset of [false, true]) {
+      settings.set(row.key, "{broken");
+      expect(await read({ cursor_reset })).toMatchObject({ content: "entry\n", cursorStart: 0 });
+      expect((await read()).unchanged).toBe(true);
+    }
+    expect(warn).toHaveBeenCalledTimes(1);
+  } finally {
+    warn.mockRestore();
+  }
+});
+
+test("each caller and conversation keeps its own most recent 64 cursors", async () => {
   const { file, owner, read } = fixture();
-  writeFileSync(file, "log");
+  writeFileSync(file, "log\n");
   const job = (id: number) => read({}, { ...owner, job: { id: String(id), title: "job" } });
-  for (let id = 0; id <= 200; id++) await job(id);
+  await read({}, toolCtx(owner.services));
+  for (let id = 0; id <= 64; id++) await job(id);
+  expect((await read({}, toolCtx(owner.services))).unchanged).toBe(true);
   expect((await job(1)).unchanged).toBe(true);
   expect((await job(0)).cursorStart).toBe(0);
 });

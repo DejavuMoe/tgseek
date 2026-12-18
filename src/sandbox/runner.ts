@@ -1209,6 +1209,11 @@ export class SandboxRunner {
       if (cutStart && exact(cutStart.from)) s = byteAt(cutStart.from);
       const cutEnd = from + e < now ? around(e) : null;
       if (cutEnd && exact(cutEnd.to)) e = byteAt(cutEnd.from) > s ? byteAt(cutEnd.from) : byteAt(cutEnd.to);
+      // The lookahead can reach an unfinished value at EOF even when this page would end inside it.
+      if (cursor && from + all.length === now) {
+        const held = text.slice(settled(text, privacy).length);
+        e = Math.max(s, Math.min(e, all.length - Buffer.byteLength(held)));
+      }
     }
     const bytes = all.subarray(s, e);
     const start = from + s;
