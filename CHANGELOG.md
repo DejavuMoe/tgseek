@@ -6,6 +6,51 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.6.11] - 2026-12-19
+
+### Added
+
+- **Official plugins in Simplified Chinese.** All 14 official plugins now carry a Chinese name and description, and the console and the marketplace show them when the console is set to Chinese. Every official plugin has a new version, and each one now needs tgseek `0.6.9` or newer; upgrade them under **Plugins** as usual.
+- **Switching a job on says what happened.** Turning a scheduled job on (the `job_manage` tool or the console's toggle) now tells whether it ran at once, was closed because its one-time run was missed, was scheduled, or nothing changed.
+
+### Changed
+
+- **Editing a scheduled job saves in one step.** The console's edit drawer sends one request; every field is checked before anything is written, so a refused field leaves the whole job as it was.
+- **Run now waits for a running job.** Starting a job that is already running is refused (`409 RUN_BUSY` in the console, an error for the tool) instead of starting a second run.
+- **A failure notice in a group never quotes the provider.** It is worded from why the run ended, never from a model provider's own error text.
+- **A clearer refusal for jobs of former owners.** A job made by someone who is no longer an owner, but still posting somewhere else, now says how to make it editable again: point its destination back where it runs.
+- **`/new` in a direct chat with topics starts over in that topic only.** Other topics keep their context, and each topic replays only the tool work done in it. A `/new` sent before this release still covers the whole direct chat.
+- **`/retry` keeps the skill.** A request made with `/skill` is done again with the same skill when it is still switched on there; otherwise it runs without it, and you are told so.
+- **Old skill drafts are cleaned up.** Drafts that were approved or rejected are removed 90 days later in the daily housekeeping; drafts still waiting for a decision stay.
+- **`@tgseek/sdk` and `create-tgseek-plugin` `2.3.1`.** No change to the plugin API; the scaffold fix below.
+
+### Fixed
+
+- **Scheduled jobs and goals keep what was decided while they ran.** A one-time job given a new time or schedule during its run keeps it; a run that fails no longer pauses a schedule that replaced its own; a running one-time job can no longer be moved to another conversation; a paused job that a restart interrupted stays closed when moved, unless it gets a new time. A goal cancelled, paused, rescheduled or deleted while its report was being sent keeps that decision.
+- **Job limits hold under concurrent changes.** The overall cap, the per-conversation cap and "one curfew or proactive topic job per group" are checked right before every create, change, resume, move and console toggle is written, and a change and the switch that comes with it are one write.
+- **Repairing and undoing a job is all or nothing.** A suggested fix is refused when the job changed after it was reviewed, and the fix (or its undo) is written together with the record needed to undo it.
+- **Web push no longer mixes up feeds.** An entry is remembered under its feed's link, so two feeds that use the same entry id no longer hide each other's posts; entries already seen before the upgrade are not posted again.
+- **Knowledge-base sync keeps documents safe.** A sync that returned a malformed entry no longer removes documents it did not see; a synced file deleted by hand comes back on the next sync even when the source did not change; and a document that could not be removed is kept on the list and tried again (removing a source fails instead of forgetting it).
+- **Reminders wait for their channel.** A reminder due while its channel is registered but not connected (for example a OneBot instance waiting for its reverse WebSocket) now waits instead of failing, and such reminders no longer hold up reminders of other channels. Restart recovery notices wait the same way.
+- **Memories about the person speaking are no longer archived as unused.** They are shown on every turn without being searched for, so they used to look unused; showing them now keeps them current without ranking them higher.
+- **Sandbox output and file pages hide nested secrets at a cut.** When one protected value contains another and a cut or page edge goes through it, the check now runs on the text before masking, so no half of a value leaks; the owner's direct chat still sees the server's own details. A member's command that leaves their workspace over its quota is now always recorded in the sandbox history.
+- **Long plain messages no longer split an emoji in half** at a message boundary.
+- **`/retry` after a message that said only "resend"** now repeats that message instead of asking you to send it again.
+- **Channel-native tools follow the conversation's instance.** With two instances of the same channel plugin, the model now sees the description and arguments of the instance the conversation is on.
+- **Plugin events while a plugin starts.** An event that reaches a plugin still starting waits for its set-up within the handler's time limit; events for a plugin that failed or stopped are counted as dropped in its runtime view, and handles kept from a stopped plugin can no longer read history or memory.
+- **`create-tgseek-plugin` handles any display name.** Quotes, backslashes, `$&` and `*/` in the name now produce a valid project in all six templates; control characters are refused.
+- **Official channel plugins** (plugin repository): OneBot reports itself running only once its socket is connected (`channel-onebot` `2.0.3`); a reply to the bot's own message wakes it on Feishu (`channel-feishu` `2.1.3`); Discord and Slack send the last frame of a streamed preview (`channel-discord` `2.1.5`, `channel-slack` `2.1.3`); Telegram retries a draft that failed on formatting as plain text at once (`channel-telegram` `2.7.1`).
+
+### Configuration Changes
+
+- `compose.yaml`: No changes.
+- `.env.example` pins the new image. If your deployment pins a tag, update `TGSEEK_VERSION` in `.env` before pulling and recreating the container.
+
+```diff
+-TGSEEK_VERSION=v0.6.10
++TGSEEK_VERSION=v0.6.11
+```
+
 ## [v0.6.10] - 2026-12-17
 
 ### Added

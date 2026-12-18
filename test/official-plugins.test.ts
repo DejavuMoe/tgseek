@@ -25,7 +25,6 @@ import { KnowledgeBase } from "../src/memory/kb";
 import { PlaybookRegistry, PlaybookRunner } from "../src/playbooks";
 import { createPluginManager, PluginEngine, PluginHooks, PluginScopes, registerHostVirtualModules } from "../src/plugins";
 import { permissionsHash, type PermissionGrant } from "../src/plugins/permissions";
-import { SDK_MIN_CORE_VERSION } from "../src/sdk";
 import { SecretsVault } from "../src/secrets/vault";
 import { ToolExecutor } from "../src/tools/executor";
 import { TaskTracker } from "../src/util/tasks";
@@ -125,7 +124,8 @@ function host() {
     appConfig: { timeZone: "UTC" } as AppConfig, pluginHost: { scopes, hooks, kbImporters: sync },
   }, silentLog);
   const manager = createPluginManager(ctx, silentLog);
-  const engine = new PluginEngine({ dataDir, manager, repos, log: silentLog, coreVersion: SDK_MIN_CORE_VERSION });
+  // The core's own version, as in the real host: an official bundle may need a newer core than the SDK minimum.
+  const engine = new PluginEngine({ dataDir, manager, repos, log: silentLog });
   disposers.push(async () => {
     await manager.disposeAll();
     repos.db.close();
