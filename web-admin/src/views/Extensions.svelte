@@ -7,7 +7,8 @@
   import { list } from "../lib/format";
   import { t } from "../lib/i18n.svelte";
   import type { PluginView, SkillView } from "../lib/types";
-  import { navigate, route } from "../lib/ui.svelte";
+  import { latest } from "../lib/request-guard";
+  import { navigate, navigateSafely, route } from "../lib/ui.svelte";
   import { pluginName } from "./labels";
   import InstalledTab from "./extensions/InstalledTab.svelte";
   import InstallPackageDrawer from "./extensions/InstallPackageDrawer.svelte";
@@ -25,18 +26,22 @@
 
   /** Installed plugins and skills the official catalog no longer maintains; they keep working. */
   let retired = $state<{ plugins: string[]; skills: string[] }>({ plugins: [], skills: [] });
+  /** Two quick reloads never let the older answer overwrite the newer. */
+  const retiredGuard = latest({ abortPrevious: false });
   async function loadRetired() {
+    const ticket = retiredGuard.begin();
     const [plugins, skills] = await Promise.all([
       api<{ plugins: PluginView[] }>("plugins").then((data) => data.plugins).catch(() => [] as PluginView[]),
       api<{ skills: SkillView[] }>("skills").then((data) => data.skills).catch(() => [] as SkillView[]),
     ]);
+    if (!ticket.current()) return;
     retired = { plugins: plugins.filter((p) => p.retired).map((p) => pluginName(p)), skills: skills.filter((s) => s.retired).map((s) => s.name) };
   }
   $effect(() => { void installedKey; void loadRetired(); });
   const retiredCount = $derived(retired.plugins.length + retired.skills.length);
 </script>
 
-<PageHeader title={t("ext.title")} description={t("ext.desc")}>
+<PageHeader title={t("ext.title")}>
   {#snippet actions()}
     {#if tab === "market"}
       <button class="btn sm" type="button" disabled={loadingStore} onclick={() => refreshKey++}>
@@ -55,8 +60,8 @@
           {t("retired.bannerBody", { names: list([...retired.plugins, ...retired.skills]) })}
         </span>
         <span class="row wrap">
-          {#if retired.plugins.length && tab !== "installed"}<button class="btn sm" type="button" onclick={() => navigate("extensions", "installed")}>{t("retired.viewPlugins")}</button>{/if}
-          {#if retired.skills.length}<button class="btn sm" type="button" onclick={() => navigate("agent", "skills")}>{t("retired.viewSkills")}</button>{/if}
+          {#if retired.plugins.length && tab !== "installed"}<button class="btn sm" type="button" onclick={() => void navigateSafely("extensions", "installed")}>{t("retired.viewPlugins")}</button>{/if}
+          {#if retired.skills.length}<button class="btn sm" type="button" onclick={() => void navigateSafely("agent", "skills")}>{t("retired.viewSkills")}</button>{/if}
         </span>
       </div>
     </Notice>

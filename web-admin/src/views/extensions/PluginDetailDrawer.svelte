@@ -8,46 +8,58 @@
   import Select from "../../components/Select.svelte";
   import Switch from "../../components/Switch.svelte";
   import { api, errorText, pluginRuntimeApi } from "../../lib/api";
-  import { chatKind, count, datetimeFull, list, percent, relative } from "../../lib/format";
+  import { dataOf, errorOf, fail, idle, loading, settle, type AsyncState } from "../../lib/async-state";
+  import { chatKind, count, datetimeFull, joinList, list, percent, relative } from "../../lib/format";
   import { i18n, t } from "../../lib/i18n.svelte";
   import type { Chat, PluginCommandView, PluginRuntimeView, PluginScopeOverride, PluginView } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
   import { capLabel, pluginEventLabel, pluginName, sortCapabilities } from "../labels";
   import { chatName } from "../agent/scopes";
+  import { PERMISSION_DOMAINS, permissionMeta } from "./meta";
 
   /**
-   * What an installed plugin does at run time: where it is switched on (its default and the decisions per
-   * conversation), what it adds (commands, skills, importers, a search provider, event handlers) and its model budget.
+   * What an installed plugin does at run time, in three groups: what it may do (its permissions), where it is
+   * switched on (its default and the decisions per conversation) and what it uses (its model budget). What it adds
+   * (commands, skills, importers, a search provider, event handlers) is kept behind one disclosure.
    * Every switch is saved at once; the drawer has no Save button.
    */
   let { plugin, onclose }: { plugin: PluginView; onclose: () => void } = $props();
 
-  let runtime = $state<PluginRuntimeView | null>(null);
+  /** Every answer carries the next number: an older one never replaces a newer (a reload over a switch just saved). */
+  let counter = 0;
+  let runtimeState = $state<AsyncState<PluginRuntimeView>>(idle);
   let chats = $state<Chat[]>([]);
-  let loadError = $state("");
   /** Scope keys (or `budget`, `add`) with a request on the way. */
   let busy = $state<Record<string, boolean>>({});
   let picked = $state("");
   /** The daily limit typed in; null (empty) keeps the default. */
   let budget = $state<number | null>(null);
+  /** The things the plugin adds are folded away until asked for. */
+  let more = $state(false);
+
+  const runtime = $derived(dataOf(runtimeState));
+  const loadError = $derived(errorOf(runtimeState));
 
   async function load() {
-    loadError = "";
+    const mine = ++counter;
+    runtimeState = loading(runtimeState, mine);
     try {
       const [view, listed] = await Promise.all([
         pluginRuntimeApi.runtime(plugin.id),
         api<{ chats: Chat[] }>("chats").catch(() => ({ chats: [] as Chat[] })),
       ]);
-      apply(view.runtime);
+      if (mine !== counter) return;
+      apply(view.runtime, mine);
       chats = listed.chats.sort((a, b) => b.lastMessageAt - a.lastMessageAt);
     } catch (err) {
-      loadError = errorText(err);
+      // The runtime on screen stays; a first failure leaves nothing, so the drawer shows the error and a retry.
+      runtimeState = fail(runtimeState, mine, errorText(err));
     }
   }
   void load();
 
-  function apply(next: PluginRuntimeView) {
-    runtime = next;
+  function apply(next: PluginRuntimeView, gen = ++counter) {
+    runtimeState = settle(runtimeState, gen, next, Date.now());
     budget = next.llm?.custom ? next.llm.limit : null;
   }
 
@@ -56,7 +68,7 @@
   const decided = $derived(new Set(overrides.map((row) => row.scopeKey)));
   /** Conversations the bot is in that have no decision yet. */
   const chatOptions = $derived(chats.filter((chat) => chat.isMember && !decided.has(chat.scopeKey))
-    .map((chat) => ({ value: chat.scopeKey, label: chatName(chat), hint: chatKind(chat.chatType) + " · " + chat.scopeKey })));
+    .map((chat) => ({ value: chat.scopeKey, label: chatName(chat), hint: joinList([chatKind(chat.chatType), chat.scopeKey]) })));
 
   function nameOf(row: PluginScopeOverride): string {
     const chat = chats.find((item) => item.scopeKey === row.scopeKey);
@@ -87,6 +99,11 @@
     if (await setScope(chat.scopeKey, optIn, chatName(chat))) picked = "";
     busy.add = false;
   }
+
+  /** The permissions the plugin was approved with, by domain; a domain with none is left out. */
+  const permissions = $derived(PERMISSION_DOMAINS
+    .map((domain) => ({ domain, meta: permissionMeta(domain), entries: plugin.permissions?.[domain] ?? [] }))
+    .filter((row) => row.entries.length));
 
   /** Who may run a command, in plain words. */
   function commandWho(command: PluginCommandView): string {
@@ -141,10 +158,25 @@
           <button class="btn sm" type="button" onclick={load}>{t("common.retry")}</button>
         </div>
       </Notice>
-    {:else if !runtime}
-      <p class="fg-3" role="status">{t("common.loading")}</p>
-    {:else}
+    {/if}
+    {#if runtime}
       {#if !runtime.running}<Notice><span>{t("prt.notRunning")}</span></Notice>{/if}
+
+      <section class="prt-section" aria-labelledby="prt-may">
+        <h3 class="form-section-title" id="prt-may">{t("prt.may.title")}</h3>
+        {#if permissions.length}
+          <div class="card">
+            <dl class="kv">
+              {#each permissions as row (row.domain)}
+                <dt title={row.meta.hint}><Icon name={row.meta.icon} size={14} />{row.meta.label}</dt>
+                <dd class="chips">{#each row.entries as entry (entry)}<Badge outline mono>{entry}</Badge>{/each}</dd>
+              {/each}
+            </dl>
+          </div>
+        {:else}
+          <p class="field-hint">{t("prt.may.none")}</p>
+        {/if}
+      </section>
 
       <section class="prt-section" aria-labelledby="prt-where">
         <h3 class="form-section-title" id="prt-where">{t("prt.where.title")}</h3>
@@ -163,7 +195,7 @@
                     </span>
                     <span class="list-meta">
                       <IdText text={row.scopeKey} />
-                      <span title={datetimeFull(row.updatedAt)}>{t(row.enabled ? "prt.where.onBy" : "prt.where.offBy", { who: byLabel(row.updatedBy), when: relative(row.updatedAt) })}</span>
+                      <span class="tnum" title={datetimeFull(row.updatedAt)}>{t(row.enabled ? "prt.where.onBy" : "prt.where.offBy", { who: byLabel(row.updatedBy), when: relative(row.updatedAt) })}</span>
                     </span>
                   </div>
                   <div class="row-actions">
@@ -175,7 +207,7 @@
               {/each}
             </div>
           {:else}
-            <p class="card-body fg-3">{optIn ? t("prt.where.noneOptIn") : t("prt.where.noneEverywhere")}</p>
+            <p class="card-body fg-2">{optIn ? t("prt.where.noneOptIn") : t("prt.where.noneEverywhere")}</p>
           {/if}
           <div class="card-footer prt-add">
             {#if chatOptions.length}
@@ -192,84 +224,6 @@
         </div>
       </section>
 
-      <section class="prt-section" aria-labelledby="prt-adds">
-        <h3 class="form-section-title" id="prt-adds">{t("prt.adds.title")}</h3>
-        {#if addsNothing}
-          <p class="field-hint">{t("prt.adds.nothing")}</p>
-        {/if}
-        {#if runtime.commands.length}
-          <div class="card">
-            <div class="card-band"><span>{t("prt.adds.commands", { n: runtime.commands.length })}</span></div>
-            <div class="list">
-              {#each runtime.commands as command (command.name)}
-                <div class="list-item">
-                  <div class="list-body">
-                    <span class="cell-title"><span class="mono break-anywhere">/{command.name}</span>{#if command.usage}<span class="mono fg-3 break-anywhere">{command.usage}</span>{/if}</span>
-                    {#if commandText(command)}<span class="break-anywhere">{commandText(command)}</span>{/if}
-                    <span class="list-meta"><span>{commandWho(command)}</span>{#if commandWhere(command)}<span>{commandWhere(command)}</span>{/if}</span>
-                  </div>
-                </div>
-              {/each}
-            </div>
-          </div>
-        {/if}
-        {#if runtime.skills.length}
-          <div class="card">
-            <div class="card-band"><span>{t("prt.adds.skills", { n: runtime.skills.length })}</span></div>
-            <div class="list">
-              {#each runtime.skills as skill (skill.id)}
-                <div class="list-item">
-                  <div class="list-body">
-                    <span class="cell-title"><span class="break-anywhere">{skill.name}</span><Badge mono>{skill.id}</Badge></span>
-                    {#if skill.description}<span class="break-anywhere">{skill.description}</span>{/if}
-                    {#if skill.triggers.length}<span class="list-meta"><span>{t("prt.adds.triggers", { list: list(skill.triggers) })}</span></span>{/if}
-                  </div>
-                </div>
-              {/each}
-            </div>
-          </div>
-        {/if}
-        {#if runtime.importers.length}
-          <div class="card">
-            <div class="card-band"><span>{t("prt.adds.importers", { n: runtime.importers.length })}</span></div>
-            <div class="list">
-              {#each runtime.importers as importer (importer.id)}
-                <div class="list-item">
-                  <div class="list-body">
-                    <span class="cell-title"><span class="break-anywhere">{importer.name}</span><Badge mono>{importer.id}</Badge></span>
-                    {#if importer.description}<span class="break-anywhere">{importer.description}</span>{/if}
-                  </div>
-                </div>
-              {/each}
-            </div>
-            <div class="card-footer"><a class="btn sm" href="#/agent/memory">{t("prt.adds.importersLink")}<Icon name="arrow-right" size={13} /></a></div>
-          </div>
-        {/if}
-        {#if runtime.searchProvider}
-          <div class="card">
-            <div class="list-item">
-              <div class="list-body">
-                <span class="cell-title"><Icon name="search" size={14} /><span class="break-anywhere">{t("prt.adds.search", { name: runtime.searchProvider })}</span></span>
-                <span class="list-meta"><span>{t("prt.adds.searchHint")}</span></span>
-              </div>
-              <div class="row-actions"><a class="btn sm" href="#/system/search">{t("prt.adds.searchLink")}</a></div>
-            </div>
-          </div>
-        {/if}
-        {#if showEvents}
-          <div class="card">
-            <div class="card-band"><span>{events.length ? t("prt.events.reads", { list: list(events.map(pluginEventLabel)) }) : t("prt.events.title")}</span></div>
-            <dl class="kv prt-events">
-              <dt>{t("prt.events.delivered")}</dt><dd class="tnum">{count(runtime.events.delivered)}</dd>
-              <dt>{t("prt.events.failed")}</dt><dd class="tnum" class:danger-fg={runtime.events.failed > 0}>{count(runtime.events.failed)}</dd>
-              <dt>{t("prt.events.timedOut")}</dt><dd class="tnum" class:warn-fg={runtime.events.timedOut > 0}>{count(runtime.events.timedOut)}</dd>
-              <dt>{t("prt.events.dropped")}</dt><dd class="tnum" class:warn-fg={runtime.events.dropped > 0}>{count(runtime.events.dropped)}</dd>
-            </dl>
-            <div class="card-footer"><span>{t("prt.events.hint")}</span></div>
-          </div>
-        {/if}
-      </section>
-
       {#if runtime.llm}
         {@const llm = runtime.llm}
         <section class="prt-section" aria-labelledby="prt-llm">
@@ -279,7 +233,7 @@
             <div class="prt-usage">
               <span class="tnum">{t("prt.llm.used", { used: count(llm.used), limit: count(llm.limit) })}</span>
               {#if llm.limit > 0}<progress class="share-bar" max="100" value={Math.min(100, (llm.used / llm.limit) * 100)}>{percent(llm.used, llm.limit)}</progress>{/if}
-              <Badge tone={llm.custom ? "accent" : "neutral"}>{llm.custom ? t("prt.llm.custom") : t("prt.llm.default", { n: count(llm.defaultLimit) })}</Badge>
+              <Badge tone={llm.custom ? "accent" : "neutral"}><span class="tnum">{llm.custom ? t("prt.llm.custom") : t("prt.llm.default", { n: count(llm.defaultLimit) })}</span></Badge>
               {#if llm.remaining <= 0}<Badge tone="warn">{t("prt.llm.spent")}</Badge>{/if}
             </div>
             <Field label={t("prt.llm.limit")} hint={t("prt.llm.limitHint", { n: count(llm.defaultLimit) })} error={budgetError} group>
@@ -293,6 +247,94 @@
           </form>
         </section>
       {/if}
+
+      {#if !addsNothing}
+        <section class="prt-section" aria-labelledby="prt-adds">
+          <h3 class="form-section-title prt-adds-title" id="prt-adds">
+            <button class="prt-more" type="button" aria-expanded={more} aria-controls="prt-adds-body" onclick={() => (more = !more)}>
+              <span class="term-chev" class:flip={more}><Icon name="chevron-down" size={14} /></span>{t("prt.more")}
+            </button>
+          </h3>
+          {#if more}
+            <div class="prt-section" id="prt-adds-body">
+              <h4 class="prt-subtitle">{t("prt.adds.title")}</h4>
+              {#if runtime.commands.length}
+                <div class="card">
+                  <div class="card-band"><span>{t("prt.adds.commands", { n: runtime.commands.length })}</span></div>
+                  <div class="list">
+                    {#each runtime.commands as command (command.name)}
+                      <div class="list-item">
+                        <div class="list-body">
+                          <span class="cell-title"><span class="mono break-anywhere">/{command.name}</span>{#if command.usage}<span class="mono fg-2 break-anywhere">{command.usage}</span>{/if}</span>
+                          {#if commandText(command)}<span class="break-anywhere">{commandText(command)}</span>{/if}
+                          <span class="list-meta"><span>{commandWho(command)}</span>{#if commandWhere(command)}<span>{commandWhere(command)}</span>{/if}</span>
+                        </div>
+                      </div>
+                    {/each}
+                  </div>
+                </div>
+              {/if}
+              {#if runtime.skills.length}
+                <div class="card">
+                  <div class="card-band"><span>{t("prt.adds.skills", { n: runtime.skills.length })}</span></div>
+                  <div class="list">
+                    {#each runtime.skills as skill (skill.id)}
+                      <div class="list-item">
+                        <div class="list-body">
+                          <span class="cell-title"><span class="break-anywhere">{skill.name}</span><Badge mono>{skill.id}</Badge></span>
+                          {#if skill.description}<span class="break-anywhere">{skill.description}</span>{/if}
+                          {#if skill.triggers.length}<span class="list-meta"><span>{t("prt.adds.triggers", { list: list(skill.triggers) })}</span></span>{/if}
+                        </div>
+                      </div>
+                    {/each}
+                  </div>
+                </div>
+              {/if}
+              {#if runtime.importers.length}
+                <div class="card">
+                  <div class="card-band"><span>{t("prt.adds.importers", { n: runtime.importers.length })}</span></div>
+                  <div class="list">
+                    {#each runtime.importers as importer (importer.id)}
+                      <div class="list-item">
+                        <div class="list-body">
+                          <span class="cell-title"><span class="break-anywhere">{importer.name}</span><Badge mono>{importer.id}</Badge></span>
+                          {#if importer.description}<span class="break-anywhere">{importer.description}</span>{/if}
+                        </div>
+                      </div>
+                    {/each}
+                  </div>
+                  <div class="card-footer"><a class="btn sm" href="#/agent/memory">{t("prt.adds.importersLink")}<Icon name="arrow-right" size={14} /></a></div>
+                </div>
+              {/if}
+              {#if runtime.searchProvider}
+                <div class="card">
+                  <div class="list-item">
+                    <div class="list-body">
+                      <span class="cell-title"><Icon name="search" size={14} /><span class="break-anywhere">{t("prt.adds.search", { name: runtime.searchProvider })}</span></span>
+                      <span class="list-meta"><span>{t("prt.adds.searchHint")}</span></span>
+                    </div>
+                    <div class="row-actions"><a class="btn sm" href="#/system/search">{t("prt.adds.searchLink")}</a></div>
+                  </div>
+                </div>
+              {/if}
+              {#if showEvents}
+                <div class="card">
+                  <div class="card-band"><span>{events.length ? t("prt.events.reads", { list: list(events.map(pluginEventLabel)) }) : t("prt.events.title")}</span></div>
+                  <dl class="kv prt-events">
+                    <dt>{t("prt.events.delivered")}</dt><dd class="tnum">{count(runtime.events.delivered)}</dd>
+                    <dt>{t("prt.events.failed")}</dt><dd class="tnum" class:danger-fg={runtime.events.failed > 0}>{count(runtime.events.failed)}</dd>
+                    <dt>{t("prt.events.timedOut")}</dt><dd class="tnum" class:warn-fg={runtime.events.timedOut > 0}>{count(runtime.events.timedOut)}</dd>
+                    <dt>{t("prt.events.dropped")}</dt><dd class="tnum" class:warn-fg={runtime.events.dropped > 0}>{count(runtime.events.dropped)}</dd>
+                  </dl>
+                  <div class="card-footer"><span>{t("prt.events.hint")}</span></div>
+                </div>
+              {/if}
+            </div>
+          {/if}
+        </section>
+      {/if}
+    {:else if !loadError}
+      <p class="fg-2" role="status">{t("common.loading")}</p>
     {/if}
   </div>
   {#snippet footer()}
@@ -312,6 +354,15 @@
   .prt-budget > .input { flex: 1 1 160px; min-width: 0; }
   .prt-budget > .btn { flex-shrink: 0; }
   .prt-events { grid-template-columns: minmax(0, 1fr) auto; }
+  /* The disclosure is the section's heading: one row, the whole row opens it. */
+  .prt-adds-title { margin: 0; }
+  .prt-more {
+    display: flex; align-items: center; gap: 6px; width: 100%; min-height: var(--h); padding: 0 8px; border: 0; border-radius: var(--r-sm);
+    background: transparent; color: var(--fg); font: inherit; text-align: left; cursor: pointer;
+  }
+  .prt-more:hover { background: var(--fill-1); }
+  .prt-subtitle { margin: 0; font-size: var(--text); font-weight: 600; color: var(--fg); }
+  .prt-section :global(.kv > dt) { gap: 8px; align-items: center; }
   @media (max-width: 560px) {
     .prt-row { flex-wrap: wrap; }
   }
