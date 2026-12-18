@@ -28,6 +28,7 @@ import {
   type PluginPermissions,
 } from "../contract/manifest";
 import { ConnectorTooLargeError, PluginBudgetError, PluginPermissionError, PluginScopeError, PluginStorageError, PluginToolError, ReadOnlyViolationError } from "../contract/errors";
+import { BUTTONS_PER_ROW, STORAGE_KEY_CHARS } from "../contract/plugin";
 import type { CoverageGap } from "../contract/connectors";
 import type { InboundEvent } from "../contract/channel";
 import type {
@@ -271,15 +272,21 @@ class MemoryStorage implements PluginStorage {
 
   constructor(private readonly guard: () => void = () => {}) {}
 
-  get<T = unknown>(key: string): T | undefined {
+  private checkKey(key: string): void {
     this.guard();
+    if (typeof key !== "string" || !key || key.length > STORAGE_KEY_CHARS) {
+      throw new PluginStorageError(`storage key must be 1–${STORAGE_KEY_CHARS} characters`);
+    }
+  }
+
+  get<T = unknown>(key: string): T | undefined {
+    this.checkKey(key);
     const raw = this.values.get(key);
     return raw === undefined ? undefined : (JSON.parse(raw) as T);
   }
 
   set(key: string, value: unknown): void {
-    this.guard();
-    if (typeof key !== "string" || !key || key.length > 256) throw new PluginStorageError("A storage key is 1 to 256 characters.");
+    this.checkKey(key);
     let raw: string | undefined;
     try {
       raw = JSON.stringify(value);
@@ -291,7 +298,7 @@ class MemoryStorage implements PluginStorage {
   }
 
   delete(key: string): boolean {
-    this.guard();
+    this.checkKey(key);
     return this.values.delete(key);
   }
 
@@ -429,8 +436,8 @@ export async function createTestHost(plugin: AnyPlugin, options: TestHostOptions
   let nextMessage = 1;
   const checkButtons = (rows: PluginButton[][] | undefined): PluginButton[][] => {
     if (rows === undefined) return [];
-    if (!Array.isArray(rows) || rows.length > 8 || rows.some((row) => !Array.isArray(row) || row.length === 0 || row.length > 4)) {
-      throw new PluginToolError("A message takes at most 8 rows of 4 buttons.");
+    if (!Array.isArray(rows) || rows.length > 8 || rows.some((row) => !Array.isArray(row) || row.length === 0 || row.length > BUTTONS_PER_ROW)) {
+      throw new PluginToolError(`A message takes at most 8 rows of ${BUTTONS_PER_ROW} buttons.`);
     }
     for (const button of rows.flat()) {
       if (typeof button?.text !== "string" || !button.text.trim()) throw new PluginToolError("A button needs a text.");
@@ -636,6 +643,7 @@ export async function createTestHost(plugin: AnyPlugin, options: TestHostOptions
     },
     webhook(handler) {
       allow("automation", "webhook");
+      if (webhook) throw new Error(`plugin ${pluginId}: webhook handler is already registered`);
       webhook = handler;
     },
     command(spec) {
@@ -970,8 +978,8 @@ export async function createTestHost(plugin: AnyPlugin, options: TestHostOptions
       const stop = async () => {
         if (!running) return;
         running = false;
-        await adapter.stop();
         stopper.abort(new Error("instance stopped"));
+        await adapter.stop();
       };
       if (opts.start !== false) {
         await adapter.start(accept);

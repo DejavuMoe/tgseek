@@ -26,6 +26,7 @@ import { COMMAND_NAME_RE, PLATFORM_ID_RE, PLAYBOOK_ID_RE, PLUGIN_ID_RE, RESERVED
 import { effectiveRisk, hostAllowed, normalizePermissions, permits, type PermissionGrant, type PluginManifest } from "../plugins/permissions";
 import { parseScopeKey } from "../scope";
 import { channelConsumer, isSecretConsumerAllowed, pluginConsumer, type SecretsVault } from "../secrets/vault";
+import { BUTTONS_PER_ROW, STORAGE_KEY_CHARS } from "./contract/plugin";
 import { PluginPermissionError, PluginScopeError, PluginStorageError, PluginToolError } from "./errors";
 import { DEFAULT_TOOL_TIMEOUT_MS, MAX_TOOL_TIMEOUT_MS, wrapPluginTool } from "./tool-wrap";
 import {
@@ -55,11 +56,11 @@ import {
 export { PLAYBOOK_ID_RE, PLUGIN_ID_RE, TOOL_NAME_RE } from "../plugins/ids";
 export const MIN_INTERVAL_MS = 60_000;
 export { DEFAULT_TOOL_TIMEOUT_MS, MAX_TOOL_TIMEOUT_MS } from "./tool-wrap";
-export const STORAGE_LIMITS = Object.freeze({ keyChars: 200, valueBytes: 64 * 1024, entries: 5_000 });
+export const STORAGE_LIMITS = Object.freeze({ keyChars: STORAGE_KEY_CHARS, valueBytes: 64 * 1024, entries: 5_000 });
 /** Longest text a plugin sends in one message; the port splits it at the platform's own limit. */
 export const PLUGIN_MESSAGE_CHARS = 16_000;
 /** Rows and buttons per row under one plugin message, and how long a press may take to handle. */
-export const BUTTON_LIMITS = Object.freeze({ rows: 8, perRow: 8, textChars: 64, dataChars: 256 });
+export const BUTTON_LIMITS = Object.freeze({ rows: 8, perRow: BUTTONS_PER_ROW, textChars: 64, dataChars: 256 });
 export const ACTION_TIMEOUT_MS = 10_000;
 /** How long stopping a plugin waits for work that is still running. */
 export const DRAIN_TIMEOUT_MS = 5_000;
@@ -731,8 +732,12 @@ function createPluginApi(
           );
           if (!started) running = false;
         };
-        const timer = setInterval(tick, ms);
-        if (options.immediate) void lifetime.ready.then(tick);
+        let timer: ReturnType<typeof setInterval> | undefined;
+        void lifetime.ready.then(() => {
+          if (!lifetime.active()) return;
+          timer = setInterval(tick, ms);
+          if (options.immediate) tick();
+        });
         return () => {
           clearInterval(timer);
         };

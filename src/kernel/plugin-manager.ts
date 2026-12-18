@@ -155,7 +155,7 @@ export class PluginManager {
    * enabled, is mounted with the stored config. If the new definition cannot
    * be mounted the old one is restored and running again before this rejects.
    */
-  replace(id: string, def: AnyPluginDefinition): Promise<PluginStatus> {
+  replace(id: string, def: AnyPluginDefinition, input?: unknown): Promise<PluginStatus> {
     if (def.id !== id) throw new Error(`plugin ${id} cannot be replaced by ${def.id}`);
     return this.locked(id, async () => {
       const e = this.entry(id);
@@ -175,7 +175,8 @@ export class PluginManager {
       try {
         swap(previous, def);
         // A disabled plugin keeps its stored config; it is validated against the new schema when it is enabled.
-        if (wasEnabled) await this.mount(e, this.parse(e, config));
+        if (wasEnabled) await this.mount(e, input ?? config);
+        else e.config = input ?? config;
       } catch (err) {
         const failed = e.lifecycle.lastError;
         if (e.def === def) swap(def, previous);
@@ -191,7 +192,7 @@ export class PluginManager {
     return this.entries.has(id);
   }
 
-  /** Last validated configuration, including settings saved while disabled. */
+  /** Last validated configuration input, including settings saved while disabled. */
   configOf(id: string): unknown {
     return this.entry(id).config;
   }
@@ -210,7 +211,7 @@ export class PluginManager {
     return this.locked(id, async () => {
       const e = this.entry(id);
       if (e.enabled) return this.statusOf(e);
-      await this.mount(e, this.parse(e, config ?? e.config));
+      await this.mount(e, config ?? e.config);
       return this.statusOf(e);
     });
   }
@@ -233,9 +234,10 @@ export class PluginManager {
     return this.locked(id, async () => {
       const e = this.entry(id);
       if (options.requireEnabled && !e.enabled) throw new PluginDisabledError(id);
-      const parsed = this.parse(e, config ?? e.config);
+      const input = config ?? e.config ?? {};
+      const parsed = this.parse(e, input);
       if (!e.enabled) {
-        e.config = parsed;
+        e.config = input;
         delete e.error;
         e.lifecycle.lastError = null;
         this.transition(e, "disabled");
@@ -245,7 +247,7 @@ export class PluginManager {
       this.transition(e, "reloading");
       await this.unmount(e, true);
       try {
-        await this.mount(e, parsed);
+        await this.mount(e, input, parsed);
       } catch (err) {
         const failed = e.lifecycle.lastError;
         await this.mount(e, previous);
@@ -331,7 +333,7 @@ export class PluginManager {
     return result.data;
   }
 
-  private async mount(e: Entry, config: unknown): Promise<void> {
+  private async mount(e: Entry, input: unknown = {}, config = this.parse(e, input)): Promise<void> {
     const def = e.def;
     this.transition(e, "mounting");
     const component = {
@@ -361,7 +363,7 @@ export class PluginManager {
     const previous = e.config;
     const fiber = this.ctx.use(component, config);
     e.fiber = fiber;
-    e.config = config;
+    e.config = input;
     e.enabled = true;
     e.seq = ++this.seq;
     try {

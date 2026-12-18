@@ -288,6 +288,8 @@ export class SkillManager {
   onDraftResolved: ((draft: SkillDraft, status: "approved" | "rejected", applied?: { previousRevisionId: number | null; revisionId: number | null }) => void) | null = null;
   /** Lessons recorded for a skill; they are returned with it by `skill_read`. */
   lessonsFor: ((skillId: string, scopeKey: string) => string[]) | null = null;
+  /** Forget the marketplace version when a skill is removed. */
+  onDelete: ((id: string) => void) | null = null;
   /** A skill returned to an earlier revision (the Skills page, the revert button, the ledger's own undo). */
   onRollback: ((skillId: string, revisionId: number) => void) | null = null;
   /**
@@ -363,6 +365,7 @@ export class SkillManager {
     const removed = this.opts.repo.delete(id);
     if (removed) this.opts.revisions?.deleteForSkill(id);
     if (removed && this.root) rmSync(join(this.root, id), { recursive: true, force: true });
+    if (removed) this.onDelete?.(id);
     return removed;
   }
 
