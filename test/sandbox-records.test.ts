@@ -992,10 +992,20 @@ describe("stored tasks and the restart (DT-1, P6)", () => {
     expect(scheduled.current.rerunOneShot(job.id, { scopeKey: GROUP_SCOPE, createdBy: "8" })).toBe(false);
     expect(scheduled.current.rerunOneShot(job.id, { scopeKey: groupScope("-100999"), createdBy: "7" })).toBe(false);
 
-    // The job was deleted meanwhile.
-    stored("sj-gone", { id: "7", isOwner: false }, "no-such-job");
+    // A legacy run can predate the ban on moving an active job. Never offer a dead button in its old chat.
+    repos.jobs.update(job.id, { scopeKey: groupScope("-100999") });
+    stored("sj-moved", { id: "7", isOwner: false }, job.id);
     recovery.markInterrupted();
     await recovery.deliverPending();
+    expect(fake.sentTexts.at(-1)).toContain("sj-moved");
+    expect(fake.sent.at(-1)?.opts?.buttons).toBeUndefined();
+
+    // The job was deleted after the button was sent.
+    repos.jobs.update(job.id, { scopeKey: GROUP_SCOPE });
+    stored("sj-gone", { id: "7", isOwner: false }, job.id);
+    recovery.markInterrupted();
+    await recovery.deliverPending();
+    repos.jobs.delete(job.id);
     await actions.get(rerunButton(fake, "-100123"))!.run(scopeFromKey(GROUP_SCOPE), "7");
     const denied = t(services.port.localeOf(GROUP_SCOPE), "chat.task.rerun.denied", { title: "Old job" });
     expect(fake.sentTexts.filter((text) => text.includes(denied.slice(0, 8))).length).toBeGreaterThanOrEqual(2);

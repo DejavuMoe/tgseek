@@ -204,9 +204,12 @@ export class TaskRecovery {
     const kind = t(locale, task.kind === "sandbox_job" ? "chat.task.kind.job" : task.kind === "scheduled_job" ? "chat.task.kind.scheduled" : "chat.task.kind.background");
     const lines = [`**${t(locale, "chat.task.interrupted.heading")}** \`${task.id}\` · ${mdText(task.title)}`, t(locale, "chat.task.interrupted.body", { kind })];
     let buttons: Array<Array<{ text: string; data: string }>> | undefined;
+    // Keep the original run's details in its own chat. A moved job cannot be rerun from there.
+    const job = task.kind === "scheduled_job" && typeof task.payload.jobId === "string"
+      ? this.deps.services().repos.jobs.get(task.payload.jobId) : null;
     if (task.caller.id && !rerunnable(task)) {
       lines.push(t(locale, "chat.task.interrupted.noRerun"));
-    } else if (task.caller.id) {
+    } else if (task.caller.id && (task.kind !== "scheduled_job" || (job?.scopeKey === task.scopeKey && job.createdBy === task.caller.id))) {
       const data = this.deps.actions.issue<RerunPayload>({
         kind: TASK_RERUN_ACTION,
         scopeKey: task.scopeKey,
