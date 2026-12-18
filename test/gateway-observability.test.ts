@@ -536,12 +536,27 @@ describe("DU-42: hints dismissed for good", () => {
     expect(ids[0]).toBe("self_service_wanted:main:chat:-100:self_mute");
     expect(ids[1]).toMatch(/^channel_problem:h[0-9a-f]{16}:group_privacy$/);
     for (const id of ids) expect(isHintId(id)).toBe(true);
+    // Odd model and conversation parts are digested and still accepted back; a provider id with a slash is digested too.
+    for (const id of [
+      hintId({ code: "low_prompt_cache", providerId: "p", modelId: "", calls: 1, inputTokens: 1, cachedTokens: 0, rate: 0 }),
+      hintId({ code: "low_prompt_cache", providerId: "Odd/Provider", modelId: "m", calls: 1, inputTokens: 1, cachedTokens: 0, rate: 0 }),
+      hintId({ code: "self_service_wanted", scopeKey: "main:chat:a!b=c", title: "G", kind: "self_kick", count: 1 }),
+    ]) {
+      expect(id).toMatch(/:h[0-9a-f]{16}(?::self_kick)?$/);
+      expect(isHintId(id)).toBe(true);
+    }
+    expect(isHintId("low_prompt_cache:openrouter/anthropic/claude:free")).toBe(true);
     // A hint without facts takes no suffix; one with facts needs every part; a fact must be one the hint can carry.
     for (const bad of [
       "", "unknown_code", "Digest_unset", "digest_unset:", "digest_unset:x", "access_closed:foo", "jobs_attention:3",
       "channel_problem", "channel_problem:", "channel_problem:tg1", "channel_problem:tg1:", "channel_problem:tg:1:x", "channel_problem:tg1:Bad",
       "search_off", "search_off:", "search_off:made_up", "low_prompt_cache", "low_prompt_cache:",
       "self_service_wanted", "self_service_wanted:main:chat:-100", "self_service_wanted:main:chat:-100:mute",
+      // The model part is a digest or `<provider>/<model>`, both present.
+      "low_prompt_cache:x", "low_prompt_cache:p/", "low_prompt_cache:/m", "low_prompt_cache:Bad_Provider/m", "low_prompt_cache:h0123", "low_prompt_cache:H0123456789abcdef",
+      // The conversation part is a digest or a conversation scope key.
+      "self_service_wanted:x:self_mute", "self_service_wanted:global:self_mute", "self_service_wanted:main:group:-100:self_mute",
+      "self_service_wanted::self_mute", "self_service_wanted:main:chat::self_mute", "self_service_wanted:hABC:self_kick",
       "digest_unset:a b", "low_prompt_cache:a\nb", `low_prompt_cache:${"x".repeat(300)}`,
     ]) {
       expect([bad, isHintId(bad)]).toEqual([bad, false]);
@@ -628,7 +643,11 @@ describe("DU-42: hints dismissed for good", () => {
     expect(onboarding.dismissedHints).toEqual({ count: 1, ids: ["digest_unset"] });
 
     // An id of an unknown or impossible shape is refused.
-    for (const bad of ["not_a_hint", "digest_unset:x", "access_closed:foo", "channel_problem", "low_prompt_cache", "search_off", encodeURIComponent("digest_unset:a b")]) {
+    for (const bad of [
+      "not_a_hint", "digest_unset:x", "access_closed:foo", "channel_problem", "low_prompt_cache", "search_off", encodeURIComponent("digest_unset:a b"),
+      encodeURIComponent("low_prompt_cache:x"), encodeURIComponent("low_prompt_cache:p/"), encodeURIComponent("low_prompt_cache:/m"),
+      encodeURIComponent("self_service_wanted:x:self_mute"), encodeURIComponent("self_service_wanted:main:chat:-100:mute"),
+    ]) {
       const refused = await browser.call(`health-hints/${bad}/dismiss`, "POST");
       expect(refused.status).toBe(400);
       expect(await refused.json()).toMatchObject({ code: "INVALID_HINT_ID" });
