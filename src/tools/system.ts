@@ -3,7 +3,7 @@ import { z } from "zod";
 import { withPromiseNote } from "./promise-note";
 import { APP_REVISION, APP_VERSION, SLOT_DEFAULTS } from "../config";
 import { maskedModel, maskedUrl, ProviderUrlKeyError, MAX_EXTRA_API_KEYS, MODEL_SLOTS, PROTOCOLS, REASONING_EFFORTS, type Provider } from "../db/repo/providers";
-import { describeHint, healthHints } from "../features/health";
+import { collectHealthHints, describeHint } from "../features/health";
 import { MAX_MANUAL_FALLBACKS } from "../llm/fallback";
 import { kindMismatch, slotKind } from "../llm/model-catalog";
 import type { ModelKind, ModelSlotName, ProviderModel } from "../db/repo/providers";
@@ -71,7 +71,8 @@ function fallbackView(ctx: ToolContext) {
     lastCheckedAt: when(s.checkedAt),
     note: s.note || undefined,
     lastCandidates: s.candidates.length ? s.candidates : undefined,
-    primariesCoolingDown: llm.cooldowns().map((c) => ({ model: c.target, until: formatLocal(c.until, timeZone) })),
+    // `reason`: the class of the failure that sent the model to rest (DU-33), never the provider's text.
+    primariesCoolingDown: llm.cooldowns().map((c) => ({ model: c.target, until: formatLocal(c.until, timeZone), ...(c.reason ? { reason: c.reason } : {}) })),
   };
 }
 
@@ -117,7 +118,8 @@ export const sysStatus = defineTool({
       ...(budget?.active() ? { budgetToday: { limits: budget.limits(), spent: budget.spent() } } : {}),
       channels: runtimeInfo?.channels() ?? null,
       // Set-up gaps that make the bot look broken although nothing failed; empty when there is none.
-      hints: healthHints({ repos, search: ctx.services.search }).map(describeHint),
+      // Hints the operator dismissed in the console stay out of this list too (DU-42).
+      hints: collectHealthHints({ repos, search: ctx.services.search }).hints.map(describeHint),
     };
   },
 });
@@ -571,6 +573,7 @@ export const sysRuntimeConfig = defineTool({
     const coolingDown = ctx.services.llm.cooldowns().map((c) => ({
       model: c.target,
       until: formatLocal(c.until, ctx.services.timeZone),
+      ...(c.reason ? { reason: c.reason } : {}),
     }));
     return {
       updated: Object.keys(patch).length > 0,

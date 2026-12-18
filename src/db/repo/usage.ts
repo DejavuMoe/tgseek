@@ -254,6 +254,21 @@ export class UsageRepo {
   }
 
   /**
+   * Input and cached tokens of the calls that worked, per model, since `sinceMs`, for the given slots (DU-35): what the
+   * low prompt-cache hint weighs. `inputTokens` is the whole prompt on every protocol, so `cachedTokens / inputTokens`
+   * is the share read from the cache.
+   */
+  promptCacheByModel(sinceMs: number, slots: readonly string[]): Array<{ providerId: string; modelId: string; calls: number; inputTokens: number; cachedTokens: number }> {
+    if (!slots.length) return [];
+    return this.db.query<{ providerId: string; modelId: string; calls: number; inputTokens: number; cachedTokens: number }, Array<number | string>>(
+      `SELECT provider_id AS providerId, model_id AS modelId, COUNT(*) AS calls,
+              COALESCE(SUM(max(input_tokens, 0)), 0) AS inputTokens, COALESCE(SUM(max(cached_tokens, 0)), 0) AS cachedTokens
+       FROM usage_events WHERE created_at >= ? AND ok = 1 AND slot IN (${slots.map(() => "?").join(", ")})
+       GROUP BY provider_id, model_id ORDER BY inputTokens DESC, provider_id, model_id`,
+    ).all(sinceMs, ...slots);
+  }
+
+  /**
    * Usage in 15-minute steps since `sinceMs`, for a trend the caller groups by local day or hour: every time zone's
    * offset is a whole number of quarter hours, so a step never straddles a local day or hour (DU-99).
    */
