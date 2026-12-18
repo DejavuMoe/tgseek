@@ -20,7 +20,7 @@
       onpointerleave={(event) => { if (!event.currentTarget.matches(":focus-within")) holdToast(item.id, false); }}
       onfocusin={() => holdToast(item.id, true)}
       onfocusout={(event) => { if (!event.currentTarget.matches(":hover") && !event.currentTarget.contains(event.relatedTarget as Node | null)) holdToast(item.id, false); }}>
-      <span class="toast-icon"><Icon name={item.kind === "danger" ? "alert" : item.kind === "ok" ? "check" : "info"} size={14} /></span>
+      <span class="toast-icon"><Icon name={item.kind === "danger" ? "alert" : item.kind === "ok" ? "check" : "info"} /></span>
       <span class="toast-text">{item.text}</span>
       {#if item.action}
         <button class="btn ghost sm toast-action" type="button" onclick={() => act(item)}>{item.action.label}</button>

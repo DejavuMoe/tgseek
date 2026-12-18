@@ -1,5 +1,6 @@
 <script lang="ts">
-  // Lucide-style 16px stroke icons, inlined (no external assets).
+  // Lucide-style stroke icons, inlined (no external assets). Three sizes: 16 beside body text (the default), 14 in a
+  // small control, 12 for a separator inside a label; an empty state alone uses 20.
   let { name, size = 16 }: { name: string; size?: number } = $props();
 </script>
 

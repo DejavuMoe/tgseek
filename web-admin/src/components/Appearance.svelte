@@ -39,7 +39,7 @@
       <div class="segmented" role="group" aria-label={t("theme.label")}>
         {#each THEMES as item (item.id)}
           <button type="button" aria-pressed={theme.pref === item.id} onclick={() => applyTheme(item.id)}>
-            <Icon name={item.icon} size={13} /> {themeLabel(item.id)}
+            <Icon name={item.icon} size={14} /> {themeLabel(item.id)}
           </button>
         {/each}
       </div>

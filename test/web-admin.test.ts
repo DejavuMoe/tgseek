@@ -260,6 +260,97 @@ describe("web admin startup and assets", () => {
     }
     expect(files).toBeGreaterThan(10);
   });
+
+  // The rules of the design system (web-admin/src/lib/styles.css). Each one is a property of the stylesheet that a
+  // later change could quietly undo, so it is checked on the source.
+  describe("design system", () => {
+    const root = new URL("../web-admin/", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
+    const stylesheet = async () => (await Bun.file(root + "src/lib/styles.css").text()).replace(/\/\*[\s\S]*?\*\//g, "");
+    /** The global stylesheet and the scoped `<style>` blocks of the shell and the primitives. */
+    const styleSources = async () => {
+      const sources: [string, string][] = [["lib/styles.css", await stylesheet()]];
+      const files = ["App.svelte"];
+      for await (const file of new Bun.Glob("*.svelte").scan({ cwd: root + "src/components" })) files.push("components/" + file);
+      for (const file of files) {
+        const source = await Bun.file(root + "src/" + file).text();
+        for (const block of source.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)) sources.push([file, block[1]!.replace(/\/\*[\s\S]*?\*\//g, "")]);
+      }
+      return sources;
+    };
+
+    test("type has three sizes", async () => {
+      const allowed = new Set(["var(--text-sm)", "var(--text)", "var(--text-lg)", "inherit"]);
+      let seen = 0;
+      for (const [file, css] of await styleSources()) {
+        for (const match of css.matchAll(/(?<![\w-])font-size:\s*([^;}]+)/g)) {
+          seen++;
+          if (!allowed.has(match[1]!.trim())) throw new Error(file + ": font-size " + match[1]!.trim() + " is not one of the three type sizes");
+        }
+        // The shorthand may not smuggle in a fourth size.
+        for (const match of css.matchAll(/(?<![\w-])font:\s*([^;}]+)/g)) {
+          if (/\d(?:px|rem|em|pt|%)/.test(match[1]!)) throw new Error(file + ": font shorthand with a literal size: " + match[1]!.trim());
+        }
+      }
+      expect(seen).toBeGreaterThan(100);
+      const css = await stylesheet();
+      expect(css).toMatch(/--text-sm:\s*12px;/);
+      expect(css).toMatch(/--text:\s*14px;/);
+      expect(css).toMatch(/--text-lg:\s*20px;/);
+    });
+
+    test("every edge is a border, never a box-shadow ring", async () => {
+      for (const [file, css] of await styleSources()) {
+        for (const match of css.matchAll(/box-shadow:\s*([^;}]+)/g)) {
+          if (/(?:^|[\s,])0 0 0 (?:1px|0?\.5px|var\(--hairline\))/.test(match[1]!)) throw new Error(file + ": a ring drawn with box-shadow: " + match[1]!.trim());
+        }
+      }
+      expect(await stylesheet()).toMatch(/--hairline:\s*0\.5px;/);
+    });
+
+    test("motion never overshoots and the retired tokens stay gone", async () => {
+      for (const [file, css] of await styleSources()) {
+        for (const token of ["--spring", "--ease", "--fg-3", "--fg-4", "--fg-inverse", "--r-xl", "--r-menu-item"]) {
+          if (new RegExp(token + "(?![\\w-])").test(css)) throw new Error(file + ": retired token " + token);
+        }
+        for (const match of css.matchAll(/cubic-bezier\(([^)]*)\)/g)) {
+          const values = match[1]!.split(",").map((value) => Number(value.trim()));
+          if (values.length !== 4 || values.some((value) => !Number.isFinite(value) || value > 1 || value < 0)) throw new Error(file + ": an easing that overshoots: " + match[0]);
+        }
+      }
+    });
+
+    test("colours come from the token block", async () => {
+      const css = await stylesheet();
+      const start = css.indexOf(":root {");
+      const end = css.indexOf("\n}", start);
+      expect(start).toBeGreaterThanOrEqual(0);
+      expect(end).toBeGreaterThan(start);
+      // Outside the token block a literal colour is allowed in one place: the alpha mask of a scrolling tab row.
+      const rules = (css.slice(0, start) + css.slice(end + 2)).split("\n").filter((line) => !line.includes("mask-image")).join("\n");
+      const literal = /#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![\w-])|\b(?:rgba?|hsla?|oklch|oklab)\(/;
+      expect(rules.match(literal)?.[0]).toBeUndefined();
+      for (const [file, scoped] of (await styleSources()).slice(1)) {
+        if (literal.test(scoped)) throw new Error(file + ": a literal colour in a scoped style: " + scoped.match(literal)![0]);
+      }
+      // The scales are copied in, not loaded: all twelve steps of every scale, each a light-dark() pair.
+      const tokens = css.slice(start, end);
+      for (const scale of ["slate", "slate-a", "blue", "jade", "violet", "amber", "crimson", "grass", "red"]) {
+        for (let step = 1; step <= 12; step++) expect(tokens).toMatch(new RegExp("--" + scale + (scale === "slate-a" ? "" : "-") + step + ": light-dark\\(#[0-9a-f]{6,8}, #[0-9a-f]{6,8}\\);"));
+      }
+      for (const accent of ["emerald", "violet", "amber", "rose", "slate"]) expect(css).toContain(':root[data-accent="' + accent + '"]');
+    });
+
+    test("facts are parted by space, not by a middle dot", async () => {
+      const dot = String.fromCharCode(0xb7);
+      let files = 0;
+      for await (const file of new Bun.Glob("*.svelte").scan({ cwd: root + "src/components" })) {
+        files++;
+        if ((await Bun.file(root + "src/components/" + file).text()).includes(dot)) throw new Error("components/" + file + ": a middle dot between facts");
+      }
+      expect(files).toBeGreaterThan(30);
+      expect(await stylesheet()).not.toContain(dot);
+    });
+  });
 });
 
 describe("web admin sessions", () => {

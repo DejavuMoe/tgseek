@@ -39,7 +39,7 @@
     if (dirty && !(await confirmAction({ title: t("common.discardTitle"), body: t("common.discardBody"), confirmLabel: t("common.discard"), danger: true }))) return;
     if (matchMedia("(prefers-reduced-motion: reduce)").matches) { onclose(); return; }
     closing = true;
-    setTimeout(onclose, 160);
+    setTimeout(onclose, 200); // the length of the sheet's exit (--t-exit)
   }
 
   function onkeydown(event: KeyboardEvent) {

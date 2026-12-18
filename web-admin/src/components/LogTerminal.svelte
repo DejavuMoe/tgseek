@@ -201,10 +201,10 @@
 <section class="terminal" class:open={terminal.open} class:lg={terminal.open && terminal.size === "lg"} aria-label={t("term.title")}>
   <header class="term-bar">
     <button class="term-toggle" type="button" aria-expanded={terminal.open} title={terminal.open ? t("term.collapse") : t("term.expand")} onclick={() => setTerminal(!terminal.open)}>
-      <Icon name="terminal" size={15} />
+      <Icon name="terminal" />
       <span class="term-title">{t("term.title")}</span>
       {#if terminal.open}
-        <span class="dot {paused ? 'warn' : link === 'live' ? 'ok live' : link === 'offline' ? 'danger' : 'off'}"></span>
+        <span class="dot {paused ? 'warn' : link === 'live' ? 'ok' : link === 'offline' ? 'danger' : 'off'}"></span>
         <span class="term-link">{linkLabel}</span>
       {/if}
       <span class="term-chev" class:flip={terminal.open}><Icon name="chevron-up" size={14} /></span>
@@ -216,14 +216,14 @@
         <div class="term-select"><Select size="sm" label={t("term.module")} value={mod} onchange={(v) => (mod = v)}
           options={[{ value: "", label: t("term.allModules") }, ...modules.map((value) => ({ value, label: value }))]} /></div>
         <div class="search term-search">
-          <Icon name="search" size={13} />
+          <Icon name="search" size={14} />
           <input class="input sm" type="search" placeholder={t("term.search")} aria-label={t("term.search")} bind:value={query} />
         </div>
         <button class="btn sm" type="button" onclick={togglePause}>
-          <Icon name={paused ? "play" : "pause"} size={13} />{paused ? (waiting ? t("term.resumeNew", { n: waiting }) : t("term.resume")) : t("term.pause")}
+          <Icon name={paused ? "play" : "pause"} size={14} />{paused ? (waiting ? t("term.resumeNew", { n: waiting }) : t("term.resume")) : t("term.pause")}
         </button>
         <button class="btn sm" type="button" aria-pressed={fold} title={t("term.foldHint")} onclick={() => (fold = !fold)}>
-          <Icon name="layers" size={13} />{t("term.fold")}
+          <Icon name="layers" size={14} />{t("term.fold")}
         </button>
         <button class="btn ghost icon sm" type="button" title={t("term.copy")} aria-label={t("term.copy")} onclick={() => copyText(text())}><Icon name="copy" size={14} /></button>
         <button class="btn ghost icon sm" type="button" title={t("term.download")} aria-label={t("term.download")} onclick={() => downloadText("tgseek-" + stamp() + ".log", text() + "\n")}><Icon name="download" size={14} /></button>
@@ -262,6 +262,6 @@
         <div class="term-empty">{entries.length ? t("term.noMatch") : t("term.empty")}</div>
       {/each}
     </div>
-    <footer class="term-foot"><span class="tnum">{t("term.lines", { n: lines.length })}{#if lines.length < shown.length}{" · "}{t("term.folded", { n: shown.length - lines.length })}{/if}</span><span>{t("term.hint")}</span></footer>
+    <footer class="term-foot"><span class="meta"><span>{t("term.lines", { n: lines.length })}</span>{#if lines.length < shown.length}<span>{t("term.folded", { n: shown.length - lines.length })}</span>{/if}</span><span>{t("term.hint")}</span></footer>
   {/if}
 </section>
