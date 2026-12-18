@@ -1,3 +1,4 @@
+import { consolidateDeterministic } from "../src/memory/consolidator";
 /**
  * Slash commands (v0.6.4): the core's command router. A message that
  * starts with `/name` is a command only when the conversation offers that
@@ -1420,4 +1421,75 @@ describe("a command after a mention of the assistant (DU-60)", () => {
 test("every command of the core is a name no plugin may declare", async () => {
   const { RESERVED_COMMANDS } = await import("../src/sdk/contract/manifest");
   for (const name of CORE_COMMANDS) expect(RESERVED_COMMANDS, name).toContain(name);
+});
+
+test("a literal resend is replayable text", async () => {
+  const p = pipeline({ compaction: true });
+  await p.deliver("resend");
+  await p.deliver("/retry");
+  expect(p.llm.calls).toHaveLength(2);
+  expect(JSON.stringify(p.llm.calls[1]!.messages)).toContain("resend");
+  p.shutdown.abort();
+});
+
+test("a DM reset in A leaves B's request and tool work available", async () => {
+  const p = pipeline({ compaction: true });
+  const b = { threadId: "B" };
+  await p.deliver("find the book", undefined, b);
+  const [turn] = p.repos.sessionEvents.laneTurns(OWNER_DM, 1);
+  p.repos.sessionEvents.append({
+    scopeKey: OWNER_DM, laneKey: OWNER_DM, ...b, callerId: OWNER_ID, turnId: turn!.turnId,
+    seq: 99, kind: "tool_result", toolName: "lookup", content: "BookMarker",
+  });
+  p.repos.summaries.upsert({ scopeKey: OWNER_DM, threadId: "B", summary: "B summary", lastMsgId: "0", msgCount: 1 });
+  await p.deliver("/new", undefined, { threadId: "A" });
+  expect(p.repos.summaries.get(OWNER_DM, "B")?.summary).toBe("B summary");
+  await p.deliver("/retry", undefined, b);
+  expect(p.llm.calls).toHaveLength(2);
+  expect(JSON.stringify(p.llm.calls.at(-1)!.messages)).toContain("BookMarker");
+  await p.deliver("/retry", undefined, { threadId: "A" });
+  expect(p.llm.calls).toHaveLength(2);
+  // Old unthreaded cuts still cover every topic.
+  p.repos.sessionEvents.append({
+    scopeKey: OWNER_DM, laneKey: OWNER_DM, callerId: OWNER_ID, turnId: "legacy", seq: 0,
+    kind: "compaction", content: "", meta: { fresh: true, throughId: p.repos.sessionEvents.lastId(OWNER_DM) },
+  });
+  await p.deliver("/retry", undefined, b);
+  expect(p.llm.calls).toHaveLength(2);
+  p.shutdown.abort();
+});
+
+test("retry rechecks the original skill before asking for it again", async () => {
+  let enabled = true;
+  const p = pipeline({ compaction: true, skills: () => enabled ? [{ id: "brief", name: "Brief", description: "Summarize" }] : [] });
+  await p.deliver("/skill brief summarize this");
+  await p.deliver("/retry");
+  expect(JSON.stringify(p.llm.calls.at(-1)!.messages)).toContain("the sender sent /skill brief");
+  enabled = false;
+  await p.deliver("/retry");
+  expect(p.llm.calls).toHaveLength(3);
+  expect(p.fake.sentTexts).toContain(t(defaultLocale(), "chat.command.retry.disabledSkill"));
+  expect(JSON.stringify(p.llm.calls.at(-1)!.messages)).not.toContain("the sender sent /skill brief");
+  p.shutdown.abort();
+});
+
+test("only speaker facts shown in the prompt survive aging without extra recall counts", async () => {
+  const p = pipeline();
+  const { repos } = p;
+  repos.acl.grant(GROUP_SCOPE, "role", "everyone", ["chat"], OWNER_ID);
+  const save = (fact: string, targetUserId = ALICE) => repos.memories.save({
+    scopeKey: GROUP_SCOPE, targetUserId, fact, createdBy: OWNER_ID, confidence: 0.5,
+  });
+  const unrelated = save("unrelated", BOB);
+  const omitted = save("omitted" + "a".repeat(6100));
+  const shown = save("likes pears");
+  repos.db.query("UPDATE memories SET created_at = ?").run(Date.now() - 181 * 86_400_000);
+  await p.deliver("@tgseek_bot hello", sender(ALICE), { chatId: GROUP_ID, chatType: "group", mentionsSelf: true });
+  const prompt = JSON.stringify(p.llm.calls.at(-1)!.messages);
+  expect(prompt).toContain("likes pears");
+  expect(prompt).not.toContain("omittedaaaa");
+  consolidateDeterministic(repos, { now: Date.now() });
+  expect(repos.memories.get(GROUP_SCOPE, shown.id)).toMatchObject({ useCount: 0 });
+  for (const m of [unrelated, omitted]) expect(repos.memories.get(GROUP_SCOPE, m.id)).toBeNull();
+  p.shutdown.abort();
 });

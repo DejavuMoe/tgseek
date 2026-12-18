@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, opendirSync, readdirSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import type { PrivacyGuard } from "../privacy";
 import { containsRegisteredSecret, longestSecret, redact, secretAround, unfinishedSecretHead, unfinishedSecretTail } from "../logger";
 import { capBytes, capBytesEnd, type SandboxRunChanges } from "../db/repo/sandbox-runs";
 import { CHANGES_DIR_MAX_BYTES, listWorkspace, workspaceChanges } from "./changes";
@@ -134,6 +135,7 @@ export interface SandboxRunnerOptions {
   platform?: NodeJS.Platform;
   /** Extra scrubbing after `redact()` (e.g. the privacy guard). */
   scrub?: (text: string) => string;
+  privacy?: PrivacyGuard;
   /** The `sandbox` proxy route. Without it, a command with network access connects directly. */
   egress?: SandboxEgressLike;
   /**
@@ -149,11 +151,8 @@ export interface ExecOptions {
   timeoutSec?: number;
   maxOutputBytes?: number;
   signal?: AbortSignal;
-  /**
-   * Called when `signal` ended a command that had started, with what it printed until then (redacted like any
-   * result), before `exec` throws: the command ran, so it is recorded although nobody reads its result.
-   */
-  onStopped?: (result: ExecResult) => void;
+  /** Record a completed or stopped command before any post-run checks can fail. */
+  onRan?: (result: ExecResult, stopped: boolean) => void;
 }
 
 export interface ExecResult {
@@ -379,12 +378,19 @@ function decode(chunks: Uint8Array[]): string {
 /** How far from an open edge a line break is looked for: a log is lines, and a configured literal does not span two. */
 const EDGE_LINE_CHARS = 256;
 
-/**
- * A redacted text whose end was cut out of a longer one, without what may be half a protected value and the half
- * line there. Whole values are masked already, so only a value the cut went through is left to find.
- */
-function openEnd(redacted: string): string {
-  const out = redacted.slice(0, redacted.length - unfinishedSecretTail(redacted));
+/** Check raw edges first: masking a nested value can hide the surrounding partial match. */
+function protectedAround(text: string, at: number, privacy?: PrivacyGuard) {
+  return privacy ? privacy.protectedAround(text, at) : secretAround(text, at);
+}
+
+function settled(text: string, privacy?: PrivacyGuard): string {
+  const end = privacy ? privacy.settled(text).length : text.length - unfinishedSecretTail(text);
+  if (end === text.length) return text;
+  // A value may begin and end alike. Never split a complete match at the new cut.
+  return text.slice(0, protectedAround(text, end, privacy)?.from ?? end);
+}
+
+function openEnd(out: string): string {
   const line = out.lastIndexOf("\n");
   return line !== -1 && out.length - line <= EDGE_LINE_CHARS ? out.slice(0, line + 1) : out;
 }
@@ -396,19 +402,23 @@ const READ_SECRET_MARGIN_BYTES = 16_384;
 const CUT_MIN_CHARS = 4;
 
 /**
- * A redacted text that a size limit cut off: without the half character and the beginning of a protected value at
+ * A raw text that a size limit cut off: without the half character and the beginning of a protected value at
  * its end. (A whole line is not dropped here: what a reader asked for ends where the limit fell.)
  */
-function cutEnd(redacted: string): string {
-  const out = redacted.replace(/\uFFFD+$/, "");
+function cutEnd(raw: string, privacy?: PrivacyGuard): string {
+  const out = raw.replace(/\uFFFD+$/, "");
   // A few characters tell nothing, and ordinary text often ends in the first letters of some value: those stay.
-  const half = unfinishedSecretTail(out);
-  return half >= CUT_MIN_CHARS ? out.slice(0, out.length - half) : out;
+  const safe = settled(out, privacy);
+  return out.length - safe.length >= CUT_MIN_CHARS ? safe : out;
 }
 
-/** The same for a redacted text whose start was cut out of a longer one. */
-function openStart(redacted: string): string {
-  const out = redacted.slice(unfinishedSecretHead(redacted));
+/** The same for a window whose start was cut out of a longer one. */
+function trimHead(raw: string, privacy?: PrivacyGuard): string {
+  const start = privacy ? privacy.unfinishedHead(raw) : unfinishedSecretHead(raw);
+  return start ? raw.slice(protectedAround(raw, start, privacy)?.to ?? start) : raw;
+}
+
+function openStart(out: string): string {
   const line = out.indexOf("\n");
   // (Not when that would leave nothing: a short read whose only line break ends it.)
   return line !== -1 && line < EDGE_LINE_CHARS && line + 1 < out.length ? out.slice(line + 1) : out;
@@ -626,7 +636,7 @@ export class SandboxRunner {
   }
 
   private clean(text: string): string {
-    const out = redact(text);
+    const out = this.opts.privacy?.hideServerDetails(text) ?? redact(text);
     return this.opts.scrub ? this.opts.scrub(out) : out;
   }
 
@@ -671,22 +681,15 @@ export class SandboxRunner {
       const before = shared() ? null : listWorkspace(root);
       const ran = await this.run(argv, cwd, env, timeoutSec, maxOutput, isolated, opts.signal, report);
       const result: ExecResult = { ...ran, changes: workspaceChanges(before, before && !shared() ? listWorkspace(root) : null) };
-      if (opts.signal?.aborted) {
-        try {
-          opts.onStopped?.(result);
-        } catch {
-          // Recording is the caller's concern; the stop is reported either way.
-        }
-        opts.signal.throwIfAborted();
-      }
+      opts.onRan?.(result, opts.signal?.aborted === true);
+      opts.signal?.throwIfAborted();
       let quota: string | undefined;
       if (member) {
         try {
           this.assertQuota(root);
         } catch (err) {
-          // A command a limit ended (a file cut off at the size limit, say) still says which limit; the
-          // workspace stays over its quota, so the next command and write are refused as usual.
-          if (!(err instanceof SandboxError) || !result.limitExceeded) throw err;
+          // Even a successful command can leave the workspace over quota. The next pre-check refuses it.
+          if (!(err instanceof SandboxError)) throw err;
           quota = `${err.message} Further commands and writes in this workspace are refused.`;
         }
       }
@@ -822,18 +825,15 @@ export class SandboxRunner {
       if (end >= 0) errEnd = errEnd.subarray(0, end);
     }
     // Decoded from the raw end: a cut multi-byte character at its start becomes U+FFFD, which the record's cut drops.
-    // A kept end that is full began somewhere inside the output: what redaction leaves of a value the cut went through is dropped (D14).
+    // A full tail buffer may start inside a protected value. Trim that edge before redaction.
     const endOf = (kept: { bytes: Buffer; max: number }, bytes: Buffer, trim: RegExp | null) => {
-      const text = this.clean((trim ? bytes.toString("utf8").replace(trim, "") : bytes.toString("utf8")).replace(/^\uFFFD+/, ""));
-      return kept.bytes.length >= kept.max ? openStart(text) : text;
+      const text = (trim ? bytes.toString("utf8").replace(trim, "") : bytes.toString("utf8")).replace(/^\uFFFD+/, "");
+      return kept.bytes.length >= kept.max ? openStart(this.clean(trimHead(text, this.opts.privacy))) : this.clean(text);
     };
     const recordTail = budget.truncated ? { stdout: endOf(outTail, outTail.bytes, null), stderr: endOf(tail, errEnd, /\n$/) } : undefined;
-    stdout = this.clean(stdout);
-    stderr = this.clean(stderr);
+    stdout = this.clean(budget.truncated ? cutEnd(stdout, this.opts.privacy) : stdout);
+    stderr = this.clean(budget.truncated ? cutEnd(stderr, this.opts.privacy) : stderr);
     if (budget.truncated) {
-      // The budget may have cut a protected value in two, which redaction cannot match: its first half is not shown.
-      stdout = cutEnd(stdout);
-      stderr = cutEnd(stderr);
       if (stderr) stderr += TRUNCATED;
       else stdout += TRUNCATED;
     }
@@ -981,7 +981,7 @@ export class SandboxRunner {
   jobLog(jobId: string, headBytes: number, tailBytes: number): { head: string; tail: string; size: number } | null {
     // A log that fits in what is read is redacted as a whole and only then cut, so nothing is kept twice. A longer one
     // is read as two windows that do not meet, each twice the size of its part; a window's open edge may fall inside
-    // a protected value, which redaction could then not match, so what is left of one at that edge is dropped after redaction (D14).
+    // a protected value, which redaction could then not match, so check the raw edge before redaction (D14).
     const read = this.jobLogBytes(jobId, headBytes > 0 ? (headBytes + tailBytes) * 2 : 0, tailBytes * 2, true);
     if (!read) return null;
     const tidy = (text: string) => this.clean(text.replace(LIMIT_LINE_RE, "").replace(/\n{2,}$/, "\n"));
@@ -991,9 +991,11 @@ export class SandboxRunner {
       const head = headBytes > 0 ? capBytes(whole, headBytes) : "";
       return { head, tail: capBytesEnd(whole.slice(head.length), tailBytes), size: read.size };
     }
-    // Half a character at the open edge goes first; redaction then masks every whole value, and what is left at the edge is dropped.
-    const head = headBytes > 0 ? capBytes(openEnd(tidy(read.head.subarray(0, headBytes * 2).toString("utf8").replace(/\uFFFD+$/, ""))), headBytes) : "";
-    return { head, tail: capBytesEnd(openStart(tidy(read.tail.toString("utf8").replace(/^\uFFFD+/, ""))), tailBytes), size: read.size };
+    const rawHead = read.head.subarray(0, headBytes * 2).toString("utf8").replace(/\uFFFD+$/, "");
+    const rawTail = read.tail.toString("utf8").replace(/^\uFFFD+/, "");
+    const head = headBytes > 0 ? capBytes(openEnd(tidy(settled(rawHead, this.opts.privacy))), headBytes) : "";
+    const tail = capBytesEnd(openStart(tidy(trimHead(rawTail, this.opts.privacy))), tailBytes);
+    return { head, tail, size: read.size };
   }
 
   /**
@@ -1150,8 +1152,8 @@ export class SandboxRunner {
     const { bytes, size } = this.readBytes(file, limit);
     const truncated = size > limit;
     // A file longer than the limit: the limit may have cut a protected value in two, which redaction cannot match.
-    const text = this.clean(bytes.toString("utf8"));
-    return { path: display, content: truncated ? cutEnd(text) + TRUNCATED : text, size, truncated };
+    const text = bytes.toString("utf8");
+    return { path: display, content: truncated ? this.clean(cutEnd(text, this.opts.privacy)) + TRUNCATED : this.clean(text), size, truncated };
   }
 
   /**
@@ -1168,7 +1170,8 @@ export class SandboxRunner {
     const asked = range.tail !== undefined ? Math.max(0, size - length) : clamp(range.offset ?? 0, 0, size);
     // Around the page, enough of the file to see a protected value that one of its edges would cut, and to finish a
     // character the page would cut in two (four bytes at most).
-    const margin = Math.min(4 * longestSecret(), READ_SECRET_MARGIN_BYTES);
+    const privacy = this.opts.privacy;
+    const margin = privacy?.size ? READ_SECRET_MARGIN_BYTES : Math.min(4 * longestSecret(), READ_SECRET_MARGIN_BYTES);
     const from = Math.max(0, asked - margin - 4);
     const read = this.readBytes(file, asked - from + length + 4 + margin, false, from);
     const now = read.size;
@@ -1202,9 +1205,10 @@ export class SandboxRunner {
       const byteAt = (c: number) => ws + Buffer.byteLength(text.slice(0, c));
       // (Only where characters and bytes line up: a file with invalid UTF-8 there keeps its edges.)
       const exact = (c: number) => all.subarray(ws, byteAt(c)).toString("utf8") === text.slice(0, c);
-      const cutStart = s > 0 ? secretAround(text, charAt(s)) : null;
+      const around = (at: number) => protectedAround(text, charAt(at), privacy);
+      const cutStart = s > 0 ? around(s) : null;
       if (cutStart && exact(cutStart.from)) s = byteAt(cutStart.from);
-      const cutEnd = from + e < now ? secretAround(text, charAt(e)) : null;
+      const cutEnd = from + e < now ? around(e) : null;
       if (cutEnd && exact(cutEnd.to)) e = byteAt(cutEnd.from) > s ? byteAt(cutEnd.from) : byteAt(cutEnd.to);
     }
     const bytes = all.subarray(s, e);
@@ -1396,7 +1400,7 @@ export class SandboxRunner {
     const display = path.relative(root, file).split(path.sep).join("/");
     const binary = bytes.includes(0);
     const truncated = size > limit;
-    return { path: display, content: binary ? "" : truncated ? cutEnd(this.clean(bytes.toString("utf8"))) + TRUNCATED : this.clean(bytes.toString("utf8")), size, truncated, binary, mtimeMs: Math.round(mtimeMs) };
+    return { path: display, content: binary ? "" : truncated ? this.clean(cutEnd(bytes.toString("utf8"), this.opts.privacy)) + TRUNCATED : this.clean(bytes.toString("utf8")), size, truncated, binary, mtimeMs: Math.round(mtimeMs) };
   }
 
   /** A whole file for download from the console: text is redacted as when it is sent to a chat, other bytes are as they are. */

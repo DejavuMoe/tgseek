@@ -571,14 +571,17 @@ describe("member isolation and quotas", () => {
   });
 
   test.skipIf(!LINUX)("checks aggregate disk quota before writes and after commands", async () => {
-    const { sandbox, services } = toolFixture(true);
+    const { sandbox, services, executor } = toolFixture(true);
     const member = toolCtx(services, { scopeKey: GROUP_SCOPE, callerId: "2000", caps: ["code"] });
     const root = sandbox.ensureRoot(member);
     writeFileSync(path.join(root, "large.txt"), "");
     truncateSync(path.join(root, "large.txt"), SANDBOX_CODE_DISK_BYTES - 12_288);
     expect(() => sandbox.writeFile("file.txt", "x".repeat(8192), member)).toThrow(/disk quota/);
-    await expect(sandbox.exec("truncate -s 8192 second.txt", {}, member)).rejects.toThrow(/disk quota/);
-    await expect(sandbox.exec("true", {}, member)).rejects.toThrow(/disk quota/);
+    const out = await executor.execute(call("sandbox_exec", { command: "truncate -s 8192 second.txt" }), member);
+    expect(out.isError).toBe(false);
+    expect(out.content).toContain("quota");
+    expect((await executor.execute(call("sandbox_exec", { command: "true" }), member)).isError).toBe(true);
+    expect(services.repos.sandboxRuns.list()).toMatchObject([{ exitCode: 0 }]);
     expect(sandbox.listFiles(".", undefined, member).entries.some((e) => e.name === "second.txt")).toBe(true);
   });
 });

@@ -2,7 +2,7 @@ import { isIP } from "node:net";
 import { networkInterfaces } from "node:os";
 import { USER_AGENT } from "./config";
 import { LOCALES, t, td } from "./i18n";
-import { type Logger, prefixOverlap, redact as maskSecrets, unfinishedSecretTail } from "./logger";
+import { type Logger, prefixOverlap, redact as maskSecrets, secretAround, unfinishedSecretHead, unfinishedSecretTail } from "./logger";
 import { expandV6, isPublicIPv6 } from "./web/ssrf";
 
 /**
@@ -216,6 +216,35 @@ export class PrivacyGuard {
     }
     if (this.v4.size) tail = Math.max(tail, PARTIAL_V4_RE.exec(text)?.[0].length ?? 0);
     return tail ? text.slice(0, text.length - tail) : text;
+  }
+
+  /** A window starting inside a protected value must drop its unfinished first value. */
+  unfinishedHead(text: string): number {
+    let head = unfinishedSecretHead(text);
+    if (this.literals.size) {
+      const start = text.slice(0, this.longestLiteral);
+      const lower = start.toLowerCase();
+      head = Math.max(head, lower.length === start.length ? unfinishedSecretHead(lower, this.literals) : start.length);
+    }
+    if (this.v4.size) head = Math.max(head, unfinishedSecretHead(text, this.v4));
+    return head;
+  }
+
+  /** Include server details when moving a file page boundary out of a protected value. */
+  protectedAround(text: string, index: number): { from: number; to: number } | null {
+    let best = secretAround(text, index);
+    for (const pattern of [this.literalRe, this.v4.size ? V4_RE : null]) {
+      if (!pattern) continue;
+      for (const match of text.matchAll(pattern)) {
+        const from = match.index;
+        if (from >= index) break;
+        const to = from + match[0].length;
+        if (to <= index || (best && from >= best.from)) continue;
+        if (pattern === V4_RE && !this.v4.has(v4Key(match.slice(1)) ?? "")) continue;
+        best = { from, to };
+      }
+    }
+    return best;
   }
 
   /** For a message to a conversation: only an owner's direct chat may see the server's details. */

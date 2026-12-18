@@ -56,6 +56,8 @@ const CORE_FORMATS = {
 /** Owner id of the core's own importers: a reserved plugin id, so no plugin can register under it. */
 export const KB_CORE_OWNER = "core";
 
+const SOURCE_FAILED = "KB_SOURCE_FAILED";
+
 export class KbSyncError extends Error {
   constructor(
     readonly code: string,
@@ -328,18 +330,26 @@ export class KbSyncService {
     await this.running.get(id)?.catch(() => undefined);
     let documents = 0;
     if (options.deleteDocuments) {
-      for (const doc of kbSources.docs(id)) if (this.removeFile(source.scopeKey, doc.kbPath)) documents++;
+      for (const doc of kbSources.docs(id)) {
+        const result = this.removeFile(source.scopeKey, doc.kbPath);
+        if (!result) {
+          throw new KbSyncError(SOURCE_FAILED, "A synced document could not be removed.", 500);
+        }
+        kbSources.removeDoc(id, doc.path);
+        if (result === "removed") documents++;
+      }
     }
     kbSources.delete(id);
     return { removed: true, documents };
   }
 
-  private removeFile(scopeKey: string, path: string): boolean {
+  private removeFile(scopeKey: string, path: string): "removed" | "missing" | false {
     try {
       this.deps.files.remove(scopeKey, path);
-      return true;
+      return "removed";
     } catch (err) {
-      if (!(err instanceof KnowledgeBaseError)) this.deps.log.warn("removing a synced document failed", { scopeKey, path, err });
+      if (err instanceof KnowledgeBaseError && err.code === "KB_NOT_FOUND") return "missing";
+      this.deps.log.warn("removing a synced document failed", { scopeKey, path, err });
       return false;
     }
   }
@@ -377,8 +387,12 @@ export class KbSyncService {
       const signal = this.deps.signal ? AbortSignal.any([timeout, this.deps.signal]) : timeout;
       // Already stopping: an `abort` listener added now would never fire.
       if (signal.aborted) throw new KbSyncError("KB_SOURCE_TIMEOUT", "The run was stopped.", 504);
+      const available = new Map<string, string>();
+      for (const [path, doc] of previous) {
+        if (kb.getDocument(source.scopeKey, doc.kbPath)) available.set(path, doc.contentHash);
+      }
       const result = await Promise.race([
-        registration.fetch(parsed.data, { signal, previous: new Map([...previous].map(([path, doc]) => [path, doc.contentHash])) }),
+        registration.fetch(parsed.data, { signal, previous: available }),
         new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(new KbSyncError("KB_SOURCE_TIMEOUT", "The source did not answer in time.", 504)), { once: true })),
       ]);
       if (!result || !Array.isArray(result.documents)) throw new KbSyncError("KB_SOURCE_RESULT", "The importer returned no list of documents.", 502);
@@ -413,6 +427,7 @@ export class KbSyncService {
         const bytes = core && format === "docx" && doc.bytes instanceof Uint8Array && doc.bytes.byteLength > 0 ? doc.bytes : null;
         if (!kbPath || !known || (text === null && bytes === null)) {
           stats.skipped++;
+          complete = false;
           note(`${rawPath || "(no path)"}: not a usable document`);
           continue;
         }
@@ -474,10 +489,14 @@ export class KbSyncService {
         for (const [path, doc] of previous) if (seen.has(path)) kept.add(doc.kbPath);
         for (const [path, doc] of previous) {
           if (seen.has(path)) continue;
+          if (!kept.has(doc.kbPath)) {
+            if (!this.removeFile(source.scopeKey, doc.kbPath)) {
+              note(`${path}: could not remove the local document`);
+              continue;
+            }
+            stats.removed++;
+          }
           kbSources.removeDoc(id, path);
-          if (kept.has(doc.kbPath)) continue;
-          this.removeFile(source.scopeKey, doc.kbPath);
-          stats.removed++;
         }
       }
       kbSources.recordRun(id, { at, ok: true, stats });
@@ -486,9 +505,9 @@ export class KbSyncService {
     } catch (err) {
       const message = err instanceof KbSyncError ? err.message : "The importer failed; see the log for details.";
       // Stored as a code: the console words it for its reader.
-      kbSources.recordRun(id, { at, ok: false, error: err instanceof KbSyncError ? err.code : "KB_SOURCE_FAILED", stats });
+      kbSources.recordRun(id, { at, ok: false, error: err instanceof KbSyncError ? err.code : SOURCE_FAILED, stats });
       this.deps.log.warn("knowledge-base source failed", { source: id, plugin: source.pluginId, err });
-      throw err instanceof KbSyncError ? err : new KbSyncError("KB_SOURCE_FAILED", message, 502);
+      throw err instanceof KbSyncError ? err : new KbSyncError(SOURCE_FAILED, message, 502);
     }
   }
 

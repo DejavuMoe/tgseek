@@ -75,13 +75,13 @@ const SH = {
     : `i=1; while [ $i -le 500 ]; do echo line-$i-abcdefghijklmnopqrstuvwxyz; i=$((i+1)); done; echo ${text}`,
 };
 
-function fixture(mode: "owner_dm" | "owner_anywhere" = "owner_dm") {
+function fixture(mode: "owner_dm" | "owner_anywhere" = "owner_dm", privacy?: PrivacyGuard) {
   const repos = freshRepos();
   cleanup.push(() => repos.db.close());
   const settings = new RuntimeSettings(repos.settings);
   settings.update({ sandboxMode: mode });
   const dataDir = tempDir();
-  const sandbox = new SandboxRunner({ dataDir, settings: () => settings.values, ...(launcher ? { launcher } : {}) });
+  const sandbox = new SandboxRunner({ dataDir, settings: () => settings.values, ...(launcher ? { launcher } : {}), privacy });
   const { fake, port } = makePort(repos);
   const jobs = new SandboxJobManager({ runner: sandbox, tasks: repos.durableTasks, runs: repos.sandboxRuns, port, log: silentLog });
   cleanup.push(() => jobs.shutdown());
@@ -1001,4 +1001,38 @@ describe("stored tasks and the restart (DT-1, P6)", () => {
     expect(fake.sentTexts.filter((text) => text.includes(denied.slice(0, 8))).length).toBeGreaterThanOrEqual(2);
     expect(jobRuns).toEqual([]);
   });
+});
+
+test.skipIf(!LINUX)("nested values are removed at raw command and long job log cuts", async () => {
+  const { sandbox } = fixture();
+  const value = "abcSECRETxyz";
+  registerSecret(value);
+  registerSecret("SECRET");
+  const result = await sandbox.exec("printf " + value, { maxOutputBytes: 10 });
+  expect(result.stdout).toBe("\n[truncated]");
+  const id = "job_0a0b0c0d";
+  const dir = path.join(sandbox.root, ".jobs");
+  mkdirSync(dir, { recursive: true });
+  const padding = SECRET.repeat(30);
+  const headBytes = (padding.length + 10) / 2;
+  writeFileSync(path.join(dir, id + ".log"), padding + value + "z".repeat(3000));
+  expect(sandbox.jobLog(id, headBytes, 64)!.head).toBe("<redacted>".repeat(30));
+});
+
+test.skipIf(!LINUX)("configured literals and server addresses stay private across output and file page edges", async () => {
+  const privacy = new PrivacyGuard({ log: silentLog, isOwnerDm: () => false, detectPublicIp: false });
+  const { settings, services, sandbox, executor, repos } = fixture("owner_anywhere", privacy);
+  settings.update({ sandboxMaxOutputBytes: 4096 });
+  for (const [value, prefix] of [["internal.example.net", "internal.exa"], ["203.0.113.49", "203.0.11"]] as const) {
+    privacy.add(value);
+    const command = `printf '%${4096 - prefix.length}s%s' '' ${value}`;
+    const result = await executor.execute(call("sandbox_exec", { command }), toolCtx(services));
+    expect(result.content).toContain("[truncated]");
+    expect(result.content).not.toContain(prefix);
+    const run = repos.sandboxRuns.list()[0]!;
+    expect(run.stdoutHead + run.stdoutTail).not.toContain(prefix);
+    sandbox.writeFile("page.txt", "start " + value + " end");
+    expect(sandbox.readRange("page.txt", { length: 6 + prefix.length }).content).toBe("start ");
+    expect(sandbox.readRange("page.txt", { offset: 6 + prefix.length }).content).not.toContain(value.slice(prefix.length));
+  }
 });

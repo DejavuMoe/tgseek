@@ -530,7 +530,8 @@ export function promptMemoryLines(
   const visibleProfile = profile.filter(take);
   for (const m of selected) if (!m.pinned) add(m);
   const recalledIds = related.filter((m) => shown.has(m.id)).map((m) => m.id);
-  return { globalMemories, memories, profile: visibleProfile, recalledIds, memoriesOmitted: selected.length > 0 && !memories.length };
+  const speakerIds = selected.filter((m) => !m.pinned && shown.has(m.id) && !recalledIds.includes(m.id)).map((m) => m.id);
+  return { globalMemories, memories, profile: visibleProfile, speakerIds, recalledIds, memoriesOmitted: selected.length > 0 && !memories.length };
 }
 
 /** The owner's global pinned rules as prompt lines (same in every chat; never another chat's memories). */

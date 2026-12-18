@@ -410,6 +410,8 @@ export function splitPlain(text: string, limit = DEFAULT_MESSAGE_LIMIT): string[
     if (cut < limit * 0.3) cut = rest.lastIndexOf("\n", limit);
     if (cut < limit * 0.3) cut = rest.lastIndexOf(" ", limit);
     if (cut < limit * 0.3) cut = limit;
+    const last = rest.charCodeAt(cut - 1);
+    if (last >= 0xd800 && last <= 0xdbff) cut = cut === 1 ? 2 : cut - 1;
     chunks.push(rest.slice(0, cut).trim());
     rest = rest.slice(cut).trim();
   }
