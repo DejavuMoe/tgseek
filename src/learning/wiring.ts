@@ -117,6 +117,7 @@ export function createLearning(deps: LearningWiringDeps): Learning {
     now,
   });
   const lessons = new LessonStore({
+    enabledFor,
     repos,
     ledger,
     mode: () => values().lessonLearningMode,
@@ -144,6 +145,7 @@ export function createLearning(deps: LearningWiringDeps): Learning {
     signal: deps.signal,
   });
   const skillLifecycle = new SkillLifecycle({
+    enabledFor,
     repos,
     skills,
     ledger,
@@ -158,6 +160,7 @@ export function createLearning(deps: LearningWiringDeps): Learning {
     signal: deps.signal,
     now,
   });
+  repos.learningEvents.reconcileExpiredDrafts();
   skills.onProposal = (input, result) => skillLifecycle.onProposal(input, result);
   skills.onDraftResolved = (draft, status, applied) => skillLifecycle.onDraftResolved(draft, status, applied);
   skills.lessonsFor = (skillId, scopeKey) => lessons.forSkill(skillId, scopeKey);
@@ -171,6 +174,7 @@ export function createLearning(deps: LearningWiringDeps): Learning {
     now,
   });
   const pipeline = new LearningPipeline({
+    enabledFor,
     repos,
     llm,
     slotAvailable: deps.slotAvailable,
@@ -255,9 +259,7 @@ export function createLearning(deps: LearningWiringDeps): Learning {
     nightly(at = now()) {
       try {
         const outcomes = repos.outcomes.prune(at);
-        const lapsedFirst = ledger.lapse(LEDGER_PENDING_MS, at);
-        const pruned = repos.learningEvents.prune(at);
-        const ledgerPruned = { lapsed: pruned.lapsed + lapsedFirst, deleted: pruned.deleted };
+        const ledgerPruned = { lapsed: ledger.lapse(LEDGER_PENDING_MS, at), deleted: repos.learningEvents.prune(at) };
         const lessonsPurged = repos.lessons.purgeRetired(at - LESSON_RETIRED_RETENTION_MS);
         const skillsRetired = skillLifecycle.retireStale(at);
         const care = lessons.care(at);

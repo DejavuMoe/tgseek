@@ -75,6 +75,50 @@ function toSkill(row: Row): Skill {
 export class SkillsRepo {
   constructor(private readonly db: Db) {}
 
+  // v14 drafts have no base revision column. Keep the binding only while a draft is pending.
+  bindDraft(id: string, version: string): void {
+    this.db.query("INSERT INTO kv_settings (key, value, updated_at) VALUES (?, ?, ?)").run("skill_draft_base:" + id, version, Date.now());
+  }
+
+  draftBase(id: string): string | null {
+    return this.db.query<{ value: string }, [string]>("SELECT value FROM kv_settings WHERE key = ?").get("skill_draft_base:" + id)?.value ?? null;
+  }
+
+  forgetDraft(id: string): void {
+    this.db.query("DELETE FROM kv_settings WHERE key = ?").run("skill_draft_base:" + id);
+  }
+
+  private readonly reads = new Map<string, Map<string, string>>();
+
+  // The revision distinguishes a deleted and recreated id even within the same millisecond.
+  generation(id: string): string | null {
+    return this.db.query<{ generation: string }, [string]>(
+      `SELECT COALESCE(tracked_since, updated_at) || ':' ||
+         COALESCE((SELECT MAX(id) FROM skill_revisions WHERE skill_id = skills.id), 0) AS generation
+       FROM skills WHERE id = ?`,
+    ).get(id)?.generation ?? null;
+  }
+
+  noteRead(turnId: string, id: string): void {
+    const generation = this.generation(id);
+    if (generation == null) return;
+    // Aborted turns may never report an outcome.
+    if (this.reads.size >= 1024) this.reads.delete(this.reads.keys().next().value!);
+    const turn = this.reads.get(turnId) ?? new Map<string, string>();
+    turn.set(id, generation);
+    this.reads.set(turnId, turn);
+  }
+
+  finishReads(turnId: string, ids: readonly string[]): Record<string, string> {
+    const turn = this.reads.get(turnId);
+    this.reads.delete(turnId);
+    return Object.fromEntries(ids.map(id => [id, turn?.get(id) ?? this.generation(id) ?? ""]));
+  }
+
+  currentReads(ids: readonly string[], generations?: Record<string, string>): string[] {
+    return ids.filter(id => generations?.[id] === this.generation(id));
+  }
+
   upsert(s: SkillInput): Skill {
     const row = this.db
       .query<Row, Record<string, string | number | null>>(
@@ -85,7 +129,7 @@ export class SkillsRepo {
            -- A changed text or script starts a new track record; so does switching a disabled skill back on.
            recent_uses = CASE WHEN skills.content_md <> excluded.content_md OR skills.files_json <> excluded.files_json OR skills.enabled < excluded.enabled THEN 0 ELSE skills.recent_uses END,
            recent_fails = CASE WHEN skills.content_md <> excluded.content_md OR skills.files_json <> excluded.files_json OR skills.enabled < excluded.enabled THEN 0 ELSE skills.recent_fails END,
-           tracked_since = CASE WHEN skills.content_md <> excluded.content_md OR skills.files_json <> excluded.files_json OR skills.enabled < excluded.enabled THEN excluded.updated_at ELSE skills.tracked_since END,
+           tracked_since = CASE WHEN skills.content_md <> excluded.content_md OR skills.files_json <> excluded.files_json OR skills.enabled < excluded.enabled THEN MAX(excluded.updated_at, COALESCE(skills.tracked_since, 0) + 1) ELSE skills.tracked_since END,
            content_md = excluded.content_md, files_json = excluded.files_json, updated_at = excluded.updated_at
          RETURNING *`,
       )
@@ -124,7 +168,7 @@ export class SkillsRepo {
         `UPDATE skills SET
            recent_uses = CASE WHEN enabled < $on THEN 0 ELSE recent_uses END,
            recent_fails = CASE WHEN enabled < $on THEN 0 ELSE recent_fails END,
-           tracked_since = CASE WHEN enabled < $on THEN $now ELSE tracked_since END,
+           tracked_since = CASE WHEN enabled < $on THEN MAX($now, COALESCE(tracked_since, 0) + 1) ELSE tracked_since END,
            enabled = $on, updated_at = $now
          WHERE id = $id`,
       )

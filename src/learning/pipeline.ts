@@ -40,7 +40,7 @@ import { MAX_SKILL_BYTES } from "../skills/manager";
 import type { LearnMode } from "../settings";
 import type { TaskTracker } from "../util/tasks";
 import type { LessonCandidate, LessonStore, ProposeResult } from "./lessons";
-import type { LearningBudget } from "./safety";
+import { budgeted, LearningBudgetExceeded, type LearningBudget } from "./safety";
 import type { SkillLifecycle } from "./skills";
 import { isRephrase, relevance, termsOf } from "./text";
 
@@ -179,6 +179,7 @@ Rules:
 ${UNTRUSTED_DATA_RULE}`;
 
 export interface LearningPipelineDeps {
+  enabledFor?: (scopeKey: string) => boolean;
   repos: Pick<Repos, "outcomes" | "traces" | "sessionEvents" | "lessons" | "skills">;
   llm: LlmClient;
   slotAvailable: (slot: ModelSlotName) => boolean;
@@ -267,17 +268,20 @@ export class LearningPipeline {
     const { outcomes, traces, skills, sessionEvents } = this.deps.repos;
     const origin = originOf(turn);
     const toolErrors = turn.toolRuns.filter((run) => run.isError).length;
-    const previous = outcomes.previousInLane(turn.laneKey, turn.startedAt, turn.turnId);
+    const previous = outcomes.previousInLane(turn.laneKey, turn.startedAt, turn.turnId, turn);
+    const skillGenerations = skills.finishReads(turn.turnId, turn.skillIds);
     outcomes.record({
       turnId: turn.turnId, scopeKey: turn.scopeKey, threadId: turn.threadId, laneKey: turn.laneKey, callerId: turn.callerId, origin,
       triggerMessageId: turn.messageId, status: turn.status, toolCalls: turn.toolRuns.length, toolErrors,
-      hitLimit: turn.hitLimit, guardFired: turn.guardFired, lessons: [...turn.lessonIds], skills: [...turn.skillIds],
+      hitLimit: turn.hitLimit, guardFired: turn.guardFired, lessons: [...turn.lessonIds], skills: [...turn.skillIds], skillGenerations,
       startedAt: turn.startedAt, endedAt: turn.endedAt,
     });
     if (turn.replyMessageIds.length) outcomes.linkReplies(turn.scopeKey, turn.turnId, turn.replyMessageIds, turn.endedAt);
+    if (!turn.learningEnabled || this.deps.enabledFor?.(turn.scopeKey) === false) return { previous: null, recovered: false };
     if (turn.skillIds.length) {
-      skills.markUsed(turn.skillIds, turn.endedAt);
-      if (turn.status !== "ok") skills.markFailed(turn.skillIds);
+      const current = skills.currentReads(turn.skillIds, skillGenerations);
+      skills.markUsed(current, turn.endedAt);
+      if (turn.status !== "ok") skills.markFailed(current);
     }
     const trace = { scopeKey: turn.scopeKey, callerIsOwner: turn.callerIsOwner, callerId: turn.callerId, origin, createdAt: turn.endedAt };
     const record = this.traces();
@@ -325,6 +329,7 @@ export class LearningPipeline {
     by: { userId: string | null; origin: LearningOrigin; text?: string | null }, now: number,
   ): boolean {
     const { outcomes, traces, skills } = this.deps.repos;
+    if (this.deps.enabledFor?.(outcome.scopeKey) === false) return false;
     if (!outcomes.setFeedback(outcome.turnId, feedback, source)) return false;
     if (feedback === 0) return true;
     // A correction in words is evidence each time; a reaction leaves one trace per turn and polarity.
@@ -342,7 +347,9 @@ export class LearningPipeline {
     if (outcome.lessons.length > 0 && this.deps.repos.outcomes.claimFeedbackAdjustment(outcome.turnId, feedback)) {
       this.deps.lessons.onTurnFeedback(outcome.lessons, feedback, now);
     }
-    if (feedback < 0 && outcome.skills.length && outcome.status === "ok" && outcomes.claimFeedbackSkillFailure(outcome.turnId)) skills.markFailed(outcome.skills);
+    if (feedback < 0 && outcome.skills.length && outcome.status === "ok" && outcomes.claimFeedbackSkillFailure(outcome.turnId)) {
+      skills.markFailed(skills.currentReads(outcome.skills, outcome.skillGenerations));
+    }
     return true;
   }
 
@@ -385,7 +392,7 @@ export class LearningPipeline {
     try {
       const { outcomes, traces } = this.deps.repos;
       const outcome = signal.turnId ? outcomes.get(signal.turnId) : signal.messageId ? outcomes.turnOfReply(signal.scopeKey, signal.messageId) : null;
-      if (!outcome || outcome.scopeKey !== signal.scopeKey || !this.traces()) return false;
+      if (!outcome || outcome.scopeKey !== signal.scopeKey || this.deps.enabledFor?.(signal.scopeKey) === false || !this.traces()) return false;
       const ok = signal.outcome === "success";
       const note = typeof signal.note === "string" ? signal.note.replace(/\s+/g, " ").trim().slice(0, 300) : "";
       traces.record({
@@ -405,6 +412,7 @@ export class LearningPipeline {
   /** Steps 2 and 3. Public for the tests; `turnEnded` queues it. */
   async learn(turn: FinishedTurn, previous: TurnOutcome | null, recovered: boolean): Promise<LearningReport> {
     const report: LearningReport = { signals: [], feedback: 0, lessons: [] };
+    if (!turn.learningEnabled || this.deps.enabledFor?.(turn.scopeKey) === false) return { ...report, skipped: "disabled" };
     const settings = this.deps.settings();
     const origin = originOf(turn);
     const followsUp = previous !== null && turn.startedAt - previous.endedAt <= FOLLOW_UP_WINDOW_MS ? previous : null;
@@ -445,9 +453,12 @@ export class LearningPipeline {
       ...(corrected && earlier.length ? [asTurn(corrected.turnId, corrected, earlier)] : []),
       asTurn(turn.turnId, { laneKey: turn.laneKey, scopeKey: turn.scopeKey, callerId: turn.callerId, startedAt: turn.startedAt }, events),
     ];
+    if (origin === "member") {
+      for (const part of shown) part.events = part.events.filter(e => e.kind === "user" && e.callerId === turn.callerId);
+    }
     const all = [...earlier, ...events];
     const untrusted = all.filter((e) => e.kind === "tool_result").map((e) => e.content);
-    const trusted = [...all.filter((e) => e.kind === "user").map((e) => e.content), turn.userText, correction ?? ""];
+    const trusted = [...all.filter((e) => e.kind === "user" && e.callerId === turn.callerId).map((e) => e.content), turn.userText, correction ?? ""];
 
     const queryTerms = termsOf(`${turn.userText} ${correction ?? ""}`);
     const known = lessonsRepo
@@ -466,7 +477,7 @@ export class LearningPipeline {
     const input = [
       `Signals: ${report.signals.join(", ")}`,
       `The user of this turn is ${origin === "owner" ? "the owner" : origin === "moderator" ? "a moderator of this conversation" : "a member of this conversation"}.`,
-      correction ? `What the user corrected: ${correction}` : null,
+      correction && origin !== "member" ? `What the user corrected: ${correction}` : null,
       `## The turn${shown.length > 1 ? "s (the earlier one first)" : ""}\n${this.scrub(renderStretch(shown, PASS_INPUT_CHARS))}`,
       `## Lessons already recorded\n${known.map((lesson) => `#${lesson.id} [${reachLabel(lesson)}] ${lesson.text}`).join("\n") || "(none)"}`,
       skillTexts.length ? `## Skills read\n${skillTexts.join("\n\n")}` : null,
@@ -474,7 +485,7 @@ export class LearningPipeline {
 
     let plan: LearningPassPlan;
     try {
-      const answer = await generateStructured(this.deps.llm, {
+      const answer = await generateStructured(budgeted(this.deps.llm, this.deps.budget), {
         slot: SLOT,
         purpose: "learning",
         scopeKey: turn.scopeKey,
@@ -491,6 +502,7 @@ export class LearningPipeline {
       }
       plan = answer.value;
     } catch (err) {
+      if (err instanceof LearningBudgetExceeded) return { ...report, skipped: "budget" };
       this.deps.log?.debug("learning pass: model unavailable", { scopeKey: turn.scopeKey, err });
       return { ...report, skipped: "model-error" };
     }
@@ -520,14 +532,15 @@ export class LearningPipeline {
       const candidate: LessonCandidate = { text: item.text, about: item.about, subject: item.subject, basis, replaces: item.replaces && shownIds.has(item.replaces) ? item.replaces : null };
       const author = { origin, scopeKey: turn.scopeKey, userId: turn.callerId };
       const nearId = await this.deps.lessons.nearOf(candidate, author);
+      if (!turn.learningEnabled || this.deps.enabledFor?.(turn.scopeKey) === false) return { ...report, skipped: "disabled" };
       const result = this.deps.lessons.propose(candidate, { author, source: "turn", eventSource: "turn", evidence, untrusted, trusted, nearId });
       report.lessons.push(result);
       if (result.status === "added" || result.status === "updated" || (result.status === "pending" && !result.folded)) stored++;
     }
     const revision = plan.skillRevision;
-    if (revision && skillIds.includes(revision.skillId) && this.deps.skills) {
+    if (revision && this.deps.enabledFor?.(turn.scopeKey) !== false && skillIds.includes(revision.skillId) && this.deps.skills) {
       try {
-        this.deps.skills.proposeRevision({ skillId: revision.skillId, content: revision.content, reason: revision.reason, evidence, ownerId: turn.callerId });
+        this.deps.skills.proposeRevision({ skillId: revision.skillId, content: revision.content, reason: revision.reason, evidence, untrusted, trusted, ownerId: turn.callerId });
       } catch (err) {
         this.deps.log?.debug("skill revision was not proposed", { skill: revision.skillId, err });
       }
