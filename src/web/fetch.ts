@@ -8,6 +8,7 @@ import { BRIDGE_ERROR_HEADER, proxyReason } from "./socks";
 import { assertPublicUrl, BlockedUrlError, isPublicIp, type LookupFn, systemLookup } from "./ssrf";
 
 export const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+const MAX_JSON_BYTES = 8 * 1024 * 1024;
 export const FETCH_TIMEOUT_MS = 15_000;
 export const MAX_REDIRECTS = 3;
 /** Article text kept by default, and for a caller that pages through a long page (`full`). */
@@ -173,8 +174,18 @@ export class WebFetcher {
     return this.fetchText(rawUrl, signal, req, "document");
   }
 
-  private async fetchText(rawUrl: string, signal: AbortSignal | undefined, req: FetchRequestOptions, kind: "document" | "json" | "page"): Promise<FetchedDocument> {
-    const { bytes, contentType, url, truncated } = await this.fetchBytes(rawUrl, signal, req, kind);
+  /** Complete JSON text for a caller with its own parser. Never return a truncated snapshot. */
+  async fetchJsonText(rawUrl: string, opts: { byOwner?: boolean; signal?: AbortSignal; maxBytes?: number } = {}): Promise<string> {
+    const limit = opts.maxBytes ?? this.maxBytes;
+    if (!Number.isSafeInteger(limit) || limit <= 0) throw new RangeError("Invalid JSON byte limit");
+    const max = Math.min(limit, MAX_JSON_BYTES);
+    const doc = await this.fetchText(rawUrl, opts.signal, opts, "json", max);
+    if (doc.truncated) throw new FetchError(msg("connectors.http.tooLarge", { max, target: new URL(doc.url).host }));
+    return doc.body;
+  }
+
+  private async fetchText(rawUrl: string, signal: AbortSignal | undefined, req: FetchRequestOptions, kind: "document" | "json" | "page", maxBytes = this.maxBytes): Promise<FetchedDocument> {
+    const { bytes, contentType, url, truncated } = await this.fetchBytes(rawUrl, signal, req, kind, maxBytes);
     return { url, contentType, body: this.redact(decode(bytes, charsetOf(contentType, bytes))), truncated };
   }
 
@@ -207,7 +218,7 @@ export class WebFetcher {
     return egress;
   }
 
-  private async fetchBytes(rawUrl: string, signal: AbortSignal | undefined, req: FetchRequestOptions, kind: "document" | "json" | "page" | "image") {
+  private async fetchBytes(rawUrl: string, signal: AbortSignal | undefined, req: FetchRequestOptions, kind: "document" | "json" | "page" | "image", maxBytes = this.maxBytes) {
     const egress = this.admit(req);
     let url: URL;
     try {
@@ -289,7 +300,7 @@ export class WebFetcher {
         await res.body?.cancel();
         throw new FetchError(msg("net.fetch.imageTooLarge"));
       }
-      const { bytes, truncated } = await this.readCapped(res, kind === "image" ? MAX_IMAGE_BYTES : this.maxBytes, abort);
+      const { bytes, truncated } = await this.readCapped(res, kind === "image" ? MAX_IMAGE_BYTES : maxBytes, abort);
       return { url: url.toString(), contentType, bytes, truncated };
     }
   }
