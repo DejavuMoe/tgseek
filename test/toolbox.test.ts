@@ -9,7 +9,7 @@ import path from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
   compareVersions, describeScripts, installedView, parseDepends, parseRelease, readDebState, satisfies, readManifest, runCli, treeSize, unxz, writeManifest, mapPath, toolPath,
-  type Env, type ManifestEntry,
+  toolboxLibraries, type Env, type ManifestEntry,
 } from "../src/sandbox/tgseek-pkg";
 import { HELPER_SOURCE } from "../src/sandbox/tgseek-pkg.embedded";
 import { ToolboxError, ToolboxManager, toolboxEnvironment, toolboxSearchPaths, safeToolName } from "../src/sandbox/toolbox";
@@ -410,6 +410,16 @@ describe.skipIf(!signing)("tgseek-pkg against a signed local archive", () => {
     name, version, files: [{ path: `usr/lib/${name}.txt`, content: `${name} ${version}\n` }], ...extra,
   });
 
+  test("install reports the private library search path of the next command", async () => {
+    const dir = "usr/lib/x86_64-linux-gnu/pulseaudio";
+    const repo = archive([text("libprivate", "1.0", { files: [{ path: dir + "/libprivate.so.1", content: "fixture" }] })]);
+    const box = toolbox();
+    const result = await run(["install", "libprivate"], env(box, {}, repo));
+    expect(result.code).toBe(0);
+    expect(result.out).toContain("LD_LIBRARY_PATH: " + path.join(box, dir));
+    expect(toolboxSearchPaths(box).LD_LIBRARY_PATH.split(":")).toContain(path.join(box, dir));
+  });
+
   test("a dependency that is already there is still recorded, so autoremove never takes it from another package (TB-2)", async () => {
     const shared = archive([
       text("libx", "1.0"),
@@ -628,6 +638,34 @@ describe("the toolbox manager (TB-1, TB-3, TB-4)", () => {
     expect(help.stdout).toContain("tgseek-pkg install");
     const bad = spawnSync(process.execPath, [source, "frobnicate"], { env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot }, encoding: "utf8" });
     expect(bad.status).toBe(2);
+  });
+
+  test.skipIf(!posix)("private libraries follow primary paths, without links, hidden or nested directories", () => {
+    const box = fresh("private");
+    const base = path.join(box, "sys/usr/lib/x86_64-linux-gnu");
+    const arm = path.join(box, "sys/lib/aarch64-linux-gnu/vendor");
+    const outside = fresh("outside");
+    const wanted = [arm, ...["blas", "lapack", "pulseaudio"].map((name) => path.join(base, name))];
+    for (const dir of [...wanted, outside, ...[".hidden", "deep/nested", "bad:dir", "bad;dir", "$ORIGIN"].map((name) => path.join(base, name))]) {
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(path.join(dir, dir === arm ? "lib.so" : "lib.so.1"), "");
+    }
+    mkdirSync(path.join(base, "empty"));
+    writeFileSync(path.join(base, "deep/readme"), "");
+    symlinkSync(outside, path.join(base, "link"));
+    symlinkSync(path.join(outside, "lib.so.1"), path.join(base, "deep/link.so"));
+    symlinkSync(outside, path.join(box, "sys/usr/lib/aarch64-linux-gnu"));
+    const { privateDirs, primary } = toolboxLibraries(box);
+    expect(privateDirs).toEqual(wanted);
+    expect(primary).toContain(base);
+    expect(primary).not.toContain(path.join(box, "sys/usr/lib/aarch64-linux-gnu"));
+    expect(toolboxSearchPaths(box).LD_LIBRARY_PATH.split(":")).toEqual([...primary, ...wanted]);
+    for (let i = 65; i >= 0; i--) {
+      const dir = path.join(base, "vendor" + i);
+      mkdirSync(dir);
+      writeFileSync(path.join(dir, "lib.so"), "");
+    }
+    expect(toolboxLibraries(box).privateDirs.length).toBeLessThanOrEqual(64);
   });
 
   test("installer environment puts everything inside the toolbox (TB-1)", () => {
