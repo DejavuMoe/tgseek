@@ -163,7 +163,8 @@
   /* Text: two greys. Hierarchy beyond that comes from weight and size. */
   --fg: var(--slate-12);
   --fg-2: var(--slate-11);
-  --fg-disabled: var(--slate-10); /* placeholders, disabled labels, idle marks */
+  --fg-placeholder: var(--slate-11); /* placeholders: step 11, text that passes AA */
+  --fg-disabled: var(--slate-10); /* disabled labels, idle marks */
 
   /* Accent, switched by data-accent on <html>. Default blue. */
   --accent-3: var(--blue-3);
@@ -255,7 +256,7 @@
   --t-fade: 120ms ease-out;
   --t-fast: 150ms ease-out;
   --t-move: 250ms ease-out;
-  --t-exit: 200ms ease-in;
+  --t-exit: 200ms ease-out;
 }
 :root[data-theme="light"] { color-scheme: light; }
 :root[data-theme="dark"] { color-scheme: dark; }
@@ -478,12 +479,12 @@ a.btn { text-decoration: none; }
 }
 .input:hover, .textarea:hover { border-color: var(--border-hover); }
 /* A field keeps an inner ring: the border takes the focus colour and a soft ring sits around it. */
-.input:focus, .textarea:focus { border-color: var(--focus); outline: 2px solid var(--accent-5); outline-offset: 0; }
+.input:focus, .textarea:focus { border-color: var(--focus); outline: 2px solid var(--focus); outline-offset: 0; }
 .input:disabled, .textarea:disabled { opacity: 0.6; cursor: not-allowed; }
 .input[readonly] { background: var(--bg-subtle); color: var(--fg-2); }
 .input.mono, .textarea.mono { font-family: var(--mono); font-size: var(--text-sm); }
 .input.sm { height: var(--h-sm); }
-.input::placeholder, .textarea::placeholder { color: var(--fg-disabled); }
+.input::placeholder, .textarea::placeholder { color: var(--fg-placeholder); }
 /* Number fields are typed into; the browser's spin buttons are hidden. */
 .input[type="number"] { appearance: textfield; -moz-appearance: textfield; }
 .input[type="number"]::-webkit-inner-spin-button, .input[type="number"]::-webkit-outer-spin-button { appearance: none; margin: 0; }
@@ -505,12 +506,12 @@ a.btn { text-decoration: none; }
   cursor: pointer; user-select: none;
 }
 .select-trigger:hover:not(:disabled) { border-color: var(--border-hover); }
-.select-trigger:focus-visible, .select.open .select-trigger { border-color: var(--focus); outline: 2px solid var(--accent-5); outline-offset: 0; }
+.select-trigger:focus-visible, .select.open .select-trigger { border-color: var(--focus); outline: 2px solid var(--focus); outline-offset: 0; }
 .select-trigger:disabled { opacity: 0.6; cursor: not-allowed; }
 .select-trigger.mono { font-size: var(--text-sm); }
 .select-trigger svg { color: var(--fg-2); transition: transform var(--t-fast); }
 .select.open .select-trigger svg { transform: rotate(180deg); }
-.select-value.placeholder { color: var(--fg-disabled); }
+.select-value.placeholder { color: var(--fg-placeholder); }
 .select.sm .select-trigger { height: var(--h-sm); }
 .select.w-category { width: 132px; flex-shrink: 0; }
 /* A menu opens under the pointer and is there at once. */
@@ -950,7 +951,7 @@ details[open] > summary::before { transform: rotate(45deg); }
   color: var(--fg-2); cursor: pointer;
 }
 .file-drop:hover { border-color: var(--border-hover); background: var(--fill-1); }
-.file-drop:focus-visible { border-color: var(--focus); outline: 2px solid var(--accent-5); outline-offset: 0; }
+.file-drop:focus-visible { border-color: var(--focus); outline: 2px solid var(--focus); outline-offset: 0; }
 .file-picker.dragging .file-drop { border-color: var(--focus); border-style: solid; background: var(--accent-soft); }
 .file-picker.selected .file-drop { border-style: solid; border-color: var(--border-strong); background: var(--bg-field); padding-right: 48px; }
 .file-picker.disabled .file-drop { opacity: 0.6; cursor: not-allowed; }
@@ -1046,7 +1047,7 @@ details[open] > summary::before { transform: rotate(45deg); }
 }
 .palette-search { display: flex; align-items: center; gap: 10px; padding: 6px 12px 6px 16px; border-bottom: var(--hairline) solid var(--border); color: var(--fg-2); }
 .palette-input { flex: 1 1 auto; min-width: 0; height: var(--h-lg); border: 0; background: transparent; color: var(--fg); font-size: var(--text); outline: none; }
-.palette-input::placeholder { color: var(--fg-disabled); }
+.palette-input::placeholder { color: var(--fg-placeholder); }
 .palette-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 6px; }
 .palette-section { padding: 10px 10px 4px; color: var(--fg-2); font-size: var(--text-sm); font-weight: 500; }
 .palette-section:first-child { padding-top: 4px; }
@@ -1287,9 +1288,9 @@ table.table, .kv, .stats, .badge, .kbd, .tab .count, .list-meta, .cell-sub, .car
 .swatches { display: flex; align-items: center; gap: 10px; }
 .swatch { width: 18px; height: 18px; padding: 0; border: var(--hairline) solid var(--border-strong); border-radius: var(--r-full); cursor: pointer; }
 .swatch:hover { border-color: var(--border-hover); }
-/* The chosen colour wears a ring of itself, parted from it by the card it sits on. */
-.swatch[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px currentColor; }
-.swatch:focus-visible { outline-offset: 5px; }
+/* The chosen colour wears an outline of itself, parted from it by a gap; keyboard focus takes the focus colour. */
+.swatch[aria-pressed="true"] { outline: 2px solid currentColor; outline-offset: 2px; }
+.swatch:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 .swatch.blue { background: var(--blue-9); color: var(--blue-9); }
 .swatch.emerald { background: var(--jade-9); color: var(--jade-9); }
 .swatch.violet { background: var(--violet-9); color: var(--violet-9); }
@@ -1498,7 +1499,7 @@ a.tile:hover { border-color: var(--border-hover); }
 .model-chain { display: grid; gap: 6px; min-width: 0; margin: 0; padding: 0; list-style: none; }
 .model-chain li { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .chain-editor { gap: 4px; }
-.chain-editor li { min-height: var(--h-lg); padding: 4px 4px 4px 10px; border: var(--hairline) solid var(--border); border-radius: var(--r-sm); background: var(--bg-subtle); }
+.chain-editor li { min-height: var(--h-lg); padding: 4px 4px 4px 10px; border: var(--hairline) solid var(--border); border-radius: var(--r); background: var(--bg-subtle); } /* 8 outer = 4 inner + 4 padding */
 .chain-editor li > .badge, .chain-editor .row-actions { flex-shrink: 0; }
 .chain-editor .row-actions { gap: 2px; }
 .chain-editor .btn { border-radius: var(--r-xs); }
@@ -1646,7 +1647,7 @@ a.tile:hover { border-color: var(--border-hover); }
 /*
  * Four kinds of movement, each with a meaning: a sheet entering from and leaving to its edge, a chevron turning
  * with its disclosure, the switch, and progress (the hold fill, the undo countdown, a spinner). Hover, press,
- * menus and tooltips answer at once. One easing: ease-out; a sheet leaves with ease-in.
+ * menus and tooltips answer at once. One easing: ease-out, entering and leaving.
  */
 @keyframes fade { from { opacity: 0; } }
 @keyframes fade-out { to { opacity: 0; } }

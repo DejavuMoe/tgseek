@@ -42,6 +42,8 @@
 
   const id = "select-" + ++seq;
   const ROW = 32;
+  /** A touch screen grows an option to the large control height (styles.css, pointer: coarse). */
+  const ROW_COARSE = 44;
   const MAX_HEIGHT = 288;
 
   /** SM-11: the menu is closed, or open with the active option and the side it opens to. */
@@ -86,7 +88,8 @@
   function show() {
     if (disabled || open) return;
     const { above, below } = room();
-    const needed = Math.min(Math.max(options.length, 1) * ROW + 8, MAX_HEIGHT) + 12;
+    const row = window.matchMedia?.("(pointer: coarse)").matches ? ROW_COARSE : ROW;
+    const needed = Math.min(Math.max(options.length, 1) * row + 8, MAX_HEIGHT) + 12;
     listbox = { open: true, up: below < needed && above > below, active: selectedIndex >= 0 ? selectedIndex : step(-1, 1) };
   }
 

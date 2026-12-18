@@ -301,7 +301,8 @@ describe("web admin startup and assets", () => {
     test("every edge is a border, never a box-shadow ring", async () => {
       for (const [file, css] of await styleSources()) {
         for (const match of css.matchAll(/box-shadow:\s*([^;}]+)/g)) {
-          if (/(?:^|[\s,])0 0 0 (?:1px|0?\.5px|var\(--hairline\))/.test(match[1]!)) throw new Error(file + ": a ring drawn with box-shadow: " + match[1]!.trim());
+          // Any spread, any layer: a ring is `0 0 0 <width>` however wide, alone or inside a stack of shadows.
+          if (/(?:^|[\s,])(?:inset\s+)?0(?:px)? 0(?:px)? 0(?:px)? (?:[\d.]+(?:px|r?em)|var\(--[\w-]+\))/.test(match[1]!)) throw new Error(file + ": a ring drawn with box-shadow: " + match[1]!.trim());
         }
       }
       expect(await stylesheet()).toMatch(/--hairline:\s*0\.5px;/);
@@ -312,6 +313,10 @@ describe("web admin startup and assets", () => {
         for (const token of ["--spring", "--ease", "--fg-3", "--fg-4", "--fg-inverse", "--r-xl", "--r-menu-item"]) {
           if (new RegExp(token + "(?![\\w-])").test(css)) throw new Error(file + ": retired token " + token);
         }
+        // One easing: ease-out. The only other timing function is the pulse of a spinner that may not turn.
+        const timed = css.replace(/\/\*[\s\S]*?\*\//g, "").split("\n").filter((line) => !/animation:\s*busy\b/.test(line)).join("\n");
+        const stray = timed.match(/(?<![\w-])ease-in(?:-out)?(?![\w-])|(?<![\w-])(?:ease|step-start|step-end)(?![\w-])|steps\(/);
+        if (stray) throw new Error(file + ": a timing function other than ease-out: " + stray[0]);
         for (const match of css.matchAll(/cubic-bezier\(([^)]*)\)/g)) {
           const values = match[1]!.split(",").map((value) => Number(value.trim()));
           if (values.length !== 4 || values.some((value) => !Number.isFinite(value) || value > 1 || value < 0)) throw new Error(file + ": an easing that overshoots: " + match[0]);
@@ -327,15 +332,33 @@ describe("web admin startup and assets", () => {
       expect(end).toBeGreaterThan(start);
       // Outside the token block a literal colour is allowed in one place: the alpha mask of a scrolling tab row.
       const rules = (css.slice(0, start) + css.slice(end + 2)).split("\n").filter((line) => !line.includes("mask-image")).join("\n");
-      const literal = /#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![\w-])|\b(?:rgba?|hsla?|oklch|oklab)\(/;
-      expect(rules.match(literal)?.[0]).toBeUndefined();
+      // Only declaration values are read: an id selector such as `#abc` or an svg reference `url(#add)` is not a colour.
+      const values = (source: string) => source
+        .replace(/\/\*[\s\S]*?\*\//g, "")
+        .replace(/[^{};]*\{/g, ";")
+        .replace(/url\([^)]*\)/g, "url()")
+        .split(/[;}]/)
+        .map((declaration) => declaration.slice(declaration.indexOf(":") + 1))
+        .join("\n");
+      const literal = /#[0-9a-fA-F]+(?![\w-])|\b(?:rgba?|hsla?|oklch|oklab|lab|lch|hwb|color)\(/;
+      expect(values(rules).match(literal)?.[0]).toBeUndefined();
       for (const [file, scoped] of (await styleSources()).slice(1)) {
-        if (literal.test(scoped)) throw new Error(file + ": a literal colour in a scoped style: " + scoped.match(literal)![0]);
+        if (literal.test(values(scoped))) throw new Error(file + ": a literal colour in a scoped style: " + values(scoped).match(literal)![0]);
       }
       // The scales are copied in, not loaded: all twelve steps of every scale, each a light-dark() pair.
       const tokens = css.slice(start, end);
+      // Every scale line is two real hex colours (3, 6 or 8 digits): no seven-digit typo, no named colour.
+      const hex = "#(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3})";
+      const pair = new RegExp("^\\s*--(?:slate-a|slate|blue|jade|violet|amber|crimson|grass|red)-?\\d+: light-dark\\(" + hex + ", " + hex + "\\);$");
+      let scaleLines = 0;
+      for (const line of tokens.split("\n")) {
+        if (!/^\s*--(?:slate-a|slate|blue|jade|violet|amber|crimson|grass|red)-?\d+:/.test(line)) continue;
+        scaleLines++;
+        if (!pair.test(line)) throw new Error("a scale token that is not a pair of hex colours: " + line.trim());
+      }
+      expect(scaleLines).toBe(9 * 12);
       for (const scale of ["slate", "slate-a", "blue", "jade", "violet", "amber", "crimson", "grass", "red"]) {
-        for (let step = 1; step <= 12; step++) expect(tokens).toMatch(new RegExp("--" + scale + (scale === "slate-a" ? "" : "-") + step + ": light-dark\\(#[0-9a-f]{6,8}, #[0-9a-f]{6,8}\\);"));
+        for (let step = 1; step <= 12; step++) expect(tokens).toMatch(new RegExp("--" + scale + (scale === "slate-a" ? "" : "-") + step + ": light-dark\\(" + hex + ", " + hex + "\\);"));
       }
       for (const accent of ["emerald", "violet", "amber", "rose", "slate"]) expect(css).toContain(':root[data-accent="' + accent + '"]');
     });
