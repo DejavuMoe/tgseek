@@ -1,7 +1,7 @@
 import { redact } from "../../logger";
 import { USER_AGENT } from "../../config";
 import type { Provider } from "../../db/repo/providers";
-import { LlmError, type LlmErrorHint, TRAINING_REJECTED_RE } from "../types";
+import { LlmError, type AdapterRequest, type LlmErrorHint, type LlmUsage, TRAINING_REJECTED_RE } from "../types";
 import { retryAfterHeadersMs, retryAfterTextMs } from "../retry-hint";
 import { sseEvents, type SseEvent } from "./sse";
 
@@ -159,6 +159,18 @@ async function readText(res: Response, signal: AbortSignal): Promise<string> {
   }
 }
 
+export type MeteredRequest = AdapterRequest & { onUsage?: (usage: LlmUsage) => void };
+
+function isRecord(value: unknown): boolean {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+export function responseItems<T>(items: T[] | null | undefined): T[] {
+  if (items == null) return [];
+  if (!Array.isArray(items) || !items.every(isRecord)) throw new LlmError("malformed provider response items");
+  return items;
+}
+
 function parseJsonBody(text: string, status: number): unknown {
   try {
     return JSON.parse(text) as unknown;
@@ -177,7 +189,9 @@ export async function requestJson(
   providerId?: string,
 ): Promise<unknown> {
   const res = await send(method, url, headers, body, signal, providerId);
-  return parseJsonBody(await readText(res, signal), res.status);
+  const value = parseJsonBody(await readText(res, signal), res.status);
+  if (method === "POST" && !isRecord(value)) throw new LlmError("malformed provider response");
+  return value;
 }
 
 /** What a streaming request came back with: events, or one JSON body from a provider that ignored `stream`. */
@@ -199,7 +213,14 @@ export async function requestStream(
   const res = await send("POST", url, { ...headers, accept: "text/event-stream" }, body, signal, providerId);
   onActivity?.();
   const type = res.headers.get("content-type") ?? "";
-  if (!res.body || /\bjson\b/i.test(type)) return { json: parseJsonBody(await readText(res, signal), res.status) };
+  if (!res.body || /\bjson\b/i.test(type)) {
+    const json = parseJsonBody(await readText(res, signal), res.status);
+    // Gemini gateways may return the entire stream as a JSON array of chunks.
+    if (!isRecord(json) && !(Array.isArray(json) && json.length && json.every(isRecord))) {
+      throw new LlmError("malformed provider response");
+    }
+    return { json };
+  }
   const source = sseEvents(res.body, onActivity);
   async function* events(): AsyncGenerator<SseEvent> {
     try {
@@ -213,15 +234,17 @@ export async function requestStream(
   return { events: events() };
 }
 
-/** The JSON of one stream event; a provider's keep-alive or malformed line yields null. */
+/** Only keepalives and the completion marker may be ignored. */
 export function eventJson<T>(event: SseEvent): T | null {
-  if (!event.data || event.data === "[DONE]") return null;
+  if (!event.data.trim() || /^(?:\[DONE\]|ping|keep-alive)$/i.test(event.data)) return null;
+  let value: unknown;
   try {
-    const value: unknown = JSON.parse(event.data);
-    return value && typeof value === "object" ? (value as T) : null;
+    value = JSON.parse(event.data);
   } catch {
-    return null;
+    throw new LlmError("stream interrupted: malformed JSON event");
   }
+  if (!isRecord(value)) throw new LlmError("stream interrupted: malformed event");
+  return value as T;
 }
 
 /** Raises the error a provider reports inside a stream that started with HTTP 200. */

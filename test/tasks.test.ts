@@ -316,7 +316,7 @@ describe("web_inspect_images", () => {
     expect(result.data).toEqual({ question: "看图", results: [{ url, image: 1 }] });
     expect(result.images).toEqual([{ type: "image", mimeType: "image/png", base64: Buffer.from(png).toString("base64") }]);
     expect(result.content).not.toContain(Buffer.from(png).toString("base64"));
-    w.repos.settings.set("llm_fallback", JSON.stringify({ backups: [{ providerId: "test", modelId: "deepseek-chat" }] }));
+    w.repos.settings.set("llm_fallback", JSON.stringify({ backups: [{ providerId: "test", modelId: "deepseek-chat", training: false }] }));
     expect(w.executor.visibleNames(ctx)).not.toContain(name);
     w.repos.settings.set("llm_fallback", JSON.stringify({ mode: "off" }));
     providers.upsertModel({ providerId: "test", modelId: "gpt-4o", displayName: "text",

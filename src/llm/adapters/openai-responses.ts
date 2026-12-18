@@ -1,9 +1,10 @@
 import { documentFilename, LlmError, uniqueCitations, type AdapterRequest, type LlmCitation, type LlmGenerateResult, type LlmToolCall, type ProtocolAdapter } from "../types";
-import { baseHeaders, cleanSchema, eventJson, joinUrl, requestJson, requestStream, strictJsonSchema, streamError } from "./http";
+import { baseHeaders, type MeteredRequest, responseItems, cleanSchema, eventJson, joinUrl, requestJson, requestStream, strictJsonSchema, streamError } from "./http";
 import { openAiAdapter } from "./openai";
 
 interface ResponsesBody {
   status?: string;
+  incomplete_details?: { reason?: string };
   output?: Array<{
     type: string;
     content?: Array<{ type: string; text?: string; annotations?: Array<{ type?: string; url?: string; title?: string }> }>;
@@ -89,6 +90,14 @@ function build({ target, sessionKey, messages, tools, toolChoice, jsonMode, nati
   return { url: joinUrl(target.provider.baseUrl, "responses"), headers, body };
 }
 
+function usageOf(usage: ResponsesBody["usage"]) {
+  return usage ? {
+    inputTokens: usage.input_tokens ?? 0,
+    outputTokens: usage.output_tokens ?? 0,
+    cachedTokens: usage.input_tokens_details?.cached_tokens,
+  } : undefined;
+}
+
 function parse(raw: ResponsesBody | null | undefined): Omit<LlmGenerateResult, "latencyMs"> {
   if (raw?.status === "failed" || !Array.isArray(raw?.output)) {
     throw new LlmError("OpenAI Responses request failed or returned no output array");
@@ -98,12 +107,12 @@ function parse(raw: ResponsesBody | null | undefined): Omit<LlmGenerateResult, "
   const toolCalls: LlmToolCall[] = [];
   const reasoningItems: unknown[] = [];
   const citations: LlmCitation[] = [];
-  for (const item of raw.output) {
+  for (const item of responseItems(raw.output)) {
     if (item.type === "message") {
-      for (const part of item.content ?? []) {
+      for (const part of responseItems(item.content)) {
         if (part.type !== "output_text" || typeof part.text !== "string") continue;
         text += part.text;
-        for (const a of part.annotations ?? []) {
+        for (const a of responseItems(part.annotations)) {
           if (a.type === "url_citation" && a.url) citations.push({ url: a.url, title: a.title ?? "" });
         }
       }
@@ -117,13 +126,9 @@ function parse(raw: ResponsesBody | null | undefined): Omit<LlmGenerateResult, "
     text,
     toolCalls,
     providerData: reasoningItems.length ? { reasoningItems } : undefined,
-    finishReason: raw.status,
+    finishReason: raw.status === "incomplete" && raw.incomplete_details?.reason === "max_output_tokens" ? "length" : raw.status,
     ...(citations.length ? { citations: uniqueCitations(citations) } : {}),
-    usage: raw.usage ? {
-      inputTokens: raw.usage.input_tokens ?? 0,
-      outputTokens: raw.usage.output_tokens ?? 0,
-      cachedTokens: raw.usage.input_tokens_details?.cached_tokens,
-    } : undefined,
+    usage: usageOf(raw.usage),
   };
 }
 
@@ -134,7 +139,7 @@ export const openAiResponsesAdapter: ProtocolAdapter = {
     return parse(await requestJson("POST", url, headers, body, req.signal, req.target.provider.id) as ResponsesBody);
   },
 
-  async stream(req, onDelta) {
+  async stream(req: MeteredRequest, onDelta) {
     const { url, headers, body } = build(req);
     const response = await requestStream(url, headers, { ...body, stream: true }, req.signal, req.target.provider.id, req.onActivity);
     if ("json" in response) return parse(response.json as ResponsesBody);
@@ -144,6 +149,7 @@ export const openAiResponsesAdapter: ProtocolAdapter = {
     for await (const event of response.events) {
       const data = eventJson<ResponsesEvent>(event);
       if (!data) continue;
+      if (data.response?.usage) req.onUsage?.(usageOf(data.response.usage)!);
       const type = data.type ?? event.event;
       if (type === "response.output_text.delta" && data.delta) onDelta({ type: "text", text: data.delta });
       else if ((type === "response.reasoning_summary_text.delta" || type === "response.reasoning_text.delta") && data.delta) {
@@ -152,6 +158,7 @@ export const openAiResponsesAdapter: ProtocolAdapter = {
         onDelta({ type: "tool_call", name: data.item.name });
       } else if (type === "response.completed" || type === "response.incomplete") {
         final = data.response;
+        break;
       } else if (type === "response.failed") {
         throw streamError(data.response?.error ?? "the response failed");
       } else if (type === "error") {

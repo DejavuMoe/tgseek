@@ -1,6 +1,6 @@
 import type { Provider } from "../../db/repo/providers";
 import { LlmError, uniqueCitations, userPartsOf, type AdapterRequest, type LlmGenerateResult, type LlmMessage, type LlmToolCall, type ProtocolAdapter } from "../types";
-import { baseHeaders, cleanSchema, eventJson, joinUrl, parseArgs, requestJson, requestStream, streamError } from "./http";
+import { baseHeaders, type MeteredRequest, responseItems, cleanSchema, eventJson, joinUrl, parseArgs, requestJson, requestStream, streamError } from "./http";
 import { openAiAdapter } from "./openai";
 
 type Part =
@@ -145,14 +145,22 @@ function build(req: AdapterRequest, method: "generateContent" | "streamGenerateC
   return { url, headers, body };
 }
 
+function usageOf(usage: GeminiResponse["usageMetadata"]) {
+  return usage ? {
+    inputTokens: usage.promptTokenCount ?? 0,
+    outputTokens: usage.candidatesTokenCount ?? 0,
+    cachedTokens: usage.cachedContentTokenCount,
+  } : undefined;
+}
+
 function parse(raw: GeminiResponse): Omit<LlmGenerateResult, "latencyMs"> {
-  const candidate = raw.candidates?.[0];
+  const candidate = responseItems(raw.candidates)[0];
   if (!candidate) {
     throw new LlmError(`Gemini returned no candidates (${raw.promptFeedback?.blockReason ?? "unknown reason"})`);
   }
   let text = "";
   const toolCalls: LlmToolCall[] = [];
-  for (const part of candidate.content?.parts ?? []) {
+  for (const part of responseItems(candidate.content?.parts)) {
     if (part.thought) continue;
     if (part.functionCall?.name) {
       toolCalls.push({
@@ -166,9 +174,10 @@ function parse(raw: GeminiResponse): Omit<LlmGenerateResult, "latencyMs"> {
     }
   }
   // The passage a source supports is the nearest thing to a snippet that grounding gives.
-  const chunks = candidate.groundingMetadata?.groundingChunks ?? [];
+  const chunks = responseItems(candidate.groundingMetadata?.groundingChunks);
   const snippets = new Map<number, string>();
-  for (const support of candidate.groundingMetadata?.groundingSupports ?? []) {
+  for (const support of responseItems(candidate.groundingMetadata?.groundingSupports)) {
+    if (support.groundingChunkIndices != null && !Array.isArray(support.groundingChunkIndices)) throw new LlmError("malformed Gemini grounding indices");
     for (const index of support.groundingChunkIndices ?? []) {
       if (support.segment?.text && !snippets.has(index)) snippets.set(index, support.segment.text);
     }
@@ -178,15 +187,9 @@ function parse(raw: GeminiResponse): Omit<LlmGenerateResult, "latencyMs"> {
   return {
     text,
     toolCalls,
-    finishReason: candidate.finishReason,
+    finishReason: candidate.finishReason === "MAX_TOKENS" ? "length" : candidate.finishReason,
     ...(citations.length ? { citations } : {}),
-    usage: raw.usageMetadata
-      ? {
-          inputTokens: raw.usageMetadata.promptTokenCount ?? 0,
-          outputTokens: raw.usageMetadata.candidatesTokenCount ?? 0,
-          cachedTokens: raw.usageMetadata.cachedContentTokenCount,
-        }
-      : undefined,
+    usage: usageOf(raw.usageMetadata),
   };
 }
 
@@ -197,7 +200,7 @@ export const geminiAdapter: ProtocolAdapter = {
     return parse((await requestJson("POST", url, headers, body, req.signal, req.target.provider.id)) as GeminiResponse);
   },
 
-  async stream(req, onDelta) {
+  async stream(req: MeteredRequest, onDelta) {
     const { url, headers, body } = build(req, "streamGenerateContent");
     const response = await requestStream(url, headers, body, req.signal, req.target.provider.id, req.onActivity);
     if ("json" in response) {
@@ -209,9 +212,10 @@ export const geminiAdapter: ProtocolAdapter = {
     for await (const event of response.events) {
       const chunk = eventJson<GeminiResponse>(event);
       if (!chunk) continue;
+      if (chunk.usageMetadata) req.onUsage?.(usageOf(chunk.usageMetadata)!);
       if (chunk.error) throw streamError(chunk.error);
       chunks.push(chunk);
-      for (const part of chunk.candidates?.[0]?.content?.parts ?? []) {
+      for (const part of responseItems(responseItems(chunk.candidates)[0]?.content?.parts)) {
         if (part.functionCall?.name) onDelta({ type: "tool_call", name: part.functionCall.name });
         else if (typeof part.text === "string" && part.text) onDelta({ type: part.thought ? "reasoning" : "text", text: part.text });
       }
@@ -242,7 +246,7 @@ function merge(chunks: GeminiResponse[]): GeminiResponse {
     if (!candidate) continue;
     sawCandidate = true;
     if (candidate.finishReason) finishReason = candidate.finishReason;
-    parts.push(...(candidate.content?.parts ?? []));
+    for (const part of responseItems(candidate.content?.parts)) parts.push(part);
   }
   return {
     candidates: sawCandidate ? [{ content: { parts }, finishReason }] : undefined,
