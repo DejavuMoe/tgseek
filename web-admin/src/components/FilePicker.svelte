@@ -98,6 +98,7 @@
   function clear(event: MouseEvent) {
     event.stopPropagation();
     file = null;
+    rejected = "";
     onclear?.();
   }
 </script>

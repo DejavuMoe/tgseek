@@ -1,6 +1,8 @@
 <script lang="ts">
   import { t } from "../lib/i18n.svelte";
   import { errorText } from "../lib/api";
+  import { holdReducer, type HoldEvent, type HoldPhase } from "../lib/hold";
+  import { untrack } from "svelte";
   import Icon from "./Icon.svelte";
 
   /**
@@ -27,39 +29,51 @@
     class?: string;
   } = $props();
 
-  const HOLD_MS = 900;
-  const DONE_MS = 650;
-  let phase = $state<"idle" | "holding" | "hint" | "busy" | "done">("idle");
+  /** SM-10: the transitions live in `lib/hold.ts`; this component owns the one timer and runs the effects. */
+  let phase = $state<HoldPhase>("idle");
   let error = $state("");
   let timer: ReturnType<typeof setTimeout> | undefined;
 
+  function send(event: HoldEvent) {
+    const { next, effects } = holdReducer(phase, event);
+    phase = next;
+    for (const effect of effects) {
+      if (effect.type === "clear") clearTimeout(timer);
+      else if (effect.type === "arm") { clearTimeout(timer); timer = setTimeout(() => send({ type: "elapsed" }), effect.ms); }
+      else if (effect.type === "fire") void fire();
+      // Only while the button still exists: a row removed meanwhile has no list left to refresh.
+      else if (effect.type === "ondone") ondone?.();
+    }
+  }
+
   function start() {
     if (disabled || phase === "busy" || phase === "done" || phase === "holding") return;
-    clearTimeout(timer);
     error = "";
-    phase = "holding";
-    timer = setTimeout(() => void fire(), HOLD_MS);
+    send({ type: "press", disabled });
   }
 
   /** Let go before it was full: nothing happens, and the button says what it wants. */
   function release() {
-    if (phase !== "holding") return;
-    clearTimeout(timer);
-    phase = "hint";
-    timer = setTimeout(() => { if (phase === "hint") phase = "idle"; }, 1800);
+    send({ type: "release" });
   }
 
   async function fire() {
-    phase = "busy";
     try {
       await action();
-      phase = "done";
-      timer = setTimeout(() => { phase = "idle"; ondone?.(); }, DONE_MS);
+      send({ type: "settled", ok: true });
     } catch (err) {
-      phase = "idle";
+      if (phase === "gone") return;
+      send({ type: "settled", ok: false });
       error = errorText(err);
     }
   }
+
+  // A button that turns disabled while held (or while it shows the hint) stops at once.
+  $effect(() => {
+    if (disabled) untrack(() => send({ type: "disabled" }));
+  });
+
+  $effect(() => () => send({ type: "unmount" }));
 
   function keydown(event: KeyboardEvent) {
     if (event.key !== " " && event.key !== "Enter") return;
@@ -69,8 +83,6 @@
   function keyup(event: KeyboardEvent) {
     if (event.key === " " || event.key === "Enter") release();
   }
-
-  $effect(() => () => clearTimeout(timer));
 
   const done = $derived(doneLabel ?? t("hold.done"));
   const text = $derived(phase === "hint" ? t("hold.hint") : phase === "done" ? done : label);

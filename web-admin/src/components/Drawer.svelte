@@ -31,15 +31,39 @@
     return () => { if (before?.isConnected) before.focus({ preventScroll: true }); };
   });
 
-  /** Set while the sheet slides back out to the edge it came from; the parent removes it afterwards. */
-  let closing = $state(false);
+  /**
+   * SM-09: open, asking whether to drop unsaved edits, or sliding back out to the edge it came from (the parent
+   * removes it afterwards). The exit timer is cleared when the sheet goes away first, so `onclose` never runs for
+   * a sheet that is gone (or closes a newer one in the same slot).
+   */
+  type DrawerPhase = { s: "open" } | { s: "confirmingClose" } | { s: "closing" };
+  let drawerPhase = $state<DrawerPhase>({ s: "open" });
+  const closing = $derived(drawerPhase.s === "closing");
+  let alive = true;
+  let exitTimer: ReturnType<typeof setTimeout> | undefined;
+
+  $effect(() => () => {
+    alive = false;
+    clearTimeout(exitTimer);
+  });
 
   async function requestClose() {
-    if (busy || closing) return;
-    if (dirty && !(await confirmAction({ title: t("common.discardTitle"), body: t("common.discardBody"), confirmLabel: t("common.discard"), danger: true }))) return;
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) { onclose(); return; }
-    closing = true;
-    setTimeout(onclose, 200); // the length of the sheet's exit (--t-exit)
+    if (busy || drawerPhase.s !== "open") return;
+    if (dirty) {
+      drawerPhase = { s: "confirmingClose" };
+      const ok = await confirmAction({ title: t("common.discardTitle"), body: t("common.discardBody"), confirmLabel: t("common.discard"), danger: true });
+      if (!alive) return;
+      // An operation may have started while the question was open: the sheet stays until it ends.
+      if (!ok || busy) { drawerPhase = { s: "open" }; return; }
+    }
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      drawerPhase = { s: "closing" };
+      onclose();
+      return;
+    }
+    // The length of the sheet's exit (--t-exit).
+    drawerPhase = { s: "closing" };
+    exitTimer = setTimeout(() => { if (alive) onclose(); }, 200);
   }
 
   function onkeydown(event: KeyboardEvent) {

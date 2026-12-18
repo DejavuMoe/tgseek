@@ -3,8 +3,10 @@
   import { clock } from "../lib/format";
   import { t } from "../lib/i18n.svelte";
   import { foldLog } from "../lib/logfold";
+  import { initialLink, linkStatus, logReducer, mergeBySeq, RETRY_MS, type LogEvent, type LogLink } from "../lib/log-stream";
   import type { LogEntry, LogLevel } from "../lib/types";
   import { copyText, downloadText, setTerminal, terminal } from "../lib/ui.svelte";
+  import { untrack } from "svelte";
   import Icon from "./Icon.svelte";
   import Select from "./Select.svelte";
 
@@ -20,15 +22,15 @@
   let level = $state<LogLevel>("info");
   let mod = $state("");
   let query = $state("");
-  let link = $state<"connecting" | "live" | "offline">("connecting");
+  /** SM-13: the link to the service; `frozen` (the pause) is apart from it and a reconnect never touches it. */
+  let logLink = $state.raw<LogLink>(initialLink);
+  const link = $derived(linkStatus(logLink));
   /** The open line, by its id (see `LogLine`). */
   let expanded = $state<string | null>(null);
   /** DU-43: recurring warnings and errors as one line each. */
   let fold = $state(true);
   let body = $state<HTMLElement>();
   let stickToEnd = true;
-  /** Bumped to reopen the stream after the browser gave up on it. */
-  let attempt = $state(0);
 
   const paused = $derived(frozen !== null);
   const modules = $derived([...new Set(entries.map((entry) => entry.mod).filter((m): m is string => Boolean(m)))].sort());
@@ -76,14 +78,14 @@
     return [entry.ts, entry.level.toUpperCase().padEnd(5), entry.mod ?? "-", entry.msg, fieldsText(entry)].filter(Boolean).join(" ");
   }
 
-  /** Merges entries by sequence number: newer ones are appended, duplicates dropped. */
+  /** Lines up to this sequence number were cleared by the operator: a back-fill does not bring them back. */
+  let clearedUpTo = 0;
+
+  /** Merges entries by sequence number: duplicates dropped, order kept, the newest `MAX_LINES` kept. */
   function merge(incoming: LogEntry[]): void {
-    if (!incoming.length) return;
-    const last = entries.length ? entries[entries.length - 1]!.seq : 0;
-    const fresh = incoming.filter((entry) => entry.seq > last);
-    if (!fresh.length) return;
-    const next = entries.concat(fresh);
-    entries = next.length > MAX_LINES ? next.slice(next.length - MAX_LINES) : next;
+    const fresh = clearedUpTo ? incoming.filter((entry) => entry.seq > clearedUpTo) : incoming;
+    const next = mergeBySeq(entries, fresh, MAX_LINES);
+    if (next !== entries) entries = next;
   }
 
   let pending: LogEntry[] = [];
@@ -98,12 +100,6 @@
     }, 120);
   }
 
-  async function backfill(minLevel: LogLevel): Promise<LogEntry[]> {
-    try {
-      return (await api<{ entries: LogEntry[] }>("logs/recent?limit=300&level=" + minLevel)).entries;
-    } catch { return []; /* the stream below reports connectivity */ }
-  }
-
   /** Whether the session still holds; a 401 here also signs the console out. */
   async function signedIn(): Promise<boolean> {
     try {
@@ -114,46 +110,79 @@
     }
   }
 
-  // One live stream while the panel is open; reconnects with the level that is selected now.
+  let source: EventSource | undefined;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+
+  function disconnect(): void {
+    clearTimeout(retry);
+    retry = undefined;
+    source?.close();
+    source = undefined;
+    clearTimeout(flushTimer);
+    flushTimer = undefined;
+    // Lines already received are kept; the next back-fill brings anything missed.
+    const batch = pending;
+    pending = [];
+    merge(batch);
+  }
+
+  function connect(gen: number, minLevel: LogLevel): void {
+    const stream = new EventSource("/api/logs/stream?level=" + minLevel);
+    source = stream;
+    stream.onopen = () => send({ type: "streamOpen", gen });
+    stream.addEventListener("log", (event) => {
+      if (source !== stream) return;
+      try {
+        enqueue(JSON.parse((event as MessageEvent<string>).data) as LogEntry);
+      } catch { /* a malformed line is skipped */ }
+    });
+    // The browser retries dropped connections itself; a refused stream (HTTP error) is closed for good.
+    stream.onerror = () => send({ type: "streamError", gen, closed: stream.readyState === EventSource.CLOSED });
+  }
+
+  /** Runs one transition of the link and its effects; events of an older connection are ignored by the reducer. */
+  function send(event: LogEvent): void {
+    const { next, effects } = logReducer(logLink, event);
+    logLink = next;
+    for (const effect of effects) {
+      switch (effect.type) {
+        case "clear":
+          entries = [];
+          clearedUpTo = 0;
+          // Paused lines of another level would mislead too.
+          if (frozen) frozen = [];
+          expanded = null;
+          break;
+        case "disconnect": disconnect(); break;
+        case "backfill":
+          void api<{ entries: LogEntry[] }>("logs/recent?limit=300&level=" + effect.level)
+            .then((data) => { if (logLink.gen === effect.gen) merge(data.entries); }, () => { /* the stream below reports connectivity */ })
+            .finally(() => send({ type: "backfilled", gen: effect.gen }));
+          break;
+        case "connect": connect(effect.gen, effect.level); break;
+        case "checkSession":
+          // An expired session is not retried: the console returns to the sign-in page.
+          void signedIn().then((ok) => send({ type: "sessionChecked", gen: effect.gen, signedIn: ok, retryAt: Date.now() + RETRY_MS }));
+          break;
+        case "scheduleRetry":
+          clearTimeout(retry);
+          retry = setTimeout(() => send({ type: "retry", gen: effect.gen }), Math.max(0, effect.at - Date.now()));
+          break;
+      }
+    }
+  }
+
+  // One live stream while the panel is open; a level change reconnects with it (and only then clears the lines).
   $effect(() => {
     if (!terminal.open) return;
     const minLevel = level;
-    void attempt;
-    entries = [];
-    frozen = null;
-    link = "connecting";
-    let source: EventSource | undefined;
-    let closed = false;
-    let retry: ReturnType<typeof setTimeout> | undefined;
-    void backfill(minLevel).then((recent) => {
-      // A level switch while this request ran started a newer stream: these lines belong to the old level.
-      if (closed) return;
-      merge(recent);
-      source = new EventSource("/api/logs/stream?level=" + minLevel);
-      source.onopen = () => { link = "live"; };
-      source.addEventListener("log", (event) => {
-        try {
-          enqueue(JSON.parse((event as MessageEvent<string>).data) as LogEntry);
-        } catch { /* a malformed line is skipped */ }
-      });
-      source.onerror = () => {
-        link = "offline";
-        // The browser retries dropped connections itself; a refused stream (HTTP error) is closed for good, so reopen it later.
-        // An expired session is not retried: the console returns to the sign-in page.
-        if (source?.readyState === EventSource.CLOSED && !closed) {
-          void signedIn().then((ok) => { if (ok && !closed) retry = setTimeout(() => { attempt++; }, 5000); });
-        }
-      };
-    });
-    return () => {
-      closed = true;
-      clearTimeout(retry);
-      source?.close();
-      clearTimeout(flushTimer);
-      flushTimer = undefined;
-      pending = [];
-    };
+    untrack(() => send({ type: "open", level: minLevel }));
   });
+  $effect(() => {
+    if (terminal.open) return;
+    untrack(() => send({ type: "close" }));
+  });
+  $effect(() => () => untrack(() => send({ type: "close" })));
 
   // Follow the newest line unless paused or scrolled away from the end.
   $effect(() => {
@@ -187,6 +216,7 @@
   }
 
   function clear() {
+    clearedUpTo = Math.max(clearedUpTo, entries.length ? entries[entries.length - 1]!.seq : 0);
     entries = [];
     if (frozen) frozen = [];
     expanded = null;
