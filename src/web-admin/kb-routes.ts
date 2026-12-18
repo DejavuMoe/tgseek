@@ -290,12 +290,10 @@ async function dispatch(req: Request, url: URL, rest: string[], deps: KbApiDeps)
     case "chat": {
       if (method !== "GET" && method !== "PUT") return null;
       const scope = validate(chatScopeInput, query("scope"), "scope");
-      let chat = repos.settings.getChat(scope);
+      const chat = method === "PUT"
+        ? repos.settings.updateChatConfig(scope, await body(req, z.strictObject({ kbAnswerMode: z.enum(KB_ANSWER_MODES) })))
+        : repos.settings.getChat(scope);
       if (!chat) throw new KbRouteError(404, msg("api.common.chatNotFound"), "CHAT_NOT_FOUND");
-      if (method === "PUT") {
-        const input = await body(req, z.strictObject({ kbAnswerMode: z.enum(KB_ANSWER_MODES) }));
-        chat = repos.settings.updateChatConfig(scope, { kbAnswerMode: input.kbAnswerMode }) ?? chat;
-      }
       return json({
         scopeKey: scope,
         kbAnswerMode: chat.kbAnswerMode,
