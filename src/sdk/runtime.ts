@@ -21,7 +21,7 @@ import type { AnyPluginDefinition, PluginContributions } from "../kernel/plugin-
 import { runAgentLoop } from "../llm/agent-loop";
 import { redact } from "../logger";
 import type { PlaybookContext } from "../playbooks/types";
-import type { CommandInvocation } from "../plugins/hooks";
+import { HOOK_DROPPED, HOOK_SKIPPED, type CommandInvocation } from "../plugins/hooks";
 import { COMMAND_NAME_RE, PLATFORM_ID_RE, PLAYBOOK_ID_RE, PLUGIN_ID_RE, RESERVED_COMMANDS, TOOL_NAME_RE } from "../plugins/ids";
 import { effectiveRisk, hostAllowed, normalizePermissions, permits, type PermissionGrant, type PluginManifest } from "../plugins/permissions";
 import { parseScopeKey } from "../scope";
@@ -122,10 +122,27 @@ export function toPluginDefinition(plugin: AnyPlugin, options: PluginDefinitionO
       const ready = Promise.withResolvers<void>();
       const pending = new Set<Promise<unknown>>();
       let active = false;
+      let started = false;
+      /** Events waiting for set-up to finish: each is let go of when it ends, its own wait is given up, or the mount stops. */
+      const waiting = new Set<() => void>();
       const lifetime = {
         ready: ready.promise,
         signal: controller.signal,
         active: () => active && !controller.signal.aborted,
+        waitReady(signal: AbortSignal): Promise<boolean> {
+          if (started || signal.aborted || controller.signal.aborted) return Promise.resolve(lifetime.active());
+          return new Promise<boolean>((resolve) => {
+            const done = () => {
+              waiting.delete(done);
+              signal.removeEventListener("abort", done);
+              controller.signal.removeEventListener("abort", done);
+              resolve(lifetime.active());
+            };
+            waiting.add(done);
+            signal.addEventListener("abort", done, { once: true });
+            controller.signal.addEventListener("abort", done, { once: true });
+          });
+        },
         async track<T>(work: () => Promise<T>) {
           const promise = work();
           pending.add(promise);
@@ -155,7 +172,11 @@ export function toPluginDefinition(plugin: AnyPlugin, options: PluginDefinitionO
       try {
         await plugin.setup(createPluginApi(ctx, plugin, grant, config, mounted, lifetime, manifest?.descriptions));
         active = true;
-      } finally { ready.resolve(); }
+      } finally {
+        started = true;
+        ready.resolve();
+        for (const done of [...waiting]) done();
+      }
     },
   };
 }
@@ -164,6 +185,8 @@ interface MountLifetime {
   ready: Promise<void>;
   signal: AbortSignal;
   active(): boolean;
+  /** Resolves when set-up has finished (whether the mount is active then) or `signal` aborts (whether it is active now). */
+  waitReady(signal: AbortSignal): Promise<boolean>;
   track<T>(work: () => Promise<T>): Promise<T>;
 }
 
@@ -494,16 +517,17 @@ function createPluginApi(
         allow("automation", event === "message" ? "observe:message" : `event:${event}`);
         if (!host) throw missing("events");
         ctx.effect(() => host.hooks.on(event, pluginId, async (payload, signal) => {
-          if (!lifetime.active() || !enabledIn(payload.scopeKey)) return;
+          // Checked again right before the handler: the mount may have stopped, or the conversation been switched off.
+          if (!lifetime.active()) return HOOK_DROPPED;
+          if (!enabledIn(payload.scopeKey)) return HOOK_SKIPPED;
           const threadId = event === "message" ? (payload as { threadId?: string }).threadId : undefined;
           const context = eventContext(chatOf(payload.scopeKey), AbortSignal.any([signal, lifetime.signal]), { free: false, ...(threadId ? { threadId } : {}) });
           await lifetime.track(async () => handle(payload, context));
-        }, async () => {
+        }, (signal) => {
           // Subscribed during set-up: an event may arrive before set-up finished. The hooks bound this wait by the
-          // handler's time and count an event this mount never takes (set-up failed, or the mount was stopped) as dropped.
+          // event's deadline and count an event this mount never takes (set-up failed, or the mount was stopped) as dropped.
           if (lifetime.active()) return true;
-          await lifetime.ready;
-          return lifetime.active();
+          return lifetime.waitReady(signal);
         }), `plugin:on:${event}`);
       } else {
         throw new Error(`plugin ${pluginId}: unknown event ${String(event)}`);

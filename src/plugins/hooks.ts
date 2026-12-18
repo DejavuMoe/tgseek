@@ -7,9 +7,11 @@
  * at a time; a handler has two seconds, and when a plugin falls behind, its
  * oldest waiting events are dropped. Nothing a handler returns or throws can
  * block or change a message. An event for a plugin that is still starting
- * waits for it within the same two seconds; one it cannot be handed to (the
- * plugin did not finish starting in time, failed to start, or was stopped
- * while the event waited) is counted as dropped.
+ * waits for it within the same two seconds: one deadline covers the wait and
+ * the handler. One it cannot be handed to (the plugin did not finish starting
+ * in time, failed to start, or was stopped while the event waited) is counted
+ * as dropped; one for a conversation the plugin was switched off in meanwhile
+ * is skipped and counted nowhere.
  */
 import { detachedFromJob } from "../util/attribution";
 import type { Logger } from "../logger";
@@ -35,9 +37,15 @@ export type HookDeliver<K extends HookKind> = (event: HookEvents[K], signal: Abo
 
 /**
  * Whether the subscriber can take an event now: resolves once its plugin finished starting (true) or will never
- * take it (false: the plugin failed to start or was stopped). Waited for at most the handler's time.
+ * take it (false: the plugin failed to start or was stopped). `signal` aborts when the event's time is up; the
+ * subscriber then resolves false and lets go of the wait, so a plugin that never finishes starting holds nothing
+ * per event.
  */
-export type HookReady = () => boolean | Promise<boolean>;
+export type HookReady = (signal: AbortSignal) => boolean | Promise<boolean>;
+
+/** What a handler returns when it did not take the event: the mount was not active (dropped) or the conversation is off (skipped). */
+export const HOOK_DROPPED: unique symbol = Symbol("hook-dropped");
+export const HOOK_SKIPPED: unique symbol = Symbol("hook-skipped");
 
 interface Subscriber<K extends HookKind> {
   deliver: HookDeliver<K>;
@@ -165,8 +173,17 @@ export class PluginHooks {
         q.stats.dropped++;
         return;
       }
-      // A plugin still starting gets the handler's time to finish; one that cannot take the event loses it, counted.
-      if (ready && !(await this.whenReady(ready))) {
+      // One deadline for the whole delivery: waiting for a plugin that is still starting, then its handler.
+      const deadline = Date.now() + this.timeoutMs;
+      // A plugin that cannot take the event in time (or ever) loses it, counted.
+      if (ready && !(await this.whenReady(ready, deadline))) {
+        q.stats.dropped++;
+        return;
+      }
+      // It may have been switched off in this conversation while it was starting.
+      if (ready && !this.options.scopes.isEnabled(pluginId, scopeKey)) return;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
         q.stats.dropped++;
         return;
       }
@@ -176,17 +193,20 @@ export class PluginHooks {
         timer = setTimeout(() => {
           controller.abort(new Error("timeout"));
           resolve("timeout");
-        }, this.timeoutMs);
+        }, remaining);
       });
       try {
-        const running = Promise.resolve().then(() => work(controller.signal)).then(() => "done" as const);
+        const running = Promise.resolve().then(() => work(controller.signal))
+          .then((result) => (result === HOOK_DROPPED ? "dropped" as const : result === HOOK_SKIPPED ? "skipped" as const : "done" as const));
         const outcome = await Promise.race([running, timeout]);
         if (outcome === "timeout") {
           q.stats.timedOut++;
           q.stuck++;
           void running.catch(() => undefined).finally(() => { q.stuck--; });
           this.options.log.warn("plugin handler ran out of time", { plugin: pluginId, event: kind, timeoutMs: this.timeoutMs });
-        } else {
+        } else if (outcome === "dropped") {
+          q.stats.dropped++;
+        } else if (outcome === "done") {
           q.stats.delivered++;
         }
       } catch (err) {
@@ -200,16 +220,24 @@ export class PluginHooks {
     if (!q.running) void detachedFromJob(() => this.drain(q));
   }
 
-  /** `ready`, or false when it throws or has not answered within the handler's time. */
-  private async whenReady(ready: HookReady): Promise<boolean> {
-    let timer: ReturnType<typeof setTimeout> | undefined;
+  /**
+   * `ready`, or false when it throws or has not answered by the deadline. Its signal is aborted when this returns,
+   * whatever the answer, so the subscriber drops its wait; the timer is always cleared.
+   */
+  private async whenReady(ready: HookReady, deadline: number): Promise<boolean> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), Math.max(0, deadline - Date.now()));
+    let onAbort: (() => void) | undefined;
+    const expired = new Promise<false>((resolve) => {
+      onAbort = () => resolve(false);
+      controller.signal.addEventListener("abort", onAbort, { once: true });
+    });
     try {
-      return await Promise.race([
-        Promise.resolve().then(ready).then((ok) => ok === true, () => false),
-        new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), this.timeoutMs); }),
-      ]);
+      return await Promise.race([Promise.resolve().then(() => ready(controller.signal)).then((ok) => ok === true, () => false), expired]);
     } finally {
       clearTimeout(timer);
+      if (onAbort) controller.signal.removeEventListener("abort", onAbort);
+      controller.abort();
     }
   }
 

@@ -123,7 +123,7 @@ export function createLearning(deps: LearningWiringDeps): Learning {
     kb: deps.kb,
     scrub: deps.scrub,
     toolExists: (name) => deps.executor.has(name),
-    toolVersion: (name) => deps.executor.schemaVersion(name),
+    toolVersion: (name, scopeKey) => deps.executor.schemaVersion(name, scopeKey),
     similarities: deps.lessonSimilarities,
     skillExists: (id) => skills.get(id) !== null,
     log: log.child({ mod: "lessons" }),
