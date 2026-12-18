@@ -41,32 +41,48 @@ export async function* sseEvents(body: ReadableStream<Uint8Array>, onActivity?: 
   const decoder = new TextDecoder();
   const reader = body.getReader();
   let buffer = "";
+  let bytes = 0;
+  let skipLF = false;
+  let lineEmpty = true;
   try {
     for (;;) {
       const { value, done } = await reader.read();
       if (done) break;
       onActivity?.();
-      // Line ends are LF, CRLF or a lone CR; a CR at the very end may still be half of a CRLF.
-      buffer += decoder.decode(value, { stream: true });
-      let text = buffer.replace(/\r\n/g, "\n");
-      let held = "";
-      if (text.endsWith("\r")) {
-        held = "\r";
-        text = text.slice(0, -1);
+      // CR terminates a line immediately. A following LF, even in another chunk, belongs to it.
+      let start = 0;
+      for (let i = 0; i < value.length; i++) {
+        const byte = value[i];
+        if (skipLF) {
+          skipLF = false;
+          if (byte === 10) {
+            if (bytes) bytes++; // CRLF between data lines occupies two wire bytes.
+            start = i + 1;
+            continue;
+          }
+        }
+        if (byte !== 10 && byte !== 13) {
+          lineEmpty = false;
+          if (++bytes > MAX_SSE_EVENT_BYTES) throw new SseError("stream event exceeds the size limit");
+          continue;
+        }
+        skipLF = byte === 13;
+        buffer += decoder.decode(value.subarray(start, i));
+        start = i + 1;
+        if (lineEmpty) {
+          const event = parseBlock(buffer);
+          buffer = "";
+          bytes = 0;
+          if (event) yield event;
+        } else {
+          buffer += "\n";
+          bytes++;
+          lineEmpty = true;
+        }
       }
-      text = text.replace(/\r/g, "\n");
-      let end: number;
-      while ((end = text.indexOf("\n\n")) >= 0) {
-        if (end > MAX_SSE_EVENT_BYTES) throw new SseError("stream event exceeds the size limit");
-        const event = parseBlock(text.slice(0, end));
-        text = text.slice(end + 2);
-        if (event) yield event;
-      }
-      buffer = text + held;
-      if (buffer.length > MAX_SSE_EVENT_BYTES) throw new SseError("stream event exceeds the size limit");
+      buffer += decoder.decode(value.subarray(start), { stream: true });
     }
-    buffer += decoder.decode();
-    const last = parseBlock(buffer.replace(/\r\n?/g, "\n").trim());
+    const last = parseBlock(buffer + decoder.decode());
     if (last) yield last;
   } finally {
     // Stops the download when the consumer leaves early or an error ends the loop.
