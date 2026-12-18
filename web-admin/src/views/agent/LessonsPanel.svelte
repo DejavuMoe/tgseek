@@ -8,8 +8,9 @@
   import Tabs from "../../components/Tabs.svelte";
   import Select from "../../components/Select.svelte";
   import { errorText, learningApi } from "../../lib/api";
-  import { count, datetime, datetimeFull, oneLine } from "../../lib/format";
+  import { count, datetime, datetimeFull, joinList, oneLine } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
+  import { latest } from "../../lib/request-guard";
   import type { Chat, Lesson, LessonKind, LessonScope } from "../../lib/types";
   import { toast, undoToast } from "../../lib/ui.svelte";
   import { LESSON_KINDS, learningOriginHint, learningOriginLabel, lessonKindHint, lessonKindLabel, lessonRetireLabel, lessonSourceLabel } from "../labels";
@@ -39,15 +40,16 @@
   let editing = $state<{ lesson: Lesson | null } | null>(null);
   /** The lesson being retired or restored; one at a time. */
   let busy = $state<number | null>(null);
-  let controller: AbortController | null = null;
-  $effect(() => () => controller?.abort());
+  /** A newer page request supersedes (and aborts) an older one, so a slow answer never lands on the wrong scope or view. */
+  const guard = latest();
+  $effect(() => () => guard.cancel());
 
   async function load(before: number | null = null) {
-    controller?.abort();
-    const mine = (controller = new AbortController());
+    const ticket = guard.begin();
     loading = true;
     try {
-      const data = await learningApi.lessons({ scope, retired: view === "retired", limit: PAGE, before: before ?? undefined }, mine.signal);
+      const data = await learningApi.lessons({ scope, retired: view === "retired", limit: PAGE, before: before ?? undefined }, ticket.signal);
+      if (!ticket.current()) return;
       if (before === null) lessons = data.lessons;
       else {
         const known = new Set(lessons.map((l) => l.id));
@@ -58,12 +60,11 @@
       nextBefore = data.nextBefore;
       error = "";
     } catch (err) {
-      if (!mine.signal.aborted) error = errorText(err);
+      if (ticket.current()) error = errorText(err);
     } finally {
-      if (controller === mine) {
+      if (ticket.current()) {
         loading = false;
         loaded = true;
-        controller = null;
       }
     }
   }
@@ -102,7 +103,7 @@
     return keys.map((key) => {
       const c = countsOf(key);
       const counts = t("lsn.scopeCounts", { live: count(c.live), retired: count(c.retired) });
-      return { value: key, label: scopeTitle(key), hint: key === "global" ? counts : counts + " · " + key };
+      return { value: key, label: scopeTitle(key), hint: key === "global" ? counts : joinList([counts, key]) };
     });
   });
   const current = $derived(countsOf(scope));
@@ -215,7 +216,7 @@
     {#each groups as group (group.kind)}
       <div class="card">
         <div class="card-band">
-          <span class="band-title">{lessonKindLabel(group.kind)}<span class="fg-3 tnum">{count(group.items.length)}</span></span>
+          <span class="band-title">{lessonKindLabel(group.kind)}<span class="fg-2 tnum">{count(group.items.length)}</span></span>
           <span class="lsn-band-hint">{lessonKindHint(group.kind, isGlobal)}</span>
         </div>
         <div class="list">
@@ -240,7 +241,7 @@
               </div>
               <div class="row-actions">
                 <button class="btn ghost" type="button" disabled={busy !== null} onclick={() => (editing = { lesson })}>{t("common.edit")}</button>
-                <button class="btn ghost danger-fg" type="button" disabled={busy !== null} onclick={() => retire(lesson)}>{t("lsn.retire")}</button>
+                <button class="btn ghost danger" type="button" disabled={busy !== null} onclick={() => retire(lesson)}>{t("lsn.retire")}</button>
               </div>
             </div>
           {/each}
@@ -248,7 +249,7 @@
       </div>
     {/each}
   {/if}
-  {#if loaded && loading && lessons.length}<p class="fg-3" role="status">{t("common.loading")}</p>{/if}
+  {#if loaded && loading && lessons.length}<p class="fg-2" role="status">{t("common.loading")}</p>{/if}
   {#if nextBefore !== null && !loading}
     <div class="lsn-more"><button class="btn sm" type="button" onclick={() => load(nextBefore)}>{t("mem.loadMore")}</button></div>
   {/if}

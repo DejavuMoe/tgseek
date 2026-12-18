@@ -9,6 +9,7 @@
   import { t } from "../../lib/i18n.svelte";
   import type { KbAnswerMode, KbChatView } from "../../lib/types";
   import { markUnsaved, toast } from "../../lib/ui.svelte";
+  import { editorKeys } from "./scopes";
 
   /** How one conversation answers from its knowledge base, and which documents it can read. */
   let { scope }: { scope: string } = $props();
@@ -20,7 +21,7 @@
   let busy = $state(false);
   let saveError = $state("");
   const dirty = $derived(view !== null && mode !== view.kbAnswerMode);
-  const mark = "kb-answer:" + scope;
+  const mark = editorKeys.kbAnswer(scope);
 
   $effect(() => {
     markUnsaved(mark, dirty);
@@ -63,7 +64,6 @@
 </script>
 
 <div class="kba">
-  <p class="panel-note"><Icon name="info" size={14} />{t("kba.desc")}</p>
   {#if error}
     <Notice tone="danger">
       <div class="notice-row">
@@ -73,7 +73,7 @@
     </Notice>
   {/if}
   {#if !loaded}
-    <p class="fg-3" role="status">{t("common.loading")}</p>
+    <p class="fg-2" role="status">{t("common.loading")}</p>
   {:else if view}
     <form class="card" onsubmit={save}>
       <div class="card-body form">
@@ -102,7 +102,7 @@
             {/each}
           </ul>
         {:else}
-          <p class="fg-3">{t("kba.sharedNone")}</p>
+          <p class="fg-2">{t("kba.sharedNone")}</p>
         {/if}
       </div>
     </div>
@@ -115,5 +115,5 @@
   .kba-sources { display: grid; gap: 8px; }
   .kba-paths { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
   .kba-paths li { display: flex; align-items: center; gap: 6px; min-width: 0; }
-  .kba-paths li > :global(svg) { flex-shrink: 0; color: var(--fg-3); }
+  .kba-paths li > :global(svg) { flex-shrink: 0; color: var(--fg-2); }
 </style>

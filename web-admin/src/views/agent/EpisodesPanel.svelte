@@ -7,6 +7,7 @@
   import { api, enc, errorText } from "../../lib/api";
   import { count, datetime, datetimeFull, oneLine } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
+  import { latest } from "../../lib/request-guard";
   import type { Episode, EpisodeOutcome } from "../../lib/types";
   import { confirmAction, toast } from "../../lib/ui.svelte";
 
@@ -24,32 +25,35 @@
   let nextBefore = $state<number | null>(null);
   let listLoading = $state(true);
   let listError = $state("");
-  let recording = $state(false);
+  /** SM-57: one action at a time on the records of this conversation. */
+  let op = $state<"idle" | "recording" | "clearing">("idle");
+  const recording = $derived(op === "recording");
+  const busy = $derived(op !== "idle");
   let recorded = $state("");
-  let busy = $state(false);
   /** The cards whose long texts are shown in full. */
   let open = $state<Record<number, boolean>>({});
-  let controller: AbortController | null = null;
-  $effect(() => () => controller?.abort());
+  /** A newer page request supersedes (and aborts) an older one, so a slow answer never lands on the wrong list. */
+  const guard = latest();
+  $effect(() => () => guard.cancel());
 
-  /** One page of records, newest first; a newer call aborts an older one so a slow answer never lands on the wrong conversation. */
+  /** One page of records, newest first. */
   async function loadList(scope: string, before: number | null) {
     // No conversation has a record yet: there is nothing to ask for.
     if (!scope) { listLoading = false; return; }
-    controller?.abort();
-    const mine = (controller = new AbortController());
+    const ticket = guard.begin();
     listLoading = true;
     listError = "";
     try {
       const query = "episodes?scope=" + enc(scope) + "&limit=" + PAGE + (before !== null ? "&before=" + before : "");
-      const data = await api<{ total: number; episodes: Episode[]; nextBefore: number | null }>(query, "GET", undefined, mine.signal);
+      const data = await api<{ total: number; episodes: Episode[]; nextBefore: number | null }>(query, "GET", undefined, ticket.signal);
+      if (!ticket.current()) return;
       episodes = before === null ? data.episodes : [...episodes, ...data.episodes];
       total = data.total;
       nextBefore = data.nextBefore;
     } catch (err) {
-      if (!mine.signal.aborted) listError = errorText(err);
+      if (ticket.current()) listError = errorText(err);
     } finally {
-      if (controller === mine) { listLoading = false; controller = null; }
+      if (ticket.current()) listLoading = false;
     }
   }
 
@@ -60,8 +64,8 @@
    * The outcome stays in a notice above the list rather than a toast, which on a phone would cover the controls.
    */
   async function record() {
-    if (recording) return;
-    recording = true;
+    if (busy) return;
+    op = "recording";
     recorded = "";
     try {
       const result = await api<{ lanes: number; written: number; summarized: number }>("episodes/sweep", "POST");
@@ -71,7 +75,7 @@
     } catch (err) {
       toast(errorText(err), "danger");
     } finally {
-      recording = false;
+      op = "idle";
     }
   }
 
@@ -87,8 +91,8 @@
   async function clear(callerId?: string) {
     if (busy) return;
     const title = callerId ? t("ep.clearCallerTitle", { id: callerId }) : t("ep.clearAllTitle");
-    if (!(await confirmAction({ title, body: t("ep.clearBody"), confirmLabel: callerId ? t("ep.clearCaller") : t("ep.clearAll"), danger: true }))) return;
-    busy = true;
+    if (!(await confirmAction({ title, body: t("ep.clearBody"), confirmLabel: callerId ? t("ep.clearCaller") : t("ep.clearAll"), danger: true })) || busy) return;
+    op = "clearing";
     try {
       const { deleted } = await api<{ deleted: number }>("episodes?scope=" + enc(scope) + (callerId ? "&callerId=" + enc(callerId) : ""), "DELETE");
       toast(t("ep.cleared", { n: deleted }));
@@ -97,7 +101,7 @@
     } catch (err) {
       toast(errorText(err), "danger");
     } finally {
-      busy = false;
+      op = "idle";
     }
   }
 
@@ -117,7 +121,7 @@
 <div class="eps">
   <div class="eps-head">
     <p class="panel-note grow"><Icon name="info" size={14} /><span>{t("ep.desc")} {t("ep.recordHint")}</span></p>
-    <button class="btn sm" type="button" disabled={recording} aria-busy={recording} onclick={record}>
+    <button class="btn sm" type="button" disabled={busy} aria-busy={recording} onclick={record}>
       <span class:spin={recording}><Icon name={recording ? "loader" : "history"} size={14} /></span>{recording ? t("ep.recording") : t("ep.record")}
     </button>
   </div>
@@ -134,8 +138,8 @@
 
   {#if total > 0}
     <div class="toolbar">
-      <span class="fg-3 tnum grow">{t("ep.count", { n: count(total) })}</span>
-      <button class="btn ghost sm danger-fg" type="button" disabled={busy} onclick={() => clear()}>{t("ep.clearAll")}</button>
+      <span class="fg-2 tnum grow">{t("ep.count", { n: count(total) })}</span>
+      <button class="btn ghost sm danger" type="button" disabled={busy} onclick={() => clear()}>{t("ep.clearAll")}</button>
     </div>
   {/if}
 
@@ -152,7 +156,7 @@
           {#if episode.callerId}
             <button class="btn ghost sm" type="button" disabled={busy} onclick={() => clear(episode.callerId ?? undefined)}>{t("ep.clearCaller")}</button>
           {/if}
-          <HoldButton class="btn ghost sm danger-fg" label={t("common.delete")} hint={t("ep.deleteTitle")} disabled={busy} action={() => remove(episode)} ondone={() => void removed(episode)} />
+          <HoldButton class="btn ghost sm danger" label={t("common.delete")} hint={t("ep.deleteTitle")} disabled={busy} action={() => remove(episode)} ondone={() => void removed(episode)} />
         </div>
       </header>
       <div class="card-body ep-body">
@@ -168,7 +172,7 @@
           <span class="chips">
             {#each episode.tools as tool (tool.name)}
               <Badge outline tone={tool.errors ? "warn" : "neutral"} title={tool.errors ? t("ep.toolErrors", { n: tool.errors }) : undefined}>
-                <span class="mono">{tool.name}</span>{#if tool.calls > 1}<span class="tnum fg-3">×{tool.calls}</span>{/if}
+                <span class="mono">{tool.name}</span>{#if tool.calls > 1}<span class="tnum fg-2">×{tool.calls}</span>{/if}
               </Badge>
             {/each}
           </span>
@@ -203,7 +207,7 @@
   .ep-title { flex: 1 1 240px; min-width: 0; }
   .ep-body { display: grid; gap: 12px; }
   /* A fixed label column, so "show all" lines up under the values; a value is a column of readable width, not the whole card. */
-  .kv.ep-kv { grid-template-columns: 72px minmax(0, 1fr); font-size: 13.5px; line-height: 22px; }
+  .kv.ep-kv { grid-template-columns: 72px minmax(0, 1fr); font-size: var(--text); line-height: var(--lh-prose); }
   .ep-kv > dd { max-width: 72ch; white-space: pre-wrap; overflow-wrap: anywhere; }
   .ep-kv.folded > dd { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; }
   .ep-more { justify-self: start; margin: -4px 0 0 76px; }

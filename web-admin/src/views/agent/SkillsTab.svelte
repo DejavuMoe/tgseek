@@ -7,8 +7,11 @@
   import Section from "../../components/Section.svelte";
   import Switch from "../../components/Switch.svelte";
   import { api, enc, errorText } from "../../lib/api";
+  import { dataOf, errorOf, fail, idle, loading, settle, type AsyncState } from "../../lib/async-state";
   import { datetimeFull, list, relative, size } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
+  import { none, open, type Overlay } from "../../lib/overlay";
+  import { latest } from "../../lib/request-guard";
   import type { Chat, SkillDraft, SkillView } from "../../lib/types";
   import { confirmAction, toast } from "../../lib/ui.svelte";
   import { retirementText } from "../labels";
@@ -21,31 +24,38 @@
   let chats = $state<Chat[]>([]);
   let loaded = $state(false);
   let error = $state("");
-  let editing = $state<{ id: string | null } | null>(null);
-  let importing = $state(false);
-  let drafts = $state<SkillDraft[]>([]);
+  type Drawers = { edit: { id: string | null }; import: object };
+  let drawer = $state<Overlay<Drawers>>(none);
+  /** Drafts waiting for an owner; a failed load says so instead of showing none (SM-44). */
+  let draftsState = $state<AsyncState<SkillDraft[]>>(idle);
+  const drafts = $derived(dataOf(draftsState) ?? []);
+  const draftsError = $derived(errorOf(draftsState));
   let draftBusy = $state<string | null>(null);
   /** Skills whose on/off switch is being saved. */
   let toggling = $state<Record<string, boolean>>({});
 
+  /** Only the newest load applies (a save, a delete and a draft decision each reload). */
+  const guard = latest();
+  $effect(() => () => guard.cancel());
   async function load() {
-    try {
-      const [listed, pending, known] = await Promise.all([
-        api<{ skills: SkillView[] }>("skills"),
-        api<{ drafts: SkillDraft[] }>("skill-drafts?status=pending").catch(() => ({ drafts: [] as SkillDraft[] })),
-        api<{ chats: Chat[] }>("chats").catch(() => null),
-      ]);
-      skills = listed.skills;
-      drafts = pending.drafts;
-      if (known) chats = known.chats;
+    const ticket = guard.begin();
+    draftsState = loading(draftsState, ticket.gen);
+    const [listed, pending, known] = await Promise.allSettled([
+      api<{ skills: SkillView[] }>("skills", "GET", undefined, ticket.signal),
+      api<{ drafts: SkillDraft[] }>("skill-drafts?status=pending", "GET", undefined, ticket.signal),
+      api<{ chats: Chat[] }>("chats", "GET", undefined, ticket.signal),
+    ]);
+    if (!ticket.current()) return;
+    if (known.status === "fulfilled") chats = known.value.chats;
+    draftsState = pending.status === "fulfilled" ? settle(draftsState, ticket.gen, pending.value.drafts, Date.now()) : fail(draftsState, ticket.gen, errorText(pending.reason));
+    if (listed.status === "fulfilled") {
+      skills = listed.value.skills;
       error = "";
-    } catch (err) {
-      error = errorText(err);
-    } finally {
-      loaded = true;
-    }
+    } else error = errorText(listed.reason);
+    loaded = true;
   }
   void load();
+  const closeDrawer = () => (drawer = none);
 
   const scopeNames = (scopes: string[]) => list(scopes.map((scope) => skillScopeName(scope, chats)));
 
@@ -80,6 +90,14 @@
   const remove = (skill: SkillView) => api("skills/" + enc(skill.id), "DELETE");
 </script>
 
+{#if draftsError}
+  <Notice tone="danger">
+    <div class="notice-row">
+      <span class="grow">{t("skills.drafts.loadFailed", { error: draftsError })}</span>
+      <button class="btn sm" type="button" disabled={draftsState.status === "loading"} onclick={load}>{t("common.retry")}</button>
+    </div>
+  </Notice>
+{/if}
 {#if drafts.length}
   <Section title={t("skills.drafts.title", { n: drafts.length })} description={t("skills.drafts.desc")}>
     <div class="card">
@@ -94,7 +112,7 @@
               {#if draft.reason}<span class="list-text fg-2 break-anywhere">{draft.reason}</span>{/if}
               <span class="list-meta">
                 <span>{t("skills.scopesIn", { list: scopeNames(draft.scopes) })}</span>
-                <span title={datetimeFull(draft.createdAt)}>{relative(draft.createdAt)}</span>
+                <span class="tnum" title={datetimeFull(draft.createdAt)}>{relative(draft.createdAt)}</span>
               </span>
               {#if Object.keys(draft.files ?? {}).length}<span class="list-meta"><span class="mono break-anywhere">{t("skills.scriptsList", { list: list(Object.keys(draft.files).sort()) })}</span></span>{/if}
               <details class="manual"><summary>{t("skills.drafts.preview")}</summary><pre class="pre">{draft.content}</pre></details>
@@ -104,7 +122,7 @@
             </div>
             <div class="row-actions">
               <button class="btn primary sm" type="button" disabled={draftBusy !== null} onclick={() => resolveDraft(draft, true)}>{t("skills.drafts.approve")}</button>
-              <button class="btn sm danger-fg" type="button" disabled={draftBusy !== null} onclick={() => resolveDraft(draft, false)}>{t("skills.drafts.reject")}</button>
+              <button class="btn sm danger" type="button" disabled={draftBusy !== null} onclick={() => resolveDraft(draft, false)}>{t("skills.drafts.reject")}</button>
             </div>
           </div>
         {/each}
@@ -115,8 +133,8 @@
 
 <Section title={t("skills.title")} description={t("skills.desc")}>
   {#snippet actions()}
-    <button class="btn sm" type="button" onclick={() => (importing = true)}><Icon name="download" size={13} />{t("skills.import")}</button>
-    <button class="btn primary sm" type="button" onclick={() => (editing = { id: null })}><Icon name="plus" size={13} />{t("skills.new")}</button>
+    <button class="btn sm" type="button" onclick={() => (drawer = open<Drawers, "import">("import", {}))}><Icon name="download" size={14} />{t("skills.import")}</button>
+    <button class="btn primary sm" type="button" onclick={() => (drawer = open<Drawers, "edit">("edit", { id: null }))}><Icon name="plus" size={14} />{t("skills.new")}</button>
   {/snippet}
   {#if error}
     <Notice tone="danger">
@@ -128,7 +146,7 @@
   {/if}
   <div class="card skills-card">
     {#if !loaded}
-      <p class="card-body fg-3" role="status">{t("common.loading")}</p>
+      <p class="card-body fg-2" role="status">{t("common.loading")}</p>
     {:else if skills.length === 0}
       <Empty icon="book" title={t("skills.empty")} hint={t("skills.emptyHint")} />
     {:else}
@@ -158,8 +176,8 @@
             </div>
             <div class="row-actions">
               <Switch checked={skill.enabled} disabled={toggling[skill.id] === true} label={t("skills.enableLabel", { name: skill.name })} onchange={(v) => toggle(skill, v)} />
-              <button class="btn ghost" type="button" aria-label={t("common.editNamed", { name: skill.name })} onclick={() => (editing = { id: skill.id })}>{t("common.edit")}</button>
-              <HoldButton class="btn ghost danger-fg" label={t("common.delete")} name={t("common.deleteNamed", { name: skill.name })} hint={t("skills.deleteBody")} action={() => remove(skill)} ondone={() => void load()} />
+              <button class="btn ghost" type="button" aria-label={t("common.editNamed", { name: skill.name })} onclick={() => (drawer = open<Drawers, "edit">("edit", { id: skill.id }))}>{t("common.edit")}</button>
+              <HoldButton class="btn ghost sm danger" label={t("common.delete")} name={t("common.deleteNamed", { name: skill.name })} hint={t("skills.deleteBody")} action={() => remove(skill)} ondone={() => void load()} />
             </div>
           </div>
         {/each}
@@ -168,8 +186,8 @@
   </div>
 </Section>
 
-{#if editing}<SkillDrawer id={editing.id} {chats} onclose={() => (editing = null)} onsaved={() => { editing = null; void load(); }} onchanged={() => void load()} />{/if}
-{#if importing}<SkillImportDrawer {chats} onclose={() => (importing = false)} onsaved={() => { importing = false; void load(); }} />{/if}
+{#if drawer.kind === "edit"}<SkillDrawer id={drawer.id} {chats} onclose={closeDrawer} onsaved={() => { closeDrawer(); void load(); }} onchanged={() => void load()} />
+{:else if drawer.kind === "import"}<SkillImportDrawer {chats} onclose={closeDrawer} onsaved={() => { closeDrawer(); void load(); }} />{/if}
 
 <style>
   :global(.notice) + .skills-card { margin-top: 12px; }

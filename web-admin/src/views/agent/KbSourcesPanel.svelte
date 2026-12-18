@@ -6,11 +6,14 @@
   import Notice from "../../components/Notice.svelte";
   import Tabs from "../../components/Tabs.svelte";
   import Switch from "../../components/Switch.svelte";
-  import { ApiError, errorText, kbSourcesApi } from "../../lib/api";
+  import { api, ApiError, errorText, kbSourcesApi } from "../../lib/api";
   import { count, datetimeFull, minutes, relative } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
-  import type { Chat, KbImporterView, KbSourceLimits, KbSourceStats, KbSourceView } from "../../lib/types";
-  import { toast } from "../../lib/ui.svelte";
+  import { none, open, type Overlay } from "../../lib/overlay";
+  import { createPoller } from "../../lib/poller";
+  import { latest } from "../../lib/request-guard";
+  import type { Chat, KbImporterView, KbSourceLimits, KbSourcesResponse, KbSourceStats, KbSourceView } from "../../lib/types";
+  import { documentVisibility, toast } from "../../lib/ui.svelte";
   import { kbImporterName, kbSourceErrorLabel } from "../labels";
   import KbSourceDrawer from "./KbSourceDrawer.svelte";
   import { chatName } from "./scopes";
@@ -21,6 +24,10 @@
    */
   let { scope, chats = [] }: { scope: string; chats?: Chat[] } = $props();
 
+  /** What is being done to one source; its controls wait meanwhile (SM-54). */
+  type SourceOp = "toggling" | "running" | "deleting";
+  type Overlays = { edit: { source: KbSourceView | null }; confirmDelete: { id: number; withDocuments: boolean } };
+
   let sources = $state<KbSourceView[]>([]);
   let importers = $state<KbImporterView[]>([]);
   let limits = $state<KbSourceLimits | null>(null);
@@ -29,36 +36,47 @@
   /** The service has no sources (an older build, or no knowledge base). */
   let unavailable = $state(false);
   let show = $state<"here" | "all">("here");
-  let busy = $state<Record<number, boolean>>({});
+  let ops = $state<Record<number, SourceOp>>({});
   /** The stats of a "Sync now" in this session, by source. */
   let results = $state<Record<number, KbSourceStats>>({});
-  let editing = $state<KbSourceView | "new" | null>(null);
-  let deleting = $state<number | null>(null);
-  let deleteDocs = $state(false);
+  let overlay = $state<Overlay<Overlays>>(none);
+  /**
+   * Sources deleted here. A list answer that left the service before the delete still has them: they never come back
+   * from it (P0-2), even when that answer was not superseded by a newer one.
+   */
+  const deleted = new Set<number>();
 
+  /** Only the newest list request applies its answer; a delete or a toggle supersedes every load on the way. */
+  const guard = latest();
   async function load() {
+    const ticket = guard.begin();
     try {
-      const data = await kbSourcesApi.list();
-      sources = data.sources;
+      const data = await api<KbSourcesResponse>("kb-sources", "GET", undefined, ticket.signal);
+      if (!ticket.current()) return;
+      sources = data.sources.filter((source) => !deleted.has(source.id));
       importers = data.importers;
       limits = data.limits;
       error = "";
+      loaded = true;
     } catch (err) {
+      if (!ticket.current()) return;
       if (err instanceof ApiError && (err.status === 404 || err.status === 503)) unavailable = true;
       else error = errorText(err);
-    } finally {
       loaded = true;
     }
   }
   void load();
 
-  // While a pull runs (started here or by the schedule) the list follows it.
+  // While a pull runs (started here or by the schedule) the list follows it: one request at a time, paused while
+  // the page is hidden.
   const anyRunning = $derived(sources.some((source) => source.running));
+  const poller = createPoller({ run: () => load(), every: 3000, immediate: false, ...documentVisibility() });
   $effect(() => {
     if (!anyRunning) return;
-    const timer = setInterval(() => void load(), 3000);
-    return () => clearInterval(timer);
+    poller.start();
+    return () => poller.stop();
   });
+  $effect(() => () => { poller.stop(); guard.cancel(); });
 
   const shown = $derived((show === "all" ? sources : sources.filter((source) => source.scopeKey === scope))
     .slice().sort((a, b) => a.name.localeCompare(b.name)));
@@ -76,63 +94,80 @@
   }
   const statsText = (stats: KbSourceStats) => t("kbsrc.stats", { added: stats.added, updated: stats.updated, unchanged: stats.unchanged, removed: stats.removed, skipped: stats.skipped });
 
+  /** A source as the service answered it; a load on the way would bring the older one back, so it is superseded. */
   function replace(next: KbSourceView | null | undefined) {
-    if (next) sources = sources.map((item) => (item.id === next.id ? next : item));
+    if (!next || deleted.has(next.id)) return;
+    guard.cancel();
+    sources = sources.map((item) => (item.id === next.id ? next : item));
   }
 
-  async function setEnabled(source: KbSourceView, enabled: boolean) {
-    busy[source.id] = true;
+  /** Runs one operation on a source; another one on the same source waits for it. */
+  async function act(source: KbSourceView, op: SourceOp, work: () => Promise<void>) {
+    if (ops[source.id]) return;
+    ops[source.id] = op;
     try {
-      replace((await kbSourcesApi.update(source.id, { enabled })).source);
-      toast(t(enabled ? "kbsrc.onDone" : "kbsrc.offDone", { name: source.name }));
-    } catch (err) {
-      toast(errorText(err), "danger");
+      await work();
     } finally {
-      busy[source.id] = false;
+      delete ops[source.id];
     }
   }
 
-  async function runNow(source: KbSourceView) {
-    busy[source.id] = true;
-    sources = sources.map((item) => (item.id === source.id ? { ...item, running: true } : item));
-    try {
-      const outcome = await kbSourcesApi.run(source.id);
-      results[source.id] = outcome.stats;
-      replace(outcome.source);
-      toast(t("kbsrc.runDone", { name: source.name }));
-    } catch (err) {
-      // The MCP resources source says what is missing (resources off, not connected…) in the console's words.
-      const code = err instanceof ApiError && typeof err.data.code === "string" && err.data.code.startsWith("KB_MCP_") ? err.data.code : "";
-      toast(code ? kbSourceErrorLabel(code) : errorText(err), "danger");
-      await load();
-    } finally {
-      busy[source.id] = false;
-    }
+  function setEnabled(source: KbSourceView, enabled: boolean) {
+    return act(source, "toggling", async () => {
+      try {
+        replace((await kbSourcesApi.update(source.id, { enabled })).source);
+        toast(t(enabled ? "kbsrc.onDone" : "kbsrc.offDone", { name: source.name }));
+      } catch (err) {
+        toast(errorText(err), "danger");
+      }
+    });
+  }
+
+  function runNow(source: KbSourceView) {
+    return act(source, "running", async () => {
+      sources = sources.map((item) => (item.id === source.id ? { ...item, running: true } : item));
+      try {
+        const outcome = await kbSourcesApi.run(source.id);
+        results[source.id] = outcome.stats;
+        replace(outcome.source);
+        toast(t("kbsrc.runDone", { name: source.name }));
+      } catch (err) {
+        // The MCP resources source says what is missing (resources off, not connected…) in the console's words.
+        const code = err instanceof ApiError && typeof err.data.code === "string" && err.data.code.startsWith("KB_MCP_") ? err.data.code : "";
+        toast(code ? kbSourceErrorLabel(code) : errorText(err), "danger");
+        await load();
+      }
+    });
   }
 
   function askDelete(source: KbSourceView) {
-    deleting = source.id;
-    deleteDocs = false;
+    overlay = open<Overlays, "confirmDelete">("confirmDelete", { id: source.id, withDocuments: false });
   }
 
-  async function remove(source: KbSourceView) {
-    busy[source.id] = true;
-    try {
-      const outcome = await kbSourcesApi.remove(source.id, deleteDocs);
-      sources = sources.filter((item) => item.id !== source.id);
-      deleting = null;
-      toast(deleteDocs ? t("kbsrc.deletedDocs", { name: source.name, n: outcome.documents }) : t("kbsrc.deleted", { name: source.name }));
-    } catch (err) {
-      toast(errorText(err), "danger");
-    } finally {
-      busy[source.id] = false;
-    }
+  function remove(source: KbSourceView) {
+    if (overlay.kind !== "confirmDelete" || overlay.id !== source.id) return;
+    const withDocuments = overlay.withDocuments;
+    return act(source, "deleting", async () => {
+      try {
+        const outcome = await kbSourcesApi.remove(source.id, withDocuments);
+        // Gone for good: no list request that left before this answer may show it again.
+        deleted.add(source.id);
+        guard.cancel();
+        sources = sources.filter((item) => item.id !== source.id);
+        delete results[source.id];
+        if (overlay.kind === "confirmDelete" && overlay.id === source.id) overlay = none;
+        toast(withDocuments ? t("kbsrc.deletedDocs", { name: source.name, n: outcome.documents }) : t("kbsrc.deleted", { name: source.name }));
+      } catch (err) {
+        toast(errorText(err), "danger");
+      }
+    });
   }
 
   function saved(next: KbSourceView) {
+    guard.cancel();
     const known = sources.some((item) => item.id === next.id);
     sources = known ? sources.map((item) => (item.id === next.id ? next : item)) : [...sources, next];
-    editing = null;
+    overlay = none;
   }
 
   function statusBadge(source: KbSourceView): { tone: "ok" | "warn" | "danger" | "neutral" | "accent"; label: string } {
@@ -161,7 +196,7 @@
         options={[{ value: "here", label: t("kbsrc.show.here") }, { value: "all", label: t("kbsrc.show.allTab"), count: sources.length }]} />
       <span class="grow"></span>
       <button class="btn sm primary" type="button" disabled={!loaded || !limits || full} title={full && limits ? t("kbsrc.full", { n: limits.maxSources }) : undefined}
-        onclick={() => (editing = "new")}><Icon name="plus" size={14} />{t("kbsrc.add")}</button>
+        onclick={() => (overlay = open<Overlays, "edit">("edit", { source: null }))}><Icon name="plus" size={14} />{t("kbsrc.add")}</button>
     </div>
 
     <div class="card">
@@ -170,6 +205,7 @@
           {#each shown as source (source.id)}
             {@const status = statusBadge(source)}
             {@const result = results[source.id]}
+            {@const busy = ops[source.id] !== undefined}
             <div class="list-item kbsrc-item">
               <div class="list-body">
                 <span class="cell-title">
@@ -203,28 +239,30 @@
                     {/if}
                   </div>
                 {/if}
-                {#if deleting === source.id}
+                {#if overlay.kind === "confirmDelete" && overlay.id === source.id}
+                  {@const confirm = overlay}
                   <div class="kbsrc-delete" role="group" aria-label={t("kbsrc.deleteTitle", { name: source.name })}>
                     <strong>{t("kbsrc.deleteTitle", { name: source.name })}</strong>
                     <span class="field-hint">{t("kbsrc.deleteBody")}</span>
                     {#if source.documents > 0}
-                      <Checkbox bind:checked={deleteDocs} disabled={busy[source.id]} label={t("kbsrc.deleteDocs", { n: source.documents })} description={t("kbsrc.deleteDocsHint")} />
+                      <Checkbox checked={confirm.withDocuments} onchange={(next) => (confirm.withDocuments = next)} disabled={busy}
+                        label={t("kbsrc.deleteDocs", { n: source.documents })} description={t("kbsrc.deleteDocsHint")} />
                     {/if}
                     <div class="row wrap">
-                      <button class="btn sm danger-solid" type="button" disabled={busy[source.id]} onclick={() => remove(source)}><Icon name="trash" size={14} />{t("kbsrc.delete")}</button>
-                      <button class="btn sm" type="button" disabled={busy[source.id]} onclick={() => (deleting = null)}>{t("common.cancel")}</button>
+                      <button class="btn sm danger-solid" type="button" disabled={busy} onclick={() => remove(source)}><Icon name="trash" size={14} />{t("kbsrc.delete")}</button>
+                      <button class="btn sm" type="button" disabled={busy} onclick={() => (overlay = none)}>{t("common.cancel")}</button>
                     </div>
                   </div>
                 {/if}
               </div>
               <div class="row-actions kbsrc-actions">
-                <Switch checked={source.enabled} disabled={busy[source.id]} label={t("kbsrc.switchNamed", { name: source.name })} onchange={(next) => setEnabled(source, next)} />
-                <button class="btn ghost" type="button" disabled={busy[source.id] || source.running || !source.available} onclick={() => runNow(source)}
+                <Switch checked={source.enabled} disabled={busy} label={t("kbsrc.switchNamed", { name: source.name })} onchange={(next) => setEnabled(source, next)} />
+                <button class="btn ghost" type="button" disabled={busy || source.running || !source.available} onclick={() => runNow(source)}
                   title={source.available ? t("kbsrc.runTip") : t("kbsrc.unavailableTip")}>
-                  {#if source.running}<span class="spin"><Icon name="loader" size={13} /></span>{/if}{source.running ? t("kbsrc.running") : t("kbsrc.run")}
+                  {#if source.running}<span class="spin"><Icon name="loader" size={14} /></span>{/if}{source.running ? t("kbsrc.running") : t("kbsrc.run")}
                 </button>
-                <button class="btn ghost" type="button" disabled={busy[source.id]} onclick={() => (editing = source)}>{t("common.edit")}</button>
-                <button class="btn ghost danger-fg" type="button" disabled={busy[source.id]} onclick={() => askDelete(source)}>{t("common.delete")}</button>
+                <button class="btn ghost" type="button" disabled={busy} onclick={() => (overlay = open<Overlays, "edit">("edit", { source }))}>{t("common.edit")}</button>
+                <button class="btn ghost danger" type="button" disabled={busy} onclick={() => askDelete(source)}>{t("common.delete")}</button>
               </div>
             </div>
           {/each}
@@ -239,15 +277,15 @@
           </Empty>
         {/if}
       {:else}
-        <p class="card-body fg-3" role="status">{t("common.loading")}</p>
+        <p class="card-body fg-2" role="status">{t("common.loading")}</p>
       {/if}
     </div>
     {#if limits}<p class="field-hint">{t("kbsrc.limits", { min: minutes(limits.minIntervalMinutes), docs: count(limits.maxDocuments), max: limits.maxSources })}</p>{/if}
   {/if}
 </div>
 
-{#if editing && limits}
-  <KbSourceDrawer source={editing === "new" ? null : editing} {importers} {limits} {chats} {scope} onclose={() => (editing = null)} onsaved={saved} />
+{#if overlay.kind === "edit" && limits}
+  <KbSourceDrawer source={overlay.source} {importers} {limits} {chats} {scope} onclose={() => (overlay = none)} onsaved={saved} />
 {/if}
 
 <style>
@@ -255,9 +293,9 @@
   .kbsrc > :global(*) { margin-top: 0; }
   .kbsrc-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .kbsrc-actions { flex-wrap: wrap; }
-  .kbsrc-result { display: grid; gap: 4px; padding: 8px 12px; border-radius: var(--r-md, 8px); background: var(--accent-soft); font-size: 13px; }
-  .kbsrc-notes { display: grid; gap: 2px; margin: 0; padding-left: 18px; color: var(--fg-2); font-size: 12px; }
-  .kbsrc-delete { display: grid; gap: 8px; padding: 10px 12px; border-radius: var(--r-md, 8px); background: var(--danger-soft); }
+  .kbsrc-result { display: grid; gap: 4px; padding: 8px 12px; border-radius: var(--r); background: var(--accent-soft); font-size: var(--text-sm); }
+  .kbsrc-notes { display: grid; gap: 2px; margin: 0; padding-left: 18px; color: var(--fg-2); font-size: var(--text-sm); }
+  .kbsrc-delete { display: grid; gap: 8px; padding: 10px 12px; border-radius: var(--r); background: var(--danger-soft); }
   @media (max-width: 700px) {
     .kbsrc-item { flex-wrap: wrap; }
     .kbsrc-actions { justify-content: flex-start; }

@@ -78,7 +78,7 @@
   {#if error}
     <div class="card-body"><Notice tone="danger">{t("common.loadFailedWith", { error })}</Notice></div>
   {:else if !loaded}
-    <p class="card-body fg-3" role="status">{t("common.loading")}</p>
+    <p class="card-body fg-2" role="status">{t("common.loading")}</p>
   {:else}
     {#if !modelReady}
       <div class="card-body"><Notice tone="warn">{t("vpool.noModel")}</Notice></div>
@@ -102,7 +102,7 @@
                 {#if library.oldestAt && library.newestAt}
                   {t("vpool.writtenRange", { oldest: datetime(library.oldestAt), newest: datetime(library.newestAt) })}
                 {:else}
-                  <span class="fg-3">—</span>
+                  <span class="fg-2">—</span>
                 {/if}
               </td>
               <td class="cell-nowrap">

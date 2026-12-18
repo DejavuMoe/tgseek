@@ -87,7 +87,7 @@
       </Notice>
     {/if}
     {#if !loaded}
-      <p class="fg-3" role="status">{t("common.loading")}</p>
+      <p class="fg-2" role="status">{t("common.loading")}</p>
     {:else if memories.length === 0}
       {#if !error}<div class="card"><Empty icon="history" title={t("ret.empty")} hint={t("ret.emptyHint")} /></div>{/if}
     {:else}

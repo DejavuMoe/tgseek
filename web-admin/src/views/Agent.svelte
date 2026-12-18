@@ -14,7 +14,7 @@
   const tab = $derived<Tab>((TABS as string[]).includes(route.sub) ? (route.sub as Tab) : "persona");
 </script>
 
-<PageHeader title={t("agent.title")} description={t("agent.desc")} />
+<PageHeader title={t("agent.title")} />
 <Tabs label={t("agent.tabs")} value={tab} onchange={(next) => void navigateSafely("agent", next)}
   options={[
     { value: "persona", label: t("agent.tab.persona") }, { value: "skills", label: t("agent.tab.skills") }, { value: "memory", label: t("agent.tab.memory") },

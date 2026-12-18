@@ -46,3 +46,16 @@ export function skillScopeName(scope: string, chats: readonly Chat[]): string {
  * src/agent/conversation.ts. Unpinned global rules are never used; unpinned chat memories are recalled when relevant.
  */
 export const PINNED_IN_PROMPT = { chat: 5, global: 10 } as const;
+
+/**
+ * The unsaved-changes owner keys (SM-03) of the editors a Memory workspace holds for one scope: switching the
+ * conversation or the record type drops only these, never an editor elsewhere in the console.
+ */
+export const editorKeys = {
+  kb: (scope: string) => "kb:" + scope,
+  kbAnswer: (scope: string) => "kb-answer:" + scope,
+  summary: (scope: string) => "summary:" + scope,
+} as const;
+
+/** Every editor of the Memory workspace for `scope`. */
+export const workspaceEditors = (scope: string): string[] => [editorKeys.kb(scope), editorKeys.kbAnswer(scope), editorKeys.summary(scope)];

@@ -32,8 +32,6 @@
   let loadError = $state("");
   let busy = $state(false);
   let error = $state("");
-  /** Re-creates the chat picker after a cancelled switch, so it shows the chat still being edited. */
-  let pickerVersion = $state(0);
   let controller: AbortController | null = null;
 
   const dirty = $derived(LAYERS.some(({ key }) => fields[key] !== loadedFields[key]));
@@ -72,12 +70,13 @@
   void load(scopeKey);
   $effect(() => () => controller?.abort());
 
+  /**
+   * The picker is controlled: it keeps showing the chat being edited until the switch is agreed to, and then shows
+   * the new one because `scopeKey` changed (no version counter re-creating it).
+   */
   async function pick(next: string) {
     if (next === scopeKey) return;
-    if (dirty && !(await confirmAction({ title: t("common.discardTitle"), body: t("common.discardBody"), confirmLabel: t("common.discard"), danger: true }))) {
-      pickerVersion++;
-      return;
-    }
+    if (dirty && !(await confirmAction({ title: t("common.discardTitle"), body: t("common.discardBody"), confirmLabel: t("common.discard"), danger: true }))) return;
     scopeKey = next;
     void load(next);
   }
@@ -122,10 +121,9 @@
       </Field>
     {:else}
       <Field label={t("persona.ov.chat")}>
-        {#key pickerVersion}
-          <Select label={t("persona.ov.chat")} value={scopeKey} placeholder={t("persona.ov.pick")} disabled={busy} onchange={pick}
-            options={chats.map((item) => ({ value: item.scopeKey, label: t("agent.chatWithKind", { name: chatName(item), kind: chatKind(item.chatType) }), hint: item.scopeKey }))} />
-        {/key}
+        <Select label={t("persona.ov.chat")} value={scopeKey} placeholder={t("persona.ov.pick")} disabled={busy} controlled
+          onchange={(next) => { void pick(next); return false; }}
+          options={chats.map((item) => ({ value: item.scopeKey, label: t("agent.chatWithKind", { name: chatName(item), kind: chatKind(item.chatType) }), hint: item.scopeKey }))} />
       </Field>
     {/if}
     {#if loadError}
@@ -149,7 +147,7 @@
     {#if error}<p class="form-error" role="alert">{error}</p>{/if}
   </form>
   {#snippet footer()}
-    {#if hasOverride}<button class="btn ghost danger-fg" type="button" disabled={busy} onclick={clear}>{t("persona.ov.clear")}</button>{/if}
+    {#if hasOverride}<button class="btn ghost danger" type="button" disabled={busy} onclick={clear}>{t("persona.ov.clear")}</button>{/if}
     <span class="grow"></span>
     <button class="btn" type="button" disabled={busy} onclick={onclose}>{t("common.cancel")}</button>
     <button class="btn primary" type="submit" form="override-form" disabled={busy || loading || !!loadError || !scopeKey || !dirty}>{busy ? t("common.saving") : t("common.save")}</button>
