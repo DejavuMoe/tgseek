@@ -328,8 +328,8 @@
 <svelte:window {onkeydown} />
 {#if session.phase === "login"}
   <Login onlogin={enter} note={session.note} setupRequired={session.setupRequired} />
-{:else if phase === "setup"}
-  <Setup ondone={enter} oncancel={logout} />
+{:else if session.phase === "setup"}
+  <Setup initialUsername={session.username} ondone={enter} oncancel={logout} />
 {:else if phase === "app"}
   <div class="app" class:menu-open={menuOpen}>
     <a class="skip-link" href="#main" onclick={(event) => { event.preventDefault(); main?.focus(); }}>{t("app.skipToContent")}</a>

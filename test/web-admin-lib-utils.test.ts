@@ -15,6 +15,7 @@ import { fieldsOf } from "../web-admin/src/lib/schema";
 import type { Secret, SecretConsumer } from "../web-admin/src/lib/types";
 
 interface FormatModule {
+  usageHours(data: Partial<import("../web-admin/src/lib/types").Overview>): Date[];
   compact(n: number | null | undefined): string;
   bytes(n: number): string;
   size(n: number): string;
@@ -164,6 +165,15 @@ describe("schema.fieldsOf", () => {
 // ---- format.ts -----------------------------------------------------------------------------
 
 describe("format", () => {
+  test("a rolling day keeps the first partial UTC hour with or without explicit server bounds", () => {
+    const windowStart = Date.parse("2026-03-28T23:45:00Z");
+    const hours = format.usageHours({ windowStart, windowEnd: windowStart + 86_400_000 });
+    expect(hours).toHaveLength(25);
+    expect(hours[0]?.toISOString()).toBe("2026-03-28T23:00:00.000Z");
+    expect(hours.at(-1)?.toISOString()).toBe("2026-03-29T23:00:00.000Z");
+    const usageTrendHourly = hours.map((d) => ({ date: d.toISOString().slice(0, 16).replace("T", " "), calls: 0, tokens: 0, latencyMs: 0 }));
+    expect(format.usageHours({ usageTrendHourly })).toEqual(hours);
+  });
   test("joinList parts facts with the language's separator and leaves empty parts out", () => {
     withLang("en", () => expect(format.joinList(["a", undefined, "b", false, "", "c"])).toBe(["a", "b", "c"].join(EN["common.sep"])));
     withLang("zh-CN", () => expect(format.joinList(["a", "b"])).toBe("a" + ZH["common.sep"] + "b"));

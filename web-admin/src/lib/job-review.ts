@@ -4,7 +4,22 @@
  * applies only from a fresh review that proposes one, and every outcome that changed the job (including a fix
  * refused because the job changed, or an undo that found nothing to undo) marks the list for a reload.
  */
-import type { JobReview } from "./types";
+import type { JobReview, JobReviewPage } from "./types";
+
+/** A truncated check must never look like a clean report. */
+export async function allReviews(page: (after?: string) => Promise<JobReviewPage>, signal: AbortSignal): Promise<JobReview[] | null> {
+  const reviews: JobReview[] = [];
+  let after: string | undefined;
+  for (let i = 0; i < 20; i++) {
+    signal.throwIfAborted();
+    const result = await page(after);
+    reviews.push(...result.reviews);
+    if (!result.hasMore) return reviews;
+    if (!result.nextCursor || result.nextCursor === after) return null;
+    after = result.nextCursor;
+  }
+  return null;
+}
 
 export type Review =
   | { s: "loading"; previous: JobReview | null; gen: number }

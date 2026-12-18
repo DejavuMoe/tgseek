@@ -254,7 +254,15 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   for (const name of [...CHANNEL_NAMES, ...OWNER_NAMES]) await visibleText(name).waitFor();
   await check("Channels and owners", 1);
 
+  // Older fixtures lack the optional catalog endpoint. Keep every other response visible to the browser.
+  await page.route("**/api/models/catalog", async (route) => {
+    const response = await route.fetch();
+    if (response.status() === 404 && route.request().method() === "GET") {
+      await route.fulfill({ json: { bundledDate: "2026-05-01", bundledCount: 2, overlayDate: "2026-06-01", overlayCount: 3, sourceUrl: "" } });
+    } else await route.fulfill({ response });
+  });
   await visit(zh["nav.models"]);
+  await main.getByRole("button", { name: zh["catalog.refresh"], exact: true }).waitFor();
   for (const key of ["slots.title", "providers.title", "fb.title", "usage.title"] as const) await heading(zh[key]).waitFor();
   const [slots, usage, ...catalogs] = await main.locator("table").all();
   assert.ok(slots && usage, "Models must show slot and usage tables");
