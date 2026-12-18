@@ -3,7 +3,7 @@ import type { Logger } from "../logger";
 import { looksLikeMemberActionClaim, looksLikeOwnActionClaim, looksLikeUnperformedActionClaim } from "./guards";
 import { isContextOverflowError } from "./tokens";
 import type { ModelRef, ReasoningEffort } from "../db/repo/providers";
-import type { JsonSchemaTool, LlmClient, LlmDelta, LlmImagePart, LlmMessage, LlmToolCall, ModelSlotName, UsagePurpose } from "./types";
+import type { JsonSchemaTool, LlmClient, LlmDelta, LlmGenerateResult, LlmImagePart, LlmMessage, LlmToolCall, LlmUsage, ModelSlotName, UsagePurpose } from "./types";
 
 /** Default cap on tool rounds per foreground user trigger (§5.3). */
 export const MAX_TOOL_ITERATIONS = 15;
@@ -206,8 +206,11 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
       remainingImages -= message.content.filter((part) => part.type === "image").length;
     }
   }
-  const definitions = opts.tools?.definitions() ?? [];
-  let tools = definitions.length > 0 ? definitions : undefined;
+  const currentTools = () => {
+    const definitions = opts.tools?.definitions();
+    return definitions?.length ? definitions : undefined;
+  };
+  let tools = currentTools();
   const result: AgentLoopResult = {
     text: "",
     toolRuns: [],
@@ -216,23 +219,25 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
     guardFired: false,
     usage: { inputTokens: 0, outputTokens: 0, cachedTokens: 0 },
   };
-  const addUsage = (u?: { inputTokens: number; outputTokens: number; cachedTokens?: number }) => {
+  const addUsage = (u?: LlmUsage) => {
     if (!u) return;
-    result.usage.inputTokens += u.inputTokens;
+    result.usage.inputTokens += u.promptTokens ?? u.inputTokens;
     result.usage.outputTokens += u.outputTokens;
     result.usage.cachedTokens += u.cachedTokens ?? 0;
   };
 
   /** A tool that may change something ran (or was tried) in this turn. */
   let acted = false;
-  const finishText = (text: string) => {
+  const finish = ({ text, finishReason }: LlmGenerateResult) => {
+    result.text = text;
     if (opts.noMemberActions && looksLikeMemberActionClaim(text)) {
       stream?.reset();
       result.guardFired = true;
       result.memberActionRefused = true;
-      return "";
+      result.text = "";
     }
-    return text;
+    if (!text.trim() && finishReason === "length") result.truncatedByLength = true;
+    return result;
   };
   let softHandoffSent = false;
   let shrunk = false;
@@ -263,6 +268,7 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
       let response: Awaited<ReturnType<LlmClient["generate"]>> | undefined;
       try {
         response = await llm.generate(params);
+        opts.signal?.throwIfAborted();
         ok = true;
         return response;
       } finally {
@@ -286,6 +292,7 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
     try {
       return await timed();
     } catch (err) {
+      opts.signal?.throwIfAborted();
       if (shrunk || !isContextOverflowError(err) || !shrinkToolResults(messages)) throw err;
       shrunk = true;
       opts.log?.warn("model refused the request as too large; retrying with shorter tool results", { slot: opts.slot });
@@ -295,19 +302,26 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
     }
   };
 
+  const wrapUp = async (notice: string) => {
+    messages.push({ role: "user", content: notice });
+    opts.signal?.throwIfAborted();
+    // Some APIs require definitions alongside tool history even when calls are disabled.
+    const response = await generate({
+      slot: opts.slot, sessionKey: opts.sessionKey, messages, tools,
+      toolChoice: tools ? "none" : undefined, abortSignal: opts.signal,
+    });
+    result.llmCalls++;
+    addUsage(response.usage);
+    return finish(response);
+  };
+
   for (let round = 0; round < max; round++) {
     opts.signal?.throwIfAborted();
     if (opts.softDeadline?.signal.aborted && result.toolRuns.length > 0) {
       const notice = (await opts.softDeadline.onReached?.()) ?? SOFT_DEADLINE_NOTICE;
       opts.log?.warn("agent loop reached its soft deadline; wrapping up", { slot: opts.slot, toolRuns: result.toolRuns.length });
       result.softDeadlineHit = true;
-      messages.push({ role: "user", content: notice });
-      opts.signal?.throwIfAborted();
-      const wrapUp = await generate({ slot: opts.slot, sessionKey: opts.sessionKey, messages, tools, toolChoice: "none", abortSignal: opts.signal });
-      result.llmCalls++;
-      addUsage(wrapUp.usage);
-      result.text = finishText(wrapUp.text);
-      return result;
+      return wrapUp(notice);
     }
     if (!softHandoffSent && opts.softHandoffHint && max >= 2 && round === max - 1 && result.toolRuns.length > 0) {
       softHandoffSent = true;
@@ -366,8 +380,7 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
           messages.push({ role: "user", content: correction.notice });
           stream?.reset();
           // The groups it attached are part of the next request.
-          const next = opts.tools.definitions();
-          if (next.length > 0) tools = next;
+          tools = currentTools();
           continue;
         }
       }
@@ -390,11 +403,7 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
         stream?.reset();
         continue;
       }
-      result.text = finishText(response.text);
-      if (!response.text.trim() && response.finishReason === "length") {
-        result.truncatedByLength = true;
-      }
-      return result;
+      return finish(response);
     }
 
     messages.push({
@@ -432,14 +441,12 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
     // Tools with side effects run one at a time in the model's order; a run of
     // neighbouring read-only calls runs together. Results keep the model's order.
     for (let i = 0; i < calls.length; ) {
-      if (i > 0) {
-        // The turn was stopped or ran out of time while a batch was running: nothing further starts.
-        opts.signal?.throwIfAborted();
-        if (opts.softDeadline?.signal.aborted) {
-          record(calls[i]!, { content: SKIPPED_FOR_TIME_NOTICE, isError: true, refused: "skipped" });
-          i++;
-          continue;
-        }
+      opts.signal?.throwIfAborted();
+      // Only the first batch of the entire turn may start after the soft deadline.
+      if (opts.softDeadline?.signal.aborted && result.toolRuns.length > 0) {
+        record(calls[i]!, { content: SKIPPED_FOR_TIME_NOTICE, isError: true, refused: "skipped" });
+        i++;
+        continue;
       }
       if (i >= MAX_CALLS_PER_ROUND) {
         record(calls[i]!, { content: `At most ${MAX_CALLS_PER_ROUND} tool calls run per round; this call was skipped.`, isError: true, refused: "skipped" });
@@ -452,6 +459,7 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
       }
       const limits = { remainingImages: Math.max(0, remainingImages), signal: opts.signal };
       stream?.activity(calls.slice(i, end).map((call) => call.name));
+      opts.signal?.throwIfAborted();
       const batch = await Promise.all(calls.slice(i, end).map(async (call) => {
         const started = performance.now();
         const outcome = await runner.run(call, limits);
@@ -461,8 +469,7 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
       i = end;
     }
     // A tool round may have attached a group of tools (`tool_load`): the next request offers them.
-    const next = runner.definitions();
-    if (next.length > 0) tools = next;
+    tools = currentTools();
     if (images.length) messages.push({
       role: "user",
       toolImages: true,
@@ -476,22 +483,7 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
     });
   }
 
-  // Iteration budget exhausted: force a plain-text wrap-up. Tool definitions stay
-  // attached (some APIs reject tool_use history without them) but are disabled.
   result.hitIterationLimit = true;
   opts.log?.warn("agent loop hit iteration limit", { slot: opts.slot, toolRuns: result.toolRuns.length });
-  messages.push({ role: "user", content: LIMIT_NOTICE });
-  opts.signal?.throwIfAborted();
-  const final = await generate({
-    slot: opts.slot,
-    sessionKey: opts.sessionKey,
-    messages,
-    tools,
-    toolChoice: "none",
-    abortSignal: opts.signal,
-  });
-  result.llmCalls++;
-  addUsage(final.usage);
-  result.text = finishText(final.text);
-  return result;
+  return wrapUp(LIMIT_NOTICE);
 }
