@@ -116,6 +116,18 @@ test("callers, conversations, threads and autonomous lanes each keep a separate 
   for (const path of ["@workspace/log", "../owner/log"]) expect((await call({ path }, member)).isError).toBe(true);
 });
 
+test("appending only a protected prefix leaves the cursor unchanged until the value settles", async () => {
+  const { file, read } = fixture();
+  const secret = "held-tail-only-123456";
+  registerSecret(secret);
+  writeFileSync(file, "old\n");
+  await read();
+  appendFileSync(file, "held-tail-only-");
+  expect(await read()).toMatchObject({ content: "", unchanged: true, cursorStart: 4, cursorNext: 4, nextOffset: 4 });
+  appendFileSync(file, "123456\n");
+  expect(await read()).toMatchObject({ content: redact(secret) + "\n", unchanged: false, cursorStart: 4 });
+});
+
 test("the cursor waits for an unfinished secret at EOF, including across a page edge", async () => {
   const { file, read } = fixture();
   const secret = "probe-secret-value-123";
@@ -126,7 +138,7 @@ test("the cursor waits for an unfinished secret at EOF, including across a page 
   const start = Buffer.byteLength("old\n新 token=");
   expect(await read()).toMatchObject({ content: "新 token=", nextOffset: start, cursorNext: start });
   for (const args of [{}, { length: 5 }]) {
-    expect(await read(args)).toMatchObject({ content: "", nextOffset: start, cursorStart: start, cursorNext: start, unchanged: false });
+    expect(await read(args)).toMatchObject({ content: "", nextOffset: start, cursorStart: start, cursorNext: start, unchanged: true });
   }
   appendFileSync(file, "ue-123\n");
   expect(await read()).toMatchObject({ content: redact(secret) + "\n", cursorStart: start, cursorNext: start + secret.length + 1 });

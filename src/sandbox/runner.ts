@@ -1223,7 +1223,7 @@ export class SandboxRunner {
     return {
       path: display,
       content,
-      ...(cursor && { cursorStart: start, cursorNext: stop, unchanged: start === now,
+      ...(cursor && { cursorStart: start, cursorNext: stop, unchanged: start === stop,
         ...(cursor.reason && { cursorReset: true, reason: cursor.reason }) }),
       size: now,
       offset: start,
