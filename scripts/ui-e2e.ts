@@ -168,7 +168,7 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await purposes.getByText(PURPOSES[PURPOSES.length - 1]!, { exact: true }).waitFor();
   // Why calls failed (DU-99): classes, most frequent first; the global scope is named, not shown as a conversation.
   await main.getByText(zh["dash.usage.failures"].replace("{range}", zh["dash.usage.r7d"]), { exact: true }).waitFor();
-  await main.getByText(zh["err.class.timeout"] + " 2 · " + zh["err.class.rate-limit"] + " 1", { exact: true }).waitFor();
+  await main.getByText(zh["err.class.timeout"] + " 2" + zh["common.sep"] + zh["err.class.rate-limit"] + " 1", { exact: true }).waitFor();
   await main.locator("td .cell-title").getByText(zh["lrn.scope.global"], { exact: true }).first().waitFor();
   await main.getByText(zh["dash.usage.failures"].replace("{range}", zh["dash.usage.r7d"]), { exact: true }).scrollIntoViewIfNeeded();
   await check("Dashboard usage failures", 2);

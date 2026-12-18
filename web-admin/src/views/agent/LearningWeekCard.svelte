@@ -109,8 +109,8 @@
   })));
 </script>
 
-{#snippet figures(items: Figure[], compactRow: boolean)}
-  <div class="stats cols-{items.length}" class:compact={compactRow}>
+{#snippet figures(items: Figure[])}
+  <div class="stats cols-{items.length}">
     {#each items as item (item.label)}
       <div class="stat" title={item.title}>
         <span class="stat-label"><span class="truncate">{item.label}</span></span>
@@ -123,7 +123,7 @@
 
 {#if !unavailable && (overview || error)}
   <Section title={t("dash.learn.title")} description={t("dash.learn.desc")}>
-    {#snippet actions()}<a class="btn sm" href="#/agent/learning">{t("dash.learn.open")}<Icon name="arrow-right" size={13} /></a>{/snippet}
+    {#snippet actions()}<a class="btn sm" href="#/agent/learning">{t("dash.learn.open")}<Icon name="arrow-right" size={14} /></a>{/snippet}
     {#if error}
       <Notice tone={overview ? "warn" : "danger"}>
         <div class="notice-row">
@@ -133,16 +133,20 @@
       </Notice>
     {/if}
     {#if overview && week}
-      <div class="card learn-week">
-        {#if overview.pending > 0}
-          <div class="card-band">
-            <span class="band-title"><span class="dot warn"></span>{t("dash.learn.pending", { n: count(overview.pending) })}</span>
-            <a class="btn sm" href="#/agent/learning">{t("dash.learn.review")}<Icon name="arrow-right" size={13} /></a>
+      {#if overview.pending > 0}
+        <Notice tone="warn">
+          <div class="notice-row">
+            <span class="grow">{t("dash.learn.pending", { n: count(overview.pending) })}</span>
+            <a class="btn sm" href="#/agent/learning">{t("dash.learn.review")}<Icon name="arrow-right" size={14} /></a>
           </div>
-        {/if}
-        {@render figures(main, false)}
-        {@render figures(more, true)}
-        <div class="card-band"><span>{t("dash.learn.chart")}</span></div>
+        </Notice>
+      {/if}
+      <div class="card learn-week">
+        {@render figures(main)}
+        {@render figures(more)}
+      </div>
+      <div class="card">
+        <div class="card-header"><h3 class="card-title">{t("dash.learn.chart")}</h3></div>
         <BarChart {points} unit="%" label={t("dash.learn.chartAria")} empty={t("dash.learn.chartEmpty")} />
       </div>
     {/if}
@@ -150,7 +154,6 @@
 {/if}
 
 <style>
-  :global(.notice) + .learn-week { margin-top: 12px; }
   /* `.stat-sub` sets its own colour after the shared tone classes. */
   .learn-week .stat-sub.ok-fg { color: var(--ok-fg); }
   .learn-week .stat-sub.warn-fg { color: var(--warn-fg); }

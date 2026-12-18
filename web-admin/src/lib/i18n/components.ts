@@ -10,7 +10,7 @@ export const components = messages({
   "file.replace": "点击或拖入可替换",
   "file.drop": "松开即可读取",
   "file.clear": "清除所选文件",
-  "select.placeholder": "请选择",
+  "select.placeholder": "选择…",
   "select.empty": "没有可选项",
   "copy.label": "复制",
 }, {
