@@ -2,7 +2,7 @@
 
 [English](../plugin-sdk.md) | 简体中文
 
-> **状态**：SDK `2.3`（npm 上的 `@tgseek/sdk`，API v2），插件清单 `schemaVersion: 2`，数据库 schema `v14`（插件相关的表 `installed_plugins`、`channel_instances`、`plugin_kv` 自 `v1` 起就有；`plugin_scopes` 和 `kb_sources` 自 `v9` 起）。用 SDK `2.3` 构建的插件需要 tgseek `0.6.4` 或更新版本；声明了 `names` 或 `descriptions` 的插件需要 `0.6.9`。
+> **状态**：SDK `2.4.0`（npm 上的 `@tgseek/sdk`，API v2），插件清单 `schemaVersion: 2`，数据库 schema `v14`（插件相关的表 `installed_plugins`、`channel_instances`、`plugin_kv` 自 `v1` 起就有；`plugin_scopes` 和 `kb_sources` 自 `v9` 起）。默认最低核心版本为 `0.6.4`。声明了 `names` 或 `descriptions` 的插件需要 `0.6.9`。使用新增通道接口的驱动须在 `package.json` 中将 `tgseek.minCoreVersion` 设为 `0.6.13`。
 > **范围**：功能插件和通道驱动插件，以 ES 模块的形式在运行时安装。基于 MCP 的远程插件在[路线图](roadmap.md)上，尚未实现。
 > **参考**：[权限条目、上限和错误码](../reference/plugin-permissions.md)以及 [SDK 的全部声明](../reference/plugin-api.md)由代码生成。本页讲各部分如何配合。
 
@@ -584,6 +584,12 @@ ctx.inbound.dispatch({ type: "message", message: { ...base, text, mentionsSelf: 
 **纯文本平台上的链接**（核心 ≥ `0.6.3`）。对声明 `richFormat: "plain"` 的驱动，核心会把每个网页链接的地址以 `标题 (https://…)` 的形式附在文字里。纯文本驱动不用做任何事，也不要自己改写链接。
 
 **入站表情回应**（核心 ≥ `0.6.2`）。驱动可以用 `{ type: "reaction", reaction }` 报告某条消息上的表情回应，其中 `InboundReaction` 包含 `instanceId`、`platform`、`chatId`、`chatType`、`messageId`、`user`（一个 `InboundSender`）、`added` 和 `removed`（emoji 或平台的短名称，例如 `+1`；可选的 `current` 是这个人改动后的完整集合）以及 `timestampMs`。请使用与消息以及 `send` 结果相同的会话 ID 和消息 ID，这样核心才能把表情回应对应到它自己的回复。每个事件最多 `MAX_REACTIONS_PER_EVENT`（20）项，每项最多 `MAX_REACTION_CHARS`（64）个字符，并且不要报告机器人自己的表情回应。这个事件是可选的。核心只把它用于一件事：回复所针对的人或所有者对机器人某条回复点的赞或踩，就是对那一轮的反馈（规范 §10.5）。其他消息上的表情回应会被丢弃，什么都不保存。
+
+**通道驱动新增接口（SDK `2.4.0`）**。使用以下接口的驱动应将 `minCoreVersion` 设为 `0.6.13`。
+
+- 原生工具绕过核心发送端口发帖后，返回 `new ChannelToolResult(data, { kind: "text", certainty: "sent" })`。只有 `data` 交给模型。目标默认为当前会话，也可用 `targetScopeKey` 指定同一实例的会话。定时任务在投递目标已有文字时跳过最终回复，单独发过媒体（`kind: "media"`）仍可补充文字。发送结果不明时报告 `certainty: "uncertain"`，不要重试。若目标就是任务的投递会话，核心会在下一个工具执行前中止。
+- 把平台提供的真实链接目标填入 `InboundMessage.links`，包括藏在显示文字后面的地址。链接限制检查正文和前 50 个目标。
+- 平台确认是普通匿名成员时，设置 `InboundSender.kind: "anonymous_member"`。其标识只用于防刷屏分组。群规则可以删除违规消息，不能用该标识禁言或封禁成员。匿名管理员继续用 `anonymous_admin`。
 
 **服务消息、频道帖子和以会话身份发言**（核心 ≥ `0.6.9`，SDK `2.3.0`）。这些供核心的群规则使用（规范 §12）；驱动只报告平台告诉它的内容，自己不做任何判断。
 

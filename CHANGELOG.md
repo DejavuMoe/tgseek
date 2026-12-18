@@ -6,6 +6,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.6.13] - 2026-12-19
+
+### Added
+
+- `sandbox_read_file` resumes growing files with `since_last` and restarts with `cursor_reset`. Cursors are isolated by caller and conversation. Reads hold back potentially unfinished secrets at the end of a file.
+- Models shows seven-day prompt cache rates and cooldown reasons. Health hints flag low cache rates and repeated group rule failures. The service remembers dismissals and the console can restore them.
+- Group rules show the bot's moderation capabilities, membership status and recent failures. Conversation settings now expose the reasoning effort used by `/think`.
+
+### Changed
+
+- `@tgseek/sdk` and `create-tgseek-plugin` move to `2.4.0` with all six templates updated. The `plugins/` revision is `f624e4d`. Upgrade the core to `0.6.13` before installing the updated Discord, OneBot, Slack or Telegram drivers.
+- Search diagnostics explain why `auto` switched to a provider's native search.
+
+### Fixed
+
+- Native channel tools report sends through `ChannelToolResult`. Scheduled jobs skip duplicate text replies and stop further tool calls when delivery to the destination is uncertain.
+- The link lock checks hidden targets in `InboundMessage.links`. OneBot reports ordinary anonymous members as `anonymous_member` so rules can remove offending messages without acting on a user account.
+- The toolbox discovers private library directories of unpacked Debian packages so subsequent commands can load those shared libraries.
+
+### Configuration Changes
+
+- `compose.yaml` has no changes. Schema stays at `v14`. The console adds the runtime setting `nativeSearchProviders` for per-provider `auto`, `on` or `off`. The default `{}` keeps automatic selection.
+- `.env.example` pins the new image. For pinned deployments update `TGSEEK_VERSION` in `.env` before pulling the image and recreating the container.
+
+```diff
+-TGSEEK_VERSION=v0.6.12
++TGSEEK_VERSION=v0.6.13
+```
+
 ## [v0.6.12] - 2026-12-19
 
 ### Changed
