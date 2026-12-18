@@ -12,7 +12,7 @@ import { localDate } from "../util/time";
 import { defaultLocale, errorParam, errorText, joinList, LocalizedError, LOCALES, msg, t, type Locale, type Msg } from "../i18n";
 import type { Learning } from "../learning/wiring";
 import type { VerifyPool } from "../features/verify-pool";
-import { collectHealthHints, dismissedHints, dismissHint, isHintId, restoreAllHints, restoreHint } from "../features/health";
+import { collectHealthHints, dismissedHints, dismissHint, isHintId, restoreAllHints, restoreHint, RULES_FAILING_WINDOW_MS } from "../features/health";
 import { groupRulesSchema, readGroupRules } from "../features/group-rules";
 import { purgeDepartedChat } from "../db/repo/chat-purge";
 import { ENDED_ARCHIVE_MS, FAILURE_NOTICES_OFF, jobEndedAt, MAX_JOB_REQUIREMENTS, type JobPatch, type JobRequirement, type ScheduledJob } from "../db/repo/jobs";
@@ -159,7 +159,7 @@ export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "kbIndex" | "kbI
   /** Reviews jobs read-only and applies a fix a person confirmed (DU-111). */
   jobReview?: Pick<JobReviewer, "review" | "repair" | "undo">;
   /** Live lookups on connected channels (bot membership, chat administrators). */
-  port?: Pick<ActionPort, "directory" | "identity"> & Partial<Pick<ActionPort, "sendHtml" | "moderation">>;
+  port?: Pick<ActionPort, "directory" | "identity"> & Partial<Pick<ActionPort, "sendHtml" | "moderation" | "isAvailable">>;
   actions?: Pick<ActionTokenStore, "forgetScope">;
   /** Bot time zone for cron validation of jobs created here. */
   timeZone?: string;
@@ -1147,12 +1147,13 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
   // A group's rules that need no model (DU-92): edited here only, never by a model.
   if (resource === "chats" && id && action === "rules" && (method === "GET" || method === "PUT")) {
     const chatKey = validate(scopeKey.refine((key) => key !== GLOBAL_SCOPE_KEY), id);
-    const store = found(repos.moderation);
+    const store = repos.moderation;
     found(repos.settings.getChat(chatKey));
-    if (parseScopeKey(chatKey)?.type !== "chat") throw new ApiError(400, msg("api.rules.groupOnly"));
+    const parsed = parseScopeKey(chatKey);
+    if (parsed?.type !== "chat") throw new ApiError(400, msg("api.rules.groupOnly"));
     if (method === "PUT") {
       const input = await read(req, groupRulesSchema);
-      store.saveRulesJson(chatKey, JSON.stringify(input));
+      found(store).saveRulesJson(chatKey, JSON.stringify(input));
     }
     // What the channel can do for the rules: without moderation actions they can only report.
     let moderation: { unpin: boolean; banSenderChat: boolean } | null = null;
@@ -1162,7 +1163,32 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     } catch {
       moderation = null;
     }
-    return json({ scopeKey: chatKey, rules: readGroupRules(store.rulesJson(chatKey)), channel: { moderation } });
+    const rules = readGroupRules(store?.rulesJson(chatKey));
+    if (method === "PUT") return json({ scopeKey: chatKey, rules, channel: { moderation } });
+    let botStatus: "admin" | "member" | "not_member" | "unknown" = "unknown";
+    try {
+      if (moderation && port && port.isAvailable?.(chatKey) !== false) {
+        const directory = port.directory(parsed.instanceId);
+        const id = port.identity(parsed.instanceId)?.id;
+        if (directory?.getMember && id) {
+          const signal = AbortSignal.timeout(2000);
+          // A driver may ignore cancellation. Bound the wait in the console too.
+          const member = await Promise.race([
+            directory.getMember(parsed.chatId, id, signal),
+            new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true })),
+          ]);
+          const role = member && "role" in member ? member.role : member?.status;
+          if (member === null || role === "left" || role === "banned") botStatus = "not_member";
+          else if (role === "owner" || role === "admin") botStatus = "admin";
+          else botStatus = "member";
+        }
+      }
+    } catch {
+      // A failed lookup says nothing about membership.
+    }
+    const now = Date.now();
+    const recentFailures = store?.failureSummary(chatKey, now - RULES_FAILING_WINDOW_MS, now).failures ?? 0;
+    return json({ scopeKey: chatKey, rules, channel: { moderation: !!moderation, botStatus, recentFailures } });
   }
 
   // What the group's rules did there, newest first (DU-92).

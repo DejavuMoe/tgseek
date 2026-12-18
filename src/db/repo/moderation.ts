@@ -99,6 +99,15 @@ export class ModerationRepo {
     return row?.id ?? 0;
   }
 
+  failureSummary(scopeKey: string, since: number, now: number) {
+    return this.db.query<{ failures: number; latest: string | null }, [string, number, number]>(
+      `SELECT COUNT(*) AS failures,
+              (SELECT outcome FROM moderation_actions WHERE scope_key = ?1 AND created_at BETWEEN ?2 AND ?3
+               ORDER BY created_at DESC, id DESC LIMIT 1) AS latest
+       FROM moderation_actions WHERE scope_key = ?1 AND created_at BETWEEN ?2 AND ?3 AND outcome = 'failed'`,
+    ).get(scopeKey, since, now)!;
+  }
+
   /** The newest records of one conversation, newest first. */
   list(scopeKey: string, limit = 50, beforeId?: number): ModerationAction[] {
     return this.db.query<ActionRow, [string, number, number]>(

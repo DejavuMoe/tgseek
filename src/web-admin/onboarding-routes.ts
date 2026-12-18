@@ -16,8 +16,7 @@
 import { z } from "zod";
 
 import { accessDecided, CHAT_ACCESS, chatAccess, setChatAccess } from "../auth/chat-access";
-import type { Repos } from "../db/repo";
-import { collectHealthHints } from "../features/health";
+import { collectHealthHints, type HealthDeps } from "../features/health";
 import { chatLocale, errorText, LocalizedError, msg, t, type Msg } from "../i18n";
 import { redact } from "../logger";
 import { ADMIN_ACTOR, isValidScopeKey, parseScopeKey, type Scope } from "../scope";
@@ -28,7 +27,7 @@ import { requestLocale } from "./auth";
 export const TEST_MESSAGE_KEY = "onboarding_test_message_at";
 
 export interface OnboardingApiDeps {
-  repos: Pick<Repos, "acl" | "settings" | "providers" | "channels"> & Partial<Pick<Repos, "jobs" | "taskStates" | "usage">>;
+  repos: HealthDeps["repos"];
   search?: Pick<SearchService, "status" | "search"> & Partial<Pick<SearchService, "pluginProviders" | "detectNative">>;
   /** The owners' private chats, on every channel instance. */
   ownerDms?: () => Scope[];

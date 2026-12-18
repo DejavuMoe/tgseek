@@ -9,6 +9,7 @@
  * restart, until it is restored. Nothing here calls a model.
  */
 import { wanted } from "./self-service";
+import { anyRuleOn, readGroupRules } from "./group-rules";
 import { SELF_SERVICE_KINDS, WITHHELD_LABELS, type SelfServiceKind } from "../tools/groups";
 import { parseScopeKey } from "../scope";
 import { chatAccess, closedChats } from "../auth/chat-access";
@@ -18,6 +19,7 @@ import { SEARCH_PROBLEMS, type SearchProblem, type SearchStatus } from "../web/s
 import { reportsPromptCache } from "../llm/cache-reporting";
 
 export type HealthHint =
+  | { code: "rules_failing"; scopeKey: string; title: string; failures: number; windowHours: number }
   /** The assistant is in groups, and none of them is open to members or admins. */
   | { code: "self_service_wanted"; scopeKey: string; title: string; kind: SelfServiceKind; count: number }
   | { code: "access_closed"; groups: number }
@@ -37,14 +39,19 @@ export type HealthHint =
 
 export type HealthHintCode = HealthHint["code"];
 export const HEALTH_HINT_CODES: readonly HealthHintCode[] = [
+  "rules_failing",
   "self_service_wanted", "access_closed", "digest_unset", "search_off", "channel_problem", "jobs_attention", "low_prompt_cache",
 ];
 
 export interface HealthDeps {
-  repos: Pick<Repos, "acl" | "settings" | "providers" | "channels"> & Partial<Pick<Repos, "jobs" | "taskStates" | "usage">>;
+  repos: Pick<Repos, "acl" | "settings" | "providers" | "channels"> & Partial<Pick<Repos, "jobs" | "taskStates" | "usage" | "moderation">>;
   search?: { status(): SearchStatus };
   now?: () => number;
 }
+
+export const RULES_FAILING_WINDOW_MS = 24 * 3_600_000;
+export const RULES_FAILING_MIN_FAILURES = 3;
+export const MAX_RULES_FAILING_HINTS = 5;
 
 /** The low prompt-cache hint (DU-35): the slots it watches, and what counts as busy and as near zero. */
 export const PROMPT_CACHE_SLOTS = ["chat", "agent"] as const;
@@ -88,6 +95,18 @@ export function healthHints(deps: HealthDeps): HealthHint[] {
     hints.push({ code: "access_closed", groups: groups.length });
   }
   hints.push(...wanted(repos.settings, groups, Date.now()));
+  if (repos.moderation) {
+    const now = (deps.now ?? Date.now)();
+    let count = 0;
+    for (const { scopeKey, title } of groups) {
+      const json = repos.moderation.rulesJson(scopeKey);
+      if (!json || json === "{}" || !anyRuleOn(readGroupRules(json))) continue;
+      const { failures, latest } = repos.moderation.failureSummary(scopeKey, now - RULES_FAILING_WINDOW_MS, now);
+      if (failures < RULES_FAILING_MIN_FAILURES || latest !== "failed") continue;
+      hints.push({ code: "rules_failing", scopeKey, title: title ?? scopeKey, failures, windowHours: RULES_FAILING_WINDOW_MS / 3_600_000 });
+      if (++count >= MAX_RULES_FAILING_HINTS) break;
+    }
+  }
   const slots = new Set(repos.providers.listSlots().map((slot) => slot.slot));
   if (slots.has("chat") && !slots.has("digest")) hints.push({ code: "digest_unset" });
   const search = deps.search?.status();
@@ -173,9 +192,10 @@ const HINT_ID_SHAPES: Readonly<Record<HealthHintCode, RegExp>> = {
   // The part is checked on its own below (`selfServicePart`, `modelPart`): its shape is more than a character set.
   self_service_wanted: new RegExp(`^self_service_wanted:(.+):(?:${SELF_SERVICE_KINDS.join("|")})$`),
   low_prompt_cache: /^low_prompt_cache:(.+)$/,
+  rules_failing: /^rules_failing:(.+)$/,
 };
 
-/** The conversation part of a `self_service_wanted` id: a scope key safe as it is, else its digest. */
+/** The conversation part of a hint id: a scope key safe as it is, else its digest. */
 function selfServicePart(scopeKey: string): string {
   return SAFE_ID_PART.test(scopeKey) && parseScopeKey(scopeKey) !== null ? scopeKey : digest(scopeKey);
 }
@@ -210,6 +230,8 @@ function idPart(value: string, segment = false): string {
  */
 export function hintId(hint: HealthHint): string {
   switch (hint.code) {
+    case "rules_failing":
+      return `rules_failing:${selfServicePart(hint.scopeKey)}`;
     case "self_service_wanted":
       return `self_service_wanted:${selfServicePart(hint.scopeKey)}:${hint.kind}`;
     case "access_closed":
@@ -233,7 +255,9 @@ export function isHintId(id: string): boolean {
   const match = HINT_ID_SHAPES[code].exec(id);
   if (!match) return false;
   // Exactly what `hintId` can produce: a digest, or the readable part in the shape it has there.
-  if (code === "self_service_wanted") return DIGEST_RE.test(match[1]!) || (SAFE_ID_PART.test(match[1]!) && parseScopeKey(match[1]!) !== null);
+  if (code === "self_service_wanted" || code === "rules_failing") {
+    return DIGEST_RE.test(match[1]!) || (SAFE_ID_PART.test(match[1]!) && parseScopeKey(match[1]!) !== null);
+  }
   if (code === "low_prompt_cache") return isModelPart(match[1]!);
   return true;
 }
@@ -309,6 +333,8 @@ export function collectHealthHints(deps: HealthDeps): { hints: IdentifiedHint[];
 /** One hint as an English sentence, for `sys_status`. */
 export function describeHint(hint: HealthHint): string {
   switch (hint.code) {
+    case "rules_failing":
+      return `Group rule actions failed ${hint.failures} times in ${hint.scopeKey} in the last ${hint.windowHours} hours. Check the bot's admin permissions and the moderation log.`;
     case "self_service_wanted":
       return "A recent request or rule in group " + hint.scopeKey + " needs " + WITHHELD_LABELS[hint.kind] + ", which is switched off. Reports: " + hint.count + ".";
     case "access_closed":
