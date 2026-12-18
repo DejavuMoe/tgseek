@@ -69,3 +69,58 @@ export function sessionReducer(session: Session, event: SessionEvent): SessionSt
       return { next: { ...session, version: event.version }, effects: [] };
   }
 }
+
+/** Whether `now` is still the signed-in session `at` was: neither ended (401, sign-out) nor replaced since. */
+export function sameSession(at: Session, now: Session): boolean {
+  return signedIn(at) && now.phase === at.phase && now.epoch === at.epoch;
+}
+
+/** What a sign-out needs from the console; `App.svelte` passes the real ones, the tests fakes. */
+export interface SignOutPorts {
+  session(): Session;
+  /** Asks before unsaved edits are dropped; null when the operator kept editing. */
+  beginDiscard(): Promise<{ commit(): void; abort(): void } | null>;
+  /** Sends the removals still inside their Undo window while the session is valid. */
+  flushRemovals(): Promise<void>;
+  /** `auth/logout`. */
+  logout(): Promise<void>;
+  /** The service refused the sign-out. */
+  failed(err: unknown): void;
+  /** The `signedOut` event. */
+  signedOut(): void;
+}
+
+/**
+ * The sign-out, one at a time: a second click while one is on the way does nothing, and a sign-out whose session
+ * ended (a 401 while the removals went out) or was replaced meanwhile stops there instead of signing out the next
+ * one or clearing what it holds.
+ */
+export function createSignOut(ports: SignOutPorts): { run(): Promise<void>; readonly running: boolean } {
+  let running = false;
+  async function run(): Promise<void> {
+    const at = ports.session();
+    if (running || !signedIn(at)) return;
+    running = true;
+    try {
+      // Two-phase: the marks of the editors are set aside, and come back if the service refuses the sign-out.
+      const discard = await ports.beginDiscard();
+      if (!discard) return;
+      if (!sameSession(at, ports.session())) { discard.abort(); return; }
+      await ports.flushRemovals();
+      if (!sameSession(at, ports.session())) { discard.abort(); return; }
+      try {
+        await ports.logout();
+      } catch (err) {
+        // The session may still be valid on the service: stay signed in, keep every unsaved mark and say why.
+        discard.abort();
+        if (sameSession(at, ports.session())) ports.failed(err);
+        return;
+      }
+      discard.commit();
+      if (sameSession(at, ports.session())) ports.signedOut();
+    } finally {
+      running = false;
+    }
+  }
+  return { run, get running() { return running; } };
+}

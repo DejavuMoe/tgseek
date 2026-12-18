@@ -3,7 +3,9 @@
   import { clock } from "../lib/format";
   import { t } from "../lib/i18n.svelte";
   import { foldLog } from "../lib/logfold";
-  import { initialLink, linkStatus, logReducer, mergeBySeq, RETRY_MS, type LogEvent, type LogLink } from "../lib/log-stream";
+  import {
+    alignSeq, forgetHigh, initialLink, initialMark, linkStatus, logReducer, mergeBySeq, RETRY_MS, type LogEvent, type LogLink, type SeqMark,
+  } from "../lib/log-stream";
   import type { LogEntry, LogLevel } from "../lib/types";
   import { copyText, downloadText, setTerminal, terminal } from "../lib/ui.svelte";
   import { untrack } from "svelte";
@@ -80,9 +82,20 @@
 
   /** Lines up to this sequence number were cleared by the operator: a back-fill does not bring them back. */
   let clearedUpTo = 0;
+  /**
+   * The console's numbering against the service's, which starts at 1 again after a restart: the lines of the new
+   * run continue above the newest one seen instead of hiding behind old numbers or the cleared range.
+   */
+  let seqMark: SeqMark = initialMark;
 
-  /** Merges entries by sequence number: duplicates dropped, order kept, the newest `MAX_LINES` kept. */
-  function merge(incoming: LogEntry[]): void {
+  /**
+   * Merges entries by sequence number: duplicates dropped, order kept, the newest `MAX_LINES` kept. `backfill`:
+   * the service's recent lines (a newest number below the newest one seen means it restarted).
+   */
+  function merge(raw: LogEntry[], backfill = false): void {
+    const aligned = alignSeq(seqMark, entries, raw, { backfill });
+    seqMark = aligned.mark;
+    const incoming = aligned.entries;
     const fresh = clearedUpTo ? incoming.filter((entry) => entry.seq > clearedUpTo) : incoming;
     const next = mergeBySeq(entries, fresh, MAX_LINES);
     if (next !== entries) entries = next;
@@ -149,6 +162,7 @@
         case "clear":
           entries = [];
           clearedUpTo = 0;
+          seqMark = forgetHigh(seqMark);
           // Paused lines of another level would mislead too.
           if (frozen) frozen = [];
           expanded = null;
@@ -156,7 +170,7 @@
         case "disconnect": disconnect(); break;
         case "backfill":
           void api<{ entries: LogEntry[] }>("logs/recent?limit=300&level=" + effect.level)
-            .then((data) => { if (logLink.gen === effect.gen) merge(data.entries); }, () => { /* the stream below reports connectivity */ })
+            .then((data) => { if (logLink.gen === effect.gen) merge(data.entries, true); }, () => { /* the stream below reports connectivity */ })
             .finally(() => send({ type: "backfilled", gen: effect.gen }));
           break;
         case "connect": connect(effect.gen, effect.level); break;

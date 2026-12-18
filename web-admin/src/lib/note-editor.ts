@@ -7,16 +7,18 @@
 export type NoteEditor =
   | { s: "closed" }
   | { s: "new"; path: string; content: string }
-  | { s: "opening"; path: string }
+  /** `gen` names this open: the answer of an earlier open of the same path (closed and opened again) is not it. */
+  | { s: "opening"; path: string; gen: number }
   | { s: "existing"; path: string; saved: string; content: string }
   | { s: "saving"; from: "new" | "existing"; path: string; sent: string; content: string; saved: string }
   | { s: "deleting"; path: string; saved: string; content: string };
 
 export type NoteEvent =
   | { type: "create"; path?: string }
-  | { type: "open"; path: string }
-  | { type: "opened"; path: string; content: string }
-  | { type: "openFailed"; path: string }
+  /** `gen`: a number that never repeats for this editor (a counter: `nextGen()`); the answer carries it back. */
+  | { type: "open"; path: string; gen: number }
+  | { type: "opened"; path: string; gen: number; content: string }
+  | { type: "openFailed"; path: string; gen: number }
   | { type: "edit"; content: string }
   | { type: "rename"; path: string }
   | { type: "save" }
@@ -28,6 +30,15 @@ export type NoteEvent =
   | { type: "close" };
 
 export const closedNote: NoteEditor = { s: "closed" };
+
+/** A counter for the `gen` of `open`: every call gives a number never given before. */
+export function noteGen(): () => number {
+  let gen = 0;
+  return () => ++gen;
+}
+
+const answers = (editor: NoteEditor, event: { path: string; gen: number }): boolean =>
+  editor.s === "opening" && editor.path === event.path && editor.gen === event.gen;
 
 export function dirty(editor: NoteEditor): boolean {
   switch (editor.s) {
@@ -49,12 +60,13 @@ export function noteReducer(editor: NoteEditor, event: NoteEvent): NoteEditor {
       return { s: "new", path: event.path ?? "", content: "" };
     case "open":
       if (noteBusy(editor)) return editor;
-      return { s: "opening", path: event.path };
+      return { s: "opening", path: event.path, gen: event.gen };
     case "opened":
-      if (editor.s !== "opening" || editor.path !== event.path) return editor;
+      // Only the answer of this open: one of an earlier open of the same path (closed meanwhile) is stale.
+      if (!answers(editor, event)) return editor;
       return { s: "existing", path: event.path, saved: event.content, content: event.content };
     case "openFailed":
-      if (editor.s !== "opening" || editor.path !== event.path) return editor;
+      if (!answers(editor, event)) return editor;
       return closedNote;
     case "edit":
       if (editor.s !== "new" && editor.s !== "existing") return editor;

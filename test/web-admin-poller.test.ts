@@ -275,4 +275,65 @@ describe("createPoller", () => {
     expect(runs).toBe(1);
     poller.stop();
   });
+  test("a poke while the page is hidden waits for the page to be visible again", async () => {
+    const time = fakeTime();
+    const page = visibility(true);
+    let runs = 0;
+    const poller = createPoller({ run: async () => { runs++; }, every: 60_000, schedule: time.schedule, now: time.now, ...page });
+    poller.start();
+    await settle();
+    expect(runs).toBe(1);
+    page.set(false);
+    let resolved = false;
+    const poked = poller.poke().then(() => { resolved = true; });
+    void poller.poke();
+    await settle();
+    expect(runs).toBe(1);
+    expect(resolved).toBe(false);
+    // Back on the page: the run that waited goes at once, although the cadence is far from due, and only once.
+    time.advance(10);
+    page.set(true);
+    await poked;
+    expect(runs).toBe(2);
+    await settle();
+    expect(runs).toBe(2);
+    poller.stop();
+  });
+
+  test("a forced poke runs while hidden; a hidden poke resolves when the poller stops", async () => {
+    const time = fakeTime();
+    const page = visibility(false);
+    let runs = 0;
+    const poller = createPoller({ run: async () => { runs++; }, every: 1000, schedule: time.schedule, now: time.now, ...page });
+    poller.start();
+    expect(runs).toBe(0);
+    await poller.poke({ force: true });
+    expect(runs).toBe(1);
+    const waiting = poller.poke();
+    await settle();
+    expect(runs).toBe(1);
+    poller.stop();
+    await waiting;
+    expect(runs).toBe(1);
+  });
+
+  test("a poke during a run whose page then went hidden waits too", async () => {
+    const time = fakeTime();
+    const page = visibility(true);
+    const run = gatedRun();
+    const poller = createPoller({ run: run.run, every: 60_000, schedule: time.schedule, now: time.now, ...page });
+    poller.start();
+    let resolved = false;
+    const poked = poller.poke().then(() => { resolved = true; });
+    page.set(false);
+    run.gates[0]!();
+    await settle();
+    expect(run.tickets.length).toBe(1);
+    expect(resolved).toBe(false);
+    page.set(true);
+    expect(run.tickets.length).toBe(2);
+    run.gates[1]!();
+    await poked;
+    poller.stop();
+  });
 });
