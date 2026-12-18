@@ -492,7 +492,7 @@ export class ProvidersRepo {
         enabled: m.enabled ? 1 : 0,
         context_window: contextWindow,
         max_output_tokens: maxOutputTokens,
-        now: Date.now(),
+        now: Math.max(Date.now(), (current?.updatedAt ?? 0) + 1),
       });
     const saved = this.getModel(m.providerId, m.modelId);
     if (!saved) throw new Error(`provider model ${m.providerId}/${m.modelId} was not saved`);

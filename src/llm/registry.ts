@@ -5,11 +5,11 @@ import type { ModelRef, ModelSlotName, Protocol, Provider } from "../db/repo/pro
 import { redact, registerSecret, type Logger } from "../logger";
 import { anthropicAdapter } from "./adapters/anthropic";
 import { geminiAdapter } from "./adapters/gemini";
-import { baseHeaders, requestJson, sessionHeaderValue } from "./adapters/http";
+import { baseHeaders, type MeteredRequest, requestJson, sessionHeaderValue } from "./adapters/http";
 import { openAiResponsesAdapter } from "./adapters/openai-responses";
 import { openAiAdapter } from "./adapters/openai";
 import { guessChatSearchDialects, knownChatSearchDialect, type ChatSearchDialect } from "./search-dialects";
-import { backupAllowed, type FallbackEvent, loadFallbackState, type ModelInfo, parseModelList } from "./fallback";
+import { type FallbackEvent, fallbackTargets, type ModelInfo, parseModelList } from "./fallback";
 import { BudgetExhaustedError, type BudgetService } from "./budget";
 import { MAX_RETRY_HINT_MS } from "./retry-hint";
 import { modelCapabilities, usageCostMicroUsd, type ModelCapabilities } from "./model-catalog";
@@ -20,7 +20,6 @@ import { isContextOverflowError } from "./tokens";
 import {
   LlmError,
   slotToTarget,
-  type AdapterRequest,
   type LlmUsage,
   type JsonSchemaTool,
   type LlmClient,
@@ -120,6 +119,7 @@ const COOLDOWN_REASONS: ReadonlySet<string> = new Set(USAGE_ERROR_CLASSES);
 
 /** One rest: until when, and why when that is known. */
 interface Rest {
+  explicit?: boolean;
   until: number;
   reason?: CooldownReason;
 }
@@ -166,7 +166,7 @@ class CooldownBook {
   private save(): void {
     try {
       const out: Record<string, number | Rest> = {};
-      for (const [key, rest] of this.entries()) out[key] = rest.reason ? { until: rest.until, reason: rest.reason } : rest.until;
+      for (const [key, rest] of this.entries()) out[key] = rest.reason || rest.explicit ? rest : rest.until;
       this.repos.settings.set(COOLDOWNS_KEY, JSON.stringify(out));
     } catch {
       // The memory still holds for this process.
@@ -196,11 +196,15 @@ class CooldownBook {
     return this.until(key) > this.now();
   }
 
-  set(key: string, until: number, reason?: CooldownReason): void {
+  explicit(key: string): boolean {
+    return this.rest(key)?.explicit === true;
+  }
+
+  set(key: string, until: number, reason?: CooldownReason, explicit = false): void {
     const map = this.entries();
     const now = this.now();
     for (const [known, rest] of map) if (rest.until <= now) map.delete(known);
-    map.set(key, reason ? { until, reason } : { until });
+    map.set(key, { until, reason, ...(explicit ? { explicit } : {}) });
     this.save();
   }
 
@@ -234,9 +238,9 @@ class CooldownBook {
 function readRest(value: unknown): Rest | null {
   if (typeof value === "number") return Number.isFinite(value) ? { until: value } : null;
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const { until, reason } = value as Record<string, unknown>;
+  const { until, reason, explicit } = value as Record<string, unknown>;
   if (typeof until !== "number" || !Number.isFinite(until)) return null;
-  return typeof reason === "string" && COOLDOWN_REASONS.has(reason) ? { until, reason: reason as CooldownReason } : { until };
+  return { until, reason: typeof reason === "string" && COOLDOWN_REASONS.has(reason) ? reason as CooldownReason : undefined, explicit: explicit === true };
 }
 
 /** Aborts after `ms` without a `touch`: the longest silence a stream may have. */
@@ -473,21 +477,8 @@ export class LlmRegistry implements LlmClient {
     };
     const serving = slot ? this.servingSlot(slot) : null;
     const row = serving ? this.repos.providers.getSlot(serving) : null;
-    if (row) {
-      if (own) add(row.providerId, row.modelId);
-      for (const backup of row.fallbacks) add(backup.providerId, backup.modelId);
-    }
-    const state = loadFallbackState(this.repos);
-    if (state.mode === "off") return targets;
-    for (const backup of state.backups) {
-      const { providerId, modelId } = backup;
-      const key = `${providerId}/${modelId}`;
-      const provider = this.repos.providers.get(providerId);
-      // A training model picked before the policy changed is skipped until the next discovery replaces it.
-      if (!provider?.enabled || seen.has(key) || !backupAllowed(state, backup)) continue;
-      seen.add(key);
-      targets.push({ ...primary, provider: this.effectiveProvider(provider, modelId), modelId });
-    }
+    if (row && own) add(row.providerId, row.modelId);
+    for (const backup of fallbackTargets(this.repos, row)) add(backup.providerId, backup.modelId);
     return targets;
   }
 
@@ -549,7 +540,7 @@ export class LlmRegistry implements LlmClient {
     const ready = all.filter((target) => left.get(target) === 0);
     const resting = all.filter((target) => {
       const ms = left.get(target) as number;
-      return ms > 0 && ms <= QUOTA_COOLDOWN_MS;
+      return ms > 0 && ms <= QUOTA_COOLDOWN_MS && !this.cooling.explicit(`m:${target.provider.id}/${target.modelId}`);
     });
     let order = [...ready, ...resting];
     if (needs.tools) {
@@ -724,7 +715,7 @@ export class LlmRegistry implements LlmClient {
         // A provider edited while the request ran is asked afresh next time.
         const unchanged = this.repos.providers.get(target.provider.id)?.updatedAt === target.provider.updatedAt;
         // A refused way of asking for search says nothing about the model's health.
-        if (unchanged && !probe && restsModel(err)) this.cooling.set(keyOf(target), this.now() + cooldownFor(err), usageErrorClass(err));
+        if (unchanged && !probe && restsModel(err)) this.cooling.set(keyOf(target), this.now() + cooldownFor(err), usageErrorClass(err), err.retryAfterMs !== undefined);
         if (!next || (target === primary && !shouldFallBack(err))) throw err;
         if (dirty) params.onDelta?.({ type: "reset" });
         if (target === primary && unchanged) {
@@ -772,7 +763,7 @@ export class LlmRegistry implements LlmClient {
       }
     };
     /** One request: streamed with the slot timeout as the longest silence, or in one piece with it as the deadline. */
-    const once = async (request: Omit<AdapterRequest, "signal" | "onActivity">, streamed: boolean): Promise<Omit<LlmGenerateResult, "latencyMs">> => {
+    const once = async (request: Omit<MeteredRequest, "signal" | "onActivity">, streamed: boolean): Promise<Omit<LlmGenerateResult, "latencyMs">> => {
       const idle = streamed ? idleTimeout(target.timeoutMs) : null;
       const timeout = idle?.signal ?? AbortSignal.timeout(target.timeoutMs);
       const signal = params.abortSignal ? AbortSignal.any([timeout, params.abortSignal]) : timeout;
@@ -785,10 +776,9 @@ export class LlmRegistry implements LlmClient {
         idle?.stop();
       }
     };
-    const attempt = (request: Omit<AdapterRequest, "signal" | "onActivity">, streamed: boolean) =>
+    const attempt = (request: Omit<MeteredRequest, "signal" | "onActivity">, streamed: boolean) =>
       this.withKeys(request.target, (keyed) => {
-        // A new attempt restarts the whole search. Settle any completed
-        // pause_turn responses from the previous attempt before spending again.
+        // Settle reported usage from an interrupted stream or paused search before spending again.
         if (partial) {
           recordUsage(partial, false, "other");
           partial = undefined;
@@ -797,7 +787,9 @@ export class LlmRegistry implements LlmClient {
         timedOut = false;
         return once(keyed === request.target ? request : { ...request, target: keyed }, streamed);
       }, () => emitted || !!params.abortSignal?.aborted);
-    const caps = this.capabilities(target.provider, target.modelId);
+    const savedModel = this.repos.providers.getModel(target.provider.id, target.modelId);
+    const caps = modelCapabilities(target.provider, target.modelId, savedModel);
+    const toolsAllowed = caps.tools || (params.purpose === "probe" && params.tools?.[0] === PROBE_TOOL);
     const hasToolImages = params.messages.some((message) => message.role === "user" && message.toolImages);
     if (params.requireDocuments && !caps.documents) throw new LlmError("This model cannot read documents.", undefined, undefined, { kind: "unsuitable" });
     if (params.nativeSearch && caps.nativeSearch === false) throw new LlmError("Native search is disabled for this model.", undefined, undefined, { kind: "unsuitable" });
@@ -807,7 +799,10 @@ export class LlmRegistry implements LlmClient {
     let failure: UsageErrorClass = "other";
     let partial: LlmUsage | undefined;
     const supportsVision = caps.vision;
-    const wantsSchema = params.jsonSchema !== undefined && caps.jsonSchema && !this.streamRefused(`${SCHEMA_REFUSAL_PREFIX}${providerTarget}`);
+    // A model edit starts a fresh observation period, even when it reasserts support.
+    const modelKey = `${SCHEMA_REFUSAL_PREFIX}${providerTarget}:${savedModel?.updatedAt ?? 0}`;
+    const schemaKey = params.jsonSchema && `${modelKey}:${keyFingerprint(JSON.stringify(params.jsonSchema))}`;
+    const wantsSchema = schemaKey && caps.jsonSchema && !this.streamRefused(modelKey) && !this.streamRefused(schemaKey);
     const recordUsage = (billed: LlmUsage | undefined, ok: boolean, errorClass: UsageErrorClass | "" = "") => {
       try {
         this.repos.usage.record({
@@ -834,7 +829,7 @@ export class LlmRegistry implements LlmClient {
       }
     };
     try {
-      const request: Omit<AdapterRequest, "signal" | "onActivity"> = {
+      const request: Omit<MeteredRequest, "signal" | "onActivity"> = {
         target,
         caps: { fixedSampling: caps.fixedSampling, reasoning: caps.reasoning, jsonSchema: caps.jsonSchema },
         sessionKey: params.sessionKey,
@@ -857,10 +852,14 @@ export class LlmRegistry implements LlmClient {
           }
           if (message.role !== "assistant" || !message.providerTarget || message.providerTarget === providerTarget) return message;
           // Signed or encrypted reasoning is tied to the model that produced it.
-          return { ...message, providerBlocks: undefined, providerData: undefined };
+          return {
+            ...message, providerBlocks: undefined, providerData: undefined,
+            toolCalls: message.toolCalls?.map((call) => ({ ...call, providerData: undefined })),
+          };
         }),
-        tools: caps.tools ? params.tools : undefined,
-        toolChoice: caps.tools ? params.toolChoice : undefined,
+        tools: toolsAllowed ? params.tools : undefined,
+        toolChoice: toolsAllowed ? params.toolChoice : undefined,
+        onUsage: (usage) => { partial = usage; },
         beforeContinuation: (usage) => {
           partial = usage;
           const cost = usageCostMicroUsd(caps, usage, target.provider.protocol);
@@ -884,13 +883,12 @@ export class LlmRegistry implements LlmClient {
           // A provider that does not enforce this schema says so before it answers: plain JSON mode, and the caller validates.
           const refused = request.jsonSchema !== undefined && !emitted && !params.abortSignal?.aborted && err instanceof LlmError
             && err.status !== undefined && SCHEMA_REFUSAL_STATUSES.has(err.status) && !isContextOverflowError(err);
-          if (!refused) throw err;
+          if (!refused || !schemaKey) throw err;
           timedOut = false;
           result = await attempt({ ...request, jsonSchema: undefined }, streamed);
-          // Remembered like a refusal to stream, and on the model's own row when the operator saved one.
-          this.rememberStreamRefusal(`${SCHEMA_REFUSAL_PREFIX}${providerTarget}`);
-          this.repos.providers.setModelFlag(target.provider.id, target.modelId, "supportsJsonSchema", false);
-          this.log.info("model takes no JSON schema; it is asked for plain JSON from now on", { provider: target.provider.id, model: target.modelId, status: err.status });
+          const unsupported = /\bjson[_ -]?schema["'\x60 ]*(?:(?:is )?(?:not supported|unsupported)|is unavailable)|(?:does not support|unsupported) ["'\x60 ]*json[_ -]?schema\b/i.test(err.message);
+          this.rememberStreamRefusal(unsupported ? modelKey : schemaKey);
+          this.log.info("model refused JSON schema; retried with plain JSON", { provider: target.provider.id, model: target.modelId, status: err.status, unsupported });
         }
       } catch (err) {
         // A provider or gateway that does not stream this model says so before it sends anything.
@@ -911,7 +909,7 @@ export class LlmRegistry implements LlmClient {
           }
         }
       }
-      if (!caps.tools && result.toolCalls.length) result = { ...result, toolCalls: [] };
+      if (!toolsAllowed && result.toolCalls.length) result = { ...result, toolCalls: [] };
       completed = result;
       const latencyMs = Math.round(performance.now() - started);
       this.log.debug("llm call", {
@@ -924,14 +922,15 @@ export class LlmRegistry implements LlmClient {
         finish: result.finishReason,
         streamed,
       });
-      const dropped = !caps.tools && (params.tools?.length ?? 0) > 0;
+      const dropped = !toolsAllowed && (params.tools?.length ?? 0) > 0;
       if (dropped) this.log.warn("model takes no tools; the request went without them", { slot: params.slot, provider: target.provider.id, model: target.modelId });
       return { ...result, latencyMs, providerTarget, ...(isFallback ? { fallback: true } : {}), ...(dropped ? { toolsDropped: true } : {}) };
     } catch (err) {
       if (hasToolImages && supportsVision) {
         // A provider error can echo a rejected image payload.
         const status = err instanceof LlmError ? err.status : undefined;
-        const message = status === undefined ? "provider image request failed" : `upstream HTTP ${status}: image request failed`;
+        const message = isContextOverflowError(err) ? "context_length_exceeded"
+          : status === undefined ? "provider image request failed" : `upstream HTTP ${status}: image request failed`;
         // What the failure says about the model outlives the replaced text.
         err = err instanceof LlmError ? new LlmError(message, status, undefined, { retryAfterMs: err.retryAfterMs, kind: err.kind }) : new Error(message);
       }
