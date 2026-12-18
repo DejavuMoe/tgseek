@@ -70,6 +70,7 @@ import {
 } from "../scope";
 import { SANDBOX_VIEW_AREAS, SandboxError, type SandboxRunner } from "../sandbox/runner";
 import { ToolboxError } from "../sandbox/toolbox";
+import { MAX_SNAPSHOT_NOTE, MAX_SNAPSHOTS, SnapshotError } from "../sandbox/snapshots";
 import { runtimeSettingsSchema, RuntimeSettingsError, type RuntimeSettings, type RuntimeSettingsValues } from "../settings";
 import { activationRefusal, MAX_JOBS_TOTAL } from "../tools/jobs";
 import { ToolError } from "../tools/types";
@@ -169,7 +170,7 @@ export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "kbIndex" | "kbI
   secrets: Pick<SecretsVault, "configured" | "list" | "set" | "delete">;
   mcp?: McpManager;
   /** Owner sandbox workspace (`<DATA_DIR>/sandbox`) and what the kernel enforces for it. */
-  sandbox?: Pick<SandboxRunner, "resetWorkspace"> & Partial<Pick<SandboxRunner, "environment" | "currentEnvironment" | "tools" | "browse" | "peek" | "fetchFile">>;
+  sandbox?: Pick<SandboxRunner, "resetWorkspace"> & Partial<Pick<SandboxRunner, "environment" | "currentEnvironment" | "tools" | "snapshots" | "browse" | "peek" | "fetchFile">>;
 }
 
 /** Preview through the normal collector without delivering or advancing the stored baseline. */
@@ -812,7 +813,8 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
   const [, , section, first, second, third, ...rest] = url.pathname.split("/");
   const llmSlots = section === "llm" && first === "slots";
   const [resource, rawId, action, extra] = llmSlots ? ["slots", second, third, rest[0]] : [section, first, second, third];
-  if (extra !== undefined || rawId === "" || action === "") throw new ApiError(404, msg("api.common.pageNotFound"));
+  const restoreSnapshot = resource === "sandbox" && rawId === "snapshots" && extra === "restore" && !rest.length && req.method === "POST";
+  if ((extra !== undefined && !restoreSnapshot) || rawId === "" || action === "") throw new ApiError(404, msg("api.common.pageNotFound"));
   let id: string | undefined;
   try {
     id = rawId === undefined ? undefined : decodeURIComponent(rawId);
@@ -1049,6 +1051,50 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     // Kernel features (Landlock ABI, /proc for owners, the proxy route enforced or not) and the route in effect.
     const sandbox = available(deps.sandbox);
     return json({ sandbox: sandbox.currentEnvironment ? await sandbox.currentEnvironment() : sandbox.environment?.() ?? null });
+  }
+
+  if (resource === "sandbox" && id === "snapshots") {
+    const snapshots = available(deps.sandbox?.snapshots);
+    try {
+      if (!action && method === "GET") {
+        return json({
+          snapshots: snapshots.list(), totalBytes: snapshots.totalBytes, maxBytes: available(deps.sandbox?.tools).maxBytes,
+          maxSnapshots: MAX_SNAPSHOTS, busy: snapshots.workspaceBusy,
+        });
+      }
+      if (!action && method === "POST") {
+        const { name, note, overwrite } = await read(req, z.strictObject({
+          name: z.string().max(48), note: z.string().max(MAX_SNAPSHOT_NOTE).optional(), overwrite: z.boolean().optional(),
+        }));
+        const snapshot = await snapshots.create(name, { note, overwrite });
+        return json({ snapshot, totalBytes: snapshots.totalBytes }, { status: 201 });
+      }
+      if (action && (restoreSnapshot || method === "DELETE")) {
+        const name = decodeURIComponent(action);
+        if (restoreSnapshot) {
+          await snapshots.restore(name);
+          return json({ ok: true, restored: name });
+        }
+        await snapshots.delete(name);
+        return json({ ok: true, totalBytes: snapshots.totalBytes });
+      }
+    } catch (err) {
+      if (err instanceof URIError) throw new ApiError(400, msg("api.common.badId"));
+      if (!(err instanceof SnapshotError)) throw err;
+      switch (err.code) {
+        case "not_found": throw new ApiError(404, msg("api.sandbox.snapshotNotFound"), "SNAPSHOT_NOT_FOUND");
+        case "busy": throw new ApiError(409, msg("api.sandbox.snapshotBusy"), "SNAPSHOT_BUSY");
+        case "exists": throw new ApiError(409, msg("api.sandbox.snapshotExists"), "SNAPSHOT_EXISTS");
+        case "limit": throw new ApiError(409, msg("api.sandbox.snapshotLimit", { limit: MAX_SNAPSHOTS }), "SNAPSHOT_LIMIT");
+        case "cap": throw new ApiError(409, msg("api.sandbox.snapshotCap"), "SNAPSHOT_CAP");
+        case "changed": throw new ApiError(409, msg("api.sandbox.snapshotChanged"), "SNAPSHOT_CHANGED");
+        case "invalid_name": throw new ApiError(400, msg("api.sandbox.snapshotInvalidName"), "SNAPSHOT_INVALID_NAME");
+        case "links": throw new ApiError(409, msg("api.sandbox.snapshotLinks"), "SNAPSHOT_LINKS");
+        case "incomplete": throw new ApiError(409, msg("api.sandbox.snapshotIncomplete"), "SNAPSHOT_INCOMPLETE");
+        case "invalid": throw new ApiError(400, msg("api.sandbox.snapshotInvalid"), "SNAPSHOT_INVALID");
+      }
+    }
+    throw new ApiError(404, msg("api.common.pageNotFound"));
   }
 
   // The shared toolbox (`<DATA_DIR>/sandbox/toolbox`): what is installed, how much room it uses, removal. A tool's id
