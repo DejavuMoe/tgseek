@@ -6,6 +6,47 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.6.16] - 2026-12-19
+
+### Added
+
+- **Workspace snapshots in the console** (DU-50): **System & Security → General → Assistant sandbox** has a **Workspace snapshots** panel beside **Toolbox** that lists the owner workspace snapshots with their size, file count and note, and the space they share with the toolbox cap. It creates a snapshot, asks before overwriting one of the same name (also when another client created it meanwhile), asks before a restore, and deletes with a held button. Behind it, `GET`/`POST /api/sandbox/snapshots`, `POST /api/sandbox/snapshots/<name>/restore` and `DELETE /api/sandbox/snapshots/<name>` (admin session, CSRF and the setup gate) answer with localized errors and `SNAPSHOT_*` codes (`400`, `404`, `409`; `503` without a sandbox).
+
+### Fixed
+
+- **MCP transports** (LM-04, LM-19 to LM-24, LM-27):
+  - A legacy SSE session whose event stream ends during discovery is marked dead and reconnected once instead of hanging (LM-04).
+  - When a stdio server's output ends unexpectedly, pending requests fail at once and a still-running child is stopped (LM-19).
+  - A request the server sends over HTTP or legacy SSE is never taken for the response to one of ours with the same id (LM-20).
+  - SSE events are framed independently of how they arrive in chunks, and an event ended by a bare `\r` is delivered at once (LM-21, LM-23).
+  - Message, line and stderr limits count UTF-8 bytes and never cut a character in half (LM-22).
+  - A synced knowledge-base resource is skipped as unchanged only when its title and metadata match too (LM-24); the 5 MiB limit on a binary resource is computed exactly from its base64 padding (LM-27).
+- **Model gateway and fallback** (LM-01, LM-05 to LM-12, LM-17, LM-18, LM-26):
+  - A fresh listing drops models that were explicitly disqualified from automatic fallback, while a transient failure or a budget stop keeps the last completed discovery (LM-01).
+  - Changing automatic fallback while a discovery runs applies the latest choice with one trailing discovery (LM-05, LM-06).
+  - A provider's explicit `Retry-After` keeps the model out until it expires, also while backups exist and across a restart (LM-07); a model marked without tool support can still be probed for it (LM-08).
+  - A malformed provider reply raises a typed error and falls back, while a Gemini gateway that answers with a JSON array instead of a stream still works (LM-09); an image that overflows the context is recognized before the error body is scrubbed (LM-10).
+  - Gemini thought signatures stay with the target that issued them when a call moves to another model (LM-11); the check whether a turn's models see images follows the slot's stand-ins and backups (LM-12).
+  - Media calls (`stt`, `tts`, `image`, `embedding`) record the failure class of an HTTP error, and a caller's cancellation and their own timeout separately (LM-17); the local day used by budgets is correct on days whose midnight is repeated or skipped by a DST change (LM-18).
+  - A refusal of one JSON schema no longer marks the model as refusing every schema (LM-26).
+- **Streaming and the agent loop** (LM-02, LM-03, LM-13 to LM-16, LM-22, LM-23, LM-25, LM-28 to LM-31):
+  - Anthropic `max_tokens`, Gemini `MAX_TOKENS` and OpenAI Responses `max_output_tokens` all read as a length stop for PDF conversion, structured output, the agent loop and consolidation (LM-02).
+  - A cancellation or hard deadline is checked before every tool batch, the first included, and every call skipped by the soft deadline is answered before the wrap-up (LM-03).
+  - Anthropic `message_stop` and Responses `response.completed` end the stream at once (LM-13); OpenAI tool-call fragments without an index are matched safely, and corrupt tool arguments in a stream are rejected (LM-14, LM-15); usage is kept when a stream is interrupted (LM-16).
+  - Streams count line limits in UTF-8 bytes and handle a bare `\r` at once (LM-22, LM-23).
+  - The claimed-action guard recognizes contractions written with a typographic apostrophe (“I’ve banned”) and no longer takes a muted microphone or other device for a muted member (LM-25).
+  - The playground's final round keeps the tool definitions with `toolChoice: "none"` so a text answer is reserved (LM-28); every end of the loop (normal, iteration limit, deadline) goes through one path that sets the length flag and applies the member-action guard (LM-29); Anthropic prompt tokens (fresh, cache read and cache write) are counted once in the loop and the playground (LM-30); withdrawing the last tool during a turn clears both the tools and the tool choice (LM-31).
+
+### Configuration Changes
+
+- `compose.yaml` has no changes. Schema stays at `v14`, `@tgseek/sdk` stays at `2.5.0` and the `plugins/` revision stays `f63f1e9`. No new runtime setting.
+- `.env.example` pins the new image. For pinned deployments update `TGSEEK_VERSION` in `.env` before pulling the image and recreating the container.
+
+```diff
+-TGSEEK_VERSION=v0.6.15
++TGSEEK_VERSION=v0.6.16
+```
+
 ## [v0.6.15] - 2026-12-19
 
 ### Fixed

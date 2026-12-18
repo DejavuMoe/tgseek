@@ -108,6 +108,16 @@ A single command lasts at most ten minutes. For a large download, a build, or a 
 
 You can see and stop running jobs under **Sandbox activity** (below).
 
+## Workspace snapshots
+
+An owner can keep up to 10 named copies of the owner workspace, for example before a risky change, and put one back later.
+
+- **From a chat:** ask the bot; it uses the owner-only `sandbox_snapshot` tool (list, create, restore, delete), under the same rule as long-running jobs: only from the owner's own live conversation or the owner's own background task.
+- **In the console:** **System & Security → General → Assistant sandbox**, the **Workspace snapshots** panel beside **Toolbox** (shown while the sandbox is on). Give a name (up to 48 lowercase letters, digits, dots, underscores or hyphens) and an optional note to create one; the console asks before it overwrites a snapshot of the same name and before it restores one, and a snapshot is deleted with a held button.
+- A snapshot leaves out `.jobs`, `.inbox` and `.cache`, and refuses links and special files. Restoring replaces the workspace files and keeps only those three folders at the workspace root; it cannot be undone.
+- Snapshots share the toolbox size cap. While a command, job or another snapshot operation runs in the owner workspace, a snapshot operation is refused, and the other way round.
+- No shell command, an owner's included, can read or change a snapshot.
+
 ## Activity records
 
 Every sandbox command, long-running job and file sent is recorded: when, who, in which conversation, whether it was a live conversation or an automated run, the command, how it ended, how long it took, and the first and last 4 KiB of the output. The command and the output are redacted before they are stored, so registered secrets and server details do not end up in a record. Records are kept for **30 days**.
