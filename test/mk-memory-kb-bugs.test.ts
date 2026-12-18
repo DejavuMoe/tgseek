@@ -10,6 +10,7 @@ import { convertToMarkdown } from "../src/kb/convert";
 import { KbImporter } from "../src/kb/import";
 import { KbIndex } from "../src/kb/index";
 import { KbSyncService, type KbImporterRegistration } from "../src/kb/sync";
+import { LearningLedger } from "../src/learning/ledger";
 import { AutoExtractService } from "../src/memory/auto-extract";
 import { consolidateDeterministic, refreshMemoryNote } from "../src/memory/consolidator";
 import { KnowledgeBase, KnowledgeBaseError } from "../src/memory/kb";
@@ -17,7 +18,7 @@ import { CuratedNotes } from "../src/memory/notes";
 import { GlobalRuleWriter } from "../src/memory/rule-merge";
 import { recallMemories } from "../src/memory/search";
 import { TaskTracker } from "../src/util/tasks";
-import { FakeLlm, freshRepos, GROUP_SCOPE as scopeKey, silentLog } from "./helpers";
+import { FakeLlm, freshRepos, GROUP_SCOPE as scopeKey, makePort, silentLog } from "./helpers";
 
 let repos: Repos;
 let dir: string | undefined;
@@ -83,14 +84,20 @@ for (const action of ["UPDATE", "SUPERSEDE", "same batch"]) {
         index, fact, target: memory.id, action: action === "same batch" ? "UPDATE" : action,
       })) }) };
     });
-    const service = new AutoExtractService({ ...extractDeps(), llm, recall: async () => [{ memory, score: 1, lexical: true }] });
+    const ledger = new LearningLedger({ repos, ownerScopes: () => [], port: makePort(repos).port });
+    const service = new AutoExtractService({ ...extractDeps(), llm, ledger, recall: async () => [{ memory, score: 1, lexical: true }] });
     const messages = ["1", "2", "3"].map(messageId => ({
       scopeKey, messageId, senderId: "1", senderName: "A", replyToId: null, kind: "text" as const, content: facts[0]!.fact, createdAt: Date.now(),
     }));
     const result = await service.extractSegment({ scopeKey, messages });
     expect(llm.calls).toHaveLength(2);
     expect(result.updated).toHaveLength(action === "same batch" ? 1 : 0);
-    expect(result.saved).toHaveLength(0);
+    expect(result.saved.map(m => m.fact)).toEqual([facts.at(-1)!.fact]);
+    expect(result.superseded).toBe(0);
+    expect(result.duplicates).toBe(0);
+    expect(repos.learningEvents.list()).toContainEqual(expect.objectContaining({
+      action: "add", status: "applied", targetId: String(result.saved[0]!.id), summary: facts.at(-1)!.fact,
+    }));
     expect(repos.memories.get(scopeKey, memory.id)?.fact).toBe(action === "same batch" ? facts[0]!.fact : "Cancelled");
   });
 }
@@ -197,6 +204,34 @@ test("MK-08 remove closes the run gate before yielding", async () => {
   await tasks.idle(2000);
   expect(removed.status).toBe("fulfilled");
   expect(run.status).toBe("rejected");
+  expect(repos.kbSources.docs(id)).toEqual([]);
+  expect(repos.kb.getDocument(scopeKey, kbPath)).toBeNull();
+});
+
+test("MK-08 removal waits for the active pull and rejects new runs and removals", async () => {
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let pulls = 0;
+  const { sync, id, tasks } = setupKb(async () => {
+    pulls++;
+    started.resolve();
+    await release.promise;
+    return { documents: [first], complete: true };
+  });
+  const active = sync.run(id);
+  await started.promise;
+  const removal = sync.remove(id, { deleteDocuments: true });
+  const conflicts = Promise.allSettled([sync.run(id), sync.remove(id)]);
+  expect(repos.kbSources.get(id)).not.toBeNull();
+  release.resolve();
+  expect(await active).toMatchObject({ added: 1 });
+  expect(await removal).toEqual({ removed: true, documents: 1 });
+  await tasks.idle(2000);
+  for (const conflict of await conflicts) {
+    expect(conflict).toMatchObject({ status: "rejected", reason: { status: 409, code: "KB_SOURCE_REMOVING" } });
+  }
+  expect(pulls).toBe(1);
+  expect(repos.kbSources.get(id)).toBeNull();
   expect(repos.kbSources.docs(id)).toEqual([]);
   expect(repos.kb.getDocument(scopeKey, kbPath)).toBeNull();
 });

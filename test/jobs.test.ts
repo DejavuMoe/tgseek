@@ -350,7 +350,7 @@ describe("JobRunner", () => {
     expect((await r.runner.run(j)).status).toBe("done");
     expect(r.fake.sent).toMatchObject([{ chatId: GROUP_ID, text: "Brief ready" }]);
     expect(runs).toMatchObject([{ status: "ok", skillIds: ["brief"], toolRuns: [{ isError: false }, { isError: true }] }]);
-    expect(r.repos.toolAudits.get(runs[0]!.turnId)?.audit.calls).toMatchObject([{ status: "ok" }, { status: "error" }]);
+    expect(r.repos.toolAudits.get(runs[0]!.turnId)?.audit?.calls).toMatchObject([{ status: "ok" }, { status: "error" }]);
   });
 
   test("digest posts the generated HTML and re-checks the creator", async () => {

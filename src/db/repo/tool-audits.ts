@@ -14,8 +14,10 @@ export interface ToolAuditRow {
   runKind: string;
   jobId: string | null;
   createdAt: number;
-  audit: Record<string, unknown>;
+  audit: ToolAudit | null;
 }
+
+type AuditWrite = ToolAuditRow & { audit: ToolAudit };
 
 interface Row {
   turn_id: string;
@@ -36,7 +38,7 @@ function emptyAudit(kind: string, scopeKey: string): ToolAudit {
   };
 }
 
-function auditJson(row: ToolAuditRow): string {
+function auditJson(row: AuditWrite): string {
   const full = JSON.stringify(row.audit);
   if (Buffer.byteLength(full) <= MAX_AUDIT_JSON_BYTES) return full;
 
@@ -67,16 +69,16 @@ function auditJson(row: ToolAuditRow): string {
 }
 
 function toRow(row: Row): ToolAuditRow {
-  let audit: Record<string, unknown> = {};
+  let audit: ToolAudit | null = null;
   try {
     const parsed: unknown = JSON.parse(row.audit_json);
-    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) audit = parsed as Record<string, unknown>;
-    if (audit.truncated === true) {
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) audit = parsed as ToolAudit;
+    if (audit?.truncated === true) {
       const empty = emptyAudit(row.run_kind, row.scope_key);
       audit = { ...empty, ...audit, availability: { ...empty.availability, ...(audit.availability ?? {}) } };
     }
   } catch {
-    // an unreadable record reads as empty
+    // Keep the turn metadata even when the record is unreadable.
   }
   return {
     turnId: row.turn_id, scopeKey: row.scope_key, laneKey: row.lane_key, runKind: row.run_kind, jobId: row.job_id,
@@ -88,7 +90,7 @@ function toRow(row: Row): ToolAuditRow {
 export class ToolAuditsRepo {
   constructor(private readonly db: Db) {}
 
-  save(row: ToolAuditRow): void {
+  save(row: AuditWrite): void {
     const json = auditJson(row);
     this.db.query(
       `INSERT INTO tool_audits (turn_id, scope_key, lane_key, run_kind, job_id, created_at, audit_json)

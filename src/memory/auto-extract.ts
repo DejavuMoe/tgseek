@@ -603,7 +603,6 @@ export class AutoExtractService {
             && (m.targetUserId ?? null) === (candidate.targetUserId ?? null))
         : undefined;
       const live = target ? memories.getUnchanged(candidate.scopeKey, target) : null;
-      if (target && !live && (decision?.action === "UPDATE" || decision?.action === "SUPERSEDE")) continue;
       if (decision?.action === "NOOP" && near.length > 0) {
         result.duplicates++;
         continue;
