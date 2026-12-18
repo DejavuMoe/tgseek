@@ -143,7 +143,7 @@ export class DigestService {
     const botId = (instanceId ? this.channel?.identity(instanceId)?.id : undefined) ?? null;
     const all = this.repos.messages.latestBetween(source, from, now + 1, MAX_SOURCE_MESSAGES);
     // Media placeholders carry no content worth summarizing; the bot's own chatter is excluded too.
-    const messages = all.filter((m) => m.kind !== "media" && m.senderId !== botId && m.content.trim());
+    const messages = all.filter((m) => m.kind !== "media" && (botId === null || m.senderId !== botId) && m.content.trim());
     const participants = new Set(messages.map((m) => m.senderId ?? m.senderName)).size;
     if (messages.length < DIGEST_MIN_MESSAGES) {
       return skipped(messages.length, participants, msg("digest.skip.tooFew", { n: messages.length }));

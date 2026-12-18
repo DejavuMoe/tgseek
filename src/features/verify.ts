@@ -7,7 +7,7 @@ import { chatLocale, defaultLocale, t, type Key, type Locale, type Params } from
 import type { Logger } from "../logger";
 import { PROFILE_SPAM_THRESHOLD, type ProfileInspector } from "./profile-inspect";
 import { isValidRawId, scopeKeyOf } from "../scope";
-import type { VerifyPool, VerifyQuestion } from "./verify-pool";
+import { optionLabel, type VerifyPool, type VerifyQuestion } from "./verify-pool";
 
 export const DEFAULT_ATTEMPTS = 2;
 const ACTION_PREFIX = "vf";
@@ -41,7 +41,7 @@ export function decodeVerifyAction(data: string): { chatId: string; userId: stri
 
 function buttons(chatId: string, userId: string, q: VerifyQuestion): ButtonRows {
   const row = q.options.map((text, i) => ({
-    text: text.length > 30 ? `${text.slice(0, 29)}…` : text,
+    text: optionLabel(text),
     data: encodeVerifyAction(chatId, userId, i),
   }));
   return [row.slice(0, 2), row.slice(2, 4)];
@@ -285,7 +285,7 @@ export class VerificationService {
   async expireDue(now = Date.now()): Promise<number> {
     let n = 0;
     for (const p of this.repos.verifications.listExpired(now)) {
-      const claimed = this.repos.verifications.claim(p.scopeKey, p.userId);
+      const claimed = this.repos.verifications.claimExpired(p.scopeKey, p.userId, now, p.expiresAt);
       if (!claimed) continue;
       n++;
       await this.fail(claimed, "timeout");

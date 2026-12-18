@@ -43,6 +43,15 @@ const AI_LIMITS: Record<Locale, { question: number; option: number }> = {
   en: { question: 160, option: 32 },
 };
 
+export function optionLabel(text: string): string {
+  const max = AI_LIMITS.en.option;
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+function distinctLabels(q: { options: string[] }): boolean {
+  return new Set(q.options.map(optionLabel)).size === 4;
+}
+
 export function aiQuestionSchema(locale: Locale) {
   const limits = AI_LIMITS[locale];
   return z
@@ -51,7 +60,7 @@ export function aiQuestionSchema(locale: Locale) {
       options: z.array(z.string().trim().min(1).max(limits.option)).length(4),
       answerIndex: z.number().int().min(0).max(3),
     })
-    .refine((q) => new Set(q.options).size === 4, "options must be distinct");
+    .refine(distinctLabels, "options must be distinct");
 }
 
 // ---------------------------------------------------------------------------
@@ -80,7 +89,7 @@ export function generateLocalQuestion(locale: Locale = defaultLocale(), rand: Ra
   const bank = LOCAL_QUESTION_BANKS[locale];
   for (let attempt = 0; attempt < 5; attempt++) {
     const q = local(pick(bank.generators, rand)(rand));
-    if (q.options.length === 4 && new Set(q.options).size === 4) return shuffleQuestion(q, rand);
+    if (q.options.length === 4 && distinctLabels(q)) return shuffleQuestion(q, rand);
   }
   return shuffleQuestion(local(bank.fallback(rand)), rand);
 }
@@ -206,7 +215,7 @@ export class VerifyPool {
       if (!parsed.success) throw new Error("unexpected shape");
       for (const [locale, shelf] of Object.entries(parsed.data.shelves)) {
         if (!isLocale(locale)) continue;
-        this.shelves.set(locale, { target: shelf.target, entries: shelf.entries.filter((e) => new Set(e.options).size === 4), asked: [], retired: shelf.retired ?? [], quietUntil: 0, failures: 0, owed: shelf.owed ?? [] });
+        this.shelves.set(locale, { target: shelf.target, entries: shelf.entries.filter(distinctLabels), asked: [], retired: shelf.retired ?? [], quietUntil: 0, failures: 0, owed: shelf.owed ?? [] });
         // A library a restart found unfinished is filled with the next refill, whatever its language.
         this.wanted.add(locale);
       }

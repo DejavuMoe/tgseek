@@ -103,6 +103,17 @@ export class VerificationsRepo {
     return row ? toPending(row) : null;
   }
 
+  /** A sweep can yield between rows, so recheck the deadline while claiming each prompt. */
+  claimExpired(scopeKey: string, userId: string, now: number, expectedExpiresAt?: number): PendingVerification | null {
+    const row = this.db
+      .query<Row, { scope_key: string; user_id: string; now: number; expected: number | null }>(
+        `DELETE FROM pending_verifications WHERE ${KEY} AND expires_at <= $now
+         AND ($expected IS NULL OR expires_at = $expected) RETURNING *`,
+      )
+      .get({ scope_key: scopeKey, user_id: userId, now, expected: expectedExpiresAt ?? null });
+    return row ? toPending(row) : null;
+  }
+
   /** Decrements the remaining attempts and returns the new value, or null if no record. */
   consumeAttempt(scopeKey: string, userId: string): number | null {
     const row = this.db
