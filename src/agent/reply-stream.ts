@@ -137,6 +137,7 @@ export class ReplyStream {
   stop(): boolean {
     if (this.closed || this.stopped) return false;
     this.halted = true;
+    this.draft?.clearPending();
     this.never.abort();
     return true;
   }
@@ -197,7 +198,7 @@ export class ReplyStream {
    * The turn ends without a reply: the preview goes away. Where the platform cannot delete it, `instead` takes its
    * place, so a preview that was refused as a reply does not stay on screen.
    */
-  async discard(instead?: string): Promise<void> {
+  async discard(instead = t(this.opts.locale, "chat.background.noText")): Promise<void> {
     this.close();
     this.draft?.abort();
     await this.editing?.catch(() => undefined);
@@ -253,6 +254,8 @@ export class ReplyStream {
 
   private onReset(): void {
     if (this.closed) return;
+    this.draft?.clearPending();
+    if (this.draft) this.shown = "";
     this.buffer = "";
     this.status = null;
     this.betweenResponses = false;
@@ -273,7 +276,7 @@ export class ReplyStream {
   }
 
   private push(): void {
-    if (this.closed) return;
+    if (this.closed || this.stopped) return;
     if (this.draft) this.pushDraft();
     else if (this.opts.mode === "edit") this.pushEdit();
   }
@@ -284,14 +287,6 @@ export class ReplyStream {
     if (!preview || preview === this.shown) return;
     this.shown = preview;
     void draft.update(preview).catch(() => undefined);
-    // The streamer drops a frame that comes too soon or while one is on its way: the latest one is sent again later.
-    if (this.timer) return;
-    this.timer = setTimeout(() => {
-      this.timer = undefined;
-      if (this.closed) return;
-      void draft.update(this.shown).catch(() => undefined);
-    }, this.draftIntervalMs + 20);
-    this.timer.unref?.();
   }
 
   private pushEdit(): void {

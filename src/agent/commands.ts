@@ -80,7 +80,7 @@ export interface CommandCall {
   messageId: string;
   /** `/stop` only: stops the answer that was being written when the command arrived, and no later one. */
   stop?: () => boolean;
-  /** Resolves once the caller's lane has no turn left (or after a short wait): what a stopped answer still records is written. */
+  /** Resolves after the active turn's final history write, including delivery after generation. */
   settled?: () => Promise<void>;
   /** `/retry` only: the last request carried more than words (a file, a reply), which cannot be done again from the record. */
   resend?: boolean;
@@ -356,8 +356,9 @@ export class CommandRouter {
     if (!this.deps.freshContext || (!dm && call.caller.id === null)) return t(locale, "chat.command.new.unavailable");
     // An answer still being written belongs to the context that ends here: it is stopped, and the cut is made after
     // what it leaves (the kept part of the answer, its last records) has been written.
-    const stopped = call.stop ? call.stop() : this.deps.stopTurn?.(call.scope, call.caller.id, call.threadId) ?? false;
-    if (stopped) await call.settled?.();
+    if (call.stop) call.stop();
+    else this.deps.stopTurn?.(call.scope, call.caller.id, call.threadId);
+    await call.settled?.();
     this.deps.freshContext(call.scope, call.caller.id, call.threadId);
     return t(locale, dm ? "chat.command.new.dm" : "chat.command.new.group");
   }

@@ -41,7 +41,7 @@ const NOTICE_PAGE = 50;
 const EVENT_WITHHELD_CAPS: ReadonlySet<Capability> = new Set(["system", "acl", "code"]);
 
 export interface TaskRecoveryDeps {
-  tasks: Pick<DurableTasksRepo, "markInterruptedRunning" | "pendingNotices" | "noticeSent" | "get" | "claimRerun" | "settleRerun">;
+  tasks: Pick<DurableTasksRepo, "markInterruptedRunning" | "pendingNotices" | "noticeSent" | "get" | "claimRerun" | "settleRerun" | "launchRerun" | "launchJob">;
   runs?: Pick<SandboxRunsRepo, "markRunningInterrupted">;
   settings: Pick<SettingsRepo, "getChat">;
   port: Pick<ActionPort, "sendRichMarkdown" | "sendHtml" | "localeOf"> & Partial<Pick<ActionPort, "isAvailable">>;
@@ -195,6 +195,11 @@ export class TaskRecovery {
   }
 
   private async notice(task: DurableTask): Promise<void> {
+    if (task.status !== "interrupted") {
+      if (typeof task.payload.pendingDelivery !== "string") throw new Error("Missing saved background result");
+      await this.deps.port.sendRichMarkdown(task.scopeKey, task.payload.pendingDelivery, { threadId: task.threadId ?? undefined });
+      return;
+    }
     const locale = this.deps.port.localeOf(task.scopeKey);
     const kind = t(locale, task.kind === "sandbox_job" ? "chat.task.kind.job" : task.kind === "scheduled_job" ? "chat.task.kind.scheduled" : "chat.task.kind.background");
     const lines = [`**${t(locale, "chat.task.interrupted.heading")}** \`${task.id}\` · ${mdText(task.title)}`, t(locale, "chat.task.interrupted.body", { kind })];
@@ -240,28 +245,27 @@ export class TaskRecovery {
       await this.reply(scope.key, locale, "chat.task.rerun.unavailable", { title: task.title }, task.threadId);
       return;
     }
-    if (!this.deps.tasks.claimRerun(task.id)) {
+    const token = crypto.randomUUID();
+    if (!this.deps.tasks.claimRerun(task.id, Date.now(), token)) {
       await this.reply(scope.key, locale, "chat.task.rerun.already", undefined, task.threadId);
       return;
     }
     let started: string | null = null;
     try {
-      started = task.kind === "sandbox_job" ? await this.rerunJob(task, scope, fromId)
-        : task.kind === "scheduled_job" ? await this.rerunScheduled(task, scope, fromId)
-        : await this.rerunBackground(task, scope, fromId, fromName);
+      started = task.kind === "sandbox_job" ? await this.rerunJob(task, scope, fromId, token)
+        : task.kind === "scheduled_job" ? await this.rerunScheduled(task, scope, fromId, token)
+        : await this.rerunBackground(task, scope, fromId, token, fromName);
     } catch (err) {
       if (!(err instanceof ToolError) && !(err instanceof SandboxError)) this.deps.log.warn("running a task again failed", { taskId: task.id, err });
-      started = null;
-      this.deps.tasks.settleRerun(task.id, null);
+      this.deps.tasks.settleRerun(task.id, null, Date.now(), token);
       await this.reply(scope.key, locale, "chat.task.rerun.failed", { title: task.title }, task.threadId);
       return;
     }
     if (started === null) {
-      this.deps.tasks.settleRerun(task.id, null);
+      this.deps.tasks.settleRerun(task.id, null, Date.now(), token);
       await this.reply(scope.key, locale, "chat.task.rerun.denied", { title: task.title }, task.threadId);
       return;
     }
-    this.deps.tasks.settleRerun(task.id, started);
     await this.reply(scope.key, locale, "chat.task.rerun.started", { title: task.title, id: started }, task.threadId);
   }
 
@@ -277,7 +281,7 @@ export class TaskRecovery {
     return { isOwner, caps };
   }
 
-  private async rerunBackground(task: DurableTask, scope: Scope, fromId: string, fromName?: string): Promise<string | null> {
+  private async rerunBackground(task: DurableTask, scope: Scope, fromId: string, token: string, fromName?: string): Promise<string | null> {
     const prompt = typeof task.payload.prompt === "string" ? task.payload.prompt : "";
     if (!prompt.trim()) return null;
     const who = await this.authority(task, scope, fromId);
@@ -298,7 +302,8 @@ export class TaskRecovery {
       ...(task.caller.jobId ? { job: { id: task.caller.jobId, title: "" } } : {}),
       ...(task.caller.untrustedInput ? { untrustedInput: true } : {}),
     };
-    return this.deps.background.spawn({ title: task.title, instruction: prompt, ...(timeoutSec ? { timeoutSec } : {}) }, ctx);
+    return this.deps.tasks.launchRerun(task.id, token, () =>
+      this.deps.background.spawn({ title: task.title, instruction: prompt, ...(timeoutSec ? { timeoutSec } : {}) }, ctx));
   }
 
   /**
@@ -306,7 +311,7 @@ export class TaskRecovery {
    * have jobs (`task`), or still be the owner they were. The job is then run by the scheduler as itself, which looks
    * the creator's capabilities up again for what that kind of job needs.
    */
-  private async rerunScheduled(task: DurableTask, scope: Scope, fromId: string): Promise<string | null> {
+  private async rerunScheduled(task: DurableTask, scope: Scope, fromId: string, token: string): Promise<string | null> {
     const jobId = typeof task.payload.jobId === "string" ? task.payload.jobId : "";
     if (!jobId || !this.deps.scheduled) return null;
     const liveOwner = this.deps.owners.isOwner(scope.instanceId, fromId);
@@ -316,10 +321,11 @@ export class TaskRecovery {
       if (!live.has("chat") || !live.has("task")) return null;
     }
     // Only while it is still the job of this conversation and of the person pressing.
-    return this.deps.scheduled.rerunOneShot(jobId, { scopeKey: task.scopeKey, createdBy: fromId }) ? jobId : null;
+    return this.deps.tasks.launchRerun(task.id, token, () =>
+      this.deps.scheduled?.rerunOneShot(jobId, { scopeKey: task.scopeKey, createdBy: fromId }) ? jobId : null);
   }
 
-  private async rerunJob(task: DurableTask, scope: Scope, fromId: string): Promise<string | null> {
+  private async rerunJob(task: DurableTask, scope: Scope, fromId: string, token: string): Promise<string | null> {
     const jobs = this.deps.jobs;
     // Only the exact command, never the redacted or shortened one shown in records (see `rerunnable`).
     const command = typeof task.payload.rerunCommand === "string" ? task.payload.rerunCommand : "";
@@ -334,12 +340,11 @@ export class TaskRecovery {
     };
     // D16 and the sandbox mode, checked again by `start` too.
     if (jobs.refusal(actor)) return null;
-    const view = await jobs.start({
+    return this.deps.tasks.launchJob(task.id, token, () => jobs.start({
       title: task.title,
       command,
       ...(typeof task.payload.cwd === "string" ? { cwd: task.payload.cwd } : {}),
       ...(typeof task.payload.timeoutSec === "number" ? { timeoutSec: task.payload.timeoutSec } : {}),
-    }, actor);
-    return view.id;
+    }, actor));
   }
 }

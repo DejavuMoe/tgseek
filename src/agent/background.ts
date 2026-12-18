@@ -99,12 +99,13 @@ export class BackgroundTaskManager {
   constructor(private readonly deps: BackgroundTaskDeps) {}
 
   /** Writes a task's state to its row. A row that cannot be written never stops the task. */
-  private persist(task: BackgroundTask, log?: Pick<Logger, "warn">): void {
+  private persist(task: BackgroundTask, log?: Pick<Logger, "warn">, pendingDelivery?: string | null): void {
     const store = this.deps.store;
     if (!store) return;
     try {
       store.update(task.id, {
         status: task.status,
+        pendingDelivery,
         steps: task.steps,
         resultSummary: task.resultSummary,
         error: task.error,
@@ -189,9 +190,9 @@ export class BackgroundTaskManager {
         await Bun.sleep(0);
         await this.run(task, taskCtx, controller.signal, timeout);
       } finally {
-        task.finishedAt = Date.now();
+        task.finishedAt ??= Date.now();
         // A task the shutdown ended stays `running` in its row: the next start marks it interrupted (P6).
-        if (!(this.closing && task.status === "cancelled")) this.persist(task, taskCtx.log);
+        if (!(this.closing && task.status === "cancelled")) this.persist(task, taskCtx.log, null);
         this.active.delete(id);
         this.finished.push(task);
         if (this.finished.length > MAX_FINISHED_TASKS) this.finished.shift();
@@ -368,11 +369,12 @@ export class BackgroundTaskManager {
       task.status = "failed";
     }
 
+    const heading = t(locale, task.status === "done" ? "chat.background.headingDone" : "chat.background.headingFailed");
+    const message = `**${heading}** \`${task.id}\` · ${mdText(this.scrub(task.title))}\n\n${body}`;
+    task.finishedAt = Date.now();
+    this.persist(task, ctx.log, message);
     try {
-      const heading = t(locale, task.status === "done" ? "chat.background.headingDone" : "chat.background.headingFailed");
-      await this.deps.port.sendRichMarkdown(task.scopeKey, `**${heading}** \`${task.id}\` · ${mdText(this.scrub(task.title))}\n\n${body}`, {
-        threadId: task.threadId,
-      });
+      await this.deps.port.sendRichMarkdown(task.scopeKey, message, { threadId: task.threadId });
     } catch (err) {
       task.status = "failed";
       const detail = this.scrub(err instanceof Error ? err.message : String(err)).slice(0, 300);
