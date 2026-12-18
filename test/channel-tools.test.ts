@@ -11,7 +11,7 @@ import { storedAttachments } from "../src/agent/inbound";
 import { createKernel, PluginManager } from "../src/kernel";
 import { PlaybookRegistry } from "../src/playbooks";
 import type { Capability } from "../src/scope";
-import { defineChannelDriver, defineChannelTool, definePlugin, PluginPermissionError, type ChannelToolSpec, type ToolContext as PluginToolContext } from "../src/sdk";
+import { ChannelToolResult, defineChannelDriver, defineChannelTool, definePlugin, PluginPermissionError, type ChannelToolSpec, type ToolContext as PluginToolContext } from "../src/sdk";
 import { toPluginDefinition } from "../src/sdk/runtime";
 import { SecretsVault } from "../src/secrets/vault";
 import { createToolExecutor } from "../src/tools";
@@ -258,6 +258,23 @@ function toolHarness() {
 }
 
 describe("channel-scoped native tools", () => {
+  test("only well-formed posts in this instance reach the job, and only data reaches the model", async () => {
+    const h = toolHarness();
+    let targetScopeKey: string | undefined;
+    h.drivers.register(registration({ tools: (id) => [demoAction(id, [], {
+      async execute() { return new ChannelToolResult("ok", { kind: "text", certainty: "sent", targetScopeKey }); },
+    })] }, []));
+    await h.manager.create({ id: "alpha", platform: "multi", name: "A", enabled: true });
+    const ctx = h.ctx("alpha:chat:-1");
+    const posts: string[] = [];
+    ctx.job = { id: "j", title: "job", notePost: (scopeKey) => posts.push(scopeKey) };
+    for (targetScopeKey of ["beta:chat:-1", "alpha:bad", "global", undefined, "alpha:chat:-2"]) {
+      const result = await h.executor.execute({ id: "t", name: "demo_action", argumentsJson: "{}" }, ctx);
+      expect(result.content).toBe("ok");
+    }
+    expect(posts).toEqual(["alpha:chat:-1", "alpha:chat:-2"]);
+  });
+
   test("a tool missing from permissions.tools is refused and the instance does not start", async () => {
     const h = toolHarness();
     const calls: string[] = [];

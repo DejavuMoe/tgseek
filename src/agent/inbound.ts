@@ -771,6 +771,8 @@ export class InboundPipeline {
   private async onMessage(msg: InboundMessage): Promise<void> {
     const { repos, auth, port, log } = this.deps;
     const { sender } = msg;
+    // A platform's anonymous member marker is evidence for group rules only, never a caller identity.
+    if (sender.kind === "anonymous_member" && msg.chatType === "private") return;
     const anonymousAdmin = sender.kind === "anonymous_admin";
     const uid = anonymousAdmin ? null : sender.id;
     let scope: Scope;
@@ -840,7 +842,7 @@ export class InboundPipeline {
     }
     // Edits refresh the archive only; channels and non-person senders never wake the bot.
     if (msg.isEdit || msg.chatType === "channel") return;
-    if (msg.kind === "channel_post" || sender.isBot || sender.kind === "chat") {
+    if (msg.kind === "channel_post" || sender.isBot || sender.kind === "chat" || sender.kind === "anonymous_member") {
       // Not a person the bot answers, but someone else speaking all the same: the open window closes.
       if (scope.type === "chat") {
         if (repos.settings.getChat(scope.key)?.engagement === "strict") this.followups.forget(scope.key);

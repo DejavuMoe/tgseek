@@ -510,6 +510,7 @@ export class ChannelDriverRegistry {
     if (!primary || !this.tools) return;
     const routeOf = (ctx: ToolContext) => entry.routes.get(ctx.scope.instanceId);
     const asRoute = (route: AnyToolSpec): ToolRoute => ({
+      nativeChannel: true,
       description: route.description, schema: route.schema, ...(route.parameters ? { parameters: route.parameters } : {}),
       execute: (args, at) => route.execute(args, at),
     });

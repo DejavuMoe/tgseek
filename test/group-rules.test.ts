@@ -96,6 +96,50 @@ describe("rules as stored and as sent", () => {
 });
 
 describe("locks and the blocklist", () => {
+  test("hidden links count for members only, blank targets do not", async () => {
+    const h = harness({ locks: { links: true } });
+    h.fake.admins = [{ id: BOB.id, status: "admin" }];
+    const links = ["https://spam.example"];
+    const hidden = groupMsg("click here", { links });
+    await h.send(hidden);
+    for (const user of [BOB, sender(OWNER_ID)]) await h.send(groupMsg("click here", { links, sender: user }));
+    for (const empty of [[], ["", "  "]]) await h.send(groupMsg("click here", { links: empty }));
+    expect(h.fake.callsOf("deleteMessage").map((c) => c.args)).toEqual([[GROUP_ID, hidden.messageId]]);
+    expect(h.records()).toMatchObject([{ rule: "lock", detail: "links", outcome: "done" }]);
+    expect(h.llm.calls).toHaveLength(4);
+  });
+
+  test("anonymous members are subject to deletion only, anonymous admins and bots are exempt", async () => {
+    const h = harness({ locks: { links: true, warn: true }, blocklist: { enabled: true, words: ["spam"], warn: true } });
+    const member = sender("anon", { kind: "anonymous_member" });
+    for (const user of [member, sender("admin", { kind: "anonymous_admin" }), { ...member, isBot: true }, { ...member, id: OWNER_ID }]) {
+      for (const text of ["https://spam.example", "spam"]) await h.send(groupMsg(text, { sender: user, mentionsSelf: false }));
+    }
+    expect(h.records()).toMatchObject(["lock", "blocklist"].map((rule) => ({ rule, action: "delete", outcome: "done", targetId: member.id })));
+    expect(h.fake.callsOf("deleteMessage")).toHaveLength(2);
+    expect(h.fake.callsOf("mute")).toHaveLength(0);
+    expect(h.fake.sent).toHaveLength(0);
+  });
+
+  test("anonymous flood deletes the triggering message without counting a real user with the same id", async () => {
+    const h = harness({ flood: { enabled: true, messages: 3 } });
+    const member = { ...ALICE, kind: "anonymous_member" as const };
+    for (const user of [ALICE, member, member, member]) await h.send(groupMsg("hi", { sender: user, mentionsSelf: false }));
+    expect(h.fake.callsOf("deleteMessage")).toHaveLength(1);
+    expect(h.fake.callsOf("mute")).toHaveLength(0);
+    expect(h.records()).toMatchObject([{ rule: "flood", action: "delete", outcome: "done" }]);
+  });
+
+  test("an anonymous placeholder cannot act as the owner, and overlapping rules delete only once", async () => {
+    const h = harness({ locks: { links: true }, flood: { enabled: true, messages: 3 } });
+    await h.send(groupMsg("hello", { sender: sender(OWNER_ID, { kind: "anonymous_member" }) }));
+    const user = sender("anon", { kind: "anonymous_member" });
+    for (const text of ["a", "b", "https://spam.example"]) await h.send(groupMsg(text, { sender: user }));
+    expect(h.llm.calls).toHaveLength(0);
+    expect(h.fake.callsOf("deleteMessage")).toHaveLength(1);
+    expect(h.fake.callsOf("mute")).toHaveLength(0);
+  });
+
   test("a member's link is removed before it wakes anyone; the record names the rule", async () => {
     const h = harness({ locks: { links: true, warn: true } });
     const msg = groupMsg("@bot buy at https://spam.example/x");
