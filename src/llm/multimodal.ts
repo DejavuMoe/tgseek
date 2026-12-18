@@ -93,6 +93,30 @@ function waiting(err: ToolError, retryAfterMs: number | undefined): ToolError {
   return err;
 }
 
+/** The class of the failure behind a timeout or a generic media error, kept beside the error that reports it (DU-33). */
+const failureClasses = new WeakMap<ToolError, UsageErrorClass>();
+function classed(err: ToolError, failure: UsageErrorClass): ToolError {
+  failureClasses.set(err, failure);
+  return err;
+}
+
+/**
+ * Why a media call failed, as a usage error class (DU-33): what the call itself saw when it was kept, else read from
+ * the status of a refusal (a 429 is a rate limit, a 503 a server error, whatever wait it named). Never the provider's text.
+ */
+export function mediaFailureClass(err: unknown): UsageErrorClass {
+  if (!(err instanceof ToolError)) return usageErrorClass(err);
+  const kept = failureClasses.get(err);
+  if (kept) return kept;
+  const key = err.msg?.key;
+  if (key === "llm.media.timeout") return "timeout";
+  const status = Number(err.msg?.params?.status);
+  if ((key === "llm.media.httpFailed" || key === "llm.media.speechRefused") && Number.isInteger(status) && status >= 400) {
+    return usageErrorClass(new LlmError("media request failed", status));
+  }
+  return "other";
+}
+
 export class MultimodalClient {
   /** When each embedding model's failure was last logged: one line a minute says why, without flooding the log. */
   private readonly embedFailureLoggedAt = new Map<string, number>();
@@ -237,10 +261,10 @@ export class MultimodalClient {
       return { value, latencyMs: Math.round(performance.now() - started) };
     } catch (err) {
       failure = usageErrorClass(err, { aborted: signal?.aborted === true, timedOut: timeout.aborted });
-      if (deadline.aborted) throw new ToolError(msg("llm.media.timeout"));
+      if (deadline.aborted) throw classed(new ToolError(msg("llm.media.timeout")), failure);
       if (err instanceof ToolError) throw err;
       // HTTP bodies, URLs and fetch errors can contain credentials or private media.
-      throw new ToolError(msg("llm.media.failed", { slot }));
+      throw classed(new ToolError(msg("llm.media.failed", { slot })), failure);
     } finally {
       try {
         const { chars, ...tokens } = usage;
@@ -477,7 +501,7 @@ export class MultimodalClient {
           continue;
         }
         const wait = err instanceof ToolError ? namedWaits.get(err) : undefined;
-        this.llm.restModel(target, wait);
+        this.llm.restModel(target, wait, mediaFailureClass(err));
         this.noteEmbeddingFailure(target, err, wait);
         return null;
       }

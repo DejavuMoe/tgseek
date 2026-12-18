@@ -14,6 +14,7 @@ import { BudgetExhaustedError, type BudgetService } from "./budget";
 import { MAX_RETRY_HINT_MS } from "./retry-hint";
 import { modelCapabilities, usageCostMicroUsd, type ModelCapabilities } from "./model-catalog";
 import { USAGE_ERROR_CLASSES, usageErrorClass, type UsageErrorClass } from "./error-class";
+import { CacheReportingBook } from "./cache-reporting";
 import { OPENCODE_GO_BASE_URLS } from "./presets";
 import { isContextOverflowError } from "./tokens";
 import {
@@ -314,6 +315,8 @@ export function authHeaders(provider: Provider): Record<string, string> {
 export class LlmRegistry implements LlmClient {
   /** Primary models (`m:provider/model`) and API keys (`k:provider#fingerprint`) skipped for now. */
   private readonly cooling: CooldownBook;
+  /** Models whose answers carry a prompt-cache count, even 0 (DU-35): the low-cache hint weighs only these. */
+  private readonly cacheReporting: CacheReportingBook;
   /** Set at startup: told whenever a request fails over from its primary model. */
   onFallback: ((e: FallbackEvent) => void) | null = null;
   /** Set at startup: the operator's switch of each provider's own web search (DU-36); absent: `auto` everywhere. */
@@ -330,6 +333,7 @@ export class LlmRegistry implements LlmClient {
     private readonly now: () => number = Date.now,
   ) {
     this.cooling = new CooldownBook(repos, now);
+    this.cacheReporting = new CacheReportingBook(repos.settings, now);
     for (const p of repos.providers.list()) for (const key of [p.apiKey, ...p.apiKeys]) registerSecret(key);
   }
 
@@ -564,14 +568,15 @@ export class LlmRegistry implements LlmClient {
   }
 
   /**
-   * Rests a model after a failed call outside `generate`: a minute, or the wait its provider named. Without a class
-   * of its own, a named wait reads as a rate limit (that is what a provider names one for) and anything else as `other`.
+   * Rests a model after a failed call outside `generate`: a minute, or the wait its provider named. `reason` is the
+   * class of the failure (`usageErrorClass`); a named wait says how long, never why (a 503 names one too), so a
+   * caller that does not know the class gets `other`.
    */
-  restModel(target: ResolvedTarget, retryAfterMs?: number, reason?: CooldownReason): void {
+  restModel(target: ResolvedTarget, retryAfterMs?: number, reason: CooldownReason = "other"): void {
     this.cooling.set(
       `m:${target.provider.id}/${target.modelId}`,
       this.now() + cooldownFor(new LlmError("rest", undefined, undefined, { retryAfterMs })),
-      reason ?? (retryAfterMs !== undefined ? "rate-limit" : "other"),
+      reason,
     );
   }
 
@@ -822,6 +827,8 @@ export class LlmRegistry implements LlmClient {
           // Everything that was sent, on every protocol: Anthropic reports what it read from and wrote to the cache apart.
           ...(billed ? { inputTokens: billed.promptTokens ?? billed.inputTokens } : {}),
         });
+        // A provider that says how much came from its cache, 0 included, is one whose cache share means something.
+        if (ok && typeof billed?.cachedTokens === "number") this.cacheReporting.note(target.provider.id, target.modelId);
       } catch {
         // Telemetry must never change the inference result.
       }

@@ -9,11 +9,12 @@
  * restart, until it is restored. Nothing here calls a model.
  */
 import { wanted } from "./self-service";
-import { WITHHELD_LABELS, type SelfServiceKind } from "../tools/groups";
+import { SELF_SERVICE_KINDS, WITHHELD_LABELS, type SelfServiceKind } from "../tools/groups";
 import { chatAccess, closedChats } from "../auth/chat-access";
 import type { Repos } from "../db/repo";
 import { redact } from "../logger";
-import type { SearchProblem, SearchStatus } from "../web/search";
+import { SEARCH_PROBLEMS, type SearchProblem, type SearchStatus } from "../web/search";
+import { reportsPromptCache } from "../llm/cache-reporting";
 
 export type HealthHint =
   /** The assistant is in groups, and none of them is open to members or admins. */
@@ -107,23 +108,31 @@ export function healthHints(deps: HealthDeps): HealthHint[] {
     }
     if (failed || uncertain) hints.push({ code: "jobs_attention", failed, uncertain });
   }
-  if (repos.usage) hints.push(...promptCacheHints(repos as Pick<Repos, "providers" | "usage">, (deps.now ?? Date.now)()));
+  if (repos.usage) hints.push(...promptCacheHints(repos as Pick<Repos, "providers" | "usage" | "settings">, (deps.now ?? Date.now)()));
   return hints;
 }
 
-/** Conversation models that were busy for a week and read (almost) nothing from the prompt cache. From stored usage only. */
-export function promptCacheHints(repos: Pick<Repos, "providers" | "usage">, now: number): Array<Extract<HealthHint, { code: "low_prompt_cache" }>> {
+/**
+ * Conversation models that were busy for a week and read (almost) nothing from the prompt cache. From stored usage
+ * only, and only for an enabled model of an enabled provider whose answers were seen carrying a cache count: a
+ * stored 0 from a provider that never reports one says nothing about its cache.
+ */
+export function promptCacheHints(repos: Pick<Repos, "providers" | "usage" | "settings">, now: number): Array<Extract<HealthHint, { code: "low_prompt_cache" }>> {
   const out: Array<Extract<HealthHint, { code: "low_prompt_cache" }>> = [];
   for (const row of repos.usage.promptCacheByModel(now - PROMPT_CACHE_WINDOW_MS, PROMPT_CACHE_SLOTS)) {
     if (out.length >= MAX_PROMPT_CACHE_HINTS) break;
     if (row.calls < PROMPT_CACHE_MIN_CALLS || row.inputTokens < PROMPT_CACHE_MIN_INPUT_TOKENS) continue;
     const rate = row.cachedTokens / row.inputTokens;
     if (rate >= PROMPT_CACHE_MAX_RATE) continue;
-    // A provider removed since is nobody's to fix; one whose protocol has no prompt cache is not asked to have one.
+    // A provider removed or switched off since is nobody's to fix now, nor a model switched off; one whose protocol
+    // has no prompt cache is not asked to have one.
     const provider = repos.providers.get(row.providerId);
-    if (!provider) continue;
-    const protocol = repos.providers.getModel(row.providerId, row.modelId)?.protocol ?? provider.protocol;
+    if (!provider?.enabled) continue;
+    const model = repos.providers.getModel(row.providerId, row.modelId);
+    if (model && !model.enabled) continue;
+    const protocol = model?.protocol ?? provider.protocol;
     if (!PROMPT_CACHE_PROTOCOLS.has(protocol)) continue;
+    if (!reportsPromptCache(repos.settings, row.providerId, row.modelId)) continue;
     out.push({
       code: "low_prompt_cache", providerId: row.providerId, modelId: row.modelId, calls: row.calls,
       inputTokens: row.inputTokens, cachedTokens: row.cachedTokens, rate: Math.round(rate * 10_000) / 10_000,
@@ -141,11 +150,33 @@ export const DISMISSED_HINTS_KEY = "health_hints_dismissed";
 export const MAX_DISMISSED_HINTS = 64;
 /** A part of an id taken as it is; anything else is replaced by a short digest, so an id is always safe in a path. */
 const SAFE_ID_PART = /^[A-Za-z0-9_.:@+/-]{1,160}$/;
-/** What an id may look like: a known code, then the facts that tell one such hint from another. */
-const HINT_ID_RE = /^([a-z][a-z_]{0,39})(?::[A-Za-z0-9_.:@+/-]{1,200})?$/;
+/** The same without `:`, for a part followed by another one (a channel instance id never has one). */
+const SAFE_ID_SEGMENT = /^[A-Za-z0-9_.@+/-]{1,160}$/;
+const PART = "[A-Za-z0-9_.:@+/-]{1,160}";
+const SEGMENT = "[A-Za-z0-9_.@+/-]{1,160}";
+const SEARCH_OFF_PROBLEMS = ["off", ...Object.keys(SEARCH_PROBLEMS)];
 
-function idPart(value: string): string {
-  return SAFE_ID_PART.test(value) ? value : `h${new Bun.CryptoHasher("sha256").update(value).digest("hex").slice(0, 16)}`;
+/**
+ * The exact shape of each hint's id (DU-42): a hint without facts is its bare code, one with facts needs every part.
+ * Anything else (`digest_unset:x`, a bare `channel_problem`) is no hint's id and is refused.
+ */
+const HINT_ID_SHAPES: Readonly<Record<HealthHintCode, RegExp>> = {
+  access_closed: /^access_closed$/,
+  digest_unset: /^digest_unset$/,
+  jobs_attention: /^jobs_attention$/,
+  search_off: new RegExp(`^search_off:(?:${SEARCH_OFF_PROBLEMS.join("|")})$`),
+  channel_problem: new RegExp(`^channel_problem:${SEGMENT}:[a-z][a-z0-9_]{0,63}$`),
+  self_service_wanted: new RegExp(`^self_service_wanted:${PART}:(?:${SELF_SERVICE_KINDS.join("|")})$`),
+  low_prompt_cache: new RegExp(`^low_prompt_cache:${PART}$`),
+};
+
+function digest(value: string): string {
+  return `h${new Bun.CryptoHasher("sha256").update(value).digest("hex").slice(0, 16)}`;
+}
+
+/** A part of an id as it is when it is safe, else a short digest of it; `segment`: no `:` either. */
+function idPart(value: string, segment = false): string {
+  return (segment ? SAFE_ID_SEGMENT : SAFE_ID_PART).test(value) ? value : digest(value);
 }
 
 /**
@@ -165,7 +196,7 @@ export function hintId(hint: HealthHint): string {
     case "search_off":
       return `search_off:${hint.problem ?? "off"}`;
     case "channel_problem":
-      return `channel_problem:${idPart(hint.instanceId)}:${hint.problem}`;
+      return `channel_problem:${idPart(hint.instanceId, true)}:${hint.problem}`;
     case "low_prompt_cache":
       return `low_prompt_cache:${idPart(`${hint.providerId}/${hint.modelId}`)}`;
   }
@@ -174,8 +205,8 @@ export function hintId(hint: HealthHint): string {
 /** Whether `id` has the shape of a hint id: a known code, bounded, path-safe. */
 export function isHintId(id: string): boolean {
   if (id.length > 240) return false;
-  const code = HINT_ID_RE.exec(id)?.[1];
-  return code !== undefined && (HEALTH_HINT_CODES as readonly string[]).includes(code);
+  const code = id.split(":", 1)[0] as HealthHintCode;
+  return Object.hasOwn(HINT_ID_SHAPES, code) && HINT_ID_SHAPES[code].test(id);
 }
 
 type DismissStore = Pick<Repos["settings"], "get" | "set">;
