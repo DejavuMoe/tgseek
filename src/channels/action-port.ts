@@ -234,8 +234,7 @@ export class ActionPort {
     return format === "html" ? htmlToPlain(chunk) : chunk;
   }
 
-  private async sendChunks(target: Target, chunks: string[], opts: SendOptions): Promise<string[]> {
-    const ids: string[] = [];
+  private async sendChunks(target: Target, chunks: string[], opts: SendOptions, ids: string[] = []): Promise<string[]> {
     try {
       return await this.sendEachChunk(target, chunks, opts, ids);
     } catch (err) {
@@ -337,8 +336,7 @@ export class ActionPort {
       return ids;
     }
     if (opts.record !== false) this.recordOutgoing(port, scopeKey, messageId, this.plainOf(format, first), opts.replyTo, "text", opts.threadId);
-    const restIds = rest.length ? await this.sendChunks(target, rest, { ...opts, replyTo: undefined, buttons: undefined }) : [];
-    return [messageId, ...restIds];
+    return this.sendChunks(target, rest, { ...opts, replyTo: undefined, buttons: undefined }, [messageId]);
   }
 
   async deleteMessage(scopeKey: string, messageId: string): Promise<boolean> {
