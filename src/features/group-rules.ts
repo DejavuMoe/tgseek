@@ -159,7 +159,7 @@ export function lockedKind(msg: InboundMessage, rules: GroupRules, ownUsername: 
   if (locks.links) {
     // Ignore media placeholder text, but always honor explicit platform targets.
     if (msg.kind !== "media" && hasLink(msg.text)) return "links";
-    if (Array.isArray(msg.links) && msg.links.some((link) => typeof link === "string" && link.trim() !== "")) return "links";
+    if (Array.isArray(msg.links) && msg.links.slice(0, 50).some((link) => typeof link === "string" && link.trim() !== "")) return "links";
   }
   if (locks.botCommands && commandForOtherBot(msg.text, ownUsername)) return "botCommands";
   return null;
@@ -251,7 +251,7 @@ export class GroupRuleEngine {
       return rules.senderChats !== "off" && !msg.isEdit && reportsLinked && sender.id !== msg.chatId
         ? [{ rule: "sender_chat", mode: rules.senderChats }] : [];
     }
-    if (sender.kind === "anonymous_admin" || sender.isBot || this.deps.isOwner(chat.instanceId, sender.id)) return [];
+    if (sender.kind === "anonymous_admin" || sender.isBot || (sender.kind !== "anonymous_member" && this.deps.isOwner(chat.instanceId, sender.id))) return [];
     const hits: RuleHit[] = [];
     const own = this.deps.port.identity(chat.instanceId)?.username;
     const locked = lockedKind(msg, rules, own);
@@ -393,7 +393,7 @@ export class GroupRuleEngine {
       scopeKey: chat.scopeKey,
       rule: hit.rule,
       action: "delete",
-      targetId: msg.sender.id,
+      targetId: msg.sender.kind === "anonymous_member" ? null : msg.sender.id,
       targetName: redact(msg.sender.name),
       messageId: msg.messageId,
       detail: redact(detail),
@@ -496,11 +496,11 @@ export class GroupRuleEngine {
     } catch {
       names = null;
     }
-    const who = mention(msg.sender.id, msg.sender.name);
+    const who = msg.sender.kind === "anonymous_member" ? escapeHtml(msg.sender.name) : mention(msg.sender.id, msg.sender.name);
     const sent = names && names.length
       ? await this.notice(chat, rules, "rules.notice.callAdmins", { user: who, admins: names.join(" ") }, { replyTo: msg.messageId, threadId: msg.threadId })
       : await this.notice(chat, rules, "rules.notice.callAdminsUnknown", { user: who }, { replyTo: msg.messageId, threadId: msg.threadId });
-    this.record({ scopeKey: chat.scopeKey, rule: "call_admins", action: "notice", targetId: msg.sender.id, targetName: msg.sender.name, messageId: msg.messageId, outcome: sent ? "done" : "failed" });
+    this.record({ ...this.base(chat, { rule: "call_admins" }, msg), action: "notice", outcome: sent ? "done" : "failed" });
   }
 
   /** Posts a notice of the rules and schedules its removal; false when it could not be sent. */

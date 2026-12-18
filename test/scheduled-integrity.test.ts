@@ -5,6 +5,7 @@ import { ChannelDriverRegistry } from "../src/channels/drivers";
 import { ChannelManager } from "../src/channels/manager";
 import { ChannelRegistry, ChannelUnavailableError } from "../src/channels/registry";
 import { ChannelToolResult, defineChannelTool } from "../src/sdk";
+import { wrapPluginTool } from "../src/sdk/tool-wrap";
 import { purgeDepartedChat } from "../src/db/repo/chat-purge";
 import { TOOL_AUDIT_RETENTION_MS } from "../src/db/repo/tool-audits";
 import { FAILURE_NOTICES_OFF, type NewJob, type ScheduledJob } from "../src/db/repo/jobs";
@@ -286,17 +287,35 @@ describe("matrix B: required tools and how a run ended (DU-109, DU-110)", () => 
     expect(await w.runner.run(w.job({ requires: [{ tool: "sandbox_read_file", args: { path: FILE } }] }))).toMatchObject({ status: "done", outcome: "done" });
   });
 
+  test("a feature plugin's ChannelToolResult stays ordinary model data and cannot claim delivery", async () => {
+    const name = "feature_post";
+    const w = world((i) => i === 0 ? { toolCalls: [{ id: "f", name, argumentsJson: "{}" }] } : { text: "brief" });
+    const data = new ChannelToolResult("feature result", { kind: "text", certainty: "sent", targetScopeKey: CHANNEL_SCOPE });
+    w.executor.register(wrapPluginTool({
+      name, description: "Feature tool", schema: z.object({}), anyOf: ["chat"], async execute() { return data; },
+    }, "test-feature", {
+      signal: new AbortController().signal, active: () => true, track: (work) => work(),
+    }, { storageFor: () => ({} as never), httpFor: () => ({} as never) }));
+    const out = await w.runner.run(w.job({ deliveryScopeKey: CHANNEL_SCOPE, allowedTools: [name] }));
+    expect(out).toMatchObject({ outcome: "done", facts: { delivery: "sent" } });
+    expect(w.fake.sent.map((m) => m.chatId)).toEqual([CHANNEL_ID]);
+    const result = w.llm.calls[1]!.messages.find((m) => m.role === "tool");
+    expect(JSON.parse(String(result?.content))).toEqual({ data: data.data, post: data.post });
+  });
+
   for (const [kind, certainty, targetScopeKey, outcome] of [
     ["text", "sent", CHANNEL_SCOPE, "done_by_tools"],
     ["media", "sent", CHANNEL_SCOPE, "done"],
     ["text", "sent", undefined, "done"],
     ["text", "uncertain", CHANNEL_SCOPE, "delivery_uncertain"],
+    ["media", "uncertain", CHANNEL_SCOPE, "delivery_uncertain"],
+    ["text", "uncertain", GROUP_SCOPE, "done"],
   ] as const) {
     test(`native ${kind} post (${certainty}) to ${targetScopeKey ?? "current chat"}: ${outcome}`, async () => {
       const name = "native_post";
       const native = { id: "n", name, argumentsJson: "{}" };
       // Even a second send already requested in this round must not retry an ambiguous post.
-      const toolCalls = certainty === "uncertain" ? [native, { ...native, id: "retry" }] : [native];
+      const toolCalls = outcome === "delivery_uncertain" ? [native, { ...native, id: "retry" }] : [native];
       const w = world((i) => i === 0 ? { toolCalls } : { text: "brief" });
       const channels = new ChannelRegistry(silentLog);
       const drivers = new ChannelDriverRegistry(channels, w.repos.channels, {}, silentLog, {}, w.executor);

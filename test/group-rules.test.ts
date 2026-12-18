@@ -15,7 +15,7 @@ import { createToolExecutor } from "../src/tools";
 import { modRuleLog } from "../src/tools/mod";
 import { TaskTracker } from "../src/util/tasks";
 import {
-  addOwner, FakeLlm, freshRepos, GROUP_ID, GROUP_SCOPE, inbound, INSTANCE, makePort, makeServices, OWNER_ID, PLATFORM, sender, silentLog, toolCtx,
+  addOwner, FakeLlm, freshRepos, GROUP_ID, GROUP_SCOPE, inbound, INSTANCE, makePort, makeServices, OWNER_DM, OWNER_ID, PLATFORM, sender, silentLog, toolCtx,
 } from "./helpers";
 
 const ALICE = sender("7", { name: "Alice", username: "alice" });
@@ -109,13 +109,27 @@ describe("locks and the blocklist", () => {
     expect(h.llm.calls).toHaveLength(4);
   });
 
+  test("hidden link inspection ends at the fiftieth target", async () => {
+    const h = harness({ locks: { links: true } });
+    for (const blanks of [49, 50]) await h.send(groupMsg("click", { links: [...Array(blanks).fill(""), "https://spam.example"] }));
+    expect(h.records()).toHaveLength(1);
+  });
+
+  test("a private anonymous member message is dropped before archiving even with an owner's id", async () => {
+    const h = harness({});
+    await h.send(inbound({ text: "hello", sender: sender(OWNER_ID, { kind: "anonymous_member" }) }));
+    expect(h.repos.messages.countByScope(OWNER_DM)).toBe(0);
+    expect(h.llm.calls).toHaveLength(0);
+    expect(h.fake.sent).toHaveLength(0);
+  });
+
   test("anonymous members are subject to deletion only, anonymous admins and bots are exempt", async () => {
     const h = harness({ locks: { links: true, warn: true }, blocklist: { enabled: true, words: ["spam"], warn: true } });
     const member = sender("anon", { kind: "anonymous_member" });
-    for (const user of [member, sender("admin", { kind: "anonymous_admin" }), { ...member, isBot: true }, { ...member, id: OWNER_ID }]) {
+    for (const user of [member, sender("admin", { kind: "anonymous_admin" }), { ...member, isBot: true }]) {
       for (const text of ["https://spam.example", "spam"]) await h.send(groupMsg(text, { sender: user, mentionsSelf: false }));
     }
-    expect(h.records()).toMatchObject(["lock", "blocklist"].map((rule) => ({ rule, action: "delete", outcome: "done", targetId: member.id })));
+    expect(h.records()).toMatchObject(["lock", "blocklist"].map((rule) => ({ rule, action: "delete", outcome: "done", targetId: null })));
     expect(h.fake.callsOf("deleteMessage")).toHaveLength(2);
     expect(h.fake.callsOf("mute")).toHaveLength(0);
     expect(h.fake.sent).toHaveLength(0);
@@ -127,16 +141,19 @@ describe("locks and the blocklist", () => {
     for (const user of [ALICE, member, member, member]) await h.send(groupMsg("hi", { sender: user, mentionsSelf: false }));
     expect(h.fake.callsOf("deleteMessage")).toHaveLength(1);
     expect(h.fake.callsOf("mute")).toHaveLength(0);
-    expect(h.records()).toMatchObject([{ rule: "flood", action: "delete", outcome: "done" }]);
+    expect(h.records()).toMatchObject([{ rule: "flood", action: "delete", outcome: "done", targetId: null }]);
   });
 
   test("an anonymous placeholder cannot act as the owner, and overlapping rules delete only once", async () => {
     const h = harness({ locks: { links: true }, flood: { enabled: true, messages: 3 } });
-    await h.send(groupMsg("hello", { sender: sender(OWNER_ID, { kind: "anonymous_member" }) }));
+    const collision = groupMsg("https://spam.example", { sender: sender(OWNER_ID, { kind: "anonymous_member" }) });
+    await h.send(collision);
+    expect(h.fake.callsOf("deleteMessage").map((c) => c.args)).toEqual([[GROUP_ID, collision.messageId]]);
+    expect(h.records()).toMatchObject([{ rule: "lock", targetId: null }]);
     const user = sender("anon", { kind: "anonymous_member" });
     for (const text of ["a", "b", "https://spam.example"]) await h.send(groupMsg(text, { sender: user }));
     expect(h.llm.calls).toHaveLength(0);
-    expect(h.fake.callsOf("deleteMessage")).toHaveLength(1);
+    expect(h.fake.callsOf("deleteMessage")).toHaveLength(2);
     expect(h.fake.callsOf("mute")).toHaveLength(0);
   });
 
@@ -409,6 +426,17 @@ describe("joins: the raid switch and the welcome", () => {
 });
 
 describe("calling the admins and the moderator's log", () => {
+  test("anonymous @admin escapes the name and mentions only real admins", async () => {
+    const h = harness({ callAdmins: true });
+    h.fake.admins = [{ id: "90", status: "admin" }];
+    await h.send(groupMsg("@admin", { sender: sender("77777", { kind: "anonymous_member", name: "<Guest>" }) }));
+    const notice = h.fake.sentTexts[0]!;
+    expect(notice).toContain("&lt;Guest&gt;");
+    expect(notice).not.toContain("77777");
+    expect(notice).toContain("admin90");
+    expect(h.records()).toMatchObject([{ rule: "call_admins", action: "notice", targetId: null, targetName: "<Guest>" }]);
+  });
+
   test("@admin mentions the group's administrators once per five minutes", async () => {
     const h = harness({ callAdmins: true });
     h.fake.admins = [{ id: "90", status: "owner" }, { id: "91", status: "admin" }];
