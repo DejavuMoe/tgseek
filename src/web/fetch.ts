@@ -106,10 +106,15 @@ export interface FetchRequestOptions {
 }
 
 function charsetOf(contentType: string, head: Uint8Array): string {
+  const mime = contentType.split(";")[0]?.trim() ?? "";
+  if (isJsonMime(mime)) return "utf-8";
   const fromHeader = /charset\s*=\s*["']?([\w-]+)/i.exec(contentType)?.[1];
   if (fromHeader) return fromHeader.toLowerCase();
+  const html = mime === "text/html";
+  if (!html && mime !== "application/xml" && mime !== "text/xml" && !mime.endsWith("+xml")) return "utf-8";
   const sniff = new TextDecoder("windows-1252" as Encoding).decode(head.subarray(0, 2048));
-  return (/<meta[^>]+charset\s*=\s*["']?([\w-]+)/i.exec(sniff)?.[1] ?? /encoding\s*=\s*["']([\w-]+)/i.exec(sniff)?.[1] ?? "utf-8").toLowerCase();
+  const declaration = html ? /<meta[^>]+charset\s*=\s*["']?([\w-]+)/i : /<\?xml\s+[^>]*encoding\s*=\s*["']([\w-]+)/i;
+  return declaration.exec(sniff)?.[1]?.toLowerCase() ?? "utf-8";
 }
 
 type Encoding = ConstructorParameters<typeof TextDecoder>[0];
@@ -381,7 +386,7 @@ export class WebFetcher {
       text: article.text,
       items: [],
       images: extractImageUrls(doc.body, doc.url),
-      truncated: doc.truncated,
+      truncated: doc.truncated || article.clipped,
     };
   }
 

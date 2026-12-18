@@ -21,6 +21,7 @@ export interface ParsedArticle {
   title: string;
   description: string;
   text: string;
+  clipped: boolean;
 }
 
 const NAMED_ENTITIES: Record<string, string> = {
@@ -369,5 +370,12 @@ export function extractArticle(html: string, maxChars = 12_000): ParsedArticle {
     .replace(/<!--[\s\S]*?-->/g, "")
     .replace(/<(script|style|noscript|svg|template|iframe|canvas|form)\b[\s\S]*?<\/\1\s*>/gi, "")
     .replace(/<(nav|header|footer|aside)\b[\s\S]*?<\/\1\s*>/gi, "");
-  return { title: clip(title, 200), description: clip(htmlToText(description), 500), text: clip(htmlToText(mainContent(cleaned)), maxChars) };
+  const text = htmlToText(mainContent(cleaned));
+  const clipped = text.length > maxChars;
+  return {
+    title: clip(title, 200),
+    description: clip(htmlToText(description), 500),
+    text: clipped ? (maxChars > 0 ? `${text.slice(0, maxChars - 1)}…` : "") : text,
+    clipped,
+  };
 }
