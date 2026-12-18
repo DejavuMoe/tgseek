@@ -13,7 +13,8 @@ import { PlaybookRegistry } from "../src/playbooks";
 import { createPluginManager, MarketplaceService, OFFICIAL_SOURCE, PluginEngine, registerHostVirtualModules } from "../src/plugins";
 import { PluginHooks } from "../src/plugins/hooks";
 import { PluginLlmGateway } from "../src/plugins/host";
-import { defineChannelDriver, definePlugin } from "../src/sdk";
+import { PluginScopes } from "../src/plugins/scopes";
+import { defineChannelDriver, definePlugin, PluginHttpError, PluginStorageError as HostStorageError, PluginToolError, type PluginApi, type ChannelInstanceContext } from "../src/sdk";
 import { PluginStorageError } from "../src/sdk/contract/errors";
 import { playbookToolRunner } from "../src/sdk/contract/playbook";
 import { toPluginDefinition } from "../src/sdk/runtime";
@@ -22,7 +23,7 @@ import { SecretsVault } from "../src/secrets/vault";
 import { SkillManager } from "../src/skills/manager";
 import { ToolExecutor } from "../src/tools/executor";
 import { TaskTracker } from "../src/util/tasks";
-import { FakeLlm, freshRepos, silentLog, TEST_KEY } from "./helpers";
+import { FakeLlm, freshRepos, makePort, silentLog, TEST_KEY } from "./helpers";
 import { manifestOf, pluginPackage, sha256Of } from "./plugin-bundles";
 
 registerHostVirtualModules();
@@ -46,7 +47,12 @@ function world() {
     lookup: async () => ["93.184.216.34"],
     fetchImpl: (async (url: URL) => new Response(served.get(url.href))) as unknown as typeof fetch,
   });
+  const scopes = new PluginScopes(repos.pluginScopes);
+  const hooks = new PluginHooks({ scopes, log: silentLog });
+  const { port, fake } = makePort(repos);
+  const llm = new PluginLlmGateway({ ...repos, llm: new FakeLlm(() => ({ text: "ok" })), timeZone: "UTC" });
   const ctx = createKernel({
+    pluginHost: { scopes, hooks, port, llm },
     repos, channels, channelDrivers: drivers, http, log: silentLog, playbooks: new PlaybookRegistry(),
     tasks: new TaskTracker(), tools: new ToolExecutor([], silentLog), appConfig: { timeZone: "UTC" } as AppConfig,
     secrets: new SecretsVault(repos.secrets, { key: TEST_KEY }),
@@ -59,14 +65,15 @@ function world() {
   const install = (pkg = pluginPackage()) => engine.install(pkg, {
     approval: { approved: true, permissionsHash: engine.preview(engine.parseManifest(pkg.manifest)).permissionsHash },
   });
-  return { install, repos, instances, channels, manager, engine, skills, market, served };
+  return { install, repos, instances, channels, manager, engine, skills, market, served, http, llm, fake };
 }
 
 function channelPlugin(wait = Promise.resolve()) {
   const entered = Promise.withResolvers<AbortSignal>();
+  const contexts: ChannelInstanceContext[] = [];
   const events: unknown[] = [];
   const plugin = definePlugin({
-    ...meta, permissions: { channel: ["echo"] },
+    ...meta, permissions: { channel: ["echo"], storage: ["plugin"] },
     setup(api) {
       api.channel(defineChannelDriver({
         ...meta, platform: "echo", instanceConfigSchema: settings,
@@ -75,6 +82,7 @@ function channelPlugin(wait = Promise.resolve()) {
           supportsDelete: false, supportsFiles: false, supportsTyping: false, supportsButtons: false, supportsModeration: false,
         },
         async createInstance(ctx) {
+          contexts.push(ctx);
           entered.resolve(ctx.signal);
           await wait;
           return {
@@ -86,10 +94,142 @@ function channelPlugin(wait = Promise.resolve()) {
       }));
     },
   });
-  return { plugin, entered, events };
+  return { plugin, entered, events, contexts };
 }
 
 const instance = { id: "echo1", name: "Echo", platform: "echo", config: { port: "42" }, enabled: true };
+
+const endpoint = "https://demo.example/data";
+
+async function mounted() {
+  const w = world();
+  const mounts: PluginApi[] = [];
+  w.served.set(endpoint, '{"data":{"ok":true}}');
+  w.manager.define(toPluginDefinition(definePlugin({
+    ...meta, permissions: {
+      storage: ["plugin"], network: ["demo.example"], automation: ["llm", "notify", "interval", "webhook"],
+    },
+    setup(api) {
+      mounts.push(api);
+      api.storage.set("saved", mounts.length);
+    },
+  })));
+  await w.manager.enable("demo");
+  return { ...w, mounts, api: mounts[0]! };
+}
+
+for (const operation of ["disable", "reload"] as const) {
+  test(`retained storage cannot read or change keys after ${operation}`, async () => {
+    const { api, repos, manager, mounts } = await mounted();
+    const { get, set, delete: remove, keys } = api.storage;
+    expect(get("saved")).toBe(1);
+    await manager[operation]("demo");
+    for (const call of [() => set("saved", 0), () => get("saved"), () => remove("saved"), () => keys()]) {
+      expect(call).toThrow(HostStorageError);
+    }
+    expect(repos.pluginKv.get("demo", "", "saved")).toBe(String(mounts.length));
+    if (operation === "reload") expect(mounts[1]!.storage.get("saved")).toBe(2);
+  });
+
+  test(`retained HTTP refuses every method before transport after ${operation}`, async () => {
+    const { api, manager, http, mounts } = await mounted();
+    const { getText, getJson, head, graphql } = api.http;
+    expect((await getText(endpoint)).ok).toBe(true);
+    await manager[operation]("demo");
+    const bytes = spyOn(http, "getBytes");
+    const json = spyOn(http, "requestJson");
+    const graph = spyOn(http, "graphqlQuery");
+    for (const call of [() => getText(endpoint), () => getJson(endpoint), () => head(endpoint), () => graphql(endpoint, "{ ok }")]) {
+      await expect(call()).rejects.toBeInstanceOf(PluginHttpError);
+    }
+    expect(bytes).not.toHaveBeenCalled();
+    expect(json).not.toHaveBeenCalled();
+    expect(graph).not.toHaveBeenCalled();
+    if (operation === "reload") expect((await mounts[1]!.http.getJson(endpoint)).ok).toBe(true);
+  });
+
+  test(`retained facade refuses model, chat, secret and registration access after ${operation}`, async () => {
+    const { api, manager, llm, fake } = await mounted();
+    await manager[operation]("demo");
+    const generate = spyOn(llm, "generate");
+    const budget = spyOn(llm, "budget");
+    await expect(api.llm.generate({ purpose: "test", messages: [{ role: "user", content: "hi" }] })).rejects.toBeInstanceOf(PluginToolError);
+    expect(await api.notify.sendMarkdown(TEST_CHAT, "hi")).toBe(false);
+    expect(api.goals.emitWebhook("test", "")).toBe(0);
+    expect(fake.calls).toHaveLength(0);
+    expect(() => api.llm.budget()).toThrow(PluginToolError);
+    expect(generate).not.toHaveBeenCalled();
+    expect(budget).not.toHaveBeenCalled();
+    expect(() => api.conversations.list()).toThrow(PluginToolError);
+    expect(api.conversations.isEnabled(TEST_CHAT)).toBe(false);
+    expect(() => api.secrets.has("key")).toThrow(PluginToolError);
+    expect(() => api.on("action", () => {})).toThrow(PluginToolError);
+    expect(() => api.every(60_000, () => {})).toThrow(PluginToolError);
+    expect(() => api.webhook(() => new Response())).toThrow(PluginToolError);
+    expect(() => api.onDispose(() => {})).toThrow(PluginToolError);
+  });
+}
+
+test("a failed setup closes its handles while allowing initialization", async () => {
+  const { manager, served } = world();
+  served.set(endpoint, "ready");
+  let kept!: PluginApi;
+  manager.define(toPluginDefinition(definePlugin({
+    ...meta, permissions: { network: ["demo.example"], storage: ["plugin"] },
+    async setup(api) {
+      kept = api;
+      api.storage.set("test", (await api.http.getText(endpoint)).text);
+      expect(api.storage.get("test")).toBe("ready");
+      throw Error("setup failed");
+    },
+  })));
+  await expect(manager.enable("demo")).rejects.toThrow("setup failed");
+  expect(() => kept.storage.keys()).toThrow(HostStorageError);
+  await expect(kept.http.head(endpoint)).rejects.toBeInstanceOf(PluginHttpError);
+});
+
+test("in-flight HTTP combines caller and mount cancellation and refuses late data", async () => {
+  const { manager, http, api } = await mounted();
+  const entered = Promise.withResolvers<AbortSignal | undefined>();
+  const release = Promise.withResolvers<void>();
+  const original = http.getBytes.bind(http);
+  spyOn(http, "getBytes").mockImplementation(async (input) => {
+    const result = await original(input);
+    entered.resolve(input.signal);
+    await release.promise;
+    return result;
+  });
+  const caller = new AbortController();
+  const request = api.http.getText(endpoint, { signal: caller.signal });
+  const signal = await entered.promise;
+  await manager.disable("demo");
+  release.resolve();
+  expect(caller.signal.aborted).toBe(false);
+  expect(signal?.aborted).toBe(true);
+  await expect(request).rejects.toBeInstanceOf(PluginHttpError);
+});
+
+test("retained channel instance cannot use host services after restart or disable", async () => {
+  const { manager, instances, channels } = world();
+  const { plugin, contexts } = channelPlugin();
+  await channels.startAll(() => undefined);
+  manager.define(toPluginDefinition(plugin));
+  await manager.enable("demo");
+  await instances.create(instance);
+  await instances.restart(instance.id);
+  await manager.disable("demo");
+  expect(contexts).toHaveLength(2);
+  for (const ctx of contexts) {
+    expect(ctx.signal.aborted).toBe(true);
+    expect(() => ctx.storage.keys()).toThrow(HostStorageError);
+    expect(() => ctx.secrets.resolve("key")).toThrow(PluginToolError);
+    expect(() => ctx.secrets.has("key")).toThrow(PluginToolError);
+    expect(() => ctx.actions.lookup("token")).toThrow(PluginToolError);
+    expect(() => ctx.verification.isPending(TEST_CHAT, "7")).toThrow(PluginToolError);
+    await expect(ctx.http.fetch(endpoint)).rejects.toBeInstanceOf(PluginHttpError);
+    expect(() => ctx.ws.connect("wss://demo.example")).toThrow(PluginToolError);
+  }
+});
 
 test("DU80-01 disposal aborts pending creation and discards the late adapter", async () => {
   const { manager, instances, channels, repos } = world();
