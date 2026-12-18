@@ -554,8 +554,8 @@ export class MultimodalClient {
       const unsupported = EMBED_BATCH_UNSUPPORTED.has(status);
       if (model && (unsupported || status === 413 || invalid)) {
         const vectors = await this.embedSingles(target, texts, abort, subject);
-        // A size refusal or malformed response doesn't establish that arrays are unsupported.
-        if (unsupported && vectors?.some(Boolean)) {
+        // A bad input or an interrupted fallback doesn't establish that arrays are unsupported.
+        if (unsupported && vectors?.length === texts.length && vectors.every(Boolean)) {
           if (this.batchUnsupported.size >= 500) this.batchUnsupported.delete(this.batchUnsupported.values().next().value!);
           this.batchUnsupported.add(model);
         }
