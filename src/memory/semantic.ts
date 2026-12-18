@@ -57,6 +57,8 @@ export interface EmbeddingIndexerDeps<T extends { id: number }> {
 export class EmbeddingIndexer<T extends { id: number }> {
   private readonly queue: number[] = [];
   private readonly queued = new Set<number>();
+  private readonly inFlight = new Set<number>();
+  private readonly dirty = new Set<number>();
   private running = false;
   private sweptModel: string | null = null;
   private sweptAt = 0;
@@ -69,7 +71,15 @@ export class EmbeddingIndexer<T extends { id: number }> {
   }
 
   enqueue(id: number): void {
-    if (this.deps.signal.aborted || this.queued.has(id) || this.queue.length >= QUEUE_MAX) return;
+    if (this.deps.signal.aborted || this.queued.has(id)) return;
+    if (this.inFlight.has(id)) {
+      this.dirty.add(id);
+      return;
+    }
+    if (this.queue.length >= QUEUE_MAX) {
+      this.backlog = true;
+      return;
+    }
     if (!this.deps.embedder()) return;
     this.queued.add(id);
     this.queue.push(id);
@@ -99,8 +109,8 @@ export class EmbeddingIndexer<T extends { id: number }> {
       const page = this.deps.pending(embedder.model, cursor, PAGE);
       if (page.length === 0) break;
       for (const item of page) {
-        if (this.queued.has(item.id)) continue;
-        if (added >= SWEEP_BATCH) {
+        if (this.queued.has(item.id) || this.inFlight.has(item.id)) continue;
+        if (added >= SWEEP_BATCH || this.queue.length >= QUEUE_MAX) {
           this.backlog = true;
           break;
         }
@@ -111,6 +121,7 @@ export class EmbeddingIndexer<T extends { id: number }> {
       if (this.backlog || page.length < PAGE) break;
       cursor = page[page.length - 1]!.id;
     }
+    if (this.queue.length >= QUEUE_MAX) this.backlog = true;
     this.drain();
   }
 
@@ -125,6 +136,7 @@ export class EmbeddingIndexer<T extends { id: number }> {
             this.queued.delete(id);
             return this.deps.get(id);
           }).filter((item) => item !== null);
+          for (const item of items) this.inFlight.add(item.id);
           const keyOf = (item: T) => JSON.stringify([this.deps.subjectOf?.(item), this.deps.memberOf?.(item)]);
           const groups = Map.groupBy(items, keyOf);
           let first = true;
@@ -137,24 +149,35 @@ export class EmbeddingIndexer<T extends { id: number }> {
             const embedder = this.deps.embedder();
             if (!embedder || this.deps.signal.aborted) return;
             try {
+              const model = embedder.model;
+              // Later groups have just been re-read, so only changes during this request need a rerun.
+              if (group !== records) for (const item of group) this.dirty.delete(item.id);
               const subject = this.deps.subjectOf?.(group[0]!);
               const texts = group.map((item) => this.deps.scrub(this.deps.textOf(item)));
               const vectors = await embedGroup(embedder, texts, subject, this.deps.signal);
               if (this.deps.signal.aborted) return;
-              if (this.deps.embedder()?.model !== embedder.model) continue;
+              if (this.deps.embedder()?.model !== model) {
+                this.backlog = true;
+                continue;
+              }
               group.forEach((item, i) => {
                 const vector = vectors[i];
-                if (vector) this.deps.save(item, embedder.model, vector);
+                if (vector && !this.dirty.has(item.id)) this.deps.save(item, model, vector);
               });
             } catch (err) {
               this.deps.log?.debug(`${this.deps.label} embedding failed`, { id: group[0]!.id, err });
               this.queue.length = 0;
               this.queued.clear();
-              return;
+              break;
             }
           }
+          this.inFlight.clear();
+          for (const id of this.dirty) this.enqueue(id);
+          this.dirty.clear();
         }
       } finally {
+        this.inFlight.clear();
+        this.dirty.clear();
         this.running = false;
       }
     }, () => {

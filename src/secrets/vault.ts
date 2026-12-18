@@ -11,7 +11,6 @@ export type { SecretBinding, SecretMeta } from "../db/repo/secrets";
  * Who may read a secret. Every consumer names its kind:
  * `channel:<instanceId>`, `plugin:<id>`, `mcp:<id>`, `template:<id>` or `tool:<name>`.
  */
-export const SECRET_CONSUMER_KINDS = ["channel", "plugin", "mcp", "template", "tool"] as const;
 export const SECRET_CONSUMER_RE = /^(?:channel|plugin|mcp|template|tool):[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/;
 export const channelConsumer = (instanceId: string): string => `channel:${instanceId}`;
 export const templateConsumer = (id: string): string => `template:${id}`;
