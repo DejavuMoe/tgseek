@@ -2,7 +2,7 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `v0.6.13` released on `master`, schema `v14` (`tgseek.sqlite`; `v14` adds scheduled-run integrity, DU-108 to DU-114). `@tgseek/sdk` and `create-tgseek-plugin` advance to `2.4.0` (§4.1). The official plugins live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins); its `marketplace.json` lists their versions.
+> **Current baseline**: `v0.6.14` released on `master`, schema `v14` (`tgseek.sqlite`; `v14` adds scheduled-run integrity, DU-108 to DU-114). `@tgseek/sdk` and `create-tgseek-plugin` advance to `2.5.0` (§4.1). The official plugins live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins); its `marketplace.json` lists their versions.
 >
 > **Checks every release passes**: `pnpm run build:ui` · `pnpm run typecheck` · `pnpm test` · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run release:check` · in `plugins/`: `bun test` and `build-plugins.ts --check`.
 >
@@ -247,7 +247,7 @@ Not committed and not scheduled. A first-party client (web, desktop or mobile) t
 - [ ] **Marketplace `template` packages**: standalone playbook template packages (manifest `kind` reserved in `schemaVersion: 2`).
 - [ ] **Remote plugins over MCP**: roadmap-only until requested.
 - [ ] **Documentation site**: a static site generated from `docs/guide/` and `docs/reference/`.
-- [ ] **Guide pages still missing**: persona and skills, MCP servers, moderation and join verification, the secrets vault, proxy and egress, multimodal slots, backup and upgrade.
+- [x] **Guide pages still missing** `v0.6.14` All six are written in both languages: persona and skills, MCP servers, moderation and join verification, the secrets vault with proxy and egress, voice, images and search by meaning (the multimodal slots), backup and upgrade.
 - [ ] **Linking one person's identities across channel instances**: opt-in and verified by the person, so a profile can follow them between platforms.
 
 ### 2.4 `v0.6.7` proposal — Daily Use
@@ -298,9 +298,9 @@ Small things noticed on the way and not done (none blocks a release):
 - A member's sandbox command that ends over its quota without a limit report throws before it is recorded (found while reviewing #114; older than DU-63).
 - In learning mode `auto`, a skill the owner switched back on after an automatic retirement is retired again the next night while it keeps failing (found while reviewing #113).
 - A one-time job paused in the middle of its run and then cut off by a kill of the process keeps the mark of that run: the first time it is switched on again it is closed as interrupted, the second time it runs. A one-time job moved to another conversation in the middle of its run gets its notice in the old conversation, where **Run again** is refused (found while reviewing DU-62).
-- To check against the provider's rules: over the `anthropic` protocol a reasoning effort is sent together with the slot's temperature for the Claude models that are not marked as fixed sampling. If the provider refuses that pair, a slot's effort (and now `/think`) makes those turns fail until the effort is cleared (older than `/think`; found while reviewing it).
+- [x] `v0.6.14` A Claude model asked for adaptive thinking is sent no temperature, so a slot's reasoning effort and `/think` no longer make those turns fail.
 - [x] In `v0.6.13` the conversation drawer sets the same reasoning effort as `/think`.
-- No test drives `/skill` through the real `SkillManager` (scoped skills, plugin skills); the rule is shared with `skill_read`, which is tested.
+- [x] `v0.6.14` Tests drive `/skill` listing and invocation through the real `SkillManager` with SQLite and plugin scopes.
 - DU-77 is done. Decided by the maintainer on 2026-12-15: DU-41 follows the in-place feedback of the copy button on their blog; DU-76 follows usual practice (fold a repeated proposal into the pending one); DU-12 and DU-15 are built in `v0.6.7`; the maintainer runs DU-81 on real platforms later; `v0.6.7` is released once these are merged.
 
 **Done (released in `v0.6.7`)**
@@ -336,10 +336,10 @@ Small things noticed on the way and not done (none blocks a release):
 - [ ] **DU-31 · Speech and image providers as plugins.** A plugin may register a `tts` / `stt` / `image` provider through the SDK, the way a search provider is registered today (network permission, metered, no tools). Edge TTS would be the first official one. Needs an SDK minor version.
 - [ ] **DU-32 · Model providers as plugins** (the request behind "magpie"): only after DU-31 shows the provider contract holds. A plugin provider never sees another provider's key and is routed through the `ProxyRouter`.
 - [x] **DU-33 · Fallback as rotation.** `v0.6.13` Cooldown records explain skipped models with `reason`.
-- [ ] **DU-34 · Prices from a catalogue.** A bundled catalogue already supplies prices and limits, refreshed when the service is built. Missing: a refresh by the operator on demand. Done: a call without a price is shown as having none, not as zero (`/usage`, the dashboard tables).
+- [x] **DU-34 · Prices from a catalogue.** `v0.6.14` **Models → Refresh catalog** downloads the `models.dev` listing through the guarded web fetcher (16 MiB cap, `webAndPlugins` routing) and keeps it as a stored overlay over the bundled catalogue; **Reset** returns to the bundled one. A call without a price is shown as having none, not as zero.
 - [x] **DU-35 · Prompt cache that is visible.** `v0.6.13` The Models page shows the seven-day cache rate and `low_prompt_cache` flags low reuse.
 - [x] **DU-36 · Native search made plain.** `v0.6.13` `nativeSearchProviders` controls each provider. Search diagnostics explain `auto` fallback.
-- [ ] **DU-37 · Embedding batches.** Done: `Retry-After-Ms` is read for chat calls, and an embedding model rests as long as its provider's `Retry-After` asked instead of a fixed minute. Missing: batches. Speech and image models do not rest between calls, so there is no wait to read there.
+- [x] **DU-37 · Embedding batches.** `v0.6.14` OpenAI-compatible and Gemini embeddings go in batches of up to 16 texts and 24,000 characters, grouped by budget subject, with a single-text fallback and a memo of models that take single texts only. `Retry-After-Ms` is read for chat calls, and an embedding model rests as long as its provider asked.
 
 **Console**
 
@@ -350,7 +350,7 @@ Small things noticed on the way and not done (none blocks a release):
 
 **Sandbox**
 
-- [ ] **DU-50 · Workspace snapshots**: an owner keeps a named copy of their workspace and returns to it; bounded by the toolbox cap's accounting.
+- [x] **DU-50 · Workspace snapshots** `v0.6.14` The owner-only `sandbox_snapshot` tool keeps up to 10 named copies of the owner workspace under `<DATA_DIR>/sandbox/snapshots/`, counted against the toolbox cap, out of reach of every shell command (Landlock).
 - [x] **DU-51 · What a command changed**: the record of each `sandbox_exec` command lists the files it created or changed in the caller's workspace (relative path, size, `created` or `changed`; at most 50, a workspace of more than 10,000 files and folders is not compared, nor is the owner workspace while a long-running job writes into it; names and sizes only, from a listing before and after the command). It is shown in the console's sandbox activity and returned by `sandbox_history` under the same reading rule. Jobs, files sent and older records carry no list.
 
 **Found while fixing, still open**
@@ -376,7 +376,7 @@ Small things noticed on the way and not done (none blocks a release):
 
 **Not yet looked at**
 
-- [ ] **DU-80 · Read-only audits still to do**, the way DU-8 and DU-9 were found: the plugin engine and SDK facade (`src/plugins/`, `src/sdk/`) and the console itself. **Done on 2026-12-15**: the rest of memory, the knowledge base, MCP and the console API. Fixed at once: quadratic patterns in the knowledge-base converters and chunker, line breaks of a stored memory in the prompt, a stdio MCP server starting a Python from the sandbox-writable toolbox (removed; see DU-82), a channel's status stored unmasked, `allowPrivateNetwork` skipping the proxy for a public address, an approved destructive MCP tool losing its guard when the server drops the hint. Left open as DU-82 to DU-86.
+- [x] **DU-80 · Read-only audits**, the way DU-8 and DU-9 were found. `v0.6.14` The functional audits of the plugin engine and SDK facade (`src/plugins/`, `src/sdk/`; DU80-01 to DU80-15, two-phase revocation of retained handles) and of the console backend (WA-01 to WA-20) are done and fixed with regression tests. A security penetration test and the live-platform checks stay separate. **Done on 2026-12-15**: the rest of memory, the knowledge base, MCP and the console API. Fixed at once: quadratic patterns in the knowledge-base converters and chunker, line breaks of a stored memory in the prompt, a stdio MCP server starting a Python from the sandbox-writable toolbox (removed; see DU-82), a channel's status stored unmasked, `allowPrivateNetwork` skipping the proxy for a public address, an approved destructive MCP tool losing its guard when the server drops the hint. Left open as DU-82 to DU-86.
 - [ ] **DU-82 · A stdio MCP server through the sandbox launcher.** An MCP child runs as the service user with no confinement. Run it through the launcher (Landlock, its own working directory, the proxy forwarder); only then may it use a Python from the toolbox again.
 - [x] **DU-83 · Knowledge-base quotas per conversation.** The 50,000-chunk cap is install-wide, so one conversation can use it up, and an edit that would pass the cap clears the document's old chunks (`src/kb/index.ts`). Give each scope a share, and keep the old chunks when the new ones do not fit. **Done:** a conversation may hold a fifth of the limit (the whole of a limit up to 1 000), `global` only the limit; a version that does not fit leaves the indexed one searchable.
 - [x] **DU-84 · One copy of the `global` vectors.** The knowledge-base vector cache copies every `global` vector for each conversation that searches (`src/kb/index.ts`). Share them. **Done:** vectors are cached per scope, `global` once; a write drops only its own scope.

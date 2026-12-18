@@ -42,8 +42,8 @@ Run this checklist on a VPS after deploying `v0.6.x`. Quoted phrases (*"…"*) a
 | 1.1 | `docker compose up -d`, then `docker compose logs tgseek` | `tgseek starting`, `generated master key file`, one `ADMIN_AUTH_TOKEN: <token>` banner, `database ready` (`schemaTo: 14`), `web admin listening`, `tgseek ready` with `"channels":0` and `"providers":0`. No JSON line contains the token. |
 | 1.2 ⚠️ | `docker compose exec tgseek id`; `docker inspect -f '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}}' tgseek` | `uid=10001(tgseek) gid=10001(tgseek)`; `true [ALL] [no-new-privileges:true]`. |
 | 1.3 ⚠️ | `ls -l ./data` | `tgseek.sqlite` and `.secret_key` (`-rw-------`, 64 hex characters), owned by `10001`. |
-| 1.4 | `curl -s http://127.0.0.1:8787/api/healthz`; `docker inspect -f '{{.State.Health.Status}}' tgseek` | `{"ok":true,"version":"v0.6.13","setupRequired":true}`; `healthy` after the start period. |
-| 1.5 | `docker compose exec tgseek bun run /app/dist/index.js --version` | `v0.6.13 (<commit>)`. |
+| 1.4 | `curl -s http://127.0.0.1:8787/api/healthz`; `docker inspect -f '{{.State.Health.Status}}' tgseek` | `{"ok":true,"version":"v0.6.14","setupRequired":true}`; `healthy` after the start period. |
+| 1.5 | `docker compose exec tgseek bun run /app/dist/index.js --version` | `v0.6.14 (<commit>)`. |
 
 ---
 
@@ -355,6 +355,7 @@ Needs a model for `chat` whose provider supports streaming, the Telegram instanc
 | 11a.9 ⚠️ | With a sandbox preset other than `off`, as Owner in a private chat: *"Run `sleep 120; echo done` as a long-running job"* | The bot answers at once with a job id; ordinary sandbox commands still run meanwhile; **System & Security → General → Sandbox activity** lists it with **Stop**; when it ends the chat gets a notice with the exit code, the duration and the last lines. A goal or a scheduled job asked to start a job is refused. |
 | 11a.10 ⚠️ | Run a few sandbox commands as Owner and as a member with `code` in a group, then ask each *"What did I run in the sandbox?"* | **Sandbox activity** shows every command, job and file sent with redacted output. In the group the member and the owner each see only their own runs of that group (the owner sees neither the member's runs nor their own runs from elsewhere); the owner in their direct chat may ask about any run. |
 | 11a.11 ⚠️ | With a sandbox preset other than `off`, as Owner: *"Write the text `hello` to `note.txt` in your workspace"*, then open **System & Security → General → Sandbox activity** and ask *"What did your last command change?"* | The record of that command shows a folded **Files changed (1)** with `note.txt`, its size in bytes and `created`. The bot answers from `sandbox_history` (`changedFiles`) and names the file. Records of jobs, files sent and runs from before the upgrade show no list. |
+| 11a.12 ⚠️ | With a sandbox preset other than `off`, as Owner in a private chat: *"Save my workspace as a snapshot named `before-edit`"*; change or delete `note.txt`; then *"Restore the snapshot `before-edit`"* and *"List my snapshots"*. Then ask the same in a group as a member with `code`, and from a goal | The bot uses `sandbox_snapshot`: `before-edit` is listed with its size and file count, and restoring brings `note.txt` back (`.jobs`, `.inbox` and `.cache` are left as they are). Creating it again without asking to replace it is refused; an eleventh snapshot is refused; a snapshot that would pass the toolbox cap is refused, and the toolbox usage counts the snapshots. A shell command (owner or member) cannot read `./data/sandbox/snapshots/`. The member and the goal are not offered the tool. |
 
 ---
 

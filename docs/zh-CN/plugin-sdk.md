@@ -2,7 +2,7 @@
 
 [English](../plugin-sdk.md) | 简体中文
 
-> **状态**：SDK `2.4.0`（npm 上的 `@tgseek/sdk`，API v2），插件清单 `schemaVersion: 2`，数据库 schema `v14`（插件相关的表 `installed_plugins`、`channel_instances`、`plugin_kv` 自 `v1` 起就有；`plugin_scopes` 和 `kb_sources` 自 `v9` 起）。默认最低核心版本为 `0.6.4`。声明了 `names` 或 `descriptions` 的插件需要 `0.6.9`。使用新增通道接口的驱动须在 `package.json` 中将 `tgseek.minCoreVersion` 设为 `0.6.13`。
+> **状态**：SDK `2.5.0`（npm 上的 `@tgseek/sdk`，API v2），插件清单 `schemaVersion: 2`，数据库 schema `v14`（插件相关的表 `installed_plugins`、`channel_instances`、`plugin_kv` 自 `v1` 起就有；`plugin_scopes` 和 `kb_sources` 自 `v9` 起）。默认最低核心版本为 `0.6.4`。声明了 `names` 或 `descriptions` 的插件需要 `0.6.9`。使用新增通道接口的驱动须在 `package.json` 中将 `tgseek.minCoreVersion` 设为 `0.6.13`。导入 `PluginHttpError`、`BUTTONS_PER_ROW` 或 `STORAGE_KEY_CHARS`（`2.5.0` 新增）的插件须将它设为 `0.6.14`。
 > **范围**：功能插件和通道驱动插件，以 ES 模块的形式在运行时安装。基于 MCP 的远程插件在[路线图](roadmap.md)上，尚未实现。
 > **参考**：[权限条目、上限和错误码](../reference/plugin-permissions.md)以及 [SDK 的全部声明](../reference/plugin-api.md)由代码生成。本页讲各部分如何配合。
 
@@ -239,7 +239,14 @@ export default definePlugin({
 | 重载 | 重新挂载当前版本。 |
 | 卸载 | 移除插件、它的文件和记录。已保存的数据默认保留，管理员要求时才删除。仍有通道实例的插件不能卸载（`409 PLUGIN_HAS_CHANNELS`）。 |
 
-`setup(api)` 在每次挂载时运行。通过 `api` 注册的一切都会在卸下时撤销：同步清理按注册的相反顺序执行，异步清理会在卸下完成前等待结束。`setup` 抛出异常会中止挂载，并撤销已经注册的内容。
+`setup(api)` 在每次挂载时运行。通过 `api` 注册的一切都会在卸下时撤销。`setup` 抛出异常会中止挂载，并撤销已经注册的内容。
+
+卸下（停用、重新加载、升级、卸载、服务关闭）和通道实例的停止分两个阶段：
+
+1. **停止。** 新的工作立即被拒绝：`api.http`、`api.llm`、发送消息、读取会话、工具的 `ctx.storage` 以及任何新的注册都会抛出异常（`PluginToolError`、`PluginHttpError`、`PluginStorageError`），仍在进行的 HTTP 请求会被中止并抛出 `PluginHttpError`。已经在运行的处理函数有一小段时间收尾。
+2. **清理。** 运行 `onDispose()` 回调和通道适配器的 `stop()`；它们同时开始、一起等待结束，所以彼此不会等待，也不能依赖先后顺序。抛出异常的回调会被记入日志，不影响其他回调。清理期间，插件范围的 `api.storage`、通道实例自己的存储和 `log` 仍然可用，可以写入并记录最后一次刷新。
+
+所有清理回调结束后，全部句柄永久关闭：插件从这次挂载留下的句柄（`api`、`storage`、`http`、某个 `ctx`）即使在插件重新挂载后也会一直抛出异常，新的挂载拿到新的句柄。`@tgseek/sdk/testing` 也按这两个阶段运行。
 
 ---
 
@@ -344,7 +351,7 @@ delete(key): boolean
 keys(prefix?): string[]
 ```
 
-上限：键 ≤ 200 字符，值的 JSON ≤ 64 KiB，每个插件（所有会话合计）5 000 条。超出时 `set` 抛出 `PluginStorageError`。插件停用、升级，或卸载时不删除数据，数据都会保留。
+上限：键 ≤ 200 字符（`STORAGE_KEY_CHARS`），值的 JSON ≤ 64 KiB，每个插件（所有会话合计）5 000 条。超出时 `set` 抛出 `PluginStorageError`。插件停用、升级，或卸载时不删除数据，数据都会保留。
 
 ### 5.5 HTTP
 
@@ -359,7 +366,7 @@ graphql<T>(url, query, variables?, { headers?, auth?, signal?, maxBytes? }): Pro
 
 重定向只会跟随到插件可以访问的主机：指向别处的重定向会在请求那台主机之前抛出 `PluginPermissionError`。
 
-HTTP 错误状态会作为返回值（`ok: false`），而不是抛出异常。超过 `maxBytes`（默认 4 MB，最多 32 MB）的响应会抛出 `ConnectorTooLargeError`：再请求一次结果也一样，所以请跳过这个资源。成功的响应不是 JSON 时 `getJson` 会抛出异常；其他内容请用 `getText`，并根据 `headers`（`content-type`、`etag`）判断收到的是什么。
+HTTP 错误状态会作为返回值（`ok: false`），而不是抛出异常。插件或它的通道实例停止后，新的调用会被拒绝，进行中的请求会被中止，两者都抛出 `PluginHttpError`（属于 `PluginToolError`）；留下的句柄不会再发出请求。超过 `maxBytes`（默认 4 MB，最多 32 MB）的响应会抛出 `ConnectorTooLargeError`：再请求一次结果也一样，所以请跳过这个资源。成功的响应不是 JSON 时 `getJson` 会抛出异常；其他内容请用 `getText`，并根据 `headers`（`content-type`、`etag`）判断收到的是什么。
 
 ### 5.6 命令
 
@@ -413,7 +420,7 @@ api.on("action", async (event, ctx) => {
 - 事件在核心处理完之后投递，不在对话轮次的路径上。处理函数有 2 秒时间；超时的会通过 `ctx.signal` 中止。每个插件最多积压 100 个事件：超出时丢弃最早的，控制台会统计已处理、失败、超时和被丢弃的事件。无视中止信号的处理函数会继续运行；只要还有三个这样的处理函数没有结束，插件的新事件就会被丢弃。
 - 每个插件拿到事件的一份独立副本。处理函数不能拦截、修改或删除消息。
 - `ctx.reply` 和 `ctx.replyMedia` 发往事件所在的会话，需要 `notify`（命令和按钮按下不需要）。`ctx.storage` 是该会话的存储。`ctx.chat` 是只读的：回复发往哪里，在处理函数被调用时就已经确定。
-- 按钮有 `text`，以及 `action`（可带最多 256 个字符的 `data`，以及只接受某一个用户的 `onlyFor`）或 `url` 二者之一。最多 8 行，每行 8 个按钮。按下的事件只送到发出该按钮的插件；处理函数有 10 秒时间。
+- 按钮有 `text`，以及 `action`（可带最多 256 个字符的 `data`，以及只接受某一个用户的 `onlyFor`）或 `url` 二者之一。最多 8 行，每行 8 个按钮（`BUTTONS_PER_ROW`）。按下的事件只送到发出该按钮的插件；处理函数有 10 秒时间。
 
 ### 5.8 模型调用
 

@@ -9,7 +9,7 @@ import { z } from "zod";
 /** Major version of the SDK surface; bumped only on a breaking change. */
 export const SDK_API_VERSION = 2;
 /** The SDK release these declarations describe (additive since `2.0`). */
-export const SDK_VERSION = "2.4.0";
+export const SDK_VERSION = "2.5.0";
 /** The first core release that serves this SDK version. */
 export const SDK_MIN_CORE_VERSION = "0.6.4";
 /**

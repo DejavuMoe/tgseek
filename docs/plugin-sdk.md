@@ -2,7 +2,7 @@
 
 English | [简体中文](zh-CN/plugin-sdk.md)
 
-> **Status**: SDK `2.4.0` (`@tgseek/sdk` on npm, API v2), plugin manifest `schemaVersion: 2`, database schema `v14` (the plugin tables `installed_plugins`, `channel_instances` and `plugin_kv` exist since `v1`; `plugin_scopes` and `kb_sources` since `v9`). The default minimum core is `0.6.4`. Localized `names` or `descriptions` require `0.6.9`. Drivers using the new channel APIs must set `tgseek.minCoreVersion` in `package.json` to `0.6.13`.
+> **Status**: SDK `2.5.0` (`@tgseek/sdk` on npm, API v2), plugin manifest `schemaVersion: 2`, database schema `v14` (the plugin tables `installed_plugins`, `channel_instances` and `plugin_kv` exist since `v1`; `plugin_scopes` and `kb_sources` since `v9`). The default minimum core is `0.6.4`. Localized `names` or `descriptions` require `0.6.9`. Drivers using the new channel APIs must set `tgseek.minCoreVersion` in `package.json` to `0.6.13`. A plugin that imports `PluginHttpError`, `BUTTONS_PER_ROW` or `STORAGE_KEY_CHARS` (new in `2.5.0`) must set it to `0.6.14`.
 > **Scope**: feature plugins and channel driver plugins, installed at runtime as ES module bundles. Remote plugins over MCP are on the [roadmap](roadmap.md) and not implemented.
 > **Reference**: [permission entries, limits and error codes](reference/plugin-permissions.md) and [every declaration of the SDK](reference/plugin-api.md) are generated from the code. This page explains how the pieces fit.
 
@@ -239,7 +239,14 @@ The switch is asked again whenever something happens, not only when work starts:
 | Reload | Re-mounts the current version. |
 | Uninstall | Removes the plugin, its files and its record. Stored data is kept unless the operator asks to delete it. A plugin that still has channel instances cannot be removed (`409 PLUGIN_HAS_CHANNELS`). |
 
-`setup(api)` runs on every mount. Everything registered through `api` is undone on unmount: synchronous cleanup runs in reverse order of registration, asynchronous cleanup is awaited before the unmount completes. A throw in `setup` aborts the mount and undoes what was registered so far.
+`setup(api)` runs on every mount. Everything registered through `api` is undone on unmount. A throw in `setup` aborts the mount and undoes what was registered so far.
+
+An unmount (disable, reload, upgrade, uninstall, shutdown) and the stop of a channel instance run in two phases:
+
+1. **Stop.** New work is refused at once: `api.http`, `api.llm`, sending, conversation reads, a tool's `ctx.storage` and every new registration throw (`PluginToolError`, `PluginHttpError`, `PluginStorageError`), and an HTTP request still in flight is aborted and throws `PluginHttpError`. Handlers already running get a short time to finish.
+2. **Cleanup.** The `onDispose()` callbacks and a channel adapter's `stop()` run; they are started together and awaited together, so one does not wait for another and none may rely on the order. A callback that throws is logged and does not stop the others. During cleanup the plugin-wide `api.storage`, a channel instance's own storage and `log` still work, so a final flush can be written and logged.
+
+Once every cleanup callback has settled, all handles close for good: a handle the plugin kept from this mount (`api`, `storage`, `http`, a `ctx`) keeps throwing even after the plugin is mounted again, and the new mount gets new handles. `@tgseek/sdk/testing` follows the same two phases.
 
 ---
 
@@ -344,7 +351,7 @@ delete(key): boolean
 keys(prefix?): string[]
 ```
 
-Limits: key ≤ 200 characters, value ≤ 64 KiB as JSON, 5 000 entries per plugin (all conversations together). `set` throws `PluginStorageError` beyond them. Data stays when a plugin is disabled, upgraded or uninstalled without deleting its data.
+Limits: key ≤ 200 characters (`STORAGE_KEY_CHARS`), value ≤ 64 KiB as JSON, 5 000 entries per plugin (all conversations together). `set` throws `PluginStorageError` beyond them. Data stays when a plugin is disabled, upgraded or uninstalled without deleting its data.
 
 ### 5.5 HTTP
 
@@ -357,7 +364,7 @@ graphql<T>(url, query, variables?, { headers?, auth?, signal?, maxBytes? }): Pro
 
 `auth: { secret: "name", header?: "Authorization", scheme?: "Bearer" }` makes the vault send the secret as `header: scheme value` (`scheme: ""` sends the bare value). Hosts outside `permissions.network`, mutations, other verbs and private addresses throw. A redirect is followed only to a host the plugin may reach: one that leads elsewhere throws `PluginPermissionError` before that host is asked.
 
-An HTTP error status is returned (`ok: false`), not thrown. An answer larger than `maxBytes` (default 4 MB, at most 32 MB) throws `ConnectorTooLargeError`: asking again gives the same result, so skip that resource. `getJson` throws when a successful answer is not JSON; use `getText` for everything else and read `headers` (`content-type`, `etag`) to decide what arrived.
+An HTTP error status is returned (`ok: false`), not thrown. When the plugin or its channel instance stops, a call is refused and a request in flight is aborted, both with `PluginHttpError` (a `PluginToolError`); a retained handle never sends again. An answer larger than `maxBytes` (default 4 MB, at most 32 MB) throws `ConnectorTooLargeError`: asking again gives the same result, so skip that resource. `getJson` throws when a successful answer is not JSON; use `getText` for everything else and read `headers` (`content-type`, `etag`) to decide what arrived.
 
 ### 5.6 Commands
 
@@ -411,7 +418,7 @@ api.on("action", async (event, ctx) => {
 - Events are delivered after the core handled them, off the turn path. A handler has 2 seconds; one that is late is aborted through `ctx.signal`. At most 100 events wait per plugin: beyond that the oldest are dropped, and the console counts handled, failed, timed-out and dropped events. A handler that ignores its signal keeps running; while three of them are still at it, the plugin's new events are dropped.
 - Each plugin gets its own copy of an event. A handler cannot block, change or delete a message.
 - `ctx.reply` and `ctx.replyMedia` send to the conversation the event came from and need `notify` (a command and a button press do not). `ctx.storage` is that conversation's storage. `ctx.chat` is read-only: the destination of a reply is fixed when the handler is called.
-- A button has `text` and either `action` (with optional `data` of up to 256 characters, and `onlyFor` to accept one user) or `url`. At most 8 rows of 8 buttons. A press reaches only the plugin that sent the button; the handler has 10 seconds.
+- A button has `text` and either `action` (with optional `data` of up to 256 characters, and `onlyFor` to accept one user) or `url`. At most 8 rows of 8 buttons (`BUTTONS_PER_ROW`). A press reaches only the plugin that sent the button; the handler has 10 seconds.
 
 ### 5.8 Model calls
 

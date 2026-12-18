@@ -1,6 +1,6 @@
 {
   "name": "create-tgseek-plugin",
-  "version": "2.4.0",
+  "version": "2.5.0",
   "description": "Scaffolds a tgseek plugin project from a template.",
   "type": "module",
   "license": "Apache-2.0",

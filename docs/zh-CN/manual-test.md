@@ -42,8 +42,8 @@
 | 1.1 | `docker compose up -d`，然后 `docker compose logs tgseek` | `tgseek starting`、`generated master key file`、一条 `ADMIN_AUTH_TOKEN: <token>` 横幅、`database ready`（`schemaTo: 14`）、`web admin listening`、带 `"channels":0` 和 `"providers":0` 的 `tgseek ready`。没有任何 JSON 行包含令牌。 |
 | 1.2 ⚠️ | `docker compose exec tgseek id`；`docker inspect -f '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}}' tgseek` | `uid=10001(tgseek) gid=10001(tgseek)`；`true [ALL] [no-new-privileges:true]`。 |
 | 1.3 ⚠️ | `ls -l ./data` | `tgseek.sqlite` 和 `.secret_key`（`-rw-------`，64 个十六进制字符），属主 `10001`。 |
-| 1.4 | `curl -s http://127.0.0.1:8787/api/healthz`；`docker inspect -f '{{.State.Health.Status}}' tgseek` | `{"ok":true,"version":"v0.6.13","setupRequired":true}`；启动宽限期后为 `healthy`。 |
-| 1.5 | `docker compose exec tgseek bun run /app/dist/index.js --version` | `v0.6.13 (<commit>)`。 |
+| 1.4 | `curl -s http://127.0.0.1:8787/api/healthz`；`docker inspect -f '{{.State.Health.Status}}' tgseek` | `{"ok":true,"version":"v0.6.14","setupRequired":true}`；启动宽限期后为 `healthy`。 |
+| 1.5 | `docker compose exec tgseek bun run /app/dist/index.js --version` | `v0.6.14 (<commit>)`。 |
 
 ---
 
@@ -355,6 +355,7 @@
 | 11a.9 ⚠️ | 沙盒预设不是 `off` 时，所有者在私聊中：*"把 `sleep 120; echo done` 作为长任务运行"* | 机器人立即回复任务 ID；期间普通沙盒命令照常运行；**系统与安全 → 通用 → 沙箱活动** 列出它并提供 **停止**；结束时聊天收到通知，包含退出码、用时和最后几行输出。让目标或定时任务启动长任务会被拒绝。 |
 | 11a.10 ⚠️ | 在群里分别以所有者和拥有 `code` 的成员运行几条沙盒命令，然后各自问 *"我在沙盒里运行过什么？"* | **沙箱活动** 显示每条命令、每个长任务和每个发出的文件，输出已脱敏。在群里，成员和所有者都只能看到自己在该群的记录（所有者既看不到成员的记录，也看不到自己在别处的记录）；所有者在私聊里可以查询任何记录。 |
 | 11a.11 ⚠️ | 沙盒预设不是 `off` 时，所有者：*"在你的工作区里把文字 `hello` 写入 `note.txt`"*，然后打开 **系统与安全 → 通用 → 沙箱活动**，再问 *"你上一条命令改了什么？"* | 该命令的记录下有折叠的 **改动的文件（1）**，列出 `note.txt`、字节数和 `created`（新建）。机器人通过 `sandbox_history`（`changedFiles`）作答并说出这个文件。长任务、发出的文件和升级前的记录不显示列表。 |
+| 11a.12 ⚠️ | 沙盒预设不是 `off` 时，所有者在私聊里：*"把我的工作区存成名为 `before-edit` 的快照"*；修改或删除 `note.txt`；再说 *"恢复快照 `before-edit`"* 和 *"列出我的快照"*。然后在群里以有 `code` 权限的成员身份、以及从一个目标里提出同样的要求 | 机器人使用 `sandbox_snapshot`：列表里有 `before-edit`，带大小和文件数，恢复后 `note.txt` 回来了（`.jobs`、`.inbox` 和 `.cache` 保持原样）。不要求替换时再次创建同名快照会被拒绝；第十一个快照会被拒绝；会超出工具箱上限的快照会被拒绝，工具箱用量里算上了快照。Shell 命令（所有者或成员）读不到 `./data/sandbox/snapshots/`。成员和目标都不会得到这个工具。 |
 
 ---
 
