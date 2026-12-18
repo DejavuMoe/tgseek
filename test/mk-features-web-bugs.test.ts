@@ -73,10 +73,10 @@ test("MK-15: channel posts without senders count when the bot identity is unavai
 });
 
 const url = "https://example.com/content";
-function web(contentType: string, body: BodyInit) {
+function web(contentType: string | null, body: BodyInit) {
   return new WebFetcher({
     lookup: async () => ["93.184.216.34"],
-    fetchImpl: async () => new Response(body, { headers: { "content-type": contentType } }),
+    fetchImpl: async () => new Response(body, { headers: contentType ? { "content-type": contentType } : {} }),
   });
 }
 
@@ -88,6 +88,16 @@ for (const mime of ["application/json", "application/problem+json; charset=windo
     expect((await fetcher.fetchClean(url)).text).toBe(body);
   });
 }
+
+test("MK-16: headerless HTML honors its meta charset", async () => {
+  const bytes = new Uint8Array([...new TextEncoder().encode("<meta charset=windows-1252><body>caf"), 0xe9]);
+  expect((await web(null, bytes).fetchClean(url, "article")).text).toBe("café");
+});
+
+test("MK-16: headerless JSON ignores an embedded HTML charset", async () => {
+  const body = JSON.stringify({ sample: "<meta charset=windows-1252>", name: "café" });
+  expect(await web(null, new TextEncoder().encode(body)).fetchJsonText(url)).toBe(body);
+});
 
 test("MK-16: plain text containing an XML example stays UTF-8", async () => {
   const body = '<?xml encoding="windows-1252"?> café';

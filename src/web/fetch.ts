@@ -110,7 +110,7 @@ function charsetOf(contentType: string, head: Uint8Array): string {
   if (isJsonMime(mime)) return "utf-8";
   const fromHeader = /charset\s*=\s*["']?([\w-]+)/i.exec(contentType)?.[1];
   if (fromHeader) return fromHeader.toLowerCase();
-  const html = mime === "text/html";
+  const html = mime === "text/html" || mime === "";
   if (!html && mime !== "application/xml" && mime !== "text/xml" && !mime.endsWith("+xml")) return "utf-8";
   const sniff = new TextDecoder("windows-1252" as Encoding).decode(head.subarray(0, 2048));
   const declaration = html ? /<meta[^>]+charset\s*=\s*["']?([\w-]+)/i : /<\?xml\s+[^>]*encoding\s*=\s*["']([\w-]+)/i;
@@ -191,7 +191,8 @@ export class WebFetcher {
 
   private async fetchText(rawUrl: string, signal: AbortSignal | undefined, req: FetchRequestOptions, kind: "document" | "json" | "page", maxBytes = this.maxBytes): Promise<FetchedDocument> {
     const { bytes, contentType, url, truncated } = await this.fetchBytes(rawUrl, signal, req, kind, maxBytes);
-    return { url, contentType, body: this.redact(decode(bytes, charsetOf(contentType, bytes))), truncated };
+    const charset = kind === "json" ? "utf-8" : charsetOf(contentType, bytes);
+    return { url, contentType, body: this.redact(decode(bytes, charset)), truncated };
   }
 
   async fetchImage(rawUrl: string, signal?: AbortSignal, req: FetchRequestOptions = {}): Promise<LlmImagePart> {
