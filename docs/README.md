@@ -21,6 +21,10 @@ English | [简体中文](zh-CN/README.md)
 
 The [User Guide](guide/README.md) is for operators: getting started, one page per chat platform, who may talk to the bot, [models, costs and daily budgets](guide/models.md), web search, memory, the knowledge base and learning, [automation](guide/automation.md) (goals, scheduled jobs, background tasks), the [assistant sandbox and its toolbox](guide/sandbox.md), plugins (installing them, the official feature plugins, writing your own), attaching a browser through MCP, and troubleshooting.
 
+- [Persona and skills](guide/persona-and-skills.md) and [moderation and join verification](guide/moderation.md)
+- [MCP servers](guide/mcp.md) and [secrets vault and network egress](guide/vault-and-proxy.md)
+- [Backup and upgrade](guide/backup-and-upgrade.md)
+
 ## Documentation Maintenance Rules
 
 1. **Single Source of Truth**: Keep engineering invariants in [AGENTS.md](../AGENTS.md), architectural contracts in [spec.md](spec.md), and milestone plans in [roadmap.md](roadmap.md) — avoid duplicating long lists across files.
