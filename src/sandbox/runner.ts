@@ -152,8 +152,8 @@ export interface ExecOptions {
   timeoutSec?: number;
   maxOutputBytes?: number;
   signal?: AbortSignal;
-  /** Record a completed or stopped command before any post-run checks can fail. */
-  onRan?: (result: ExecResult, stopped: boolean) => void;
+  /** Record a completed or stopped command even if the workspace check fails. */
+  onRan?: (result: ExecResult, stopped: boolean, overQuota: boolean) => void;
 }
 
 export interface ExecResult {
@@ -695,17 +695,15 @@ export class SandboxRunner {
       const before = shared() ? null : listWorkspace(root);
       const ran = await this.run(argv, cwd, env, timeoutSec, maxOutput, isolated, opts.signal, report);
       const result: ExecResult = { ...ran, changes: workspaceChanges(before, before && !shared() ? listWorkspace(root) : null) };
-      opts.onRan?.(result, opts.signal?.aborted === true);
-      opts.signal?.throwIfAborted();
       let quota: string | undefined;
-      if (member) {
-        try {
-          this.assertQuota(root);
-        } catch (err) {
-          // Even a successful command can leave the workspace over quota. The next pre-check refuses it.
-          if (!(err instanceof SandboxError)) throw err;
-          quota = `${err.message} Further commands and writes in this workspace are refused.`;
-        }
+      try {
+        if (member && !opts.signal?.aborted) this.assertQuota(root);
+      } catch (err) {
+        // Even a successful command can leave the workspace over quota. The next pre-check refuses it.
+        if (!(err instanceof SandboxError)) throw err;
+        quota = `${err.message} Further commands and writes in this workspace are refused.`;
+      } finally {
+        opts.onRan?.(result, opts.signal?.aborted === true, quota !== undefined);
       }
       opts.signal?.throwIfAborted();
       // A command may have installed or used a tool: record it, and say when the toolbox passed its cap.

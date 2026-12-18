@@ -171,6 +171,25 @@ describe("pipeline: recording a finished turn", () => {
     expect(h.traces().filter((t) => t.kind === "retry")).toHaveLength(1);
   });
 
+  test("explicit retries respect learning, caller ownership and the exact turn selected before queueing", () => {
+    const h = harness();
+    const first = h.turn({ userText: "How do I reset my router password" });
+    h.say(first, [["user", first.userText]]);
+    h.record(first);
+    h.clock.advance(MIN);
+    const retry = { retryTurnId: first.turnId, userText: first.userText };
+    h.record(h.turn({ ...retry, callerId: "other" }));
+    h.record(h.turn({ ...retry, learningEnabled: false }));
+    expect(h.repos.outcomes.get(first.turnId)?.retried).toBe(false);
+    h.clock.advance(MIN);
+    const intervening = h.turn({ userText: first.userText });
+    h.say(intervening, [["user", first.userText]]);
+    h.record(intervening);
+    h.clock.advance(MIN);
+    h.record(h.turn(retry));
+    expect(h.repos.outcomes.get(intervening.turnId)?.retried).toBe(false);
+  });
+
   test("a turn that works after a failure, or a tool that failed and then worked, leaves a success trace", () => {
     const h = harness();
     const success = (t: FinishedTurn) => h.traces(t.turnId).filter((x) => x.kind === "success");

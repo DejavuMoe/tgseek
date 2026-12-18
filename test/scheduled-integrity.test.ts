@@ -854,6 +854,12 @@ describe("verified bugs of the scheduled-run batch", () => {
 
   test("a repair or its undo that moves a paused interrupted one-time job keeps the mark of its cut run (§3)", async () => {
     const w = world();
+    const tasks = new TaskTracker();
+    const scheduler = new JobScheduler({
+      repos: w.repos, runner: w.runner, port: w.port, tasks, timeZone: TZ, owners: w.owners, shutdown: new AbortController().signal, log: silentLog,
+    });
+    scheduler.start();
+    // Seed the mark after startup recovery to test repair and undo in isolation.
     const was = Date.now() - 10 * 60_000;
     const job = w.job({
       scopeKey: CHANNEL_SCOPE, cronExpr: null, runAt: was, instructionPrompt: `Read ${FILE} in the workspace and post the brief`, allowedTools: ["channel_publish"],
@@ -863,11 +869,6 @@ describe("verified bugs of the scheduled-run batch", () => {
     const r = reviewerWith(w, w.auth);
     const { proposal } = await r.review(w.repos.jobs.get(job.id)!);
     expect(proposal?.reason).toBe("move_execution");
-    const tasks = new TaskTracker();
-    const scheduler = new JobScheduler({
-      repos: w.repos, runner: w.runner, port: w.port, tasks, timeZone: TZ, owners: w.owners, shutdown: new AbortController().signal, log: silentLog,
-    });
-    scheduler.start();
     const update = (id: string, patch: object) => scheduler.update(id, patch);
     const { job: repaired } = await r.repair(job.id, proposal!.fingerprint, update);
     expect(repaired.scopeKey).toBe(OWNER_DM);

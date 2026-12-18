@@ -146,13 +146,21 @@ export class JobScheduler implements JobControl {
     });
     this.started = true;
     this.stopped = false;
-    const jobs = this.deps.repos.jobs.listEnabled();
-    for (const job of jobs) this.schedule(job);
+    let enabled = 0;
+    for (const job of this.deps.repos.jobs.list()) {
+      if (job.enabled) {
+        enabled++;
+        this.schedule(job);
+      } else if (oneShot(job) && job.state.runStartedAt !== undefined && !this.running.has(job.id)) {
+        // Recovery reports the interrupted run. Leave it paused until an explicit resume.
+        this.clearMark(job.id);
+      }
+    }
     this.retryTimer = setInterval(() => this.retryUnlocks(), CURFEW_RETRY_CHECK_MS);
     this.retryTimer.unref?.();
     // A curfew that was paused while the platform refused the unlock is not scheduled: it is looked at here.
     this.retryUnlocks();
-    this.deps.log.info("job scheduler started", { jobs: jobs.length });
+    this.deps.log.info("job scheduler started", { jobs: enabled });
   }
 
   stop(): void {

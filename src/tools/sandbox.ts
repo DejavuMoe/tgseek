@@ -158,8 +158,8 @@ export function createSandboxTools(runner: SandboxRunner, options: SandboxToolOp
         // SB-8: every command that ran is recorded, redacted and bounded (D14), with the real end of its output even
         // when what the model reads was cut. `recordTail` is for the record only. A command the caller stopped ran
         // too: it is recorded as cancelled, with what it printed until then.
-        const record = (r: ExecResult, stopped: boolean) => recorded(ctx, () => recordCommand(ctx.services.repos.sandboxRuns, ctx,
-          { command: args.command, ...r, ...(stopped ? { stopped } : {}) }, scrub(ctx)));
+        const record = (r: ExecResult, stopped: boolean, overQuota: boolean) => recorded(ctx, () => recordCommand(ctx.services.repos.sandboxRuns, ctx,
+          { command: args.command, ...r, stopped, limitExceeded: r.limitExceeded ?? (overQuota ? "disk" : undefined) }, scrub(ctx)));
         // `recordTail` and `changes` (DU-51) are for the record only: the model reads the result without them.
         const { recordTail, changes, ...result } = await runner.exec(args.command, { ...args, signal: ctx.limits?.signal, onRan: record }, ctx);
         return frame(ctx, result);
