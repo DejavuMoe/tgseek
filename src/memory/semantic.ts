@@ -21,7 +21,7 @@ import type { BudgetSubject } from "../llm/budget";
 import type { Logger } from "../logger";
 import type { TaskTracker } from "../util/tasks";
 import {
-  dot, passesLexicalFloor, queryTermsOf, toFloat32, SWEEP_INTERVAL_MS,
+  dot, embedGroup, passesLexicalFloor, queryTermsOf, toFloat32, SWEEP_INTERVAL_MS,
   type MemoryEmbedder, type MemoryRecall,
 } from "./search";
 
@@ -46,6 +46,8 @@ export interface EmbeddingIndexerDeps<T extends { id: number }> {
   pending: (model: string, afterId: number, limit: number) => T[];
   get: (id: number) => T | null;
   textOf: (item: T) => string;
+  /** Keep private lanes separate even when a backfill is charged only to its conversation. */
+  memberOf?: (item: T) => string | null;
   subjectOf?: (item: T) => BudgetSubject | undefined;
   /** Stores the vector; false when the record changed or went meanwhile. */
   save: (item: T, model: string, vector: Float32Array) => boolean;
@@ -117,23 +119,39 @@ export class EmbeddingIndexer<T extends { id: number }> {
     this.running = true;
     const started = this.deps.tasks.spawn(async () => {
       try {
-        for (let id = this.queue.shift(); id !== undefined; id = this.queue.shift()) {
-          this.queued.delete(id);
-          if (this.deps.signal.aborted) return;
-          const embedder = this.deps.embedder();
-          if (!embedder) return;
-          const item = this.deps.get(id);
-          if (!item) continue;
-          try {
-            const vector = await embedder.embed(this.deps.scrub(this.deps.textOf(item)), this.deps.subjectOf?.(item));
-            if (this.deps.signal.aborted) return;
-            if (vector && this.deps.embedder()?.model === embedder.model) this.deps.save(item, embedder.model, vector);
-          } catch (err) {
-            // A failed request is retried by the next sweep; do not hammer a failing provider.
-            this.deps.log?.debug(`${this.deps.label} embedding failed`, { id, err });
-            this.queue.length = 0;
-            this.queued.clear();
-            return;
+        while (this.queue.length && !this.deps.signal.aborted) {
+          const page = this.queue.splice(0, this.deps.embedder()?.embedBatch ? PAGE : 1);
+          const items = page.map((id) => {
+            this.queued.delete(id);
+            return this.deps.get(id);
+          }).filter((item) => item !== null);
+          const keyOf = (item: T) => JSON.stringify([this.deps.subjectOf?.(item), this.deps.memberOf?.(item)]);
+          const groups = Map.groupBy(items, keyOf);
+          let first = true;
+          for (const [key, records] of groups) {
+            // A previous request may have outlived a deletion, retirement or change of subject.
+            const group = first ? records : records.map(({ id }) => this.deps.get(id))
+              .filter((item): item is T => item !== null && keyOf(item) === key);
+            first = false;
+            if (!group.length) continue;
+            const embedder = this.deps.embedder();
+            if (!embedder || this.deps.signal.aborted) return;
+            try {
+              const subject = this.deps.subjectOf?.(group[0]!);
+              const texts = group.map((item) => this.deps.scrub(this.deps.textOf(item)));
+              const vectors = await embedGroup(embedder, texts, subject, this.deps.signal);
+              if (this.deps.signal.aborted) return;
+              if (this.deps.embedder()?.model !== embedder.model) continue;
+              group.forEach((item, i) => {
+                const vector = vectors[i];
+                if (vector) this.deps.save(item, embedder.model, vector);
+              });
+            } catch (err) {
+              this.deps.log?.debug(`${this.deps.label} embedding failed`, { id: group[0]!.id, err });
+              this.queue.length = 0;
+              this.queued.clear();
+              return;
+            }
           }
         }
       } finally {
@@ -174,6 +192,7 @@ export class SemanticIndex {
       pending: (model, after, limit) => repos.episodes.pendingEmbeddings(model, after, limit),
       get: (id) => repos.episodes.getById(id),
       textOf: episodeText,
+      memberOf: (episode) => episode.callerId,
       subjectOf: (episode) => ({ scopeKey: episode.scopeKey }),
       save: (episode, model, vector) => repos.episodes.saveEmbedding(episode, model, vector),
     });
@@ -183,6 +202,7 @@ export class SemanticIndex {
       pending: (model, after, limit) => repos.lessons.pendingEmbeddings(model, after, limit),
       get: (id) => repos.lessons.get(id),
       textOf: (lesson) => (lesson.subject ? `${lesson.subject}: ${lesson.text}` : lesson.text),
+      memberOf: (lesson) => lesson.kind === "member" ? lesson.subject : null,
       subjectOf: (lesson) => (lesson.scopeKey === "global" ? undefined : { scopeKey: lesson.scopeKey }),
       save: (lesson, model, vector) => repos.lessons.saveEmbedding(lesson, model, vector),
     });

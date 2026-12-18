@@ -315,7 +315,7 @@ export class KbIndex {
             if (charge.model === null) charge.model = embedder.model;
             if (charge.until <= now || charge.model !== embedder.model) this.charged.delete(id);
           }
-          const batch = this.kb.pendingEmbeddings(embedder.model, EMBED_BATCH, {
+          const batch = this.kb.pendingEmbeddings(embedder.model, embedder.embedBatch ? EMBED_BATCH : 1, {
             scopes: [...this.held.keys()].filter((key) => key.startsWith("s:")).map((key) => key.slice(2)),
             // A waiting member's documents are the ones still charged to them.
             documents: [...this.charged].filter(([, charge]) => this.held.has(`m:${charge.callerKey}`)).map(([id]) => id),
@@ -324,32 +324,41 @@ export class KbIndex {
             if (this.held.size === 0) this.sweptModel = embedder.model;
             return;
           }
-          for (const chunk of batch) {
-            if (this.deps.signal.aborted) return;
-            try {
-              // Counted against the conversation, and against the member whose request just wrote the document.
-              const charge = this.charged.get(chunk.documentId);
-              const subject: BudgetSubject = { scopeKey: chunk.scopeKey, ...(charge ? { callerKey: charge.callerKey } : {}) };
-              const stop = this.deps.budgetStop?.(subject) ?? null;
-              // The installation's budget stops everything; a conversation's or a member's only their own documents.
-              if (stop === "global" || (stop && this.held.size >= HELD_MAX)) return;
-              if (stop) {
-                // A member stop without a charge cannot be: it would be held as the conversation's.
-                this.held.set(stop === "member" && charge ? `m:${charge.callerKey}` : `s:${chunk.scopeKey}`, now + HOLD_MS);
-                break;
-              }
-              const text = `${chunk.headingPath ? `${chunk.headingPath}\n` : ""}${chunk.text}`.slice(0, EMBED_TEXT_CHARS);
-              const raw = await embedder.embed(this.deps.scrub(text), subject);
-              const vector = raw && quantize(raw);
-              // A chunk the provider returns nothing usable for would be asked again forever: stop this pass.
-              if (!vector) return;
-              if (this.deps.embedder()?.model !== embedder.model) break;
-              this.kb.saveEmbedding(chunk.id, embedder.model, vector, this.now());
-            } catch (err) {
-              // The next tick tries again; a failing provider is not hammered.
-              this.deps.log?.debug("knowledge base embedding failed", { chunkId: chunk.id, err });
-              return;
+          const chunk = batch[0]!;
+          // Re-read pending chunks after each document so a concurrent edit cannot transfer an old charge.
+          const chunks = batch.filter((row) => row.documentId === chunk.documentId && row.scopeKey === chunk.scopeKey);
+          try {
+            // Counted against the conversation, and against the member whose request just wrote the document.
+            const charge = this.charged.get(chunk.documentId);
+            const subject: BudgetSubject = { scopeKey: chunk.scopeKey, ...(charge ? { callerKey: charge.callerKey } : {}) };
+            const stop = this.deps.budgetStop?.(subject) ?? null;
+            // The installation's budget stops everything; a conversation's or a member's only their own documents.
+            if (stop === "global" || (stop && this.held.size >= HELD_MAX)) return;
+            if (stop) {
+              // A member stop without a charge cannot be: it would be held as the conversation's.
+              this.held.set(stop === "member" && charge ? `m:${charge.callerKey}` : `s:${chunk.scopeKey}`, now + HOLD_MS);
+              continue;
             }
+            const texts = chunks.map(({ headingPath, text }) =>
+              this.deps.scrub((headingPath ? headingPath + "\n" + text : text).slice(0, EMBED_TEXT_CHARS)));
+            const vectors = embedder.embedBatch
+              ? await embedder.embedBatch(texts, subject)
+              : [await embedder.embed(texts[0]!, subject)];
+            if (this.deps.signal.aborted) return;
+            if (this.deps.embedder()?.model !== embedder.model) continue;
+            let missing = false;
+            chunks.forEach(({ id }, i) => {
+              const raw = vectors[i];
+              const vector = raw && quantize(raw);
+              if (vector) this.kb.saveEmbedding(id, embedder.model, vector, this.now());
+              else missing = true;
+            });
+            // Save good siblings, then stop before a missing vector is requested forever.
+            if (missing) return;
+          } catch (err) {
+            // The next tick tries again; a failing provider is not hammered.
+            this.deps.log?.debug("knowledge base embedding failed", { chunkId: chunk.id, err });
+            return;
           }
           // New vectors change the stamp of their scope; the next search of that scope reloads it.
         }
