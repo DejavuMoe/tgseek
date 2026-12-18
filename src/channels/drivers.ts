@@ -26,7 +26,7 @@ import type {
   ChannelWebSocketOptions,
 } from "../sdk/types";
 import type { AnyToolSpec } from "../tools/executor";
-import { holdsTool, ToolError, type ToolContext } from "../tools/types";
+import { holdsTool, ToolError, type ToolContext, type ToolRoute } from "../tools/types";
 import type { EgressRoute } from "../web/proxy-router";
 import type { ChannelRegistry } from "./registry";
 import { inboundInstanceId, type ChannelAdapter, type ChannelCapabilities, type ChannelPort, type InboundEvent, type InboundSink } from "./types";
@@ -509,6 +509,10 @@ export class ChannelDriverRegistry {
     const primary = routes[0];
     if (!primary || !this.tools) return;
     const routeOf = (ctx: ToolContext) => entry.routes.get(ctx.scope.instanceId);
+    const asRoute = (route: AnyToolSpec): ToolRoute => ({
+      description: route.description, schema: route.schema, ...(route.parameters ? { parameters: route.parameters } : {}),
+      execute: (args, at) => route.execute(args, at),
+    });
     const dispatcher: AnyToolSpec = {
       name,
       description: primary.description,
@@ -528,16 +532,19 @@ export class ChannelDriverRegistry {
         if (!holdsTool(ctx.caller, name, route.anyOf)) return false;
         return route.visible ? route.visible(ctx) : true;
       },
+      // Instances of one driver may describe a tool differently: the executor offers, parses (once) and runs the
+      // route of the caller's instance, after the checks above.
+      resolve: (ctx) => {
+        const route = routeOf(ctx);
+        return route ? asRoute(route) : null;
+      },
+      // The tool's schema version (DU-97) is taken over these, per conversation or across every instance.
+      routes: () => new Map([...entry.routes].map(([instanceId, route]) => [instanceId, asRoute(route)])),
       async execute(args, ctx) {
+        // The executor runs the resolved route; a caller that does not resolve gets the route without a second parse.
         const route = routeOf(ctx);
         if (!route) throw new ToolError(msg("channels.tool.unavailable", { name }));
-        // Instances of one driver may describe a tool differently: the route's own schema decides.
-        if (route.schema === primary.schema) return route.execute(args, ctx);
-        const parsed = route.schema.safeParse(args);
-        if (!parsed.success) {
-          throw new ToolError(msg("channels.tool.invalidArgs", { issues: parsed.error.issues.slice(0, 3).map((issue: { message: string }) => issue.message).join("; ") }));
-        }
-        return route.execute(parsed.data, ctx);
+        return route.execute(args, ctx);
       },
     };
     entry.unregister = this.tools.register(dispatcher);

@@ -189,8 +189,12 @@ export interface LessonStoreDeps {
   /** Redaction a lesson must pass unchanged (server details, sensitive values). */
   scrub?: (text: string) => string;
   toolExists?: (name: string) => boolean;
-  /** The version of a tool's schema (a hash), null when no such tool is registered now; tool lessons are bound to it. */
-  toolVersion?: (name: string) => string | null;
+  /**
+   * The version of a tool's schema (a hash), null when no such tool is registered now; tool lessons are bound to it.
+   * `scopeKey` is the lesson's reach: a conversation's own version of a tool that differs per channel instance, or,
+   * for `global`, one version across all of them.
+   */
+  toolVersion?: (name: string, scopeKey: string) => string | null;
   skillExists?: (id: string) => boolean;
   /** Similarity by meaning of live lessons to a text (the embedding index); absent or empty: words only. */
   similarities?: (candidates: readonly Lesson[], text: string) => Promise<Map<number, number>>;
@@ -324,7 +328,7 @@ export class LessonStore {
       }, { silent: ctx.confirm === "console" });
       return { status: "pending", event };
     }
-    const subjectVersion = reach.kind === "tool" ? this.deps.toolVersion?.(reach.subject ?? "") ?? "" : "";
+    const subjectVersion = reach.kind === "tool" ? this.deps.toolVersion?.(reach.subject ?? "", reach.scopeKey) ?? "" : "";
     if (rewrites) {
       const updated = lessons.update(rewrites.id, {
         text, confidence: Math.max(rewrites.confidence, confidence), updatedAt: now, ...(subjectVersion ? { subjectVersion } : {}),
@@ -442,7 +446,7 @@ export class LessonStore {
     for (const lesson of live) {
       seen.add(lesson.id);
       if (lesson.kind === "tool" && this.deps.toolVersion) {
-        const version = this.deps.toolVersion(lesson.subject);
+        const version = this.deps.toolVersion(lesson.subject, lesson.scopeKey);
         if (version === null) {
           const since = this.toolMissing.get(lesson.id);
           if (since === undefined) this.toolMissing.set(lesson.id, now);

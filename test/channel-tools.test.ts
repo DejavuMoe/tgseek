@@ -360,6 +360,154 @@ describe("channel-scoped native tools", () => {
     expect((await h.run("alpha:chat:-1")).content).toBe("core");
   });
 
+  test("instances whose tool takes different arguments: each route's own schema describes, parses once and runs (BUG-08)", async () => {
+    // `city*` instances take { city }, `zip*` instances { zip }; the zip schema counts how often it is parsed.
+    const counted = { parses: 0 };
+    const routeTool = (id: string): ChannelToolSpec =>
+      id.startsWith("city")
+        ? demoAction(id, [], {
+          description: `city lookup of ${id}`,
+          schema: z.object({ city: z.string() }),
+          execute: async (args) => ({ instance: id, got: args }),
+        })
+        : demoAction(id, [], {
+          description: `zip lookup of ${id}`,
+          schema: z.object({ zip: z.string().transform((zip) => { counted.parses++; return `zip:${zip}`; }) }),
+          execute: async (args) => ({ instance: id, got: args }),
+        });
+    const propertiesOf = (h: ReturnType<typeof toolHarness>, scopeKey: string) => {
+      const definition = h.executor.getVisibleTools(h.ctx(scopeKey)).find((tool) => tool.name === "demo_action");
+      return { description: definition?.description, properties: Object.keys((definition?.parameters as { properties?: object } | undefined)?.properties ?? {}) };
+    };
+    for (const order of [["city1", "zip1", "zip2"], ["zip1", "city1", "zip2"], ["zip2", "zip1", "city1"]]) {
+      const h = toolHarness();
+      h.drivers.register(registration({ tools: (id) => [routeTool(id)] }, []));
+      for (const id of order) await h.manager.create({ id, platform: "multi", name: id, enabled: true });
+      expect(h.drivers.toolRoutes("demo_action").sort()).toEqual(["city1", "zip1", "zip2"]);
+
+      // What the model is told comes from the route of the caller's instance.
+      expect(propertiesOf(h, "city1:chat:-1")).toEqual({ description: "city lookup of city1", properties: ["city"] });
+      expect(propertiesOf(h, "zip1:chat:-2")).toEqual({ description: "zip lookup of zip1", properties: ["zip"] });
+      expect(propertiesOf(h, "zip2:chat:-3")).toEqual({ description: "zip lookup of zip2", properties: ["zip"] });
+
+      for (const zipInstance of ["zip1", "zip2"]) {
+        counted.parses = 0;
+        const out = await h.run(`${zipInstance}:chat:-2`, { zip: "10001" });
+        expect(out.isError, `${order.join(",")} → ${zipInstance}: ${out.content}`).toBe(false);
+        expect(JSON.parse(out.content)).toEqual({ instance: zipInstance, got: { zip: "zip:10001" } });
+        // Exactly one parse: the executor's, with the route's own schema.
+        expect(counted.parses).toBe(1);
+      }
+      const city = await h.run("city1:chat:-1", { city: "Paris" });
+      expect(city.isError, city.content).toBe(false);
+      expect(JSON.parse(city.content)).toEqual({ instance: "city1", got: { city: "Paris" } });
+      // The other instance's arguments do not pass the route's schema.
+      const wrong = await h.run("city1:chat:-1", { zip: "10001" });
+      expect(wrong.isError).toBe(true);
+      expect(wrong.content).toContain("city");
+      // The visibility rules are those of the route: the tool is still for groups only.
+      expect(h.executor.visibleNames(h.ctx("zip1:dm:5"))).not.toContain("demo_action");
+      expect((await h.executor.execute({ id: "t", name: "demo_action", argumentsJson: '{"zip":"1"}' }, h.ctx("zip1:dm:5"))).refused).toBe("not_visible");
+    }
+  });
+
+  test("a tool's schema version follows the conversation's route, and across routes ignores their order (BUG-08, DU-97)", async () => {
+    // What each instance's tool takes; changed between restarts.
+    const shapes = new Map<string, "city" | "zip" | "postal">([["alpha", "city"], ["beta", "zip"]]);
+    const schemaFor = (shape: string) => z.object({ [shape]: z.string() });
+    const make = (order: string[]) => {
+      const h = toolHarness();
+      h.drivers.register(registration({ tools: (id) => [demoAction(id, [], { schema: schemaFor(shapes.get(id) ?? "city") })] }, []));
+      return { h, start: async () => { for (const id of order) await h.manager.create({ id, platform: "multi", name: id, enabled: true }); } };
+    };
+    const first = make(["alpha", "beta"]);
+    await first.start();
+    const v = (scopeKey?: string) => first.h.executor.schemaVersion("demo_action", scopeKey);
+    const alpha = v("alpha:chat:-1");
+    const beta = v("beta:chat:-2");
+    const global = v();
+    expect(alpha).toMatch(/^[0-9a-f]{16}$/);
+    expect(beta).toMatch(/^[0-9a-f]{16}$/);
+    expect(alpha).not.toBe(beta);
+    expect(global).not.toBe(alpha);
+    expect(global).not.toBe(beta);
+    expect(v("global")).toBe(global);
+    // A conversation of an instance without the tool has no version of it.
+    expect(v("gamma:chat:-3")).toBeNull();
+    expect(first.h.executor.schemaVersion("no_such_tool", "alpha:chat:-1")).toBeNull();
+
+    // The order the instances started in does not matter.
+    const second = make(["beta", "alpha"]);
+    await second.start();
+    expect(second.h.executor.schemaVersion("demo_action")).toBe(global);
+    expect(second.h.executor.schemaVersion("demo_action", "beta:chat:-2")).toBe(beta);
+
+    // Restarting alpha unchanged changes nothing.
+    await first.h.manager.restart("alpha");
+    expect([v("alpha:chat:-1"), v("beta:chat:-2"), v()]).toEqual([alpha, beta, global]);
+
+    // beta now takes { postal }: its own version and the version across routes change, alpha's does not.
+    shapes.set("beta", "postal");
+    await first.h.manager.restart("beta");
+    expect(v("beta:chat:-2")).not.toBe(beta);
+    expect(v("alpha:chat:-1")).toBe(alpha);
+    expect(v()).not.toBe(global);
+
+    // One distinct schema across routes: the plain fingerprint, the same as each route's.
+    shapes.set("beta", "city");
+    await first.h.manager.restart("beta");
+    expect(v()).toBe(alpha);
+    expect(v("beta:chat:-2")).toBe(alpha);
+  });
+
+  test("a tool whose route does not resolve here is not listed, loaded, explained as offered or run (BUG-08)", () => {
+    const executor = createToolExecutor(silentLog);
+    const ran: string[] = [];
+    const route = { description: "probe route", schema: z.object({ n: z.number() }), execute: async (args: unknown) => { ran.push(JSON.stringify(args)); return { ok: true }; } };
+    executor.register({
+      name: "probe_routed", description: "probe", schema: z.object({}), anyOf: ["chat"], scopes: ["chat"], group: "plugin:probe",
+      visible: () => true,
+      resolve: (ctx) => {
+        if (ctx.scope.instanceId === "broken") throw new Error("resolve failed");
+        return ctx.scope.instanceId === "main" ? route : null;
+      },
+      execute: async () => { ran.push("primary"); return { ok: false }; },
+    });
+    // Enough other tools that groups are deferred behind `tool_load`.
+    for (let i = 0; i < 30; i++) {
+      executor.register({ name: `filler_${i}`, description: "filler", schema: z.object({}), anyOf: ["chat"], scopes: ["chat"], group: "plugin:filler", execute: async () => "x" });
+    }
+    const repos = freshRepos();
+    disposers.push(() => repos.db.close());
+    const services = makeServices(repos, makePort(repos).port);
+    const at = (scopeKey: string) => toolCtx(services, { callerId: "5", caps: ["chat"], scopeKey });
+    const here = at(GROUP_SCOPE);
+    // Where it resolves: offered (in its group, behind `tool_load`) and run with the route's schema.
+    expect(executor.visibleNames(here)).toContain("probe_routed");
+    expect(executor.explain(here, undefined, { lane: "lane-here" }).deferred.flatMap((group) => group.tools)).toContain("probe_routed");
+    for (const scopeKey of ["elsewhere:chat:-1", "broken:chat:-1"]) {
+      const ctx = at(scopeKey);
+      expect(executor.visibleNames(ctx)).not.toContain("probe_routed");
+      expect(executor.getVisibleTools(ctx).map((tool) => tool.name)).not.toContain("probe_routed");
+      const explained = executor.explain(ctx, undefined, { lane: `lane-${scopeKey}` });
+      expect(explained.offered).not.toContain("probe_routed");
+      expect(explained.deferred.flatMap((group) => group.tools)).not.toContain("probe_routed");
+      expect(explained.excluded["unavailable:no_route"]).toContain("probe_routed");
+      // `tool_load` attaches what `deferred` lists (above), so it cannot attach this tool here.
+      const runner = executor.runner(ctx, undefined, { lane: `lane-${scopeKey}` });
+      expect(runner.definitions().map((tool) => tool.name)).not.toContain("probe_routed");
+      const surface = { ...ctx, toolSurface: undefined };
+      expect(executor.visibleSpecs(surface).some((spec) => spec.name === "probe_routed")).toBe(false);
+    }
+    return (async () => {
+      const refused = await executor.execute({ id: "t", name: "probe_routed", argumentsJson: '{"n":1}' }, at("elsewhere:chat:-1"));
+      expect(refused).toMatchObject({ isError: true, refused: "not_visible" });
+      const ok = await executor.execute({ id: "t", name: "probe_routed", argumentsJson: '{"n":1}' }, here);
+      expect(ok.isError, ok.content).toBe(false);
+      expect(ran).toEqual(['{"n":1}']);
+    })();
+  });
+
   test("standard RBAC applies per route", async () => {
     const h = toolHarness();
     h.drivers.register(registration({ tools: (id) => [demoAction(id, [], { name: "demo_admin", anyOf: ["mod"] })] }, []));

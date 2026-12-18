@@ -94,14 +94,14 @@ afterEach(async () => {
 
 type Setup = (api: PluginApi<Record<string, never>>) => void | Promise<void>;
 
-function world(permissions: Partial<PluginPermissions>, setup: Setup, risk: "safe" | "standard" | "elevated" = "elevated") {
+function world(permissions: Partial<PluginPermissions>, setup: Setup, risk: "safe" | "standard" | "elevated" = "elevated", timeoutMs = 50) {
   const repos = freshRepos({ owner: true });
   const tools = new ToolExecutor([], silentLog);
   const playbooks = new PlaybookRegistry();
   const secrets = new SecretsVault(repos.secrets, { key: TEST_KEY });
   const http = new ReadOnlyHttpClient({ isAllowedIp: allowLocal });
   const scopes = new PluginScopes(repos.pluginScopes);
-  const hooks = new PluginHooks({ scopes, log: silentLog, timeoutMs: 50 });
+  const hooks = new PluginHooks({ scopes, log: silentLog, timeoutMs });
   const { port, fake } = makePort(repos);
   const ctx = createKernel({
     repos, tools, playbooks, secrets, http, tasks: new TaskTracker(), log: silentLog,
@@ -292,6 +292,214 @@ describe("where a handler may act", () => {
     expect(performance.now() - started).toBeLessThan(DRAIN_TIMEOUT_MS + 3_000);
     expect(w.hooks.has("message")).toBe(false);
   }, 20_000);
+});
+
+// ---------------------------------------------------------------- events during set-up or a reload (BUG-33)
+
+describe("an event that arrives while the plugin is starting or stopping", () => {
+  const message = (text: string) => ({ scopeKey: GROUP, messageId: `m-${text}`, sender: { id: "7", name: "Alice" }, text, attachments: [], at: 1 });
+
+  /** A reader whose set-up waits for `release` after it subscribed; its handler takes `handlerMs`. */
+  function slowStart(timeoutMs = 50, handlerMs = 0) {
+    const heard: string[] = [];
+    const setup = Promise.withResolvers<void>();
+    const w = world({ automation: ["observe:message"] }, async (api) => {
+      api.on("message", async (event) => {
+        heard.push(event.text);
+        if (handlerMs) await Bun.sleep(handlerMs);
+      });
+      await setup.promise;
+    }, "elevated", timeoutMs);
+    w.scopes.set("probe", GROUP, true, "test");
+    return { w, heard, release: () => setup.resolve(), fail: (err: Error) => setup.reject(err) };
+  }
+
+  test("is delivered once set-up finishes within the handler's time", async () => {
+    const { w, heard, release } = slowStart();
+    const enabling = w.manager.enable("probe");
+    for (let i = 0; i < 100 && !w.hooks.has("message"); i++) await Bun.sleep(1);
+    expect(w.hooks.has("message")).toBe(true);
+    w.hooks.emit("message", GROUP, message("early"));
+    await Bun.sleep(10);
+    expect(heard).toEqual([]);
+    release();
+    await enabling;
+    await w.hooks.idle();
+    expect(heard).toEqual(["early"]);
+    expect(w.hooks.stats("probe")).toEqual({ delivered: 1, failed: 0, timedOut: 0, dropped: 0 });
+  });
+
+  test("one deadline covers the wait for set-up and the handler (review of BUG-33)", async () => {
+    // 70 ms of set-up and a 70 ms handler fit a 100 ms budget each, but not together.
+    const { w, heard, release } = slowStart(100, 70);
+    const enabling = w.manager.enable("probe");
+    for (let i = 0; i < 100 && !w.hooks.has("message"); i++) await Bun.sleep(1);
+    w.hooks.emit("message", GROUP, message("late"));
+    await Bun.sleep(70);
+    release();
+    await enabling;
+    await w.hooks.idle();
+    expect(heard).toEqual(["late"]);
+    expect(w.hooks.stats("probe")).toEqual({ delivered: 0, failed: 0, timedOut: 1, dropped: 0 });
+  });
+
+  test("switched off in the conversation while set-up ran: the handler is not called and nothing counts as delivered", async () => {
+    const { w, heard, release } = slowStart();
+    const enabling = w.manager.enable("probe");
+    for (let i = 0; i < 100 && !w.hooks.has("message"); i++) await Bun.sleep(1);
+    w.hooks.emit("message", GROUP, message("revoked"));
+    await Bun.sleep(5);
+    w.scopes.set("probe", GROUP, false, "test");
+    release();
+    await enabling;
+    await w.hooks.idle();
+    expect(heard).toEqual([]);
+    expect(w.hooks.stats("probe")).toEqual({ delivered: 0, failed: 0, timedOut: 0, dropped: 0 });
+  });
+
+  test("events that time out while set-up stalls leave no timer, listener or wait behind", async () => {
+    const live = new Set<unknown>();
+    const realSet = globalThis.setTimeout;
+    const realClear = globalThis.clearTimeout;
+    let listeners = 0;
+    const realAdd = AbortSignal.prototype.addEventListener;
+    const realRemove = AbortSignal.prototype.removeEventListener;
+    const { w, heard, release } = slowStart(20);
+    const enabling = w.manager.enable("probe");
+    for (let i = 0; i < 100 && !w.hooks.has("message"); i++) await Bun.sleep(1);
+    globalThis.setTimeout = ((fn: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+      const id = realSet(() => { live.delete(id); fn(...args); }, ms);
+      live.add(id);
+      return id;
+    }) as typeof setTimeout;
+    globalThis.clearTimeout = ((id: Parameters<typeof clearTimeout>[0]) => { live.delete(id); realClear(id); }) as typeof clearTimeout;
+    AbortSignal.prototype.addEventListener = function (this: AbortSignal, ...args: Parameters<AbortSignal["addEventListener"]>) {
+      if (args[0] === "abort") listeners++;
+      return realAdd.apply(this, args);
+    };
+    AbortSignal.prototype.removeEventListener = function (this: AbortSignal, ...args: Parameters<AbortSignal["removeEventListener"]>) {
+      if (args[0] === "abort") listeners--;
+      return realRemove.apply(this, args);
+    };
+    try {
+      for (let i = 0; i < 20; i++) w.hooks.emit("message", GROUP, message(`stalled-${i}`));
+      await w.hooks.idle();
+      expect(w.hooks.stats("probe")).toEqual({ delivered: 0, failed: 0, timedOut: 0, dropped: 20 });
+      // Every timer it started was cleared or has fired, and every abort listener it added was removed again.
+      expect(live.size).toBe(0);
+      expect(listeners).toBe(0);
+    } finally {
+      globalThis.setTimeout = realSet;
+      globalThis.clearTimeout = realClear;
+      AbortSignal.prototype.addEventListener = realAdd;
+      AbortSignal.prototype.removeEventListener = realRemove;
+    }
+    release();
+    await enabling;
+    await w.hooks.idle();
+    expect(heard).toEqual([]);
+    w.hooks.emit("message", GROUP, message("running"));
+    await w.hooks.idle();
+    expect(heard).toEqual(["running"]);
+  });
+
+  test("the hooks hand a ready check a signal that ends with the event, whatever it answered", async () => {
+    const hooks = new PluginHooks({ scopes: { isEnabled: () => true }, log: silentLog, timeoutMs: 30 });
+    const signals: AbortSignal[] = [];
+    let answer: boolean | "never" = "never";
+    const got: string[] = [];
+    hooks.on("message", "p", (event) => { got.push(event.text); }, (signal) => {
+      signals.push(signal);
+      if (answer === "never") return new Promise<boolean>((resolve) => signal.addEventListener("abort", () => resolve(false), { once: true }));
+      return answer;
+    });
+    hooks.emit("message", GROUP, message("a"));
+    await hooks.idle();
+    answer = true;
+    hooks.emit("message", GROUP, message("b"));
+    await hooks.idle();
+    answer = false;
+    hooks.emit("message", GROUP, message("c"));
+    await hooks.idle();
+    expect(got).toEqual(["b"]);
+    expect(hooks.stats("p")).toEqual({ delivered: 1, failed: 0, timedOut: 0, dropped: 2 });
+    expect(signals).toHaveLength(3);
+    expect(signals.every((signal) => signal.aborted)).toBe(true);
+  });
+
+  test("is counted as dropped when set-up does not finish in time, or fails", async () => {
+    const stalled = slowStart();
+    const enabling = stalled.w.manager.enable("probe");
+    for (let i = 0; i < 100 && !stalled.w.hooks.has("message"); i++) await Bun.sleep(1);
+    stalled.w.hooks.emit("message", GROUP, message("too early"));
+    // The world's handlers have 50 ms: the wait for set-up is bounded by the same time.
+    await stalled.w.hooks.idle();
+    expect(stalled.w.hooks.stats("probe")).toEqual({ delivered: 0, failed: 0, timedOut: 0, dropped: 1 });
+    stalled.release();
+    await enabling;
+    await stalled.w.hooks.idle();
+    expect(stalled.heard).toEqual([]);
+    // Once it runs, events reach it as usual.
+    stalled.w.hooks.emit("message", GROUP, message("later"));
+    await stalled.w.hooks.idle();
+    expect(stalled.heard).toEqual(["later"]);
+    expect(stalled.w.hooks.stats("probe")).toMatchObject({ delivered: 1, dropped: 1 });
+
+    const failing = slowStart();
+    const failed = failing.w.manager.enable("probe");
+    for (let i = 0; i < 100 && !failing.w.hooks.has("message"); i++) await Bun.sleep(1);
+    // Every event queued for the mount that failed is counted once, also after the failure withdrew its scopes.
+    for (const text of ["never-1", "never-2", "never-3"]) failing.w.hooks.emit("message", GROUP, message(text));
+    failing.fail(new Error("set-up failed"));
+    await expect(failed).rejects.toThrow("set-up failed");
+    await failing.w.hooks.idle();
+    expect(failing.heard).toEqual([]);
+    expect(failing.w.hooks.stats("probe")).toEqual({ delivered: 0, failed: 0, timedOut: 0, dropped: 3 });
+  });
+
+  test("that waited for a mount that has since been stopped is counted as dropped, not handled", async () => {
+    const heard: string[] = [];
+    const gate = Promise.withResolvers<void>();
+    const w = world({ automation: ["observe:message"] }, (api) => {
+      api.on("message", async (event) => {
+        heard.push(event.text);
+        if (event.text === "first") await gate.promise;
+      });
+    });
+    await w.manager.enable("probe");
+    w.scopes.set("probe", GROUP, true, "test");
+    w.hooks.emit("message", GROUP, message("first"));
+    w.hooks.emit("message", GROUP, message("second"));
+    w.hooks.emit("message", GROUP, message("third"));
+    await Bun.sleep(5);
+    // The plugin stops (a disable, or the first half of a reload) while "second" and "third" wait in its queue.
+    const stopping = w.manager.disable("probe");
+    gate.resolve();
+    await stopping;
+    await w.hooks.idle();
+    expect(heard).toEqual(["first"]);
+    expect(w.hooks.stats("probe")).toMatchObject({ dropped: 2 });
+  });
+
+  test("switched off only in the conversation while events wait: nothing is handled and nothing counts as dropped", async () => {
+    const heard: string[] = [];
+    const gate = Promise.withResolvers<void>();
+    const w = world({ automation: ["observe:message"] }, (api) => {
+      api.on("message", async (event) => {
+        heard.push(event.text);
+        if (event.text === "first") await gate.promise;
+      });
+    });
+    await w.manager.enable("probe");
+    w.scopes.set("probe", GROUP, true, "test");
+    for (const text of ["first", "second", "third"]) w.hooks.emit("message", GROUP, message(text));
+    await Bun.sleep(5);
+    w.scopes.set("probe", GROUP, false, "test");
+    gate.resolve();
+    await w.hooks.idle();
+    expect(heard).toEqual(["first"]);
+    expect(w.hooks.stats("probe")).toEqual({ delivered: 1, failed: 0, timedOut: 0, dropped: 0 });
+  });
 });
 
 // ---------------------------------------------------------------- scheduled jobs
