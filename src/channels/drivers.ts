@@ -233,6 +233,7 @@ function minimalChannelTool(spec: ChannelToolSpec, pluginId: string, instanceSig
 
 export class ChannelDriverRegistry {
   private readonly drivers = new Map<string, DriverRegistration>();
+  private readonly creating = new Map<AbortController, DriverRegistration>();
   private readonly running = new Map<string, Running>();
   /** Serializes start/stop per instance id, so an upgrade never overlaps two adapters of one account. */
   private readonly chains = new Map<string, Promise<unknown>>();
@@ -264,6 +265,9 @@ export class ChannelDriverRegistry {
     return async () => {
       if (this.drivers.get(platform) !== registration) return;
       this.drivers.delete(platform);
+      for (const [controller, owner] of this.creating) {
+        if (owner === registration) controller.abort(new Error("channel driver removed"));
+      }
       const owned = [...this.running].filter(([, entry]) => entry.registration === registration).map(([id]) => id);
       await Promise.all(owned.map((id) => this.apply(id)));
       this.log?.info("channel driver removed", { platform, plugin: registration.pluginId });
@@ -337,6 +341,7 @@ export class ChannelDriverRegistry {
   /** Stops every running instance (shutdown). Never throws. */
   async stopAll(): Promise<void> {
     this.drivers.clear();
+    for (const controller of this.creating.keys()) controller.abort(new Error("channel registry stopped"));
     await Promise.allSettled([...this.running.keys()].map((id) => this.apply(id)));
   }
 
@@ -597,7 +602,17 @@ export class ChannelDriverRegistry {
           this.saveStatus(instanceId, status);
         },
       };
-      adapter = await registration.driver.createInstance(registration.context(base));
+      this.creating.set(controller, registration);
+      try {
+        adapter = await registration.driver.createInstance(registration.context(base));
+      } finally {
+        this.creating.delete(controller);
+      }
+      if (controller.signal.aborted || this.drivers.get(row.platform) !== registration) {
+        controller.abort();
+        await adapter.stop();
+        return this.saveStatus(instanceId, { state: "unavailable" });
+      }
       core = composeChannelAdapter(row.id, registration.driver, adapter);
       ({ unbind: unbindTools, names: toolNames } = this.bindTools(registration, base, adapter));
       try {
@@ -607,6 +622,7 @@ export class ChannelDriverRegistry {
         throw err;
       }
     } catch (err) {
+      if (controller.signal.aborted) return this.saveStatus(instanceId, { state: "unavailable" });
       controller.abort(err);
       this.log?.warn("channel instance was not created", { instanceId, platform: row.platform, err });
       return this.saveStatus(instanceId, { state: "error", error: errorText(err) });

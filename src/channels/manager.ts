@@ -169,9 +169,10 @@ export class ChannelManager {
     return this.deps.drivers.handleWebSocketUpgrade(id, req);
   }
 
-  private parse(platform: string, config: unknown): Record<string, unknown> {
+  private parse(platform: string, config: Record<string, unknown>): Record<string, unknown> {
     try {
-      return this.deps.drivers.parseConfig(platform, config);
+      this.deps.drivers.parseConfig(platform, config);
+      return config;
     } catch (err) {
       if (err instanceof ChannelDriverError) throw new ChannelManagerError(err.message, 400, "CHANNEL_CONFIG_INVALID");
       throw err;

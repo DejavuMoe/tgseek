@@ -162,15 +162,17 @@ export function playbookToolRunner(tools: ReadonlyArray<PlaybookTool<any>>, onRu
         onRun?.(call.name, false);
         return { content: `Invalid arguments: ${parsed.error.issues.map((i: z.core.$ZodIssue) => `${i.path.join(".") || "(arguments)"}: ${i.message}`).join("; ")}`, isError: true };
       }
+      let content: string;
       try {
         const result = await tool.run(parsed.data);
-        const text = typeof result === "string" ? result : JSON.stringify(result);
-        onRun?.(call.name, true);
-        return { content: text.length > MAX_TOOL_RESULT_CHARS ? `${text.slice(0, MAX_TOOL_RESULT_CHARS)}…(truncated)` : text, isError: false };
+        const text = typeof result === "string" ? result : JSON.stringify(result) ?? "null";
+        content = text.length > MAX_TOOL_RESULT_CHARS ? `${text.slice(0, MAX_TOOL_RESULT_CHARS)}…(truncated)` : text;
       } catch (err) {
         onRun?.(call.name, false);
         return { content: `The tool failed: ${err instanceof Error ? err.message : String(err)}`, isError: true };
       }
+      onRun?.(call.name, true);
+      return { content, isError: false };
     },
   };
 }
