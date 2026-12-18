@@ -94,6 +94,8 @@ export interface InstanceBase {
   instance: ChannelInstance;
   config: unknown;
   signal: AbortSignal;
+  /** Fires after adapter.stop has finished flushing instance data. */
+  disposed: AbortSignal;
   http: ChannelHttp;
   /** Outbound WebSockets: only the plugin's hosts, through the proxy the instance's mode asks for. */
   ws: ChannelWebSocket;
@@ -159,7 +161,7 @@ function errorText(err: unknown): string {
 }
 
 /** The core channel of one driver instance: split ports folded into one `ChannelPort`. */
-export function composeChannelAdapter(instanceId: string, driver: AnyChannelDriver, adapter: DriverAdapter): ChannelAdapter {
+export function composeChannelAdapter(instanceId: string, driver: AnyChannelDriver, adapter: DriverAdapter, stop = () => adapter.stop()): ChannelAdapter {
   const source = adapter.port;
   if (typeof adapter.start !== "function" || typeof adapter.stop !== "function" || typeof source?.send !== "function") {
     throw new ChannelDriverError(`driver ${driver.platform} returned an adapter without start, stop or port.send`);
@@ -211,7 +213,7 @@ export function composeChannelAdapter(instanceId: string, driver: AnyChannelDriv
     },
     async stop() {
       started = false;
-      await adapter.stop();
+      await stop();
     },
   };
 }
@@ -233,6 +235,7 @@ function minimalChannelTool(spec: ChannelToolSpec, pluginId: string, instanceSig
 
 export class ChannelDriverRegistry {
   private readonly drivers = new Map<string, DriverRegistration>();
+  private readonly creating = new Map<AbortController, DriverRegistration>();
   private readonly running = new Map<string, Running>();
   /** Serializes start/stop per instance id, so an upgrade never overlaps two adapters of one account. */
   private readonly chains = new Map<string, Promise<unknown>>();
@@ -264,6 +267,9 @@ export class ChannelDriverRegistry {
     return async () => {
       if (this.drivers.get(platform) !== registration) return;
       this.drivers.delete(platform);
+      for (const [controller, owner] of this.creating) {
+        if (owner === registration) controller.abort(new Error("channel driver removed"));
+      }
       const owned = [...this.running].filter(([, entry]) => entry.registration === registration).map(([id]) => id);
       await Promise.all(owned.map((id) => this.apply(id)));
       this.log?.info("channel driver removed", { platform, plugin: registration.pluginId });
@@ -337,6 +343,7 @@ export class ChannelDriverRegistry {
   /** Stops every running instance (shutdown). Never throws. */
   async stopAll(): Promise<void> {
     this.drivers.clear();
+    for (const controller of this.creating.keys()) controller.abort(new Error("channel registry stopped"));
     await Promise.allSettled([...this.running.keys()].map((id) => this.apply(id)));
   }
 
@@ -566,6 +573,7 @@ export class ChannelDriverRegistry {
     if (!registration || registration.pluginId !== row.pluginId) return this.saveStatus(instanceId, { state: "unavailable", error: "its channel plugin is not enabled" });
 
     const controller = new AbortController();
+    const disposed = new AbortController();
     let reported = false;
     let core: ChannelAdapter;
     let adapter: DriverAdapter;
@@ -577,6 +585,7 @@ export class ChannelDriverRegistry {
         instance: row,
         config,
         signal: controller.signal,
+        disposed: disposed.signal,
         http: this.httpFor(registration, row),
         ws: this.wsFor(registration, row),
         webhookPath: channelWebhookPath(row.id),
@@ -597,8 +606,24 @@ export class ChannelDriverRegistry {
           this.saveStatus(instanceId, status);
         },
       };
-      adapter = await registration.driver.createInstance(registration.context(base));
-      core = composeChannelAdapter(row.id, registration.driver, adapter);
+      this.creating.set(controller, registration);
+      try {
+        adapter = await registration.driver.createInstance(registration.context(base));
+      } finally {
+        this.creating.delete(controller);
+      }
+      // Shutdown and driver removal may ask the same adapter to stop concurrently.
+      let stopping: Promise<void> | undefined;
+      const stop = () => stopping ??= (async () => {
+        controller.abort();
+        try { await adapter.stop(); }
+        finally { disposed.abort(); }
+      })();
+      if (controller.signal.aborted || this.drivers.get(row.platform) !== registration) {
+        await stop();
+        return this.saveStatus(instanceId, { state: "unavailable" });
+      }
+      core = composeChannelAdapter(row.id, registration.driver, adapter, stop);
       ({ unbind: unbindTools, names: toolNames } = this.bindTools(registration, base, adapter));
       try {
         this.channels.register(core);
@@ -607,6 +632,8 @@ export class ChannelDriverRegistry {
         throw err;
       }
     } catch (err) {
+      disposed.abort();
+      if (controller.signal.aborted) return this.saveStatus(instanceId, { state: "unavailable" });
       controller.abort(err);
       this.log?.warn("channel instance was not created", { instanceId, platform: row.platform, err });
       return this.saveStatus(instanceId, { state: "error", error: errorText(err) });

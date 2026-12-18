@@ -96,6 +96,7 @@ export {
   ConnectorHttpError,
   ConnectorTooLargeError,
   PluginBudgetError,
+  PluginHttpError,
   PluginPermissionError,
   PluginScopeError,
   PluginStorageError,
@@ -131,7 +132,7 @@ export {
 } from "./manifest";
 export type { PermissionDomain, PluginCategory, PluginManifest, PluginPermissions, PluginRisk } from "./manifest";
 
-export { PLUGIN_MEMORY_CATEGORIES } from "./plugin";
+export { BUTTONS_PER_ROW, PLUGIN_MEMORY_CATEGORIES, STORAGE_KEY_CHARS } from "./plugin";
 export type {
   AnyChannelDriver,
   AnyKbImporter,

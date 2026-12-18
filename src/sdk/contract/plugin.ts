@@ -21,6 +21,9 @@ import type { PermissionDomain, PluginCategory, PluginPermissions, PluginRisk, P
 import type { AnalysisMessage, AnalysisToolRunner, PlaybookShape } from "./playbook";
 import type { Capability, Locale, PlatformId, ScopeType } from "./scope";
 
+export const BUTTONS_PER_ROW = 8;
+export const STORAGE_KEY_CHARS = 200;
+
 export type LogFields = Record<string, unknown>;
 
 export interface PluginLogger {

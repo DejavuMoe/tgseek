@@ -187,7 +187,7 @@ type Http = Pick<ReadOnlyHttpClient, "getBytes" | "assertPublicDestination">;
 
 export interface MarketplaceOptions {
   /** Where marketplace skills are installed; without it a skill item cannot be installed. */
-  skills?: Pick<SkillManager, "get" | "list" | "create" | "update">;
+  skills?: Pick<SkillManager, "get" | "list" | "create" | "update" | "onDelete">;
   /** The running core version (default: the build's own). */
   coreVersion?: string;
   /** Retired items (default: the list compiled into the core, extended by the official index). */
@@ -208,6 +208,12 @@ export class MarketplaceService {
     private readonly options: MarketplaceOptions = {},
   ) {
     this.retirements = options.retirements ?? new RetirementRegistry();
+    if (options.skills) options.skills.onDelete = (id) => {
+      const versions = this.skillVersions();
+      if (!Object.hasOwn(versions, id)) return;
+      delete versions[id];
+      this.settings.set(SKILL_VERSIONS_KEY, JSON.stringify(versions));
+    };
   }
 
   /** A retired item of the official source: still listed by an index that was not cleaned up yet, but no longer offered. */
@@ -311,7 +317,8 @@ export class MarketplaceService {
       .sort((a, b) => Number(b.id === plugin.installed!.sourceId) - Number(a.id === plugin.installed!.sourceId));
     let best: { sourceId: string; item: MarketplacePluginItem } | null = null;
     for (const source of sources) {
-      const item = (await this.indexOf(source, false)).items.find((entry): entry is MarketplacePluginItem => entry.kind !== "skill" && entry.id === pluginId);
+      const item = (await this.indexOf(source, false)).items.find((entry): entry is MarketplacePluginItem =>
+        entry.kind === "plugin" && entry.id === pluginId && isCoreCompatible(entry.minCoreVersion, this.coreVersion));
       if (!item || this.retired(source.id, item) || compareVersions(item.version, best?.item.version ?? plugin.version ?? "0.0.0") <= 0) continue;
       best = { sourceId: source.id, item };
     }
@@ -424,7 +431,7 @@ export class MarketplaceService {
   /** Installed skills with the marketplace version they came from (`0.0.0` for one made by hand). */
   private installedSkills(): Map<string, string> {
     const versions = this.skillVersions();
-    return new Map((this.options.skills?.list() ?? []).map((skill) => [skill.id, versions[skill.id] ?? "0.0.0"]));
+    return new Map((this.options.skills?.list() ?? []).map((skill) => [skill.id, (skill.sourceUrl ? versions[skill.id] : null) ?? "0.0.0"]));
   }
 
   private skillVersions(): Record<string, string> {

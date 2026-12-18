@@ -12,6 +12,11 @@ export class PluginToolError extends ToolError {
   }
 }
 
+/** The plugin or channel stopped before its HTTP request could complete. */
+export class PluginHttpError extends PluginToolError {
+  override name = "PluginHttpError";
+}
+
 /** A storage call broke a limit of the plugin key/value store. */
 export class PluginStorageError extends LocalizedError {
   override name = "PluginStorageError";

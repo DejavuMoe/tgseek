@@ -1899,12 +1899,12 @@ test("compiled plugins are switched, configured and reloaded through the engine;
   expect(repos.plugins.get("ext-demo")).toMatchObject({ config: { limit: 7 } });
 
   const enabled = await browser.call("plugins/ext-demo/enable", "POST");
-  expect(await plugin(enabled)).toMatchObject({ enabled: true, active: true, state: "active", generation: 1, config: { limit: 7, fail: false } });
+  expect(await plugin(enabled)).toMatchObject({ enabled: true, active: true, state: "active", generation: 1, config: { limit: 7 } });
   expect(repos.plugins.get("ext-demo")).toMatchObject({ enabled: true });
   const reload = await browser.call("plugins/ext-demo/reload", "POST");
   expect(reload.status).toBe(200);
   expect(await plugin(reload)).toMatchObject({ risk: "safe", state: "active", generation: 2,
-    lastMountedAt: expect.any(Number), lastStoppedAt: expect.any(Number), lastError: null, config: { limit: 7, fail: false } });
+    lastMountedAt: expect.any(Number), lastStoppedAt: expect.any(Number), lastError: null, config: { limit: 7 } });
 
   expect(await (await browser.call("playbooks")).json()).toMatchObject({
     playbooks: [{ id: "ext-watch", plugin: "扩展示例", pluginId: "ext-demo", registered: true }],
@@ -1925,7 +1925,7 @@ test("compiled plugins are switched, configured and reloaded through the engine;
   expect(failure.error).toStartWith("The plugin did not start: setup failed with");
   expect(failure.error).not.toContain("ext-private-token-123");
   expect(await (await browser.call("plugins")).json()).toMatchObject({
-    plugins: [{ enabled: true, active: true, state: "active", lastError: { code: "mount_failed", message: expect.any(String), at: expect.any(Number) }, config: { limit: 7, fail: false } }],
+    plugins: [{ enabled: true, active: true, state: "active", lastError: { code: "mount_failed", message: expect.any(String), at: expect.any(Number) }, config: { limit: 7 } }],
   });
   expect(registry.get("ext-watch")?.pluginId).toBe("ext-demo");
 

@@ -81,7 +81,7 @@ describe("ChannelManager", () => {
     drivers.register(registration);
     expect(manager.drivers()).toMatchObject([{ platform: "multi", pluginId: "multi-plugin", configSchema: { type: "object" }, secretKinds: ["multi_token"] }]);
 
-    // Settings are validated against the driver's Zod schema; the defaults are stored.
+    // Settings are validated against the driver's Zod schema; the preview shows defaults, while stored inputs remain unchanged.
     expect(manager.validateConfig("multi", { token: "abc" })).toEqual({ ok: true, config: { token: "abc", mode: "poll" } });
     expect(manager.validateConfig("multi", { token: "x" })).toMatchObject({ ok: false, error: expect.stringContaining("token") });
     expect(manager.validateConfig("nope", {})).toMatchObject({ ok: false });
@@ -95,7 +95,7 @@ describe("ChannelManager", () => {
 
     const alpha = await manager.create({ id: "alpha", platform: "multi", name: "A", config: { token: "aaa" }, enabled: true });
     const beta = await manager.create({ id: "beta", platform: "multi", name: "B", config: { token: "bbb", mode: "hook" }, enabled: true, proxyMode: "direct" });
-    expect(alpha).toMatchObject({ id: "alpha", state: "running", running: true, driverAvailable: true, config: { token: "aaa", mode: "poll" }, webhookPath: "/webhooks/channel/alpha", wsPath: "/ws/channel/alpha" });
+    expect(alpha).toMatchObject({ id: "alpha", state: "running", running: true, driverAvailable: true, config: { token: "aaa" }, webhookPath: "/webhooks/channel/alpha", wsPath: "/ws/channel/alpha" });
     expect(beta).toMatchObject({ id: "beta", state: "running", proxyMode: "direct", config: { mode: "hook" } });
     await expect(manager.create({ id: "beta", platform: "multi", name: "B2", config: { token: "bbb" } })).rejects.toMatchObject({ code: "CHANNEL_EXISTS" });
     // A created-but-disabled instance stays off.
@@ -144,7 +144,7 @@ describe("ChannelManager", () => {
     expect(events.slice(-2)).toEqual(["stop:beta", "start:beta"]);
     expect(contexts.get("beta")).not.toBe(before);
     await expect(manager.update("beta", { config: { token: "" } })).rejects.toMatchObject({ code: "CHANNEL_CONFIG_INVALID" });
-    expect(await manager.update("beta", { config: { token: "newtoken" }, name: "Beta" })).toMatchObject({ name: "Beta", config: { token: "newtoken", mode: "poll" }, state: "running" });
+    expect(await manager.update("beta", { config: { token: "newtoken" }, name: "Beta" })).toMatchObject({ name: "Beta", config: { token: "newtoken" }, state: "running" });
     expect(await manager.start("alpha")).toMatchObject({ enabled: true, state: "running" });
     expect(contexts.get("alpha")).not.toBe(a);
 
