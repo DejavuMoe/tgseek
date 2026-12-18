@@ -569,3 +569,75 @@ describe("review follow-ups", () => {
     expect(w.runs).toEqual([job.id]);
   });
 });
+
+describe("second review follow-ups", () => {
+  test("a schedule put in place while the failure notice is prepared is not paused for the old run", async () => {
+    const w = world();
+    const job = w.scheduler.create(w.input({ jobKind: "agent", instructionPrompt: "x" }));
+    // The notice is slow to prepare (a send to the creator, say); the schedule is replaced meanwhile.
+    const s = w.scheduler as unknown as { failureNotice: (...args: unknown[]) => Promise<unknown> };
+    const prepare = s.failureNotice.bind(w.scheduler);
+    const noticing = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<void>();
+    s.failureNotice = async (...args) => {
+      noticing.resolve();
+      await held.promise;
+      return prepare(...args);
+    };
+    w.failRuns(() => new JobPermanentError(msg("jobs.error.noUrls")));
+    expect(w.scheduler.runNow(job.id)).toBe(true);
+    await noticing.promise;
+    await w.scheduler.update(job.id, { cronExpr: "0 9 * * *" });
+    held.resolve();
+    await w.tasks.idle(2000);
+    expect(w.repos.jobs.get(job.id)).toMatchObject({ enabled: true, cronExpr: "0 9 * * *" });
+    expect(w.scheduler.nextRun(job.id)).not.toBeNull();
+  });
+
+  test("a paused interrupted one-time job changed and switched on in one update stays closed", async () => {
+    const w = world();
+    // Run by hand ahead of its time, and cut by a restart: switched on again, it is closed, not scheduled a second time.
+    const job = w.repos.jobs.create(w.input({ jobKind: "agent", cronExpr: null, runAt: Date.now() + HOUR, instructionPrompt: "x" }));
+    w.repos.jobs.setEnabled(job.id, false);
+    w.repos.jobs.saveState(job.id, { runStartedAt: Date.now() - 10 * 60_000 });
+    const out = await w.manage(w.owner, { action: "update", jobId: job.id, title: "New", enabled: true });
+    expect(out.isError).toBe(false);
+    expect(out.data.scheduling).toBe("closed_missed");
+    expect(w.repos.jobs.get(job.id)).toMatchObject({ title: "New", enabled: false });
+    await w.tasks.idle(2000);
+    expect(w.runs).toEqual([]);
+  });
+
+  test("moving an enabled curfew is refused when the target group got one while its lock was being lifted", async () => {
+    const w = world();
+    const curfew = (scopeKey: string) => w.input({ jobKind: "mod_curfew", cronExpr: null, scopeKey, params: { start: "23:00", end: "07:00" } });
+    const a = w.scheduler.create(curfew(GROUP_SCOPE));
+    await w.tasks.idle(2000);
+    expect(w.scheduler.nextRun(a.id)).not.toBeNull();
+    // A run of it is still going, so the move waits for it to end.
+    const run = w.hold();
+    expect(w.scheduler.runNow(a.id)).toBe(true);
+    await run.begun;
+    const moving = w.manage(w.owner, { action: "update", jobId: a.id, target: ELSEWHERE_ID });
+    while (w.scheduler.nextRun(a.id) !== null) await Bun.sleep(1);
+    const b2 = w.scheduler.create(curfew(ELSEWHERE));
+    run.release();
+    const out = await moving;
+    expect(out.isError).toBe(true);
+    expect(out.content).toContain("already has an enabled");
+    await w.tasks.idle(2000);
+    expect(w.repos.jobs.list(ELSEWHERE).filter((j) => j.enabled && j.jobKind === "mod_curfew").map((j) => j.id)).toEqual([b2.id]);
+    expect(w.repos.jobs.get(a.id)).toMatchObject({ scopeKey: GROUP_SCOPE, enabled: true });
+    expect(w.scheduler.nextRun(a.id)).not.toBeNull();
+  });
+
+  test("a change and the switch that comes with it are written together or not at all", async () => {
+    const w = world();
+    const job = w.repos.jobs.create(w.input({ title: "Old" }));
+    w.repos.jobs.setEnabled(job.id, false);
+    w.repos.db.run("CREATE TRIGGER refuse_enable BEFORE UPDATE OF enabled ON scheduled_jobs WHEN NEW.enabled = 1 BEGIN SELECT RAISE(ABORT, 'refused'); END");
+    await expect(w.scheduler.update(job.id, { title: "New", cronExpr: "0 8 * * *" }, { enable: true })).rejects.toThrow("refused");
+    expect(w.repos.jobs.get(job.id)).toMatchObject({ title: "Old", cronExpr: "0 22 * * *", enabled: false });
+    expect(w.scheduler.nextRun(job.id)).toBeNull();
+  });
+});
