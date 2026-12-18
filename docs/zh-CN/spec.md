@@ -2,7 +2,7 @@
 
 [English](../spec.md) | 简体中文
 
-* **规范版本**：`v3.6.0`——对应 tgseek `v0.6.x`（见 [roadmap.md](roadmap.md)）
+* **规范版本**：`v3.6.0`——对应 tgseek `v0.6.x`，当前发布版 `v0.6.12`（见 [roadmap.md](roadmap.md)）
 * **运行时**：Bun `1.4.5` 上的 TypeScript，以 `bun build --target=bun` 打包产物（`dist/index.js`）发布；`bun:sqlite`，WAL 模式
 * **容器**：构建阶段 `jdxcode/mise:<version>-debian`（运行在 `$BUILDPLATFORM`）→ 运行阶段 `debian:13-slim`，用户 `tgseek`（`10001:10001`）
 * **发布**：`ghcr.io/dejavumoe/tgseek`（`linux/amd64`、`linux/arm64`），每个 GitHub Release 附带运行时打包产物归档
@@ -585,6 +585,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 - **前端包。** `web-admin/`（Svelte 5 + Vite）由 `pnpm run build:ui` 构建为一个 HTML、一个样式表、一个脚本和网站图标，嵌入为 `src/web-admin/assets.generated.ts`（不纳入 Git）。不使用 `{@html}`、内联样式、外部 URL 或字符串加载代码；`test/web-admin.test.ts` 会扫描源码和产物。
 - **分区**（哈希路由）：`#/dashboard`、`#/channels`、`#/models`、`#/agent[/persona|skills|memory|learning|rbac]`、`#/extensions[/market|installed|mcp]`、`#/automation[/jobs|goals|tasks]`、`#/system[/account|vault|network|general|search|playground]`。列表在抽屉中编辑；实时日志终端停靠在每个页面底部。
 - **外观与语言。** `data-theme`（明亮、暗色、跟随系统）和 `data-accent`（六种强调色）保存在浏览器本地；中英文词典位于 `web-admin/src/lib/i18n/`，由 `test/web-admin-i18n.test.ts` 保证同步（英文复数写作 `"{n} item|{n} items"`）。
+- **设计与客户端状态。** `web-admin/src/lib/styles.css` 把 Radix UI Colors v3.0.0 的 12 级明暗色阶映射到语义变量。字号限于 `12 / 14 / 20px`，细边框为 `0.5px`，相邻信息用间距或本地化标点分隔，不用中点。按 [WCAG 文字对比度](https://www.w3.org/WAI/WCAG22/Understanding/contrast-minimum.html) 计算，第 9 级实色配白字时，蓝色为 3.26:1、翡翠色（jade）为 3.15:1、紫色为 5.39:1、玫红色（crimson）为 3.85:1、红色为 3.91:1、草绿色为 3.03:1，只有紫色达到普通文字的 4.5:1 门槛。琥珀色配 `#21201c` 为 10.33:1。灰色主题用第 12 级底色配第 1 级文字，明暗模式分别为 15.98:1 和 16.25:1。`web-admin/src/lib/` 的 17 个纯 TypeScript 模块不使用 Svelte rune，负责会话、导航、轮询、撤销等状态转换，组件负责渲染和执行副作用。
 - **错误与未保存的修改。** 请求内容不合法时返回 `400 { "error", "code": "INVALID_INPUT", "field" }`，`field` 是第一个问题字段的路径（以点分隔）；意外故障返回 `500` 并带 `"code": "INTERNAL"`。后台按界面语言显示已知错误码，字段错误显示在对应字段下方。抽屉或编辑器里有未保存的修改时，按 Escape、点击遮罩、切换分区或标签页、退出登录或关闭页面前都会先确认；保存过程中抽屉不能关闭。
 - **表单中的凭据。** 表单从不读取凭据：凭据字段保存的是保险箱凭据名；保存时要么创建凭据（`POST /api/secrets`，带 `kind`、`value`、`allowedConsumers`），要么把使用方加到已有凭据上。
 - **两步验证设置。** `otpauth://` URI 由零依赖编码器（`web-admin/src/lib/qr.ts`）绘制为内联 SVG 二维码。

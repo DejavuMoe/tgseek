@@ -6,6 +6,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.6.12] - 2026-12-19
+
+### Changed
+
+- **A flatter Web Admin Console.** All seven sections share the 12-step light and dark palettes of Radix UI Colors v3.0.0, three type sizes (12, 14 and 20 px), fixed control heights and concentric corners. Real `0.5px` borders replace shadow rings. With reduced motion enabled, panels open without sliding and the hold-to-confirm and undo timers stay visible.
+- **Shorter English and Simplified Chinese labels.** Spacing and localized punctuation replace middle-dot separators. Tests check the design rules across the console and all 3,536 keys in each language for missing or unused translations.
+- **Job history shows the verdict first.** When a run records an outcome and supporting facts, you can read them without expanding the tool record.
+- **Client state is easier to test.** Seventeen TypeScript modules handle state transitions without Svelte runes. Six new test files cover workflows and shared utilities.
+
+### Fixed
+
+- **Unsaved edits survive cancelled navigation.** Browser Back and Forward and in-app navigation now check for unsaved changes. Reopening a view starts it with the current selection.
+- **Late responses no longer overwrite newer data.** Polls and refreshes ignore stale results, and a change invalidates reads already in flight so the next GET sees the update.
+- **A new session starts cleanly.** Signing out or receiving a 401 clears pending dialogs, cached responses and undo actions. Responses from the previous session cannot update the new one.
+- **Undo reflects what can still be cancelled.** Flushing pending deletions retires the undo action as each deletion starts and prevents a second submission.
+- **The log terminal follows service restarts.** It reconciles recent and streamed lines when sequence numbers restart.
+
+### Configuration Changes
+
+- `compose.yaml` has no changes. Schema `v14`, both npm packages at `2.3.1` and the `plugins/` revision `c8ae2bc` are unchanged.
+- `.env.example` pins the new image. If you pin a tag, update `TGSEEK_VERSION` in `.env` before pulling the image and recreating the container.
+
+```diff
+-TGSEEK_VERSION=v0.6.11
++TGSEEK_VERSION=v0.6.12
+```
+
 ## [v0.6.11] - 2026-12-19
 
 ### Added
