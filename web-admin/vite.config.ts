@@ -14,8 +14,11 @@ export default defineConfig({
   plugins: [
     svelte({
       compilerOptions: { css: "external" },
-      // Drawers intentionally snapshot their props into editable form state.
-      onwarn: (warning, handler) => { if (warning.code !== "state_referenced_locally") handler(warning); },
+      // Drawers intentionally snapshot their props into editable form state; anywhere else the warning is real.
+      onwarn: (warning, handler) => {
+        if (warning.code === "state_referenced_locally" && /Drawer\.svelte$/.test(warning.filename ?? "")) return;
+        handler(warning);
+      },
     }),
   ],
   build: {

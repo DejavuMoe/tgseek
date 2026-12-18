@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import Badge from "../../components/Badge.svelte";
   import Checkbox from "../../components/Checkbox.svelte";
   import Empty from "../../components/Empty.svelte";
@@ -20,7 +21,8 @@
   const MAX = 500;
   let query = $state("");
   let related = $state(true);
-  let asOwner = $state(scope === "global");
+  // The panel is mounted anew for each knowledge base (`{#key}` in MemoryTab), so its scope never changes.
+  let asOwner = $state(untrack(() => scope === "global"));
   let busy = $state(false);
   let error = $state("");
   let result = $state<{ query: string; embeddingModel: string | null; hits: KbSearchHit[] } | null>(null);

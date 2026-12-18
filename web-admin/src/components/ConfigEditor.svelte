@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import { t } from "../lib/i18n.svelte";
   import { fieldsOf } from "../lib/schema";
   import type { JsonSchema } from "../lib/types";
@@ -16,7 +17,7 @@
   } = $props();
 
   const formable = $derived(fieldsOf(schema).length > 0);
-  let mode = $state<"form" | "json">(fieldsOf(schema).length > 0 ? "form" : "json");
+  let mode = $state<"form" | "json">(untrack(() => fieldsOf(schema).length > 0) ? "form" : "json");
   let text = $state(JSON.stringify(value, null, 2));
   let error = $state("");
   let formValid = $state(true);

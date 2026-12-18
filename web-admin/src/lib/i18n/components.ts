@@ -12,7 +12,6 @@ export const components = messages({
   "file.clear": "清除所选文件",
   "select.placeholder": "选择…",
   "select.empty": "没有可选项",
-  "copy.label": "复制",
 }, {
   "chart.empty": "No data in this period",
   "chart.aria": "Usage trend: {total} {unit} in total",
@@ -24,5 +23,4 @@ export const components = messages({
   "file.clear": "Clear the selected file",
   "select.placeholder": "Select…",
   "select.empty": "No options",
-  "copy.label": "Copy",
 });

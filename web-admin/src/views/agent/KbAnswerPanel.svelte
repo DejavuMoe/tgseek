@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import Field from "../../components/Field.svelte";
   import Icon from "../../components/Icon.svelte";
   import IdText from "../../components/IdText.svelte";
@@ -21,7 +22,8 @@
   let busy = $state(false);
   let saveError = $state("");
   const dirty = $derived(view !== null && mode !== view.kbAnswerMode);
-  const mark = editorKeys.kbAnswer(scope);
+  // The panel is mounted anew for each knowledge base (`{#key}` in MemoryTab), so its scope never changes.
+  const mark = editorKeys.kbAnswer(untrack(() => scope));
 
   $effect(() => {
     markUnsaved(mark, dirty);

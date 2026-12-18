@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import Icon from "./Icon.svelte";
   import { t } from "../lib/i18n.svelte";
   import type { GithubPatGuidance } from "../lib/types";
@@ -13,7 +14,8 @@
   const FALLBACK_PERMISSIONS = ["Dependabot alerts", "Code scanning alerts", "Secret scanning alerts", "Issues"]
     .map((name) => ({ name, access: "Read-only" }));
 
-  let open = $state(!collapsed);
+  // `collapsed` only says how the guide starts; the reader opens and closes it from there.
+  let open = $state(untrack(() => !collapsed));
 
   const permissions = $derived(guidance?.fineGrained.repositoryPermissions ?? FALLBACK_PERMISSIONS);
   const permissionPath = $derived(guidance?.fineGrained.permissionPath ?? "Permissions → Repository permissions");

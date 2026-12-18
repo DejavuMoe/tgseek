@@ -27,10 +27,12 @@
   } = $props();
 
   const PAGE = 30;
-  let status = $state<LearningStatus | "">(initialPending > 0 ? "pending" : "");
+  // `initialPending` is the count when the ledger opens; from then on every answer carries its own.
+  const openedWith = untrack(() => initialPending);
+  let status = $state<LearningStatus | "">(openedWith > 0 ? "pending" : "");
   let kind = $state<LearningKind | "">("");
   let events = $state<LearningEvent[]>([]);
-  let pending = $state(initialPending);
+  let pending = $state(openedWith);
   let nextBefore = $state<number | null>(null);
   let loaded = $state(false);
   let loading = $state(false);

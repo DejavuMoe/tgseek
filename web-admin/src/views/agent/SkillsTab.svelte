@@ -8,7 +8,7 @@
   import Switch from "../../components/Switch.svelte";
   import { api, enc, errorText } from "../../lib/api";
   import { dataOf, errorOf, fail, idle, loading, settle, type AsyncState } from "../../lib/async-state";
-  import { datetimeFull, list, relative, size } from "../../lib/format";
+  import { datetimeFull, list, relative, sentences, size } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import { none, open, type Overlay } from "../../lib/overlay";
   import { latest } from "../../lib/request-guard";
@@ -163,7 +163,7 @@
               {#if skill.retired}
                 <span class="plugin-note warn retired-note">
                   <Icon name="info" size={14} />
-                  <span>{retirementText(skill.retired)} {t("retired.keepsWorkingSkill")}</span>
+                  <span>{sentences(retirementText(skill.retired), t("retired.keepsWorkingSkill"))}</span>
                 </span>
               {/if}
               <span class="list-meta">

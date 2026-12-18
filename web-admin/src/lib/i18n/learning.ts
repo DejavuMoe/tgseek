@@ -3,7 +3,6 @@ import { messages } from "./define";
 /** Learning (v0.6.2): the Learning tab (ledger and lessons), its labels and one conversation's own switch. */
 export const learning = messages({
   "lrn.title": "学习概况",
-  "lrn.desc": "机器人从对话、纠正和每日反思中学到的内容都记在这里，可以批准、放弃或撤销。",
   "lrn.unavailable": "这个服务没有提供学习功能",
   "lrn.unavailableHint": "请确认服务已经更新到最新版本。",
   "lrn.modesEdit": "修改学习方式",
@@ -188,7 +187,6 @@ export const learning = messages({
   "lchat.saved": "学习开关已保存",
 }, {
   "lrn.title": "Learning at a glance",
-  "lrn.desc": "What the bot learns from conversations, corrections and the daily reflection is recorded here, where you can approve, discard or undo it.",
   "lrn.unavailable": "This service does not offer learning",
   "lrn.unavailableHint": "Make sure the service runs the latest version.",
   "lrn.modesEdit": "Change learning modes",

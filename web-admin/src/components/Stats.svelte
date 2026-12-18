@@ -13,8 +13,7 @@
 </script>
 
 <script lang="ts">
-  /** `compact` is accepted and changes nothing: every stat row has one size. The prop goes with the views (Batch C). */
-  let { items }: { items: StatItem[]; /** @deprecated No effect. */ compact?: boolean } = $props();
+  let { items }: { items: StatItem[] } = $props();
 </script>
 
 <!-- Plain a/div branches, not <svelte:element>: its dynamic-attribute runtime ships inline-style code the CSP test forbids. -->

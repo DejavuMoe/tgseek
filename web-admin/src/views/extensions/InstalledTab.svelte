@@ -9,7 +9,7 @@
   import Switch from "../../components/Switch.svelte";
   import { api, ApiError, enc, errorText } from "../../lib/api";
   import { dataOf, errorOf, fail, idle, loading, settle, type AsyncState } from "../../lib/async-state";
-  import { datetime, joinList, relative } from "../../lib/format";
+  import { datetime, joinList, relative, sentences } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import { closeIf, none, type Overlay } from "../../lib/overlay";
   import { createPoller, type PollTicket } from "../../lib/poller";
@@ -259,7 +259,7 @@
     </Empty>
   </div>
 {:else}
-  <div class="card"><Stats items={stats} compact /></div>
+  <div class="card"><Stats items={stats} /></div>
 
   <Section title={t("inst.extTitle")} description={t("inst.extDesc")}>
     {#snippet actions()}<button class="btn sm" type="button" onclick={() => navigate("extensions", "market")}><Icon name="store" size={14} />{t("inst.browse")}</button>{/snippet}
@@ -310,7 +310,7 @@
       {#if p.retired}
         <span class="plugin-note warn retired-note">
           <Icon name="info" size={14} />
-          <span class="grow">{retirementText(p.retired)} {t("retired.keepsWorking")}</span>
+          <span class="grow">{sentences(retirementText(p.retired), t("retired.keepsWorking"))}</span>
         </span>
       {/if}
       {#if p.deprecated && !p.retired}

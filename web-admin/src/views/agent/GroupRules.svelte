@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import Checkbox from "../../components/Checkbox.svelte";
   import Empty from "../../components/Empty.svelte";
   import Field from "../../components/Field.svelte";
@@ -16,7 +17,8 @@
 
   /** A group's rules that need no model (DU-92) and what they did there. */
   let { scopeKey, locked = $bindable(false) }: { scopeKey: string; locked: boolean } = $props();
-  const path = "chats/" + enc(scopeKey) + "/rules";
+  // Mounted anew for each group (`{#key scopeKey}` in RbacTab), so the path never changes.
+  const path = "chats/" + enc(untrack(() => scopeKey)) + "/rules";
 
   const LOCKS = ["links", "forwards", "stickers", "media", "botCommands"] as const;
   const SERVICE_KINDS = ["joined", "left", "pinned", "chat_changed", "video_chat", "topic", "other"] as const;
