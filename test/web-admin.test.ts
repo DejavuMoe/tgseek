@@ -1580,6 +1580,19 @@ describe("question library API (DU-93)", () => {
 });
 
 describe("conversation settings and onboarding API (v0.6.3)", () => {
+  test("conversation reasoning effort persists and can return to the slot default", async () => {
+    const { deps, repos } = fixture();
+    const { scope } = seedChat(repos, "-21", true);
+    const browser = client(serve(deps).base);
+    const route = `chats/${encodeURIComponent(scope)}/conversation`;
+    await browser.login();
+    for (const reasoningEffort of ["low", "high", null]) {
+      expect(await (await browser.call(route, "PUT", { reasoningEffort })).json()).toMatchObject({ reasoningEffort });
+      expect((await browser.call(route, "PUT", { reasoningEffort: "invalid" })).status).toBe(400);
+      expect(await (await browser.call(route)).json()).toMatchObject({ reasoningEffort });
+    }
+  });
+
   test("engagement, the language of notices and streaming of one conversation", async () => {
     const { deps, repos } = fixture();
     const { scope } = seedChat(repos, "-21", true);
@@ -1587,7 +1600,7 @@ describe("conversation settings and onboarding API (v0.6.3)", () => {
     const route = `chats/${encodeURIComponent(scope)}/conversation`;
     expect((await browser.call(route)).status).toBe(401);
     await browser.login();
-    const defaults = { scopeKey: scope, chatType: "group", engagement: "followup", followupWindowSec: 180, locale: null, streaming: "auto", whileBusy: "queue", voiceReply: "off", selfMuteMaxSec: 0, selfKick: false, selfDeleteMaxMin: 0, selfRemind: false, modelOverride: null, defaultLocale: "zh-CN" };
+    const defaults = { scopeKey: scope, chatType: "group", engagement: "followup", followupWindowSec: 180, locale: null, streaming: "auto", whileBusy: "queue", voiceReply: "off", selfMuteMaxSec: 0, selfKick: false, selfDeleteMaxMin: 0, selfRemind: false, modelOverride: null, reasoningEffort: null, defaultLocale: "zh-CN" };
     expect(await (await browser.call(route)).json()).toEqual(defaults);
     expect(await (await browser.call(route, "PUT", { engagement: "strict", followupWindowSec: 60 })).json()).toEqual({ ...defaults, engagement: "strict", followupWindowSec: 60 });
     expect(await (await browser.call(route, "PUT", { locale: "en", streaming: "off" })).json()).toEqual({ ...defaults, engagement: "strict", followupWindowSec: 60, locale: "en", streaming: "off" });
