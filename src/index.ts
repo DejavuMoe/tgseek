@@ -211,7 +211,7 @@ async function main(): Promise<void> {
   const sandboxEgress = new SandboxEgress(proxyRouter, log.child({ mod: "sandbox-proxy" }));
   // A command sees, read-only, the scripts of the skills that are on in its conversation (SK-2); resolved at run time.
   const sandbox = new SandboxRunner({
-    dataDir: config.dataDir, settings: () => settings.values, egress: sandboxEgress, skillScripts: (scopeKey) => skills.scriptsFor(scopeKey),
+    dataDir: config.dataDir, settings: () => settings.values, privacy, egress: sandboxEgress, skillScripts: (scopeKey) => skills.scriptsFor(scopeKey),
   });
   let pluginsRef: { status(): Array<{ active: boolean }> } | undefined;
   const background = new BackgroundTaskManager({

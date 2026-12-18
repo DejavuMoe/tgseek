@@ -41,7 +41,7 @@ export function startFreshContext(
     // Read by `latestCompaction`: no note, and turns only after `throughId`.
     repos.sessionEvents.append({
       scopeKey: scope.key, threadId, laneKey, turnId: randomUUID(), callerId, seq: 0, kind: "compaction", content: "",
-      meta: { throughId: lastId, fresh: true }, createdAt: now,
+      meta: { throughId: lastId, fresh: true, threadId: threadId ?? "" }, createdAt: now,
     });
   }
   let conversation = false;

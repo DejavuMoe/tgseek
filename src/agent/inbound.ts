@@ -895,6 +895,7 @@ export class InboundPipeline {
     // `/retry`: the caller's last request in their own lane, run again as an ordinary turn (set below).
     let retry: string | null = null;
     let resend = false;
+    let disabledSkill = false;
     // `/skill <id> <request>`: the request, run as an ordinary turn that is told which skill to read.
     let skilled: { id: string; text: string } | null = null;
     if (command) {
@@ -905,8 +906,14 @@ export class InboundPipeline {
       const caps = commandAccess.caps;
       if (caps.has("chat") && command.kind === "core" && command.name === "retry") {
         const last = this.lastRequest(scope, uid, lane, msg.threadId);
-        if (last === "resend") resend = true;
-        else retry = last;
+        if (last?.kind === "resend") resend = true;
+        else if (last) {
+          retry = last.text;
+          if (last.skillId) {
+            if (this.deps.skills?.activeFor?.(scope.key).some((skill) => skill.id === last.skillId)) skilled = { id: last.skillId, text: retry };
+            else disabledSkill = true;
+          }
+        }
       }
       if (caps.has("chat") && command.kind === "core" && command.name === "skill") {
         // Only a skill that is enabled for this conversation, looked up here and not by the model; with anything
@@ -1003,6 +1010,10 @@ export class InboundPipeline {
     }
 
     const isAdmin = scope.type === "chat" && uid !== null ? await this.deps.admins.isAdmin(scope, uid) : uid === null;
+    if (disabledSkill) {
+      this.background(() => port.sendHtml(scope.key, this.text(scope.key, "chat.command.retry.disabledSkill"),
+        { replyTo: msg.messageId, threadId: msg.threadId, record: false }), "retry skill notice");
+    }
     const input: TurnInput = {
       // The command's own message stays the one that is answered; its words are those of the request.
       msg: retry !== null ? { ...msg, text: retry, replyTo: undefined } : skilled ? { ...msg, text: skilled.text } : msg,
@@ -1118,7 +1129,7 @@ export class InboundPipeline {
     };
     // Callers the platform does not tell apart (anonymous group admins) share a lane key: their turns
     // are recorded, but never replayed, so one of them cannot read what another one's tools returned.
-    const laneState: LaneState = t.caller.id === null && scope.type !== "dm" ? { note: null, turns: [], mark: 0 } : this.loadLane(lane, authority);
+    const laneState: LaneState = t.caller.id === null && scope.type !== "dm" ? { note: null, turns: [], mark: 0 } : this.loadLane(lane, authority, msg.threadId);
     const transcript = new TurnTranscript(
       { repo: repos.sessionEvents, scrub: (text) => deps.services.privacy.forModel(redact(text), isOwnerDm), log },
       { scopeKey: scope.key, threadId: msg.threadId, laneKey: lane, callerId: t.caller.id, authority },
@@ -1226,18 +1237,19 @@ export class InboundPipeline {
       }, isOwnerDm),
     ]);
     // The caller's own profile only, filtered by where the turn happens (private facts stay in their direct chat).
-    const { recalledIds, ...memory } = promptMemoryLines(repos, scope, {
+    const { recalledIds, speakerIds, ...memory } = promptMemoryLines(repos, scope, {
       callerId: t.caller.id, timeZone: deps.timeZone, now,
       related: recallHits.map((hit) => hit.memory),
       profile: profileLines((deps.services.profileStore ?? new ProfileStore(repos)).visibleTo(scope, t.caller.id, now)),
     });
     repos.memories.markUsed(recalledIds, now);
+    repos.memories.touch(speakerIds, now);
     // More than its words: a picture, a file, a voice message, or a reply to someone else's message (a reply to the
     // assistant's own answer is in the history anyway), and what such a message carried.
     const reply = msg.replyTo;
     const more = Boolean(msg.images?.length || msg.attachments?.length
       || (reply && (reply.fromSelf !== true || reply.images?.length || reply.attachments?.length)));
-    transcript.user(trigger.content, msg.messageId, more || trigger.content.length > MAX_STORED_TEXT_CHARS);
+    transcript.user(trigger.content, msg.messageId, more || trigger.content.length > MAX_STORED_TEXT_CHARS, t.skillId);
     const memoriesNotShown = memory.memories.length === 0 && repos.memories.countByScope(scope.key, now) > 0;
     const notes = deps.notes?.memoryNote(scope.key) ?? null;
     const ownerNote = t.caller.isOwner ? deps.notes?.userNote() ?? null : null;
@@ -1459,7 +1471,7 @@ export class InboundPipeline {
     try {
       // The caller started over (`/new`) while this turn was being prepared, before it could be stopped: it answers
       // from the fresh context, not from what was read before the cut.
-      if (this.refreshLane(laneState, lane)) {
+      if (this.refreshLane(laneState, lane, msg.threadId)) {
         context = await this.assembleContext({ scope, threadId: msg.threadId, budget, lane: laneState, laneKey: lane, transcript, level: "overflow" });
       }
       let outcome: Awaited<ReturnType<typeof runTurn>>;
@@ -1719,23 +1731,25 @@ export class InboundPipeline {
    */
   /**
    * `/retry`: what the caller last asked in their own lane, as the transcript recorded it; null when there is
-   * nothing (a new lane, a lane cut by `/new`, senders the platform does not tell apart in a group), `"resend"` when
+   * nothing (a new lane, a lane cut by `/new`, senders the platform does not tell apart in a group), a resend indication when
    * the request was more than its words. Never throws.
    */
-  private lastRequest(scope: Scope, callerId: string | null, lane: string, threadId?: string): string | "resend" | null {
+  private lastRequest(scope: Scope, callerId: string | null, lane: string, threadId?: string):
+    { kind: "text"; text: string; skillId?: string } | { kind: "resend" } | null {
     if (callerId === null && scope.type !== "dm") return null;
     try {
       const { sessionEvents } = this.deps.repos;
-      const cut = sessionEvents.latestCompaction(lane);
+      const cut = sessionEvents.latestCompaction(lane, normalizeThreadId(threadId));
       const after = cut?.meta.fresh === true && typeof cut.meta.throughId === "number" ? cut.meta.throughId : 0;
-      const [turn] = sessionEvents.laneTurns(lane, 1, after);
+      const [turn] = sessionEvents.laneTurns(lane, 1, after, normalizeThreadId(threadId));
       const asked = turn?.events.find((e) => e.kind === "user");
       // A direct chat is one lane across its topics: a request is done again only in the topic it was made in.
       if (!asked || asked.threadId !== normalizeThreadId(threadId)) return null;
       // Only the words were kept. A picture, a file, a voice message or the message it replied to (who a moderator
       // meant, say) cannot be brought back, and the model must not guess them: the sender sends it again.
-      if (asked.meta.more !== false) return "resend";
-      return asked.content.trim() || null;
+      if (asked.meta.more !== false) return { kind: "resend" };
+      const text = asked.content.trim();
+      return text ? { kind: "text", text, ...(typeof asked.meta.skillId === "string" ? { skillId: asked.meta.skillId } : {}) } : null;
     } catch (err) {
       this.deps.log.debug("reading the last request failed", { lane, err });
       return null;
@@ -1756,17 +1770,17 @@ export class InboundPipeline {
     });
   }
 
-  private loadLane(lane: string, authority: TurnAuthority): LaneState {
+  private loadLane(lane: string, authority: TurnAuthority, threadId?: string): LaneState {
     const { repos, log } = this.deps;
     try {
-      const noteEvent: SessionEvent | null = repos.sessionEvents.latestCompaction(lane);
+      const noteEvent: SessionEvent | null = repos.sessionEvents.latestCompaction(lane, normalizeThreadId(threadId));
       const through = typeof noteEvent?.meta.throughId === "number" ? noteEvent.meta.throughId : 0;
       const turns = repos.sessionEvents
-        .laneTurns(lane, LANE_REPLAY_TURNS + LANE_FOLD_SLACK, through)
+        .laneTurns(lane, LANE_REPLAY_TURNS + LANE_FOLD_SLACK, through, normalizeThreadId(threadId))
         .filter((turn) => coversAuthority(authority, authorityOf(turn)));
       return {
         note: noteEvent && coversAuthority(authority, noteEvent.meta.auth) ? noteEvent.content : null, turns,
-        mark: noteEvent?.id ?? 0, reload: () => this.loadLane(lane, authority),
+        mark: noteEvent?.id ?? 0, reload: () => this.loadLane(lane, authority, threadId),
       };
     } catch (err) {
       log.debug("session transcript read failed", { lane, err });
@@ -1779,10 +1793,10 @@ export class InboundPipeline {
    * earlier assembly of this turn folded older work. The state is then read again, so that nothing from before a
    * cut is replayed or folded into a new note. Returns whether it was stale.
    */
-  private refreshLane(lane: LaneState, laneKey: string): boolean {
+  private refreshLane(lane: LaneState, laneKey: string, threadId?: string): boolean {
     if (!lane.reload) return false;
     try {
-      if ((this.deps.repos.sessionEvents.latestCompaction(laneKey)?.id ?? 0) === lane.mark) return false;
+      if ((this.deps.repos.sessionEvents.latestCompaction(laneKey, normalizeThreadId(threadId))?.id ?? 0) === lane.mark) return false;
     } catch {
       return false;
     }
@@ -1815,7 +1829,7 @@ export class InboundPipeline {
     await this.compactor?.beforeTurn(scope.key, threadId, budget, { signal: shutdown, reserveTokens: reserve, level: input.level });
     // Compaction may have taken a while: a `/new` that arrived meanwhile must not be undone by a note folded from
     // what was read before it.
-    if (this.refreshLane(lane, input.laneKey)) digests = laneDigests(lane.turns, input.fullDigests);
+    if (this.refreshLane(lane, input.laneKey, threadId)) digests = laneDigests(lane.turns, input.fullDigests);
     const recent = repos.messages.recent(scope.key, HISTORY_FETCH_LIMIT, threadId);
     const stored = this.compactor ? repos.summaries.get(scope.key, threadId) : null;
     const summary = stored?.summary.trim() || null;
@@ -1836,7 +1850,7 @@ export class InboundPipeline {
       if (note && note !== lane.note) {
         input.transcript.compaction(note, lastEventId(fold));
         // This turn's own note is not a reason to read the lane again.
-        if (lane.reload) lane.mark = repos.sessionEvents.latestCompaction(input.laneKey)?.id ?? lane.mark;
+        if (lane.reload) lane.mark = repos.sessionEvents.latestCompaction(input.laneKey, normalizeThreadId(threadId))?.id ?? lane.mark;
       }
       lane.note = note || null;
       lane.turns = replay;

@@ -67,12 +67,19 @@ export class ReminderService {
       }
       // Read past the batch: notes that wait for a channel that is away must not keep the others from being posted.
       let tried = 0;
-      for (const reminder of this.deps.repos.reminders.due(now, DUE_BATCH * 25)) {
-        if (this.closed || tried >= DUE_BATCH) break;
-        const result = await this.deliver(reminder, now);
-        if (result === "waiting") continue;
-        tried++;
-        if (result === "sent") sent++;
+      let after: Reminder | undefined;
+      const pageSize = DUE_BATCH * 25;
+      while (!this.closed && tried < DUE_BATCH) {
+        const page = this.deps.repos.reminders.due(now, pageSize, after);
+        for (const reminder of page) {
+          if (this.closed || tried >= DUE_BATCH) break;
+          const result = await this.deliver(reminder, now);
+          if (result === "waiting") continue;
+          tried++;
+          if (result === "sent") sent++;
+        }
+        if (page.length < pageSize) break;
+        after = page.at(-1);
       }
     } catch (err) {
       this.deps.log.error("reminder delivery failed", { err });

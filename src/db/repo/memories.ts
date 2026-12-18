@@ -400,6 +400,13 @@ export class MemoriesRepo {
     );
   }
 
+  /** Showing a speaker fact keeps it current without raising its recall rank. */
+  touch(ids: readonly number[], now = Date.now()): void {
+    if (!ids.length) return;
+    const marks = ids.map(() => "?").join(",");
+    this.db.query(`UPDATE memories SET last_used_at = ? WHERE id IN (${marks}) AND superseded_at IS NULL`).run(now, ...ids);
+  }
+
   /** Records that recall put these memories into a prompt. */
   markUsed(ids: readonly number[], now = Date.now()): void {
     if (ids.length === 0) return;

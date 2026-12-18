@@ -95,10 +95,12 @@ export class RemindersRepo {
   }
 
   /** Waiting reminders whose time has come, the oldest first. */
-  due(now: number, limit = 20): Reminder[] {
+  due(now: number, limit = 20, after?: Reminder): Reminder[] {
     return this.db
-      .query<Row, [number, number]>("SELECT * FROM reminders WHERE status = 'pending' AND due_at <= ? ORDER BY due_at, id LIMIT ?")
-      .all(now, limit)
+      .query<Row, [number, number, number, number]>(
+        "SELECT * FROM reminders WHERE status = 'pending' AND due_at <= ? AND (due_at, id) > (?, ?) ORDER BY due_at, id LIMIT ?",
+      )
+      .all(now, after?.dueAt ?? Number.MIN_SAFE_INTEGER, after?.id ?? 0, limit)
       .map(toReminder);
   }
 

@@ -152,13 +152,14 @@ export class SessionEventsRepo {
    * The newest turns of a lane with events after `afterId`, oldest first. Only the events after `afterId` come back:
    * a turn that was running across a cut (`/new`) keeps nothing it recorded before it.
    */
-  laneTurns(laneKey: string, limit = 20, afterId = 0): SessionTurn[] {
+  laneTurns(laneKey: string, limit = 20, afterId = 0, threadId?: string): SessionTurn[] {
     const turnIds = this.db
-      .query<{ turn_id: string }, [string, number, number]>(
+      .query<{ turn_id: string }, [string, number, string | null, number]>(
         `SELECT turn_id FROM session_events WHERE lane_key = ? AND id > ? AND kind != 'compaction'
+         AND (?3 IS NULL OR thread_id = ?3)
          GROUP BY turn_id ORDER BY MAX(id) DESC LIMIT ?`,
       )
-      .all(laneKey, afterId, limit)
+      .all(laneKey, afterId, threadId ?? null, limit)
       .map((r) => r.turn_id);
     if (turnIds.length === 0) return [];
     const marks = turnIds.map(() => "?").join(",");
@@ -198,10 +199,16 @@ export class SessionEventsRepo {
   }
 
   /** The newest compaction event of a lane, if any: the digest of tool work older than it. */
-  latestCompaction(laneKey: string): SessionEvent | null {
+  latestCompaction(laneKey: string, threadId?: string): SessionEvent | null {
+    // Old unthreaded resets had no topic marker and applied to the whole DM.
     const row = this.db
-      .query<Row, [string]>("SELECT * FROM session_events WHERE lane_key = ? AND kind = 'compaction' ORDER BY id DESC LIMIT 1")
-      .get(laneKey);
+      .query<Row, [string, string | null]>(
+        `SELECT * FROM session_events WHERE lane_key = ? AND kind = 'compaction'
+         AND (?2 IS NULL OR thread_id = ?2 OR (thread_id = '' AND json_extract(meta_json, '$.fresh') = 1
+              AND json_extract(meta_json, '$.threadId') IS NULL))
+         ORDER BY id DESC LIMIT 1`,
+      )
+      .get(laneKey, threadId ?? null);
     return row ? toEvent(row) : null;
   }
 

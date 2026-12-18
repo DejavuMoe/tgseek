@@ -185,9 +185,9 @@ export function secretAround(text: string, index: number): { from: number; to: n
  * How many characters at the start of `text` are the end of a registered secret without being all of it: what a
  * text read from the middle of a file may have begun inside.
  */
-export function unfinishedSecretHead(text: string): number {
+export function unfinishedSecretHead(text: string, values: Iterable<string> = secrets): number {
   let longest = 0;
-  for (const s of secrets) {
+  for (const s of values) {
     for (let n = Math.min(text.length, s.length - 1); n > longest; n--) {
       if (s.endsWith(text.slice(0, n))) {
         longest = n;

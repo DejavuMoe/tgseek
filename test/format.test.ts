@@ -193,3 +193,9 @@ describe("Markdown output pipeline", () => {
     }
   });
 });
+
+test("plain chunks keep emoji intact even at a one-unit limit", () => {
+  expect(splitPlain("abc😀z", 4)).toEqual(["abc", "😀z"]);
+  expect(splitPlain("中".repeat(3999) + "😀文", 4000)).toEqual(["中".repeat(3999), "😀文"]);
+  expect(splitPlain("😀z", 1)).toEqual(["😀", "z"]);
+});

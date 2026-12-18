@@ -120,8 +120,7 @@ export function createSandboxTools(runner: SandboxRunner, options: SandboxToolOp
         const record = (r: ExecResult, stopped: boolean) => recorded(ctx, () => recordCommand(ctx.services.repos.sandboxRuns, ctx,
           { command: args.command, ...r, ...(stopped ? { stopped } : {}) }, scrub(ctx)));
         // `recordTail` and `changes` (DU-51) are for the record only: the model reads the result without them.
-        const { recordTail, changes, ...result } = await runner.exec(args.command, { ...args, signal: ctx.limits?.signal, onStopped: (r) => record(r, true) }, ctx);
-        record({ ...result, ...(recordTail ? { recordTail } : {}), ...(changes ? { changes } : {}) }, false);
+        const { recordTail, changes, ...result } = await runner.exec(args.command, { ...args, signal: ctx.limits?.signal, onRan: record }, ctx);
         return frame(ctx, result);
       }),
     }),

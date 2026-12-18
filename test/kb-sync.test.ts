@@ -672,3 +672,53 @@ describe("a source whose documents change their names", () => {
     expect(JSON.stringify(w.sync.get(source.id))).not.toContain(secret);
   });
 });
+
+async function syncedGuide() {
+  const w = world();
+  const { id } = w.sync.create(w.input());
+  const guide = { path: "guide.md", content: "# Guide\n\nVersion one." };
+  w.script.fetch = deliver([guide]);
+  await w.sync.run(id);
+  return { ...w, id, guide, path: "sources/handbook/guide.md" };
+}
+
+test("a malformed complete inventory keeps the last good copy until a valid deletion", async () => {
+  const w = await syncedGuide();
+  w.script.fetch = deliver([{ ...w.guide, content: null as unknown as string }], { complete: true });
+  expect((await w.sync.run(w.id)).removed).toBe(0);
+  expect(w.repos.kbSources.docs(w.id)).toHaveLength(1);
+  expect(w.kb.read(SCOPE, w.path)).toBeTruthy();
+  w.script.fetch = deliver([], { complete: true });
+  expect((await w.sync.run(w.id)).removed).toBe(1);
+  expect(w.repos.kbSources.docs(w.id)).toHaveLength(0);
+  expect(() => w.kb.read(SCOPE, w.path)).toThrow();
+});
+
+test("a missing local copy is fetched again even from an unchanged source", async () => {
+  const w = await syncedGuide();
+  w.kb.remove(SCOPE, w.path);
+  w.script.fetch = async (_, ctx) => ctx.previous.has(w.guide.path)
+    ? { documents: [], unchanged: [w.guide.path], complete: true }
+    : { documents: [w.guide], complete: true };
+  await w.sync.run(w.id);
+  expect(w.script.calls.at(-1)!.previous.size).toBe(0);
+  expect(exists(w.repos, SCOPE, w.path)).toBe(true);
+  expect(w.kb.read(SCOPE, w.path)).toBeTruthy();
+  expect(w.repos.kbSources.docs(w.id)).toHaveLength(1);
+});
+
+test("failed document removal remains retryable during sync and source deletion", async () => {
+  const w = await syncedGuide();
+  const remove = w.kb.remove;
+  w.kb.remove = () => { throw new Error("I/O failure"); };
+  w.script.fetch = deliver([], { complete: true });
+  const stats = await w.sync.run(w.id);
+  expect(stats.removed).toBe(0);
+  expect(stats.notes.length).toBeGreaterThan(0);
+  await expect(w.sync.remove(w.id, { deleteDocuments: true })).rejects.toThrow();
+  expect(w.repos.kbSources.docs(w.id)).toHaveLength(1);
+  w.kb.remove = remove;
+  expect((await w.sync.run(w.id)).removed).toBe(1);
+  expect(w.repos.kbSources.docs(w.id)).toHaveLength(0);
+  expect(() => w.kb.read(SCOPE, w.path)).toThrow();
+});
