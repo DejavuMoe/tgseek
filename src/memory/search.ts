@@ -431,8 +431,6 @@ export async function recallMemories(repos: Pick<Repos, "memories">, opts: Recal
         if (Number.isFinite(similarity) && similarity >= threshold) semantic.push({ id: vectors.ids[row]!, similarity });
       }
       semantic.sort((a, b) => b.similarity - a.similarity || b.id - a.id);
-      // Some room above the ranking depth: the cache also holds memories that expired since it was loaded.
-      semantic.length = Math.min(semantic.length, depth * 2);
     }
   }
 
@@ -440,19 +438,19 @@ export async function recallMemories(repos: Pick<Repos, "memories">, opts: Recal
   for (const [rank, memory] of lexical.entries()) {
     byId.set(memory.id, { memory, score: 1 / (RRF_K + rank + 1), lexical: true });
   }
-  const missing = semantic.filter((hit) => !byId.has(hit.id)).map((hit) => hit.id);
-  const fetched = new Map(memories.getMany(scopeKey, missing, now).map((memory) => [memory.id, memory]));
-  // An expired memory takes no rank: the live ones move up.
-  const live = semantic.filter((hit) => byId.has(hit.id) || fetched.has(hit.id)).slice(0, depth);
-  for (const [rank, { id, similarity }] of live.entries()) {
-    const score = 1 / (RRF_K + rank + 1);
-    const hit = byId.get(id);
-    if (hit) {
-      hit.score += score;
-      hit.similarity = similarity;
-    } else {
-      const memory = fetched.get(id);
-      if (memory) byId.set(id, { memory, score, lexical: false, similarity });
+  // Cached vectors can outlive their memories. Only live rows consume a rank.
+  let rank = 0;
+  for (let i = 0; i < semantic.length && rank < depth; i += depth) {
+    const batch = semantic.slice(i, i + depth);
+    const missing = batch.filter(hit => !byId.has(hit.id)).map(hit => hit.id);
+    const fetched = new Map(memories.getMany(scopeKey, missing, now).map(memory => [memory.id, memory]));
+    for (const { id, similarity } of batch) {
+      const hit = byId.get(id);
+      const memory = hit?.memory ?? fetched.get(id);
+      if (!memory) continue;
+      const score = 1 / (RRF_K + rank + 1);
+      byId.set(id, { memory, score: (hit?.score ?? 0) + score, lexical: !!hit, similarity });
+      if (++rank === depth) break;
     }
   }
   for (const hit of byId.values()) {

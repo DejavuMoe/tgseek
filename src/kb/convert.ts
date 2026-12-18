@@ -653,7 +653,7 @@ function flatTable(value: Json): { header: string[]; rows: string[][] } | null {
   }
   if (keys.length === 0) return null;
   if (value.length > CSV_MAX_ROWS) throw new KbConvertError("KB_TOO_LARGE", `The table has more than ${CSV_MAX_ROWS} rows.`);
-  const rows = (value as { [k: string]: Json }[]).map((el) => keys.map((k) => (k in el && el[k] !== null ? scalarText(el[k]!) : "")));
+  const rows = (value as { [k: string]: Json }[]).map((el) => keys.map((k) => (Object.hasOwn(el, k) && el[k] !== null ? scalarText(el[k]!) : "")));
   return { header: keys, rows };
 }
 

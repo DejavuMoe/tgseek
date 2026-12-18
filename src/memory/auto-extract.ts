@@ -602,7 +602,8 @@ export class AutoExtractService {
             && (m.category !== "rule" || candidate.category === "rule")
             && (m.targetUserId ?? null) === (candidate.targetUserId ?? null))
         : undefined;
-      const live = target ? memories.get(candidate.scopeKey, target.id) : null;
+      const live = target ? memories.getUnchanged(candidate.scopeKey, target) : null;
+      if (target && !live && (decision?.action === "UPDATE" || decision?.action === "SUPERSEDE")) continue;
       if (decision?.action === "NOOP" && near.length > 0) {
         result.duplicates++;
         continue;
@@ -626,6 +627,11 @@ export class AutoExtractService {
             }
           }
         }
+      }
+      // Recall and the model may have yielded to another writer. Check before making room.
+      if (memories.findDuplicate(candidate.scopeKey, candidate.fact, now)) {
+        result.duplicates++;
+        continue;
       }
       const added = this.add(candidate, now);
       if (!added) continue;

@@ -1669,7 +1669,7 @@ export class InboundPipeline {
     const passages: string[] = [];
     let tokens = 0;
     for (const { chunk } of hits) {
-      if (tokens + chunk.tokensEst > KB_AUTO_TOKENS && passages.length > 0) break;
+      if (tokens + chunk.tokensEst > KB_AUTO_TOKENS) continue;
       tokens += chunk.tokensEst;
       const text = this.deps.services.privacy.forModel(redact(chunk.text.trim()), isOwnerDm);
       // Every line of the passage is indented, the first one too: a heading inside a document must not read as a section of the prompt.
