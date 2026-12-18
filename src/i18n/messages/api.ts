@@ -117,6 +117,9 @@ export const api = messages(
     "api.jobs.repairStale": "任务在你查看修复建议之后已被修改，请重新检查。",
     "api.jobs.repairUndoNone": "没有可以撤销的修复。",
     "api.jobs.repairUndoChanged": "修复之后任务又被修改过，不能自动撤销。",
+    "api.jobs.runBusy": "这项任务正在运行，请等这次运行结束后再试。",
+    "api.jobs.twinEnabled": "这个群已经有一个同类的启用中任务（宵禁或冷群话题每个群只能启用一个）。",
+    "api.jobs.running": "这项一次性任务正在运行，运行结束前不能移到其他会话。",
     "api.secrets.vaultUnavailable": "凭据保险箱不可用。",
     "api.secrets.notFound": "找不到这条凭据。",
 
@@ -276,6 +279,9 @@ export const api = messages(
     "api.jobs.repairStale": "The job changed after you looked at the proposed fix. Check it again.",
     "api.jobs.repairUndoNone": "There is no fix to undo.",
     "api.jobs.repairUndoChanged": "The job was changed again after the fix, so it cannot be undone automatically.",
+    "api.jobs.runBusy": "This job is running now. Try again once that run has ended.",
+    "api.jobs.twinEnabled": "This group already has an enabled job of this kind (one curfew and one proactive topic job per group).",
+    "api.jobs.running": "This one-time job is running now: it cannot move to another conversation until that run ends.",
     "api.secrets.vaultUnavailable": "The secrets vault is not available.",
     "api.secrets.notFound": "This credential could not be found.",
 

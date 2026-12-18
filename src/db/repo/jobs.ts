@@ -299,8 +299,12 @@ export class JobsRepo {
     );
   }
 
-  /** Updates the given fields only (column names come from a fixed map, never from input). */
-  update(id: string, patch: JobPatch): ScheduledJob | null {
+  /**
+   * Updates the given fields only (column names come from a fixed map, never from input). With `enable` the job is
+   * switched on in the same statement (as `setEnabled` does it), so that the change and the switch land together or
+   * not at all.
+   */
+  update(id: string, patch: JobPatch, opts: { enable?: boolean } = {}): ScheduledJob | null {
     const sets: string[] = [];
     const values: Record<string, string | number | null> = { id };
     for (const [key, value] of Object.entries(patch) as Array<[keyof JobPatch, unknown]>) {
@@ -313,6 +317,7 @@ export class JobsRepo {
       sets.push("channel_instance_id = $channel_instance_id");
       values.channel_instance_id = instanceIdOfScope(patch.scopeKey) ?? "";
     }
+    if (opts.enable) sets.push("enabled = 1", "fail_count = 0");
     if (sets.length) this.db.query(`UPDATE scheduled_jobs SET ${sets.join(", ")} WHERE id = $id`).run(values);
     return this.get(id);
   }

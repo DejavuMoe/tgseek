@@ -730,3 +730,135 @@ describe("job_manage places and records (review fixes)", () => {
     expect(repos.jobs.get(job.id)!.failureScopeKey).toBeNull();
   });
 });
+
+describe("verified bugs of the scheduled-run batch", () => {
+  function reviewerWith(w: ReturnType<typeof world>, auth: ConstructorParameters<typeof JobReviewer>[0]["auth"]) {
+    return new JobReviewer({ repos: w.repos, auth, owners: w.owners, tools: w.executor, services: () => w.services, log: silentLog });
+  }
+
+  test("a fix reviewed before someone changed where the job posts is refused, and leaves that change (BUG-02)", async () => {
+    const w = world();
+    const job = w.job({ scopeKey: CHANNEL_SCOPE, instructionPrompt: `Read ${FILE} in the workspace and post the brief`, allowedTools: ["channel_publish"] });
+    let held: Promise<void> | null = null;
+    const r = reviewerWith(w, {
+      capabilitiesFor: async (...args: Parameters<typeof w.auth.capabilitiesFor>) => {
+        if (held) await held;
+        return w.auth.capabilitiesFor(...args);
+      },
+    });
+    const { proposal } = await r.review(job);
+    expect(proposal?.reason).toBe("move_execution");
+    const gate = Promise.withResolvers<void>();
+    held = gate.promise;
+    const update = (id: string, patch: object) => w.jobs.update(id, patch);
+    const applying = r.repair(job.id, proposal!.fingerprint, update);
+    await Bun.sleep(5);
+    // Meanwhile the console points its results somewhere else.
+    w.repos.jobs.update(job.id, { deliveryScopeKey: GROUP_SCOPE });
+    gate.resolve();
+    await expect(applying).rejects.toMatchObject({ code: "stale" });
+    const after = w.repos.jobs.get(job.id)!;
+    expect(after).toMatchObject({ scopeKey: CHANNEL_SCOPE, deliveryScopeKey: GROUP_SCOPE, allowedTools: ["channel_publish"] });
+    expect(after.state.lastRepair).toBeUndefined();
+  });
+
+  test("a fix and the record that lets it be undone are written together (BUG-02)", async () => {
+    const w = world();
+    const job = w.job({ scopeKey: CHANNEL_SCOPE, instructionPrompt: `Read ${FILE} in the workspace and post the brief`, allowedTools: ["channel_publish"] });
+    const r = reviewerWith(w, w.auth);
+    const { proposal } = await r.review(job);
+    w.repos.db.run(`CREATE TRIGGER test_no_repair_record BEFORE UPDATE ON scheduled_jobs WHEN NEW.state_json LIKE '%lastRepair%'
+      BEGIN SELECT RAISE(ABORT, 'refused'); END`);
+    await expect(r.repair(job.id, proposal!.fingerprint, (id, patch) => w.jobs.update(id, patch))).rejects.toThrow();
+    expect(w.repos.jobs.get(job.id)).toMatchObject({ scopeKey: CHANNEL_SCOPE, deliveryScopeKey: null, allowedTools: ["channel_publish"] });
+    w.repos.db.run("DROP TRIGGER test_no_repair_record");
+    const { job: repaired } = await r.repair(job.id, proposal!.fingerprint, (id, patch) => w.jobs.update(id, patch));
+    expect(repaired.scopeKey).toBe(OWNER_DM);
+    expect(repaired.state.lastRepair).toBeDefined();
+    const undone = await r.undo(job.id, (id, patch) => w.jobs.update(id, patch));
+    expect(undone).toMatchObject({ scopeKey: CHANNEL_SCOPE, deliveryScopeKey: null });
+    expect(undone.state.lastRepair).toBeUndefined();
+  });
+
+  test("a repair or its undo that moves a paused interrupted one-time job keeps the mark of its cut run (§3)", async () => {
+    const w = world();
+    const was = Date.now() - 10 * 60_000;
+    const job = w.job({
+      scopeKey: CHANNEL_SCOPE, cronExpr: null, runAt: was, instructionPrompt: `Read ${FILE} in the workspace and post the brief`, allowedTools: ["channel_publish"],
+    });
+    w.repos.jobs.setEnabled(job.id, false);
+    w.repos.jobs.saveState(job.id, { runStartedAt: was });
+    const r = reviewerWith(w, w.auth);
+    const { proposal } = await r.review(w.repos.jobs.get(job.id)!);
+    expect(proposal?.reason).toBe("move_execution");
+    const tasks = new TaskTracker();
+    const scheduler = new JobScheduler({
+      repos: w.repos, runner: w.runner, port: w.port, tasks, timeZone: TZ, owners: w.owners, shutdown: new AbortController().signal, log: silentLog,
+    });
+    scheduler.start();
+    const update = (id: string, patch: object) => scheduler.update(id, patch);
+    const { job: repaired } = await r.repair(job.id, proposal!.fingerprint, update);
+    expect(repaired.scopeKey).toBe(OWNER_DM);
+    expect(repaired.state.runStartedAt).toBe(was);
+    const undone = await r.undo(job.id, update);
+    expect(undone.scopeKey).toBe(CHANNEL_SCOPE);
+    expect(undone.state).toEqual({ runStartedAt: was });
+    // Switched on inside the grace, it is closed as interrupted, never run again on its own.
+    expect(await scheduler.setEnabled(job.id, true)).toMatchObject({ enabled: false, lastError: "执行到一半时服务重启，没有再次执行" });
+    await tasks.idle(2000);
+    expect(w.llm.calls).toHaveLength(0);
+    scheduler.stop();
+  });
+
+  for (const locale of ["en", "zh-CN"] as const) {
+    test(`a failure notice in a group never carries the provider's error text, in ${locale} (BUG-20)`, async () => {
+      const marker = "fixture upstream detail 42";
+      const w = world(() => { throw new Error(marker); });
+      w.repos.settings.updateChatConfig(GROUP_SCOPE, { locale });
+      w.repos.settings.updateChatConfig(OWNER_DM, { locale });
+      const tasks = new TaskTracker();
+      const scheduler = new JobScheduler({
+        repos: w.repos, runner: w.runner, port: w.port, tasks, timeZone: TZ, owners: w.owners, shutdown: new AbortController().signal, log: silentLog,
+      });
+      scheduler.start();
+      const make = (failureScopeKey: string | null) => scheduler.create({
+        title: "早报", scopeKey: OWNER_DM, jobKind: "agent", cronExpr: "20 7 * * *", runAt: null, instructionPrompt: "x", allowedTools: [], params: {},
+        createdBy: OWNER_ID, failureScopeKey,
+      });
+      const toGroup = make(GROUP_SCOPE);
+      scheduler.runNow(toGroup.id);
+      await tasks.idle(5000);
+      const group = w.fake.sent.filter((m) => m.chatId === GROUP_ID);
+      expect(group).toHaveLength(1);
+      expect(group[0]!.text).toContain("早报");
+      expect(group[0]!.text).not.toContain(marker);
+      expect(group[0]!.text).not.toContain("fixture");
+      // The creator's own private chat keeps the whole reason.
+      const toCreator = make(null);
+      scheduler.runNow(toCreator.id);
+      await tasks.idle(5000);
+      const own = w.fake.sent.filter((m) => m.chatId === OWNER_ID);
+      expect(own).toHaveLength(1);
+      expect(own[0]!.text).toContain(marker);
+      scheduler.stop();
+    });
+  }
+
+  test("a job whose creator is no longer an owner and that posts elsewhere is refused with what to do, and can be edited once its results come back (BUG-30)", async () => {
+    const w = world();
+    addOwner(w.repos, "60");
+    w.repos.acl.grant(GROUP_SCOPE, "user", "60", ["chat", "task"], OWNER_ID);
+    const job = w.job({ scopeKey: GROUP_SCOPE, deliveryScopeKey: CHANNEL_SCOPE, createdBy: "60", allowedTools: [] });
+    w.repos.owners.remove(INSTANCE, "60");
+    const owner = w.ctxFor(OWNER_ID, CAPABILITIES, GROUP_SCOPE);
+    const refused = await w.manage(owner, { action: "update", jobId: job.id, title: "Renamed" });
+    expect(refused.isError).toBe(true);
+    expect(refused.content).toContain("no longer an owner");
+    expect(refused.content).toContain("target");
+    expect(w.repos.jobs.get(job.id)!.title).toBe(job.title);
+    const back = await w.manage(owner, { action: "update", jobId: job.id, target: "here" });
+    expect(back.isError).toBe(false);
+    expect(w.repos.jobs.get(job.id)!.deliveryScopeKey).toBeNull();
+    expect((await w.manage(owner, { action: "update", jobId: job.id, title: "Renamed" })).isError).toBe(false);
+  });
+});

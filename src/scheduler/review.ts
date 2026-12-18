@@ -1,6 +1,6 @@
 import type { AuthService, OwnerDirectory } from "../auth";
 import type { Repos } from "../db/repo";
-import type { JobRequirement, ScheduledJob } from "../db/repo/jobs";
+import type { JobRequirement, JobState, ScheduledJob } from "../db/repo/jobs";
 import type { TaskRunStatus } from "../db/repo/task-states";
 import type { Logger } from "../logger";
 import { ADMIN_ACTOR, type Capability, instanceIdOfScope, makeScope, scopeFromKey } from "../scope";
@@ -67,6 +67,12 @@ export interface JobReview {
   proposal: RepairProposal | null;
 }
 
+/**
+ * How a repair writes: the shape it changes and the job's whole state (with or without `lastRepair`) in one call, so
+ * the change and the record that lets it be undone are stored together or not at all.
+ */
+export type RepairUpdate = (id: string, patch: Partial<JobShape> & { state?: JobState }) => Promise<ScheduledJob | null>;
+
 /** What `state.lastRepair` keeps, so that a repair can be undone while nothing else changed the job. */
 export interface StoredRepair {
   at: number;
@@ -101,6 +107,11 @@ export function inferRequirements(instruction: string): SuggestedRequirement[] {
 
 function shapeOf(job: Pick<ScheduledJob, "scopeKey" | "deliveryScopeKey" | "allowedTools" | "requires">): JobShape {
   return { scopeKey: job.scopeKey, deliveryScopeKey: job.deliveryScopeKey, allowedTools: [...job.allowedTools], requires: job.requires.map((r) => ({ ...r })) };
+}
+
+/** The mark of a one-time job's run (`runStartedAt`), alone: what a moved job keeps of its state. */
+function runMark(state: JobState): JobState {
+  return state.runStartedAt !== undefined ? { runStartedAt: state.runStartedAt } : {};
 }
 
 export function shapeFingerprint(shape: JobShape): string {
@@ -286,31 +297,40 @@ export class JobReviewer {
     };
   }
 
-  /** Applies the proposal a person was shown, while the job is still as it was then; the previous shape is kept for undo. */
-  async repair(jobId: string, fingerprint: string, update: (id: string, patch: Partial<JobShape>) => Promise<ScheduledJob | null>): Promise<{ job: ScheduledJob; proposal: RepairProposal }> {
+  /**
+   * Applies the proposal a person was shown, while the job is still as it was then; the previous shape is kept for
+   * undo. The review awaits the creator's capabilities: the job is read again after it, and a change made meanwhile (a
+   * new destination, a new instruction) makes the proposal stale instead of being overwritten (DU-118a). From that
+   * check to the write nothing is awaited, and the change and its undo record are one write.
+   */
+  async repair(jobId: string, fingerprint: string, update: RepairUpdate): Promise<{ job: ScheduledJob; proposal: RepairProposal }> {
     const job = this.deps.repos.jobs.get(jobId);
     if (!job) throw new JobRepairError("not_found");
     const { proposal } = await this.review(job);
     if (!proposal) throw new JobRepairError("no_proposal");
     if (proposal.fingerprint !== fingerprint) throw new JobRepairError("stale");
-    const updated = await update(job.id, proposal.after);
+    const current = this.deps.repos.jobs.get(jobId);
+    if (!current) throw new JobRepairError("not_found");
+    if (!sameShape(shapeOf(current), proposal.before) || current.instructionPrompt !== job.instructionPrompt) throw new JobRepairError("stale");
+    const stored: StoredRepair = { at: this.now(), before: proposal.before, after: shapeOf(proposal.after) };
+    // A job that moves starts over in its new conversation, as any move does: it keeps the record of this repair and
+    // the mark of a run an unclean stop cut, so that switching it on closes that run instead of repeating it (§3).
+    const kept = proposal.after.scopeKey === current.scopeKey ? current.state : runMark(current.state);
+    const updated = await update(job.id, { ...proposal.after, state: { ...kept, lastRepair: stored } });
     if (!updated) throw new JobRepairError("not_found");
-    const stored: StoredRepair = { at: this.now(), before: proposal.before, after: shapeOf(updated) };
-    this.deps.repos.jobs.saveState(job.id, { ...updated.state, lastRepair: stored });
-    return { job: this.deps.repos.jobs.get(job.id) ?? updated, proposal };
+    return { job: updated, proposal };
   }
 
   /** Puts back what the last repair changed, only while nothing else changed the job since. */
-  async undo(jobId: string, update: (id: string, patch: Partial<JobShape>) => Promise<ScheduledJob | null>): Promise<ScheduledJob> {
+  async undo(jobId: string, update: RepairUpdate): Promise<ScheduledJob> {
     const job = this.deps.repos.jobs.get(jobId);
     if (!job) throw new JobRepairError("not_found");
     const stored = job.state.lastRepair as StoredRepair | undefined;
     if (!stored?.before || !stored.after) throw new JobRepairError("no_repair");
     if (!sameShape(shapeOf(job), stored.after)) throw new JobRepairError("changed");
-    const updated = await update(job.id, stored.before);
+    const { lastRepair: _gone, ...rest } = job.state;
+    const updated = await update(job.id, { ...stored.before, state: stored.before.scopeKey === job.scopeKey ? rest : runMark(rest) });
     if (!updated) throw new JobRepairError("not_found");
-    const { lastRepair: _gone, ...state } = updated.state;
-    this.deps.repos.jobs.saveState(job.id, state);
-    return this.deps.repos.jobs.get(job.id) ?? updated;
+    return updated;
   }
 }
