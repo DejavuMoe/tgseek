@@ -132,9 +132,14 @@ export function assertCadence(cadenceMin: number): void {
   }
 }
 
-// A run is expected to write progress notes. That alone must not leave its heartbeat due.
+// Edits to the goal text or progress must not leave the same heartbeat due.
 function unchangedForScheduling(before: Goal, after: Goal): boolean {
-  return isDeepStrictEqual({ ...before, stateMd: after.stateMd, updatedAt: after.updatedAt }, after);
+  return (
+    before.status === after.status &&
+    before.nextWakeAt === after.nextWakeAt &&
+    before.cadenceMin === after.cadenceMin &&
+    isDeepStrictEqual(before.eventTrigger, after.eventTrigger)
+  );
 }
 
 function goalRules(goal: Goal, target: string, trigger: GoalTrigger, language: string): string {
