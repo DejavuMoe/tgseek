@@ -2,7 +2,7 @@ import { isIP } from "node:net";
 import { networkInterfaces } from "node:os";
 import { USER_AGENT } from "./config";
 import { LOCALES, t, td } from "./i18n";
-import { type Logger, prefixOverlap, redact as maskSecrets, secretAround, unfinishedSecretHead, unfinishedSecretTail } from "./logger";
+import { type Logger, longestSecret, prefixOverlap, redact as maskSecrets, secretAround, unfinishedSecretHead, unfinishedSecretTail } from "./logger";
 import { expandV6, isPublicIPv6 } from "./web/ssrf";
 
 /**
@@ -47,6 +47,8 @@ const MIN_LITERAL_LENGTH = 4;
 
 // i18n-exempt: full-width and Chinese separators people use to obfuscate an address
 const SEP = String.raw`\s*(?:\.|\[\.\]|\(\.\)|。|．|点|\[dot\]|\(dot\)|\sdot\s)\s*`;
+const V4_SEPARATOR = new RegExp(SEP, "gi");
+const V4_EDGE_CHARS = 64;
 const V4_RE = new RegExp(String.raw`(?<![\d.])(\d{1,3})${SEP}(\d{1,3})${SEP}(\d{1,3})${SEP}(\d{1,3})(?!\d)`, "gi");
 // i18n-exempt: the same separators, as single characters, for an address that is still being written
 const PARTIAL_V4_RE = /(?<![\d.])\d[\d\s.[\]()。．点dot]*$/i;
@@ -205,6 +207,12 @@ export class PrivacyGuard {
    * written with separators) is left out until what follows settles it.
    */
   settled(text: string): string {
+    let tail = this.unfinishedValueTail(text);
+    if (this.v4.size) tail = Math.max(tail, PARTIAL_V4_RE.exec(text)?.[0].length ?? 0);
+    return tail ? text.slice(0, text.length - tail) : text;
+  }
+
+  private unfinishedValueTail(text: string): number {
     let tail = unfinishedSecretTail(text);
     if (this.literals.size) {
       // Only the end can overlap, and no further back than the longest literal reaches.
@@ -214,8 +222,23 @@ export class PrivacyGuard {
       if (lower.length !== end.length) tail = Math.max(tail, end.length);
       else for (const literal of this.literals) tail = Math.max(tail, prefixOverlap(lower, literal));
     }
-    if (this.v4.size) tail = Math.max(tail, PARTIAL_V4_RE.exec(text)?.[0].length ?? 0);
-    return tail ? text.slice(0, text.length - tail) : text;
+    return tail;
+  }
+
+  /** Sandbox cuts are permanent. Keep numeric output unless it ends in part of a known address. */
+  unfinishedTail(text: string): number {
+    const end = text.slice(-Math.max(longestSecret(), this.longestLiteral, V4_EDGE_CHARS));
+    const tail = this.unfinishedValueTail(end);
+    if (!this.v4.size) return tail;
+    const edge = end.slice(-V4_EDGE_CHARS);
+    for (const match of edge.matchAll(/(?<![\d.])\d/g)) {
+      const raw = edge.slice(match.index);
+      const normalized = raw.replace(V4_SEPARATOR, ".");
+      for (const address of this.v4) {
+        if (normalized.length < address.length && address.startsWith(normalized)) return Math.max(tail, raw.length);
+      }
+    }
+    return tail;
   }
 
   /** A window starting inside a protected value must drop its unfinished first value. */
@@ -235,13 +258,19 @@ export class PrivacyGuard {
     let best = secretAround(text, index);
     for (const pattern of [this.literalRe, this.v4.size ? V4_RE : null]) {
       if (!pattern) continue;
-      for (const match of text.matchAll(pattern)) {
-        const from = match.index;
+      const reach = pattern === V4_RE ? V4_EDGE_CHARS : this.longestLiteral;
+      const start = Math.max(0, index - reach);
+      const window = text.slice(start, index + reach);
+      // Resume at the next character, since a second match may start inside the first.
+      const re = new RegExp(pattern);
+      for (let match = re.exec(window); match; match = re.exec(window)) {
+        const from = start + match.index;
         if (from >= index) break;
+        re.lastIndex = match.index + 1;
         const to = from + match[0].length;
-        if (to <= index || (best && from >= best.from)) continue;
+        if (to <= index) continue;
         if (pattern === V4_RE && !this.v4.has(v4Key(match.slice(1)) ?? "")) continue;
-        best = { from, to };
+        best = { from: Math.min(best?.from ?? from, from), to: Math.max(best?.to ?? to, to) };
       }
     }
     return best;

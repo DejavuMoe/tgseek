@@ -384,7 +384,7 @@ function protectedAround(text: string, at: number, privacy?: PrivacyGuard) {
 }
 
 function settled(text: string, privacy?: PrivacyGuard): string {
-  const end = privacy ? privacy.settled(text).length : text.length - unfinishedSecretTail(text);
+  const end = text.length - (privacy ? privacy.unfinishedTail(text) : unfinishedSecretTail(text));
   if (end === text.length) return text;
   // A value may begin and end alike. Never split a complete match at the new cut.
   return text.slice(0, protectedAround(text, end, privacy)?.from ?? end);
@@ -636,7 +636,7 @@ export class SandboxRunner {
   }
 
   private clean(text: string): string {
-    const out = this.opts.privacy?.hideServerDetails(text) ?? redact(text);
+    const out = redact(text);
     return this.opts.scrub ? this.opts.scrub(out) : out;
   }
 
