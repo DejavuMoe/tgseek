@@ -1117,6 +1117,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         selfRemind: z.boolean().optional(),
         /** The model this conversation answers with; null goes back to the chat slot's. */
         modelOverride: modelRefInput.nullable().optional(),
+        reasoningEffort: z.enum(REASONING_EFFORTS).nullable().optional(),
       }));
       if (input.modelOverride) {
         found(repos.providers.get(input.modelOverride.providerId));
@@ -1140,6 +1141,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       selfDeleteMaxMin: chat.selfDeleteMaxMin,
       selfRemind: chat.selfRemind,
       modelOverride: chat.modelOverride,
+      reasoningEffort: chat.reasoningEffort,
       defaultLocale: deps.runtimeSettings?.values.defaultLocale ?? defaultLocale(),
     });
   }
