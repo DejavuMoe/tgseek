@@ -323,10 +323,10 @@ async function main(): Promise<void> {
     signal: embeddingShutdown.signal,
     log: log.child({ mod: "kb" }),
   });
-  kb.onChange = (scopeKey, path, content, charge) => {
+  kb.onChange = (scopeKey, path, content, charge, deferIndex) => {
     try {
       if (content === null) kbIndex.remove(scopeKey, path);
-      else kbIndex.indexContent(scopeKey, path, content, charge ? { charge } : {});
+      else if (!deferIndex) kbIndex.indexContent(scopeKey, path, content, charge ? { charge } : {});
     } catch (err) {
       // A full index leaves the file in place; the document row says why it is not searchable.
       log.debug("knowledge base file was not indexed", { scopeKey, path, err });

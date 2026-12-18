@@ -301,7 +301,10 @@ function splitCodePoints(s: string, max: number, est: (t: string) => number): st
   let pos = 0;
   while (pos < cps.length) {
     let lo = 1;
-    let hi = cps.length - pos;
+    // Grow locally so a long line is not rescanned to its end for every piece.
+    let hi = 2;
+    while (hi < cps.length - pos && est(cps.slice(pos, pos + hi).join("")) <= max) hi *= 2;
+    hi = Math.min(hi, cps.length - pos);
     while (lo < hi) {
       const mid = (lo + hi + 1) >> 1;
       if (est(cps.slice(pos, pos + mid).join("")) <= max) lo = mid;
@@ -394,7 +397,11 @@ function blockUnits(block: Block, max: number, est: Est): Unit[] {
     case "code": {
       if (whole <= max * 2) return [{ text: block.text, sep: "\n\n", kind: "code" }];
       const { open = "", body = [], close = "" } = block;
-      const pieces = packLines(body, (b) => [open, ...b, close].join("\n"), max, est);
+      const wrap = (lines: string[]) => [open, ...lines, close].join("\n");
+      const fencedSize = (line: string) => est(wrap([line]));
+      const lines = body.flatMap(line => fencedSize(line) > max && fencedSize("") < max
+        ? splitCodePoints(line, max, fencedSize) : [line]);
+      const pieces = packLines(lines, wrap, max, est);
       return pieces.map((text) => ({ text, sep: "\n\n", kind: "code" as const }));
     }
     case "table": {

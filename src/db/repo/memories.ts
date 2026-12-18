@@ -299,6 +299,15 @@ export class MemoriesRepo {
     return row ? toMemory(row) : null;
   }
 
+  /** Model decisions expire on edits, including same-millisecond changes, but not on recall. */
+  getUnchanged(scopeKey: string, snapshot: Memory): Memory | null {
+    const live = this.get(scopeKey, snapshot.id);
+    return live && scopeKey === snapshot.scopeKey && live.updatedAt === snapshot.updatedAt
+      && live.fact === snapshot.fact && live.category === snapshot.category && live.pinned === snapshot.pinned
+      && live.targetUserId === snapshot.targetUserId && live.expiresAt === snapshot.expiresAt
+      && live.visibility === snapshot.visibility && live.confidence === snapshot.confidence ? live : null;
+  }
+
   /** Like `get`, but a retired memory is returned too (console history and restore). */
   getAny(scopeKey: string, id: number): Memory | null {
     const row = this.db
@@ -425,7 +434,7 @@ export class MemoriesRepo {
     const row = this.db
       .query<MemoryRow, { scope_key: string; now: number; source: string | null }>(
         `SELECT * FROM memories WHERE scope_key = $scope_key AND pinned = 0 AND ${ACTIVE} AND ($source IS NULL OR source = $source)
-         ORDER BY (confidence + min(use_count, 10) * 0.1) ASC, COALESCE(last_used_at, max(created_at, updated_at)) ASC, id ASC LIMIT 1`,
+         ORDER BY (confidence + min(use_count, 10) * 0.1) ASC, max(created_at, updated_at, COALESCE(last_used_at, 0)) ASC, id ASC LIMIT 1`,
       )
       .get({ scope_key: scopeKey, now, source: source ?? null });
     return row ? toMemory(row) : null;
@@ -436,7 +445,7 @@ export class MemoriesRepo {
     return this.db
       .query<MemoryRow, { scope_key: string; now: number; cutoff: number; conf: number; limit: number }>(
         `SELECT * FROM memories WHERE scope_key = $scope_key AND pinned = 0 AND ${ACTIVE} AND confidence < $conf
-           AND COALESCE(last_used_at, max(created_at, updated_at)) < $cutoff
+           AND max(created_at, updated_at, COALESCE(last_used_at, 0)) < $cutoff
          ORDER BY id ASC LIMIT $limit`,
       )
       .all({ scope_key: scopeKey, now, cutoff: cutoffMs, conf: maxConfidence, limit })

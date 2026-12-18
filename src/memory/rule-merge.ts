@@ -220,13 +220,14 @@ export class GlobalRuleWriter {
       if (!text) return null;
       const replaced = [intoNew.m, ...(incoming.existing ? [incoming.existing] : [])];
       const merged = this.replace(replaced, text, mergedCategory(intoNew.m.category, incoming.category), by, null);
-      return merged && { status: "merged", memory: merged, replaced };
+      return merged ? { status: "merged", memory: merged, replaced } : { status: "full" };
     });
     const mergePair = pair && (async (): Promise<RuleWrite | null> => {
       const text = await this.combined(pair.a.fact, pair.b.fact, budget);
       if (!text) return null;
+      if (incoming.existing && !memories.getUnchanged(GLOBAL_SCOPE_KEY, incoming.existing)) return { status: "full" };
       const merged = this.replace([pair.a, pair.b], text, mergedCategory(pair.a.category, pair.b.category), by, keep);
-      return merged && { status: "made-room", memory: merged.kept!, merged, replaced: [pair.a, pair.b] };
+      return merged ? { status: "made-room", memory: merged.kept!, merged, replaced: [pair.a, pair.b] } : { status: "full" };
     });
     // The new rule goes into its closest rule when they are about the same thing; a rule unlike every other one is
     // kept as it is and the two most alike existing rules make room, unless they are even less alike.
@@ -263,7 +264,7 @@ export class GlobalRuleWriter {
   private replace(originals: Memory[], fact: string, category: MemoryCategory, by: string, keep: (() => Memory) | null): (Memory & { kept?: Memory }) | null {
     const { memories } = this.deps.repos;
     const now = this.now();
-    const unchanged = originals.every((o) => memories.get(GLOBAL_SCOPE_KEY, o.id)?.pinned === o.pinned);
+    const unchanged = originals.every((o) => memories.getUnchanged(GLOBAL_SCOPE_KEY, o));
     const pinnedOriginals = originals.filter((o) => o.pinned).length;
     // After the write: the originals' pinned rows go, the merged rule comes, and the kept rule when there is one.
     const after = memories.countPinned(GLOBAL_SCOPE_KEY, now) - pinnedOriginals + 1 + (keep ? 1 : 0);

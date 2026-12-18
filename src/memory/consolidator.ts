@@ -78,7 +78,7 @@ export interface ConsolidateOptions {
   scopeKeys?: readonly string[];
   minForLlm?: number;
   /** Rewrites each conversation's `MEMORY.md` after its memories were reviewed (needs `llm`). */
-  notes?: Pick<CuratedNotes, "memoryNoteOrigin" | "writeMemoryNote">;
+  notes?: Pick<CuratedNotes, "memoryNoteSnapshot" | "writeMemoryNote">;
   /** A member's display name in a conversation, for `MEMORY.md`. */
   nameOf?: (scopeKey: string, userId: string) => string | null;
   /** Removes secrets and private data from text before it is stored. */
@@ -322,8 +322,9 @@ function noteSources(repos: Repos, scopeKey: string, now: number): Memory[] {
  */
 export async function refreshMemoryNote(repos: Repos, scopeKey: string, opts: ConsolidateOptions, now: number): Promise<boolean> {
   if (!opts.llm || !opts.notes || scopeKey === GLOBAL_SCOPE_KEY || isProfileScopeKey(scopeKey)) return false;
-  const origin = opts.notes.memoryNoteOrigin(scopeKey);
-  if (origin.kind === "manual") return false;
+  const snapshot = opts.notes.memoryNoteSnapshot(scopeKey);
+  if (!snapshot || snapshot.origin.kind === "manual") return false;
+  const { origin } = snapshot;
   const sources = noteSources(repos, scopeKey, now);
   if (sources.length < MEMORY_NOTE_MIN_MEMORIES) return false;
   const lines = sources.map((m) => noteLine(m, m.targetUserId ? opts.nameOf?.(scopeKey, m.targetUserId) ?? null : null));
@@ -343,6 +344,7 @@ export async function refreshMemoryNote(repos: Repos, scopeKey: string, opts: Co
   opts.signal?.throwIfAborted();
   const text = (opts.scrub ? opts.scrub(res.text) : res.text).trim();
   if (!text || res.finishReason === "length") return false;
+  if (opts.notes.memoryNoteSnapshot(scopeKey)?.text !== snapshot.text) return false;
   opts.notes.writeMemoryNote(scopeKey, text, stamp);
   return true;
 }
@@ -410,11 +412,7 @@ async function mergeScope(
   for (const group of plan.merges) if (opts.scrub) group.mergedFact = opts.scrub(group.mergedFact);
   repos.db.transaction(() => {
     // An admin can edit a memory while the model is thinking. Review only the original versions.
-    const unchanged = (m: Memory): boolean => {
-      const live = repos.memories.get(scopeKey, m.id);
-      return live !== null && !live.pinned && live.updatedAt === m.updatedAt && live.fact === m.fact &&
-        live.category === m.category && live.expiresAt === m.expiresAt;
-    };
+    const unchanged = (m: Memory): boolean => !m.pinned && repos.memories.getUnchanged(scopeKey, m) !== null;
     const reviewed = candidates.filter(unchanged);
     report.merged += applyMergePlan(repos, scopeKey, [...neighbours.filter(unchanged), ...reviewed], plan, now);
     for (const m of reviewed) repos.memories.markConsolidated(m.id, undefined, now);

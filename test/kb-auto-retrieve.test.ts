@@ -135,7 +135,15 @@ describe("automatic retrieval", () => {
     // Each document is one chunk of about 700 tokens.
     const body = "narwhal ".repeat(350);
     for (let i = 0; i < 8; i++) h.kb.write(GROUP_SCOPE, `big${i}.md`, `# Big ${i}\n\n${body}`);
+    // An older index can still return a giant first passage. Skip it and keep looking.
+    const search = h.index.search.bind(h.index);
+    h.index.search = async opts => {
+      const hits = await search(opts);
+      Object.assign(hits[0]!.chunk, { text: "oversized ".repeat(1000), tokensEst: 2500 });
+      return hits;
+    };
     await h.ask("tell me about the narwhal");
+    expect(h.reference()).not.toContain("oversized");
     const marks = h.reference().match(/\[K\d+\] /g) ?? [];
     // 700 + 700 fits the budget; a third passage (2 100) would not.
     expect(marks.length).toBe(2);
