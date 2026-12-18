@@ -14,11 +14,15 @@
   let error = $state("");
   let busy = $state(false);
   const changes = $derived(keys.filter((key) => draft?.[key] !== view?.[key]));
+  const dirty = $derived(changes.length > 0);
+  // The group picker waits while the settings load or save and while they hold edits; only edits are unsaved (SM-03).
   $effect(() => {
-    const dirty = busy || changes.length > 0;
-    locked = dirty;
+    locked = busy || dirty;
+    return () => { locked = false; };
+  });
+  $effect(() => {
     markUnsaved("rbac-self", dirty);
-    return () => { locked = false; markUnsaved("rbac-self", false); };
+    return () => markUnsaved("rbac-self", false);
   });
 
   async function sync(save = false) {
@@ -39,7 +43,7 @@
 </script>
 
 <div class="card">
-  {#if error}<Notice tone="danger">{error} <button class="btn sm" onclick={() => sync()}>{t("common.retry")}</button></Notice>{/if}
+  {#if error}<Notice tone="danger">{error} <button class="btn sm" type="button" onclick={() => sync()}>{t("common.retry")}</button></Notice>{/if}
   {#if view && draft}
     <div class="card-body">
       <SelfServiceSettings {view} {busy} bind:selfMuteMaxSec={draft.selfMuteMaxSec} bind:selfKick={draft.selfKick}
@@ -47,8 +51,8 @@
     </div>
     <div class="card-footer">
       <span class="grow"></span>
-      <button class="btn" disabled={busy || !changes.length} onclick={() => (draft = { ...view! })}>{t("common.revert")}</button>
-      <button class="btn primary" disabled={busy || !changes.length} onclick={() => sync(true)}>{t("common.save")}</button>
+      <button class="btn" type="button" disabled={busy || !changes.length} onclick={() => (draft = { ...view! })}>{t("common.revert")}</button>
+      <button class="btn primary" type="button" disabled={busy || !changes.length} onclick={() => sync(true)}>{t("common.save")}</button>
     </div>
   {/if}
 </div>

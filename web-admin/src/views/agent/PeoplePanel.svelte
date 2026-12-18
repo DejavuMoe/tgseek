@@ -5,8 +5,10 @@
   import IdText from "../../components/IdText.svelte";
   import Notice from "../../components/Notice.svelte";
   import { api, enc, errorText } from "../../lib/api";
+  import { dataOf, errorOf, fail, idle, loading, settle, type AsyncState } from "../../lib/async-state";
   import { count, datetime, datetimeFull, oneLine, relative } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
+  import { latest } from "../../lib/request-guard";
   import type { Memory, PersonProfile } from "../../lib/types";
   import { confirmAction, flushRemovals, removed, removeWithUndo, toast } from "../../lib/ui.svelte";
   import { categoryLabel, memorySourceLabel } from "../labels";
@@ -16,33 +18,37 @@
    * What people told the bot about themselves (`<instanceId>:user:<userId>`): the list of everyone with a
    * profile, then one profile with its entries. Deleting here is final, as the bot's own "forget" is.
    */
-  let people = $state<PersonProfile[]>([]);
-  let maxEntries = $state(30);
-  let loaded = $state(false);
-  let error = $state("");
-  let query = $state("");
+  interface PeopleList { people: PersonProfile[]; maxEntries: number }
+  interface Entries { memories: Memory[]; retired: number }
+  /** SM-51: the list, or one person with their entries and what is being done to them. */
+  type PeopleView =
+    | { s: "list" }
+    | { s: "person"; person: PersonProfile; entries: AsyncState<Entries>; op: "idle" | "deletingAll" };
 
-  let open = $state<PersonProfile | null>(null);
-  let entries = $state<Memory[]>([]);
-  let entriesLoaded = $state(false);
-  let entriesError = $state("");
-  let retiredCount = $state(0);
+  let list = $state<AsyncState<PeopleList>>(idle);
+  let view = $state<PeopleView>({ s: "list" });
+  let query = $state("");
   let showRetired = $state(false);
-  let busy = $state(false);
+  const listGuard = latest();
+  const entriesGuard = latest();
+
+  const people = $derived(dataOf(list)?.people ?? []);
+  const maxEntries = $derived(dataOf(list)?.maxEntries ?? 30);
+  const loaded = $derived(dataOf(list) !== null || list.status === "error");
+  const error = $derived(errorOf(list));
 
   async function load() {
+    const ticket = listGuard.begin();
+    list = loading(list, ticket.gen);
     try {
-      const data = await api<{ people: PersonProfile[]; maxEntries: number }>("memories/people");
-      people = data.people;
-      maxEntries = data.maxEntries;
-      error = "";
+      const data = await api<PeopleList>("memories/people", "GET", undefined, ticket.signal);
+      if (ticket.current()) list = settle(list, ticket.gen, data, Date.now());
     } catch (err) {
-      error = errorText(err);
-    } finally {
-      loaded = true;
+      if (ticket.current()) list = fail(list, ticket.gen, errorText(err));
     }
   }
   void load();
+  $effect(() => () => { listGuard.cancel(); entriesGuard.cancel(); });
 
   const nameOf = (p: PersonProfile) => p.displayName || (p.username ? "@" + p.username : p.userId);
   const filtered = $derived.by(() => {
@@ -51,67 +57,74 @@
     return people.filter((p) => [p.displayName ?? "", p.username ?? "", p.userId, p.instanceId].some((text) => text.toLowerCase().includes(q)));
   });
 
+  const isOpen = (scopeKey: string) => view.s === "person" && view.person.scopeKey === scopeKey;
+
   async function loadEntries() {
-    const person = open;
-    if (!person) return;
+    if (view.s !== "person") return;
+    const scopeKey = view.person.scopeKey;
+    const ticket = entriesGuard.begin();
+    view.entries = loading(view.entries, ticket.gen);
     try {
       const [profile, retired] = await Promise.all([
-        api<{ memories: Memory[] }>("memories/profile?scope=" + enc(person.scopeKey)),
-        api<{ total: number }>("memories/retired?scope=" + enc(person.scopeKey) + "&limit=1").catch(() => ({ total: 0 })),
+        api<{ memories: Memory[] }>("memories/profile?scope=" + enc(scopeKey), "GET", undefined, ticket.signal),
+        api<{ total: number }>("memories/retired?scope=" + enc(scopeKey) + "&limit=1", "GET", undefined, ticket.signal).catch(() => ({ total: 0 })),
       ]);
-      if (open?.scopeKey !== person.scopeKey) return;
-      entries = profile.memories;
-      retiredCount = retired.total;
-      entriesError = "";
+      if (ticket.current() && view.s === "person" && isOpen(scopeKey)) {
+        view.entries = settle(view.entries, ticket.gen, { memories: profile.memories, retired: retired.total }, Date.now());
+      }
     } catch (err) {
-      if (open?.scopeKey === person.scopeKey) entriesError = errorText(err);
-    } finally {
-      if (open?.scopeKey === person.scopeKey) entriesLoaded = true;
+      if (ticket.current() && view.s === "person" && isOpen(scopeKey)) view.entries = fail(view.entries, ticket.gen, errorText(err));
     }
   }
 
   function openPerson(person: PersonProfile) {
-    open = person;
-    entries = [];
-    entriesLoaded = false;
-    entriesError = "";
-    retiredCount = 0;
+    entriesGuard.cancel();
+    view = { s: "person", person, entries: idle, op: "idle" };
     void loadEntries();
   }
 
   function back() {
-    open = null;
+    entriesGuard.cancel();
+    view = { s: "list" };
+    showRetired = false;
     void load();
   }
+
+  const entries = $derived(view.s === "person" ? (dataOf(view.entries)?.memories ?? []) : []);
+  const retiredCount = $derived(view.s === "person" ? (dataOf(view.entries)?.retired ?? 0) : 0);
+  const entriesError = $derived(view.s === "person" ? errorOf(view.entries) : "");
+  const entriesLoaded = $derived(view.s === "person" && (dataOf(view.entries) !== null || view.entries.status === "error"));
+  const busy = $derived(view.s === "person" && view.op !== "idle");
 
   /** Entries still shown: one removed here leaves at once, while its delete waits out the Undo window. */
   const shown = $derived(entries.filter((m) => !removed.has("memory:" + m.id)));
 
   /** Undo instead of a confirmation: the entry leaves at once and is deleted when the Undo window ends. */
   function removeEntry(memory: Memory) {
-    const person = open;
-    if (!person || busy) return;
+    if (view.s !== "person" || busy) return;
+    const scopeKey = view.person.scopeKey;
     removeWithUndo("memory:" + memory.id, t("ppl.entryDeletedUndo", { text: oneLine(memory.fact, 40) }),
-      () => api("memories/profile?scope=" + enc(person.scopeKey) + "&id=" + memory.id, "DELETE"),
-      () => { entries = entries.filter((m) => m.id !== memory.id); });
+      // Once sent, the entry stays hidden through `removed`; the next load no longer has it.
+      () => api("memories/profile?scope=" + enc(scopeKey) + "&id=" + memory.id, "DELETE"));
   }
 
   async function removeAll() {
-    const person = open;
-    if (!person || busy) return;
+    if (view.s !== "person" || busy) return;
+    const person = view.person;
     const name = nameOf(person);
     if (!(await confirmAction({ title: t("ppl.deleteAllTitle", { name }), body: t("ppl.deleteAllBody", { n: shown.length }), confirmLabel: t("ppl.deleteAll"), danger: true }))) return;
-    // Single removals still waiting go first, so they do not fail on entries this request already deleted.
-    await flushRemovals();
-    busy = true;
+    if (view.s !== "person" || !isOpen(person.scopeKey) || view.op !== "idle") return;
+    view.op = "deletingAll";
     try {
+      // This person's single removals still waiting go first, so they do not fail on entries this request deletes.
+      // Removals elsewhere in the console (another person, a chat's memories) keep their own Undo window.
+      await flushRemovals(entries.map((m) => "memory:" + m.id));
       await api("memories/profile?scope=" + enc(person.scopeKey), "DELETE");
       toast(t("ppl.deletedAll", { name }));
-      back();
+      if (isOpen(person.scopeKey)) back();
     } catch (err) {
       toast(errorText(err), "danger");
-    } finally {
-      busy = false;
+      if (view.s === "person" && isOpen(person.scopeKey)) view.op = "idle";
     }
   }
 </script>
@@ -123,13 +136,13 @@
 {/snippet}
 
 <div class="people">
-  {#if open}
-    {@const person = open}
+  {#if view.s === "person"}
+    {@const person = view.person}
     <div class="toolbar">
       <button class="btn sm" type="button" disabled={busy} onclick={back}>{t("ppl.back")}</button>
       <span class="grow"></span>
       <button class="btn sm" type="button" title={t("ret.buttonTip")} onclick={() => (showRetired = true)}><Icon name="history" size={14} />{t("ret.button", { n: count(retiredCount) })}</button>
-      <button class="btn sm danger-fg" type="button" disabled={busy || shown.length === 0} onclick={removeAll}><Icon name="trash" size={14} />{t("ppl.deleteAll")}</button>
+      <button class="btn sm danger" type="button" disabled={busy || shown.length === 0} onclick={removeAll}><Icon name="trash" size={14} />{t("ppl.deleteAll")}</button>
     </div>
     {#if entriesError}
       <Notice tone="danger">
@@ -164,7 +177,7 @@
                 </div>
               </div>
               <div class="row-actions">
-                <button class="btn ghost danger-fg" type="button" disabled={busy} onclick={() => removeEntry(memory)}>{t("common.delete")}</button>
+                <button class="btn ghost danger" type="button" disabled={busy} onclick={() => removeEntry(memory)}>{t("common.delete")}</button>
               </div>
             </div>
           {/each}
@@ -172,7 +185,7 @@
       {:else if entriesLoaded}
         {#if !entriesError}<Empty icon="user" title={t("ppl.entriesEmpty")} />{/if}
       {:else}
-        <p class="card-body fg-3" role="status">{t("common.loading")}</p>
+        <p class="card-body fg-2" role="status">{t("common.loading")}</p>
       {/if}
     </div>
     <p class="panel-note"><Icon name="info" size={14} />{t("ppl.deleteNote")}</p>
@@ -213,14 +226,14 @@
       {:else if loaded}
         {#if !error}<Empty icon="users" title={query.trim() ? t("ppl.noMatch") : t("ppl.empty")} hint={query.trim() ? "" : t("ppl.emptyHint")} />{/if}
       {:else}
-        <p class="card-body fg-3" role="status">{t("common.loading")}</p>
+        <p class="card-body fg-2" role="status">{t("common.loading")}</p>
       {/if}
     </div>
   {/if}
 </div>
 
-{#if showRetired && open}
-  <RetiredDrawer scope={open.scopeKey} scopeLabel={nameOf(open)} onclose={() => (showRetired = false)} onrestored={loadEntries} />
+{#if showRetired && view.s === "person"}
+  <RetiredDrawer scope={view.person.scopeKey} scopeLabel={nameOf(view.person)} onclose={() => (showRetired = false)} onrestored={loadEntries} />
 {/if}
 
 <style>

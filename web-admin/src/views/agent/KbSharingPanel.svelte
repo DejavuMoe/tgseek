@@ -139,7 +139,7 @@
               </div>
             </div>
             <div class="row-actions">
-              <HoldButton class="btn ghost danger-fg" label={t("kbsh.remove")} doneLabel={t("kbsh.removed")} hint={t("kbsh.removeBody", { name: nameOf(binding.scopeKey) })} disabled={busy}
+              <HoldButton class="btn ghost sm danger" label={t("kbsh.remove")} doneLabel={t("kbsh.removed")} hint={t("kbsh.removeBody", { name: nameOf(binding.scopeKey) })} disabled={busy}
                 action={() => remove(binding)} ondone={() => { bindings = bindings.filter((item) => !(item.path === binding.path && item.scopeKey === binding.scopeKey)); }} />
             </div>
           </div>
@@ -148,7 +148,7 @@
     {:else if loaded}
       {#if !error}<Empty icon="link" title={t("kbsh.empty")} hint={t("kbsh.emptyHint")} />{/if}
     {:else}
-      <p class="card-body fg-3" role="status">{t("common.loading")}</p>
+      <p class="card-body fg-2" role="status">{t("common.loading")}</p>
     {/if}
   </div>
 </div>
@@ -158,5 +158,5 @@
   .kbsh > :global(*) { margin-top: 0; }
   .kbsh-actions { display: flex; justify-content: flex-end; }
   .kbsh-path { display: flex; align-items: center; gap: 6px; min-width: 0; }
-  .kbsh-path > :global(svg) { flex-shrink: 0; color: var(--fg-3); }
+  .kbsh-path > :global(svg) { flex-shrink: 0; color: var(--fg-2); }
 </style>

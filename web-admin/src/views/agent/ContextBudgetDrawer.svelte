@@ -60,7 +60,7 @@
         </div>
       </Notice>
     {:else if !view}
-      <p class="fg-3" role="status">{t("common.loading")}</p>
+      <p class="fg-2" role="status">{t("common.loading")}</p>
     {:else}
       <Field label={t("ctxb.label")} hint={t("ctxb.tokens", { n: count(view.budgetTokens) })}>
         <Select label={t("ctxb.label")} bind:value={choice} disabled={busy}
@@ -71,7 +71,7 @@
             { value: "generous", label: presetLabel("generous") },
           ]} />
       </Field>
-      <p class="fg-3">{t("ctxb.help")}</p>
+      <p class="fg-2">{t("ctxb.help")}</p>
     {/if}
     {#if error}<p class="form-error" role="alert">{error}</p>{/if}
   </form>

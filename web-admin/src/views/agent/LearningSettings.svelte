@@ -123,7 +123,7 @@
   }
 </script>
 
-<Section title={t("learn.title")} description={t("learn.desc")}>
+<Section title={t("learn.title")}>
   {#if loadError}
     <Notice tone="danger">
       <div class="notice-row">
@@ -172,7 +172,6 @@
       </div>
       <div class="card-body form">
         <span class="form-section-title">{t("learn.memoryTitle")}</span>
-        <span class="field-hint">{t("learn.memoryDesc")}</span>
         <div class="form-grid">
           <Field label={t("learn.episodeMode")} hint={t("learn.episodeModeHint")}>
             <Select label={t("learn.episodeMode")} options={episodeModes} bind:value={learning.episodeMode} />

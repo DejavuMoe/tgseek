@@ -6,9 +6,11 @@
   import Notice from "../../components/Notice.svelte";
   import Section from "../../components/Section.svelte";
   import { api, errorText } from "../../lib/api";
+  import { dataOf, errorOf, fail, idle, isLoading, loading, settle, type AsyncState } from "../../lib/async-state";
   import { count, list } from "../../lib/format";
   import { t, type Key } from "../../lib/i18n.svelte";
   import type { Chat, PersonaLayers, PersonaOverride, PersonaResponse } from "../../lib/types";
+  import { latest } from "../../lib/request-guard";
   import { confirmAction, markUnsaved, toast } from "../../lib/ui.svelte";
   import OverrideDrawer from "./OverrideDrawer.svelte";
 
@@ -25,17 +27,24 @@
   let draft = $state<PersonaLayers>({ ...empty });
   let rendered = $state("");
   let maxChars = $state(8000);
-  /** The global persona arrived. Until then (or after a failed load) the editor stays locked, so empty fields never overwrite it. */
-  let ready = $state(false);
-  let personaLoading = $state(true);
-  let personaError = $state("");
-  let busy = $state(false);
+  /** SM-43: the global persona as loaded, and what is being sent for it. */
+  let persona = $state<AsyncState<true>>(idle);
+  let op = $state<"idle" | "saving" | "restoring">("idle");
+  /** The global persona arrived. Until then (or after a failed first load) the editor stays locked, so empty fields never overwrite it. */
+  const ready = $derived(dataOf(persona) !== null);
+  const personaLoading = $derived(isLoading(persona) || persona.status === "idle");
+  const personaError = $derived(errorOf(persona));
+  const busy = $derived(op !== "idle");
   let showPreview = $state(false);
-  let overrides = $state<OverrideItem[]>([]);
-  let overridesLoaded = $state(false);
-  let overridesError = $state("");
+  let overrides = $state<AsyncState<OverrideItem[]>>(idle);
+  const overrideItems = $derived(dataOf(overrides) ?? []);
+  const overridesLoaded = $derived(dataOf(overrides) !== null || overrides.status === "error");
+  const overridesError = $derived(errorOf(overrides));
   let chats = $state<Chat[]>([]);
   let editing = $state<string | null | "pick">(null);
+  const personaGuard = latest();
+  const overridesGuard = latest();
+  $effect(() => () => { personaGuard.cancel(); overridesGuard.cancel(); });
 
   function apply(data: { persona: PersonaLayers; rendered?: string; maxLayerChars?: number }) {
     saved = { ...data.persona };
@@ -45,30 +54,29 @@
   }
 
   async function loadPersona() {
-    personaLoading = true;
+    const ticket = personaGuard.begin();
+    persona = loading(persona, ticket.gen);
     try {
-      apply(await api<PersonaResponse>("agent/persona"));
-      ready = true;
-      personaError = "";
+      const data = await api<PersonaResponse>("agent/persona", "GET", undefined, ticket.signal);
+      if (!ticket.current()) return;
+      apply(data);
+      persona = settle(persona, ticket.gen, true, Date.now());
     } catch (err) {
-      personaError = errorText(err);
-    } finally {
-      personaLoading = false;
+      if (ticket.current()) persona = fail(persona, ticket.gen, errorText(err));
     }
   }
 
   /** Overrides and the chat list (for the drawer's picker); a failure here never touches the global persona. */
   async function loadOverrides() {
+    const ticket = overridesGuard.begin();
+    overrides = loading(overrides, ticket.gen);
     const [o, c] = await Promise.allSettled([
-      api<{ overrides: OverrideItem[] }>("agent/persona/scopes"),
-      api<{ chats: Chat[] }>("chats"),
+      api<{ overrides: OverrideItem[] }>("agent/persona/scopes", "GET", undefined, ticket.signal),
+      api<{ chats: Chat[] }>("chats", "GET", undefined, ticket.signal),
     ]);
-    if (o.status === "fulfilled") {
-      overrides = o.value.overrides;
-      overridesError = "";
-    } else overridesError = errorText(o.reason);
+    if (!ticket.current()) return;
     if (c.status === "fulfilled") chats = c.value.chats;
-    overridesLoaded = true;
+    overrides = o.status === "fulfilled" ? settle(overrides, ticket.gen, o.value.overrides, Date.now()) : fail(overrides, ticket.gen, errorText(o.reason));
   }
 
   void Promise.allSettled([loadPersona(), loadOverrides()]);
@@ -85,14 +93,14 @@
 
   async function save() {
     if (!ready || !dirty || !valid || busy) return;
-    busy = true;
+    op = "saving";
     try {
       apply(await api<PersonaResponse>("agent/persona", "PUT", { ...draft }));
       toast(t("persona.saved"));
     } catch (err) {
       toast(errorText(err), "danger");
     } finally {
-      busy = false;
+      op = "idle";
     }
   }
 
@@ -109,15 +117,17 @@
   }
 
   async function restore() {
+    if (busy || !ready) return;
     if (!(await confirmAction({ title: t("persona.restoreTitle"), body: t("persona.restoreBody"), confirmLabel: t("persona.restore"), danger: true }))) return;
-    busy = true;
+    if (busy) return;
+    op = "restoring";
     try {
       apply(await api<PersonaResponse>("agent/persona/reset", "POST"));
       toast(t("persona.restored"));
     } catch (err) {
       toast(errorText(err), "danger");
     } finally {
-      busy = false;
+      op = "idle";
     }
   }
 </script>
@@ -147,33 +157,33 @@
     </div>
     <div class="card-footer">
       {#if dirty}<Badge tone="warn" dot>{t("persona.unsaved")}</Badge>{/if}
-      <button class="btn ghost sm" type="button" aria-expanded={showPreview} disabled={!ready} onclick={() => (showPreview = !showPreview)}><Icon name="eye" size={13} />{t("persona.preview")}</button>
+      <button class="btn ghost sm" type="button" aria-expanded={showPreview} disabled={!ready} onclick={() => (showPreview = !showPreview)}><Icon name="eye" size={14} />{t("persona.preview")}</button>
       <span class="grow"></span>
       <button class="btn" type="button" disabled={busy || !ready} onclick={restore}>{t("persona.restore")}</button>
       <button class="btn" type="button" disabled={!dirty || busy} onclick={discard}>{t("persona.discard")}</button>
-      <button class="btn primary" type="button" disabled={!dirty || busy || !valid} onclick={save}>{busy ? t("common.saving") : t("persona.save")}</button>
+      <button class="btn primary" type="button" disabled={!dirty || busy || !valid} onclick={save}>{op === "saving" ? t("common.saving") : t("persona.save")}</button>
     </div>
   </div>
 </Section>
 
 <Section title={t("persona.overrides.title")} description={t("persona.overrides.desc")}>
-  {#snippet actions()}<button class="btn sm" type="button" disabled={!overridesLoaded} onclick={() => (editing = "pick")}><Icon name="plus" size={13} />{t("persona.overrides.add")}</button>{/snippet}
+  {#snippet actions()}<button class="btn sm" type="button" disabled={!overridesLoaded} onclick={() => (editing = "pick")}><Icon name="plus" size={14} />{t("persona.overrides.add")}</button>{/snippet}
   {#if overridesError}
     <Notice tone="danger">
       <div class="notice-row">
         <span class="grow">{t("common.loadFailedWith", { error: overridesError })}</span>
-        <button class="btn sm" type="button" onclick={loadOverrides}>{t("common.retry")}</button>
+        <button class="btn sm" type="button" disabled={isLoading(overrides)} onclick={loadOverrides}>{t("common.retry")}</button>
       </div>
     </Notice>
   {/if}
   <div class="card">
     {#if !overridesLoaded}
-      <p class="card-body fg-3" role="status">{t("common.loading")}</p>
-    {:else if overrides.length === 0}
+      <p class="card-body fg-2" role="status">{t("common.loading")}</p>
+    {:else if overrideItems.length === 0}
       {#if !overridesError}<Empty icon="bot" title={t("persona.overrides.empty")} />{/if}
     {:else}
       <div class="list">
-        {#each overrides as item (item.scopeKey)}
+        {#each overrideItems as item (item.scopeKey)}
           <div class="list-item">
             <div class="list-body">
               <span class="cell-title"><span class="break-anywhere">{item.title || item.scopeKey}</span></span>

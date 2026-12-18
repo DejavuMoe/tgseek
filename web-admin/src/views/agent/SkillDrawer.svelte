@@ -132,9 +132,12 @@
     <Field label={t("skills.f.id")} hint={t("skills.f.idHint")} error={idError} optional={!editing}>
       <input class="input mono" bind:value={skillId} readonly={editing || busy} maxlength="64" autocomplete="off" spellcheck="false" aria-invalid={idError ? "true" : undefined} />
     </Field>
-    <Field label={t("skills.f.content")} hint={t("skills.f.contentHint", { n: count(content.length), max: count(MAX_CHARS) })}>
-      <textarea class="textarea mono skill-md" rows="16" spellcheck="false" bind:value={content} disabled={!loaded} readonly={busy} maxlength={MAX_CHARS} required onkeydown={shortcut}></textarea>
-    </Field>
+    <div class="stack editor-field">
+      <Field label={t("skills.f.content")}>
+        <textarea class="textarea mono skill-md" rows="16" spellcheck="false" bind:value={content} disabled={!loaded} readonly={busy} maxlength={MAX_CHARS} required onkeydown={shortcut}></textarea>
+      </Field>
+      <div class="editor-hint"><span class="tnum">{t("skills.f.contentHint", { n: count(content.length), max: count(MAX_CHARS) })}</span><span>{t("common.saveShortcut")}</span></div>
+    </div>
     <fieldset class="scripts">
       <legend class="field-label">{t("skills.f.scripts")}</legend>
       <p class="field-hint">{t("skills.f.scriptsHint", { max: MAX_SCRIPTS })}</p>
@@ -144,7 +147,7 @@
             <Field label={t("skills.f.scriptPath")} error={scriptErrors[i]}>
               <input class="input mono" bind:value={script.path} readonly={busy} maxlength="128" autocomplete="off" spellcheck="false" placeholder={t("skills.f.scriptPathPh")} aria-invalid={scriptErrors[i] ? "true" : undefined} />
             </Field>
-            <button class="btn ghost danger-fg" type="button" disabled={busy} aria-label={t("skills.f.removeScript", { path: script.path || "…" })} onclick={() => removeScript(script.key)}><Icon name="trash" size={14} /></button>
+            <button class="btn ghost icon danger" type="button" disabled={busy} aria-label={t("skills.f.removeScript", { path: script.path || "…" })} onclick={() => removeScript(script.key)}><Icon name="trash" size={14} /></button>
           </div>
           <Field label={t("skills.f.scriptContent")} hint={t("skills.f.contentHint", { n: count(script.content.length), max: count(MAX_SCRIPT_CHARS) })}>
             <textarea class="textarea mono" rows="8" spellcheck="false" bind:value={script.content} readonly={busy} maxlength={MAX_SCRIPT_CHARS} onkeydown={shortcut}></textarea>
@@ -154,7 +157,7 @@
       {#if scripts.length >= MAX_SCRIPTS}
         <p class="field-hint">{t("skills.f.scriptsTooMany", { max: MAX_SCRIPTS })}</p>
       {:else}
-        <button class="btn sm" type="button" disabled={busy || !loaded} onclick={addScript}><Icon name="plus" size={13} />{t("skills.f.addScript")}</button>
+        <button class="btn sm" type="button" disabled={busy || !loaded} onclick={addScript}><Icon name="plus" size={14} />{t("skills.f.addScript")}</button>
       {/if}
     </fieldset>
     <ScopePicker bind:scopes {chats} disabled={busy || !loaded} />
@@ -171,7 +174,7 @@
 <style>
   .scripts { border: 0; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; min-width: 0; }
   .scripts > .btn { align-self: flex-start; }
-  .script { display: flex; flex-direction: column; gap: 6px; padding: 10px; border: 1px solid var(--border); border-radius: 8px; }
+  .script { display: flex; flex-direction: column; gap: 6px; padding: 10px; border: var(--hairline) solid var(--border); border-radius: var(--r-sm); }
   .script-head { display: flex; gap: 8px; align-items: flex-end; }
   .script-head > :global(:first-child) { flex: 1 1 auto; min-width: 0; }
 </style>
