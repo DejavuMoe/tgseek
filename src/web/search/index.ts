@@ -11,7 +11,7 @@ import type { Provider } from "../../db/repo/providers";
 import { guessChatSearchDialects, type ChatSearchDialect } from "../../llm/search-dialects";
 import { LlmError, protocolHasNativeSearch, type LlmGenerateParams, type LlmGenerateResult, type ResolvedTarget } from "../../llm/types";
 import type { ResolvedSecret, SecretTarget } from "../../secrets/vault";
-import type { SearchSettings } from "../../settings";
+import type { NativeSearchPolicy, SearchSettings } from "../../settings";
 import { ChatRateLimiter } from "../../util/ratelimit";
 import type { EgressRoute } from "../proxy-router";
 import { BRAVE_SEARCH_URL, searchBrave } from "./brave";
@@ -58,12 +58,19 @@ export const SEARCH_PROBLEMS = {
   no_vault: "the secrets vault is not available",
   no_chat_model: "no chat model is configured",
   no_native_search: "the chat model is set as having no web search of its own",
+  provider_search_off: "web search of its own is switched off for the chat model's provider",
   native_unknown: "the chat model is not known to have web search of its own",
   nothing_available: "no search backend is configured and the chat model is not known to have web search of its own",
   no_plugin: "no search plugin is chosen",
   plugin_unavailable: "the chosen search plugin is not running or offers no search",
 } as const;
 export type SearchProblem = keyof typeof SEARCH_PROBLEMS;
+
+/**
+ * Why `auto` mode uses the provider's own search (DU-36): no backend is chosen at all, or one is chosen and cannot
+ * run (`backendProblem` says what is missing).
+ */
+export type SearchFallbackReason = "backend_unconfigured" | "backend_unavailable";
 
 export interface SearchStatus {
   mode: SearchSettings["mode"];
@@ -76,6 +83,10 @@ export interface SearchStatus {
    * search can find out (`detectNative`).
    */
   detectable?: true;
+  /** `auto` mode only: why the configured backend is not used, when it is not. */
+  backendProblem?: SearchProblem;
+  /** `auto` mode only: set when it uses the provider's own search because the backend is missing or unusable. */
+  fallbackReason?: SearchFallbackReason;
 }
 
 /** What one real search told about the chat model's own search. */
@@ -94,6 +105,8 @@ export interface SearchServiceDeps {
     searchDialect?(provider: ResolvedTarget["provider"], modelId: string): string | undefined;
     generate(params: LlmGenerateParams): Promise<LlmGenerateResult>;
   };
+  /** The operator's switch for one provider's own search (`nativeSearchProviders`); absent: `auto` for all. */
+  nativeSearchPolicy?: (providerId: string) => NativeSearchPolicy;
   /** Keeps what a real search told about a model's own search on its row (`provider_models.native_search`). */
   noteNativeSearch?(providerId: string, modelId: string, works: boolean): void;
   /** Keeps the way a Chat Completions model was found to search (`rememberChatSearchDialect`). */
@@ -152,7 +165,11 @@ export class SearchService {
   private backendProblem(settings: SearchSettings): SearchProblem | undefined {
     if (!settings.backend) return "no_backend";
     if (settings.backend === "plugin") return !settings.plugin ? "no_plugin" : this.plugins.has(settings.plugin) ? undefined : "plugin_unavailable";
-    if (settings.backend === "searxng") return settings.baseUrl ? undefined : "no_address";
+    if (settings.backend === "searxng") {
+      if (!settings.baseUrl) return "no_address";
+      // A SearXNG token is optional; one that is named can only come from the vault.
+      return settings.secret && !this.deps.vault?.configured ? "no_vault" : undefined;
+    }
     if (!settings.secret) return "no_key";
     if (!this.deps.vault?.configured) return "no_vault";
     return undefined;
@@ -162,11 +179,15 @@ export class SearchService {
     const target = this.chatTarget();
     if (!target) return "no_chat_model";
     if (!protocolHasNativeSearch(target.provider.protocol)) return "no_native_search";
+    // The operator switched this provider's search off: never asked, whatever the model says.
+    const policy = this.deps.nativeSearchPolicy?.(target.provider.id) ?? "auto";
+    if (policy === "off") return "provider_search_off";
     const enabled = this.deps.llm.capabilities?.(target.provider, target.modelId).nativeSearch;
     if (enabled === false) return "no_native_search";
     // A Chat Completions model searches only once it is known how its provider takes the request.
     if (target.provider.protocol === "openai" && this.deps.llm.searchDialect && !this.deps.llm.searchDialect(target.provider, target.modelId)) return "native_unknown";
-    if (enabled !== true && detectedOnly && !detectsNativeSearch(target.provider)) return "native_unknown";
+    // `on`: the operator vouches for the provider, as `native` mode does.
+    if (enabled !== true && policy !== "on" && detectedOnly && !detectsNativeSearch(target.provider)) return "native_unknown";
     return undefined;
   }
 
@@ -174,13 +195,18 @@ export class SearchService {
     const settings = this.deps.settings();
     const { mode } = settings;
     if (mode === "off") return { mode, provider: null };
+    let backendProblem: SearchProblem | undefined;
     if (mode === "backend" || mode === "auto") {
-      const problem = this.backendProblem(settings);
-      if (!problem) return { mode, provider: settings.backend === "plugin" ? `plugin:${settings.plugin!}` : settings.backend! };
-      if (mode === "backend") return { mode, provider: null, problem };
+      backendProblem = this.backendProblem(settings);
+      if (!backendProblem) return { mode, provider: settings.backend === "plugin" ? `plugin:${settings.plugin!}` : settings.backend! };
+      if (mode === "backend") return { mode, provider: null, problem: backendProblem };
     }
     const problem = this.nativeProblem(mode === "auto");
-    if (!problem) return { mode, provider: "native" };
+    if (!problem) {
+      if (mode !== "auto" || !backendProblem) return { mode, provider: "native" };
+      // `auto` says why the backend was passed over, so the console can explain where a search goes.
+      return { mode, provider: "native", backendProblem, fallbackReason: backendProblem === "no_backend" ? "backend_unconfigured" : "backend_unavailable" };
+    }
     return { mode, provider: null, problem: mode === "auto" ? "nothing_available" : problem, ...(problem === "native_unknown" ? { detectable: true as const } : {}) };
   }
 
@@ -193,6 +219,8 @@ export class SearchService {
   async detectNative(signal?: AbortSignal): Promise<{ result: NativeDetection; answer?: string; sources: number; status?: number; dialect?: ChatSearchDialect }> {
     const target = this.chatTarget();
     if (!target || !protocolHasNativeSearch(target.provider.protocol)) return { result: "unsupported", sources: 0 };
+    // A provider whose search the operator switched off is not asked to search, not even once to find out.
+    if (this.deps.nativeSearchPolicy?.(target.provider.id) === "off") return { result: "unsupported", sources: 0 };
     // A Chat Completions provider searches in one of a few ways: each is tried until one returns sources.
     const dialects: Array<ChatSearchDialect | undefined> = target.provider.protocol === "openai"
       ? guessChatSearchDialects(target.provider.baseUrl, target.modelId)

@@ -12,6 +12,7 @@ import { localDate } from "../util/time";
 import { defaultLocale, errorParam, errorText, joinList, LocalizedError, LOCALES, msg, t, type Locale, type Msg } from "../i18n";
 import type { Learning } from "../learning/wiring";
 import type { VerifyPool } from "../features/verify-pool";
+import { collectHealthHints, dismissedHints, dismissHint, isHintId, restoreAllHints, restoreHint } from "../features/health";
 import { groupRulesSchema, readGroupRules } from "../features/group-rules";
 import { purgeDepartedChat } from "../db/repo/chat-purge";
 import { ENDED_ARCHIVE_MS, FAILURE_NOTICES_OFF, jobEndedAt, MAX_JOB_REQUIREMENTS, type JobPatch, type JobRequirement, type ScheduledJob } from "../db/repo/jobs";
@@ -715,9 +716,19 @@ async function overview(deps: WebAdminDeps) {
     timeZone,
     budget: deps.budget ? { limits: deps.budget.limits(), spent: deps.budget.spent(), dayStart: deps.budget.dayStart() } : null,
     fallback: backup,
+    // `reason` of each: the class of the failure that sent the model to rest (DU-33), never the provider's text.
     cooldowns: llm.cooldowns(),
     keyCooldowns: llm.keyCooldowns?.() ?? [],
+    // Health hints without the dismissed ones (DU-42); `dismissedCount` / `dismissedIds`: those hidden that apply now.
+    healthHints: collectHealthHints({ repos, search: deps.search }),
   };
+}
+
+/** What a model did in seven days, with the share of its prompt read from the provider's cache (DU-35); null without calls. */
+function modelUsageView(row: { calls: number; failures: number; inputTokens: number; cachedTokens: number; outputTokens: number; costMicroUsd: number } | undefined) {
+  if (!row || row.calls === 0) return null;
+  const { calls, failures, inputTokens, cachedTokens, outputTokens, costMicroUsd } = row;
+  return { calls, failures, inputTokens, cachedTokens, outputTokens, costMicroUsd, cacheRate: inputTokens > 0 ? Math.round((cachedTokens / inputTokens) * 10_000) / 10_000 : null };
 }
 
 export async function handleAdminApi(req: Request, url: URL, deps: WebAdminDeps): Promise<Response> {
@@ -815,6 +826,13 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         })) });
       case "providers": {
         const allModels = repos.providers.listModels();
+        // DU-35 / DU-33: seven days of use per model, and why a model rests now.
+        const usage7d = new Map(repos.usage.summarize(Date.now() - 7 * DAY).byModel.map((row) => [`${row.providerId}/${row.modelId}`, row]));
+        const resting = new Map(llm.cooldowns().map((rest) => [rest.target, rest]));
+        const cooldownView = (target: string) => {
+          const rest = resting.get(target);
+          return rest ? { until: rest.until, ...(rest.reason ? { reason: rest.reason } : {}) } : null;
+        };
         const byProvider = new Map<string, typeof allModels>();
         for (const model of allModels) {
           const list = byProvider.get(model.providerId) ?? [];
@@ -836,6 +854,8 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
               // What applies after the row, the bundled catalog and the name of the model were asked, in that order.
               defaults: modelCapabilities({ id: p.id, protocol: m.protocol ?? p.protocol }, m.modelId),
               effective: modelCapabilities({ id: p.id, protocol: m.protocol ?? p.protocol }, m.modelId, m),
+              usage7d: modelUsageView(usage7d.get(`${p.id}/${m.modelId}`)),
+              cooldown: cooldownView(`${p.id}/${m.modelId}`),
             }));
             return { ...maskProvider(p), models };
           }),
@@ -858,6 +878,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         });
       }
       case "presets": return json({ presets: Object.values(PROVIDER_PRESETS), opencodeGoBaseUrls: OPENCODE_GO_BASE_URLS });
+      case "health-hints": return json(collectHealthHints({ repos, search: deps.search }));
       case "chats": return json({
         chats: repos.settings.listChats().map(({ scopeKey, instanceId, platform, chatId, chatType, title, username, isMember, lastMessageAt, verifyEnabled, verifyTimeoutSec, profileCheckEnabled }) => ({
           scopeKey, instanceId, platform, chatId, chatType, title, username, isMember, lastMessageAt, verifyEnabled, verifyTimeoutSec, profileCheckEnabled,
@@ -1445,6 +1466,20 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         throw err;
       }
     }
+  }
+
+  // DU-42: a hint dismissed here stays hidden in every browser and after a restart, until it is restored.
+  if (resource === "health-hints" && id === "restore" && !action && method === "POST") {
+    const restored = restoreAllHints(repos.settings);
+    return json({ restored, ...collectHealthHints({ repos, search: deps.search }) });
+  }
+  if (resource === "health-hints" && id && action === "dismiss" && (method === "POST" || method === "DELETE")) {
+    if (!isHintId(id)) throw new ApiError(400, msg("api.common.badId"), "INVALID_HINT_ID", "id");
+    const before = dismissedHints(repos.settings).has(id);
+    if (method === "POST") dismissHint(repos.settings, id);
+    else restoreHint(repos.settings, id);
+    const changed = method === "POST" ? !before : before;
+    return json({ id, dismissed: method === "POST", changed, ...collectHealthHints({ repos, search: deps.search }) });
   }
 
   if (resource === "llm" && id === "cooldowns" && action === "clear" && method === "POST") {
