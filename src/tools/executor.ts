@@ -503,11 +503,14 @@ export class ToolExecutor {
     try {
       const result = await route.execute(parsed.data, ctx);
       let data = result instanceof ToolImageOutput ? result.data : result;
-      if (route.nativeChannel && data instanceof ChannelToolResult) {
-        const { targetScopeKey = ctx.scope.key, kind, certainty } = data.post;
-        if (typeof targetScopeKey === "string" && instanceIdOfScope(targetScopeKey) === ctx.scope.instanceId &&
-          (kind === "text" || kind === "media") && (certainty === "sent" || certainty === "uncertain")) {
-          ctx.job?.notePost?.(targetScopeKey, kind, certainty);
+      if (route.nativeChannel && ChannelToolResult.is(data)) {
+        const post = data.post;
+        if (post && typeof post === "object") {
+          const { targetScopeKey = ctx.scope.key, kind, certainty } = post;
+          if (typeof targetScopeKey === "string" && instanceIdOfScope(targetScopeKey) === ctx.scope.instanceId &&
+            (kind === "text" || kind === "media") && (certainty === "sent" || certainty === "uncertain")) {
+            ctx.job?.notePost?.(targetScopeKey, kind, certainty);
+          }
         }
         data = data.data;
       }
