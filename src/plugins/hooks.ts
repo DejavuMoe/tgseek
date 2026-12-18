@@ -165,8 +165,10 @@ export class PluginHooks {
       }
     }
     q.items.push(async () => {
-      // The event waited: the plugin may have been switched off in this conversation meanwhile.
-      if (!this.options.scopes.isEnabled(pluginId, scopeKey)) return;
+      // The event waited: the plugin may have been switched off in this conversation meanwhile. A subscriber with a
+      // ready check is asked about its mount first: a mount that failed or stopped also withdraws its scopes, and an
+      // event it never takes is counted as dropped, not skipped as if only the conversation were off.
+      if (!ready && !this.options.scopes.isEnabled(pluginId, scopeKey)) return;
       // Handlers that ignore their abort signal keep running after their time is up. While several of them
       // are still at it, the plugin gets nothing new, so the work it holds on to stays bounded.
       if (q.stuck >= HOOK_STUCK_LIMIT) {
@@ -180,7 +182,7 @@ export class PluginHooks {
         q.stats.dropped++;
         return;
       }
-      // It may have been switched off in this conversation while it was starting.
+      // Its mount can take it; the conversation may be off (switched off while it waited, or while the plugin started).
       if (ready && !this.options.scopes.isEnabled(pluginId, scopeKey)) return;
       const remaining = deadline - Date.now();
       if (remaining <= 0) {

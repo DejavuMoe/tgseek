@@ -448,12 +448,13 @@ describe("an event that arrives while the plugin is starting or stopping", () =>
     const failing = slowStart();
     const failed = failing.w.manager.enable("probe");
     for (let i = 0; i < 100 && !failing.w.hooks.has("message"); i++) await Bun.sleep(1);
-    failing.w.hooks.emit("message", GROUP, message("never"));
+    // Every event queued for the mount that failed is counted once, also after the failure withdrew its scopes.
+    for (const text of ["never-1", "never-2", "never-3"]) failing.w.hooks.emit("message", GROUP, message(text));
     failing.fail(new Error("set-up failed"));
     await expect(failed).rejects.toThrow("set-up failed");
     await failing.w.hooks.idle();
     expect(failing.heard).toEqual([]);
-    expect(failing.w.hooks.stats("probe")).toEqual({ delivered: 0, failed: 0, timedOut: 0, dropped: 1 });
+    expect(failing.w.hooks.stats("probe")).toEqual({ delivered: 0, failed: 0, timedOut: 0, dropped: 3 });
   });
 
   test("that waited for a mount that has since been stopped is counted as dropped, not handled", async () => {
@@ -469,14 +470,35 @@ describe("an event that arrives while the plugin is starting or stopping", () =>
     w.scopes.set("probe", GROUP, true, "test");
     w.hooks.emit("message", GROUP, message("first"));
     w.hooks.emit("message", GROUP, message("second"));
+    w.hooks.emit("message", GROUP, message("third"));
     await Bun.sleep(5);
-    // The plugin stops (a disable, or the first half of a reload) while "second" waits in its queue.
+    // The plugin stops (a disable, or the first half of a reload) while "second" and "third" wait in its queue.
     const stopping = w.manager.disable("probe");
     gate.resolve();
     await stopping;
     await w.hooks.idle();
     expect(heard).toEqual(["first"]);
-    expect(w.hooks.stats("probe")).toMatchObject({ dropped: 1 });
+    expect(w.hooks.stats("probe")).toMatchObject({ dropped: 2 });
+  });
+
+  test("switched off only in the conversation while events wait: nothing is handled and nothing counts as dropped", async () => {
+    const heard: string[] = [];
+    const gate = Promise.withResolvers<void>();
+    const w = world({ automation: ["observe:message"] }, (api) => {
+      api.on("message", async (event) => {
+        heard.push(event.text);
+        if (event.text === "first") await gate.promise;
+      });
+    });
+    await w.manager.enable("probe");
+    w.scopes.set("probe", GROUP, true, "test");
+    for (const text of ["first", "second", "third"]) w.hooks.emit("message", GROUP, message(text));
+    await Bun.sleep(5);
+    w.scopes.set("probe", GROUP, false, "test");
+    gate.resolve();
+    await w.hooks.idle();
+    expect(heard).toEqual(["first"]);
+    expect(w.hooks.stats("probe")).toEqual({ delivered: 1, failed: 0, timedOut: 0, dropped: 0 });
   });
 });
 
