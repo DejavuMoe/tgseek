@@ -78,6 +78,7 @@ class RouteError extends LocalizedError {
 
 /** At most this many live log streams at once. */
 export const MAX_LOG_STREAMS = 8;
+const LOG_QUEUE_BYTES = 256 * 1024;
 const LOG_HEARTBEAT_MS = 10_000;
 let openStreams = 0;
 
@@ -205,7 +206,7 @@ const goalFields = {
   successCriteria: z.string().trim().max(GOAL_CRITERIA_MAX),
   cadenceMin: z.number().int().min(0).max(MAX_GOAL_CADENCE_MIN),
   eventTrigger: goalTriggerSchema,
-  stateMd: z.string().max(MAX_GOAL_STATE_BYTES),
+  stateMd: z.string().refine((text) => Buffer.byteLength(text, "utf8") <= MAX_GOAL_STATE_BYTES),
   nextWakeAt: z.number().int().positive().nullable(),
   /** DU-21: the daily window in which the goal wakes on its own; null for none. */
   settings: z.object({ activeHours: z.object({ start: z.string().regex(HHMM_RE), end: z.string().regex(HHMM_RE) }).strict().nullable().optional() }).strict()
@@ -264,7 +265,7 @@ async function goals(req: Request, url: URL, rest: string[], engine: GoalEngine)
   if (rest.length === 0) {
     if (method === "GET") {
       const q = validate(goalListQuery, { scope: url.searchParams.get("scope") ?? undefined });
-      return json({ goals: engine.store.list({ scopeKey: q.scope }).map((g) => goalView(engine, g)) });
+      return json({ goals: engine.store.listForConsole(q.scope).map((g) => goalView(engine, g)) });
     }
     if (method === "POST") {
       const input = await body(req, goalCreateSchema);
@@ -274,11 +275,14 @@ async function goals(req: Request, url: URL, rest: string[], engine: GoalEngine)
     return null;
   }
   const id = rest[0]!;
+  const patch = rest.length === 1 && method === "PATCH" ? await body(req, goalPatchSchema) : null;
   const goal = engine.store.get(id);
   if (rest.length === 1) {
-    if (method === "PATCH") {
+    if (patch) {
       if (!goal) throw new RouteError(404, msg("api.goals.notFound"));
-      return json({ goal: goalView(engine, engine.update(id, await body(req, goalPatchSchema))) });
+      // A leftover heartbeat would otherwise run as a one-shot follow-up.
+      if (goal.cadenceMin > 0 && patch.cadenceMin === 0 && patch.nextWakeAt === undefined) patch.nextWakeAt = null;
+      return json({ goal: goalView(engine, engine.update(id, patch)) });
     }
     if (method === "DELETE") {
       if (!engine.delete(id)) throw new RouteError(404, msg("api.goals.notFound"));
@@ -341,7 +345,7 @@ function sessions(url: URL, repo: SessionEventsRepo, settings: Pick<Repos["setti
   }
   const turns = repo.scopeTurns(q.scope, q.limit, q.before);
   // The paging key is a turn's last event id, the key `scopeTurns` orders by.
-  const oldest = turns.at(-1)?.events.at(-1)?.id ?? null;
+  const oldest = turns.length ? Math.min(...turns.map((turn) => turn.events.at(-1)!.id)) : null;
   // Each turn's tool record (DU-112): which tools it had, why others were missing, what it called. Names and codes only.
   const records = audits?.forTurns(turns.map((turn) => turn.turnId));
   return json({
@@ -381,7 +385,7 @@ async function channels(req: Request, method: string, path: string[], manager: C
     }
     if (method === "POST") {
       const input = await body(req, z.strictObject({
-        id: z.string().max(64), platform: z.string().max(32), name, config: jsonObject.optional(),
+        id: z.string().max(64).refine((id) => id !== "drivers"), platform: z.string().max(32), name, config: jsonObject.optional(),
         proxyMode: settings.proxyMode.optional(), enabled: z.boolean().optional(),
       }));
       return json({ channel: await manager.create(input) }, { status: 201 });
@@ -452,24 +456,15 @@ async function persona(req: Request, method: string, path: string[], deps: Agent
     return json({ overrides });
   }
   const scopeKey = validate(z.string().refine((key) => isValidScopeKey(key) && key !== GLOBAL_SCOPE_KEY), rawScope);
-  const chat = store.getChat(scopeKey);
+  if (method !== "GET" && method !== "PUT" && method !== "DELETE") return null;
+  const input = method === "PUT" ? await body(req, personaOverrideSchema) : {};
+  const override = Object.fromEntries(Object.entries(input).filter(([, value]) => typeof value === "string" && value.trim() !== ""));
+  const chat = method === "GET" ? store.getChat(scopeKey)
+    : store.updateChatConfig(scopeKey, { personaOverride: Object.keys(override).length ? override : null });
   if (!chat) throw new RouteError(404, msg("api.common.chatUnknown"), "CHAT_NOT_FOUND");
-  const view = (override: ReturnType<typeof overrideOf>) => {
-    const effective = mergePersona(loadPersona(store), override);
-    return { scopeKey, override, effective, rendered: renderPersona(effective) };
-  };
-  if (method === "GET") return json(view(overrideOf(chat.personaOverride)));
-  if (method === "PUT") {
-    const input = await body(req, personaOverrideSchema);
-    const override = Object.fromEntries(Object.entries(input).filter(([, value]) => typeof value === "string" && value.trim() !== ""));
-    store.updateChatConfig(scopeKey, { personaOverride: Object.keys(override).length ? override : null });
-    return json(view(overrideOf(override)));
-  }
-  if (method === "DELETE") {
-    store.updateChatConfig(scopeKey, { personaOverride: null });
-    return json(view(null));
-  }
-  return null;
+  const saved = overrideOf(chat.personaOverride);
+  const effective = mergePersona(loadPersona(store), saved);
+  return json({ scopeKey, override: saved, effective, rendered: renderPersona(effective) });
 }
 
 // ---- skills --------------------------------------------------------------------
@@ -629,14 +624,14 @@ function logs(req: Request, method: string, path: string[], url: URL): Response 
       const send = (text: string) => {
         if (closed) return;
         try {
-          controller.enqueue(encoder.encode(text));
+          const bytes = encoder.encode(text);
+          if (bytes.byteLength > (controller.desiredSize ?? 0)) return cleanup();
+          controller.enqueue(bytes);
         } catch {
           cleanup();
         }
       };
       const event = (entry: LogEntry) => send(`id: ${entry.seq}\nevent: log\ndata: ${JSON.stringify(entry)}\n\n`);
-      send(`retry: 3000\n: tgseek log stream\n\n`);
-      if (backlog > 0) for (const entry of recentLogs({ ...filter, limit: backlog })) event(entry);
       const live = { ...filter, after: undefined };
       const unsubscribe = subscribeLogs((entry) => {
         if (matchesLogFilter(entry, live)) event(entry);
@@ -648,16 +643,20 @@ function logs(req: Request, method: string, path: string[], url: URL): Response 
         openStreams--;
         unsubscribe();
         clearInterval(heartbeat);
+        req.signal.removeEventListener("abort", cleanup);
         try {
           controller.close();
         } catch { /* already closed */ }
       };
-      req.signal.addEventListener("abort", () => cleanup(), { once: true });
+      if (req.signal.aborted) return cleanup();
+      req.signal.addEventListener("abort", cleanup, { once: true });
+      send(`retry: 3000\n: tgseek log stream\n\n`);
+      if (backlog > 0) for (const entry of recentLogs({ ...filter, limit: backlog })) event(entry);
     },
     cancel() {
       cleanup();
     },
-  });
+  }, { highWaterMark: LOG_QUEUE_BYTES, size: (bytes) => bytes?.byteLength ?? 0 });
   return new Response(stream, {
     headers: { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-store", "X-Accel-Buffering": "no" },
   });

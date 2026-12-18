@@ -262,6 +262,16 @@ export class GoalsRepo {
     return row ? toGoal(row) : null;
   }
 
+  /** The console caps only history. Every open goal remains manageable. */
+  listForConsole(scopeKey?: string): Goal[] {
+    return this.db.query<GoalRow, [string | null, number]>(
+      `WITH scoped AS (SELECT * FROM goals WHERE (?1 IS NULL OR scope_key = ?1)),
+       history AS (SELECT * FROM scoped WHERE status IN ('completed', 'cancelled') ORDER BY created_at DESC, id LIMIT ?2)
+       SELECT * FROM scoped WHERE status IN ('active', 'paused')
+       UNION ALL SELECT * FROM history ORDER BY created_at DESC, id`,
+    ).all(scopeKey ?? null, MAX_LIST).map(toGoal);
+  }
+
   /** Newest first. */
   list(q: { scopeKey?: string; status?: GoalStatus; limit?: number } = {}): Goal[] {
     const where: string[] = [];

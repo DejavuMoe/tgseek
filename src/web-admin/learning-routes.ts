@@ -233,12 +233,10 @@ async function dispatch(req: Request, url: URL, deps: LearningApiDeps): Promise<
   // One conversation's own switch: off means nothing is learned from it (what was learned before stays in use).
   if (first === "chat" && second === undefined && (method === "GET" || method === "PUT")) {
     const scopeKey = validate(conversationScope, query("scope"), "scope");
-    let chat = repos.settings.getChat(scopeKey);
+    const chat = method === "PUT"
+      ? repos.settings.updateChatConfig(scopeKey, await body(req, z.strictObject({ learningEnabled: z.boolean() })))
+      : repos.settings.getChat(scopeKey);
     if (!chat) throw new LearningRouteError(404, msg("api.common.chatNotFound"), "CHAT_NOT_FOUND");
-    if (method === "PUT") {
-      const input = await body(req, z.strictObject({ learningEnabled: z.boolean() }));
-      chat = repos.settings.updateChatConfig(scopeKey, { learningEnabled: input.learningEnabled }) ?? chat;
-    }
     return json({ scopeKey, learningEnabled: chat.learningEnabled });
   }
   return null;

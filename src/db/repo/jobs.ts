@@ -273,6 +273,13 @@ export class JobsRepo {
     return rows.map(toJob);
   }
 
+  /** Page on both keys so equal creation times and deleted previous rows do not move the cursor. */
+  reviewPage(after: { createdAt: number; id: string } | undefined, limit: number): ScheduledJob[] {
+    return this.db.query<Row, [number, string, number]>(
+      "SELECT * FROM scheduled_jobs WHERE (created_at, id) > (?, ?) ORDER BY created_at, id LIMIT ?",
+    ).all(after?.createdAt ?? -1, after?.id ?? "", limit).map(toJob);
+  }
+
   listEnabled(): ScheduledJob[] {
     return this.db
       .query<Row, []>("SELECT * FROM scheduled_jobs WHERE enabled = 1 ORDER BY created_at")

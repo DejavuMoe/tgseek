@@ -225,6 +225,11 @@ function found<T>(value: T | null | undefined, message: Msg = msg("api.common.no
   return value;
 }
 
+function requireChat<T>(value: T | null | false): T {
+  if (!value) throw new ApiError(404, msg("api.common.chatNotFound"), "CHAT_NOT_FOUND");
+  return value;
+}
+
 function available<T>(value: T | undefined): T {
   if (value === undefined) throw new ApiError(503, msg("api.common.unavailable"));
   return value;
@@ -428,7 +433,7 @@ async function readUpload(req: Request) {
   if (!form || manifestPart === null || manifestPart === undefined || !(bundlePart instanceof Blob)) {
     throw new ApiError(400, msg("api.plugins.partsRequired"));
   }
-  const manifestSize = typeof manifestPart === "string" ? manifestPart.length : manifestPart.size;
+  const manifestSize = typeof manifestPart === "string" ? Buffer.byteLength(manifestPart, "utf8") : manifestPart.size;
   if (bundlePart.size > MAX_BUNDLE_BYTES || manifestSize > MAX_MANIFEST_BYTES) throw new ApiError(413, msg("api.common.tooLarge"));
   let manifest: unknown;
   try {
@@ -648,11 +653,9 @@ const fallbackInput = z.discriminatedUnion("mode", [
 
 /** The last `days` local days in `timeZone`, oldest first, each with the usage of its 15-minute steps. */
 export function localDailyTrend(steps: readonly UsageTrendStep[], now: number, timeZone: string, days: number) {
-  const dates: string[] = [];
-  for (let i = days - 1; i >= 0; i--) {
-    const date = localDate(now - i * DAY, timeZone);
-    if (dates.at(-1) !== date) dates.push(date);
-  }
+  // Treat the local date as a UTC calendar key, independent of the length of that local day.
+  const today = Date.parse(localDate(now, timeZone));
+  const dates = Array.from({ length: days }, (_, i) => new Date(today - (days - 1 - i) * DAY).toISOString().slice(0, 10));
   const byDate = new Map(dates.map((date) => [date, { date, calls: 0, tokens: 0, latencyMs: 0, costMicroUsd: 0, latencySum: 0 }]));
   for (const step of steps) {
     const day = byDate.get(localDate(step.at, timeZone));
@@ -685,17 +688,25 @@ async function overview(deps: WebAdminDeps) {
   const count = (table: string) => repos.db.query<{ count: number }, []>("SELECT COUNT(*) AS count FROM " + table).get()!.count;
   const now = Date.now();
   const { rss, heapUsed, heapTotal } = process.memoryUsage();
-  const usage24h = repos.usage.summarize(now - DAY);
+  const windowStart = now - DAY;
+  const usage24h = repos.usage.summarize(windowStart);
   const usage7d = repos.usage.summarize(now - 7 * DAY);
   const usage30d = repos.usage.summarize(now - 30 * DAY);
   // Days are the service's local days, the same the daily budget counts (DU-99): one entry for each of the last 30.
   const timeZone = deps.timeZone ?? "UTC";
   const usageTrend = localDailyTrend(repos.usage.trendSteps(now - 31 * DAY), now, timeZone, 30);
-  const usageTrendHourly = repos.db.query(
+  const hourly = repos.db.query<{ date: string; calls: number; tokens: number; latencyMs: number; costMicroUsd: number }, [number]>(
     "SELECT strftime('%Y-%m-%d %H:00', created_at / 1000, 'unixepoch') AS date, COUNT(*) AS calls, " +
     "SUM(input_tokens + output_tokens) AS tokens, ROUND(AVG(latency_ms)) AS latencyMs, COALESCE(SUM(cost_micro_usd), 0) AS costMicroUsd " +
     "FROM usage_events WHERE created_at >= ? GROUP BY date ORDER BY date",
-  ).all(now - DAY);
+  ).all(windowStart);
+  const byHour = new Map(hourly.map((row) => [row.date, row]));
+  const hour = 3_600_000;
+  const usageTrendHourly = [];
+  for (let at = Math.floor(windowStart / hour) * hour; at <= now; at += hour) {
+    const date = new Date(at).toISOString().slice(0, 13).replace("T", " ") + ":00";
+    usageTrendHourly.push(byHour.get(date) ?? { date, calls: 0, tokens: 0, latencyMs: 0, costMicroUsd: 0 });
+  }
   const backup = fallbackView(fallback);
   return {
     version: APP_VERSION, revision: APP_REVISION,
@@ -707,7 +718,7 @@ async function overview(deps: WebAdminDeps) {
       jobs: count("scheduled_jobs"), providers: repos.providers.count(),
       channels: repos.channels.count(), owners: repos.owners.list().length,
     },
-    usage24h, usage7d, usage30d, usageTrend, usageTrendHourly,
+    usage24h, usage7d, usage30d, usageTrend, usageTrendHourly, windowStart, windowEnd: now,
     // The conversations that spent most in a week, by title.
     usageByChat: repos.usage.byScope(now - 7 * DAY, 8).map((row) => ({ ...row, ...scopeNaming(repos, row.scopeKey) })),
     // Failed calls by model and purpose with the class of the last failure, for the chosen range (DU-99).
@@ -1013,7 +1024,6 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     for (const key of Object.keys(patch) as Array<keyof typeof patch>) if (!Object.hasOwn(body, key)) delete patch[key];
     // The console only ever saw the masked proxy URL; sending it back unchanged keeps the stored one.
     if (patch.webProxy !== undefined && patch.webProxy === maskProxyPassword(runtime.values.webProxy)) delete patch.webProxy;
-    for (const value of patch.sensitiveValues ?? []) registerSecret(value);
     return json({ settings: settingsView(runtime.update(patch)) });
   }
 
@@ -1094,7 +1104,13 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       return json({ owner }, { status: 201 });
     }
     if (id && action && method === "DELETE") {
-      if (!repos.owners.remove(validate(instanceIdInput, id), validate(platformIdInput, action))) throw new ApiError(404, msg("api.owners.notFound"));
+      let userId: string;
+      try {
+        userId = decodeURIComponent(action);
+      } catch {
+        throw new ApiError(400, msg("api.common.badId"));
+      }
+      if (!repos.owners.remove(validate(instanceIdInput, id), validate(platformIdInput, userId))) throw new ApiError(404, msg("api.owners.notFound"));
       return json({ deleted: true });
     }
   }
@@ -1102,30 +1118,30 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
   // How the assistant behaves in one conversation: engagement, the language of its notices, streaming, self-mute.
   if (resource === "chats" && id && action === "conversation" && (method === "GET" || method === "PUT")) {
     const chatKey = validate(scopeKey.refine((key) => key !== GLOBAL_SCOPE_KEY), id);
-    let chat = found(repos.settings.getChat(chatKey));
-    if (method === "PUT") {
-      const input = await read(req, z.strictObject({
-        engagement: z.enum(ENGAGEMENT_MODES).optional(),
-        followupWindowSec: z.number().int().min(FOLLOWUP_WINDOW_MIN_SEC).max(FOLLOWUP_WINDOW_MAX_SEC).optional(),
-        locale: z.enum(LOCALES).nullable().optional(),
-        streaming: z.enum(STREAMING_MODES).optional(),
-        whileBusy: z.enum(BUSY_MODES).optional(),
-        voiceReply: z.enum(VOICE_REPLY_MODES).optional(),
-        selfMuteMaxSec: z.number().int().min(0).max(SELF_MUTE_LIMIT_SEC).optional(),
-        selfKick: z.boolean().optional(),
-        selfDeleteMaxMin: z.number().int().min(0).max(SELF_DELETE_LIMIT_MIN).optional(),
-        selfRemind: z.boolean().optional(),
-        /** The model this conversation answers with; null goes back to the chat slot's. */
-        modelOverride: modelRefInput.nullable().optional(),
-        reasoningEffort: z.enum(REASONING_EFFORTS).nullable().optional(),
-      }));
+    const input = method === "PUT" ? await read(req, z.strictObject({
+      engagement: z.enum(ENGAGEMENT_MODES).optional(),
+      followupWindowSec: z.number().int().min(FOLLOWUP_WINDOW_MIN_SEC).max(FOLLOWUP_WINDOW_MAX_SEC).optional(),
+      locale: z.enum(LOCALES).nullable().optional(),
+      streaming: z.enum(STREAMING_MODES).optional(),
+      whileBusy: z.enum(BUSY_MODES).optional(),
+      voiceReply: z.enum(VOICE_REPLY_MODES).optional(),
+      selfMuteMaxSec: z.number().int().min(0).max(SELF_MUTE_LIMIT_SEC).optional(),
+      selfKick: z.boolean().optional(),
+      selfDeleteMaxMin: z.number().int().min(0).max(SELF_DELETE_LIMIT_MIN).optional(),
+      selfRemind: z.boolean().optional(),
+      /** The model this conversation answers with; null goes back to the chat slot's. */
+      modelOverride: modelRefInput.nullable().optional(),
+      reasoningEffort: z.enum(REASONING_EFFORTS).nullable().optional(),
+    })) : null;
+    let chat = requireChat(repos.settings.getChat(chatKey));
+    if (input) {
       if (input.modelOverride) {
         found(repos.providers.get(input.modelOverride.providerId));
         // A conversation answers with a chat model (DU-98); the model it already uses is not judged again.
         const held = chat.modelOverride;
         if (held?.providerId !== input.modelOverride.providerId || held?.modelId !== input.modelOverride.modelId) assertKind(input.modelOverride, "chat", "modelOverride");
       }
-      chat = found(repos.settings.updateChatConfig(chatKey, input));
+      chat = requireChat(repos.settings.updateChatConfig(chatKey, input));
     }
     return json({
       scopeKey: chatKey,
@@ -1150,13 +1166,11 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
   if (resource === "chats" && id && action === "rules" && (method === "GET" || method === "PUT")) {
     const chatKey = validate(scopeKey.refine((key) => key !== GLOBAL_SCOPE_KEY), id);
     const store = repos.moderation;
-    found(repos.settings.getChat(chatKey));
+    const input = method === "PUT" ? await read(req, groupRulesSchema) : null;
+    requireChat(repos.settings.getChat(chatKey));
     const parsed = parseScopeKey(chatKey);
     if (parsed?.type !== "chat") throw new ApiError(400, msg("api.rules.groupOnly"));
-    if (method === "PUT") {
-      const input = await read(req, groupRulesSchema);
-      found(store).saveRulesJson(chatKey, JSON.stringify(input));
-    }
+    if (input) requireChat(found(store).saveRulesJson(chatKey, JSON.stringify(input)));
     // What the channel can do for the rules: without moderation actions they can only report.
     let moderation: { unpin: boolean; banSenderChat: boolean } | null = null;
     try {
@@ -1203,19 +1217,16 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     const chatKey = validate(scopeKey.refine((key) => key !== GLOBAL_SCOPE_KEY), id);
     const store = found(repos.moderation);
     found(repos.settings.getChat(chatKey));
-    const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit")) || 50));
-    const before = Number(url.searchParams.get("before")) || undefined;
-    return json({ items: store.list(chatKey, limit, before) });
+    const before = query.has("before") ? validate(z.coerce.number().int().positive(), query.get("before")) : undefined;
+    return json({ items: store.list(chatKey, limit(), before) });
   }
 
   // Context budget of one conversation: its own preset, or null to follow the runtime setting.
   if (resource === "chats" && id && action === "context" && (method === "GET" || method === "PUT")) {
     const chatKey = validate(scopeKey.refine((key) => key !== GLOBAL_SCOPE_KEY), id);
-    let chat = found(repos.settings.getChat(chatKey));
-    if (method === "PUT") {
-      const input = await read(req, z.strictObject({ contextBudget: z.enum(CONTEXT_BUDGET_PRESETS).nullable() }));
-      chat = found(repos.settings.updateChatConfig(chatKey, { contextBudget: input.contextBudget }));
-    }
+    const chat = requireChat(method === "PUT"
+      ? repos.settings.updateChatConfig(chatKey, await read(req, z.strictObject({ contextBudget: z.enum(CONTEXT_BUDGET_PRESETS).nullable() })))
+      : repos.settings.getChat(chatKey));
     const fallback = deps.runtimeSettings?.values.contextBudget ?? DEFAULT_CONTEXT_BUDGET;
     return json({
       scopeKey: chatKey,
@@ -1257,19 +1268,18 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         profileCheckEnabled: z.boolean().optional(),
       }),
     );
-    found(repos.settings.getChat(chatKey));
     const patch = {
       ...(input.enabled === undefined ? {} : { verifyEnabled: input.enabled }),
       ...(input.timeoutSec === undefined ? {} : { verifyTimeoutSec: input.timeoutSec }),
       ...(input.profileCheckEnabled === undefined ? {} : { profileCheckEnabled: input.profileCheckEnabled }),
     };
-    const saved = found(repos.settings.updateChatConfig(chatKey, patch));
+    const saved = requireChat(repos.settings.updateChatConfig(chatKey, patch));
     return json(verificationView(chatKey, saved));
   }
 
   if (resource === "chats" && id && action === "verification" && method === "GET") {
     const chatKey = validate(scopeKey.refine((key) => key !== GLOBAL_SCOPE_KEY), id);
-    return json(verificationView(chatKey, found(repos.settings.getChat(chatKey))));
+    return json(verificationView(chatKey, requireChat(repos.settings.getChat(chatKey))));
   }
 
   if (resource === "chats" && id && action === "purge" && method === "POST") {
@@ -1342,7 +1352,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     }
     if (id && !action && method === "DELETE") {
       found(repos.providers.get(id));
-      const inUse = repos.providers.listSlots().filter((s) => s.providerId === id).map((s) => s.slot);
+      const inUse = repos.providers.listSlots().filter((s) => s.providerId === id || s.fallbacks.some((ref) => ref.providerId === id)).map((s) => s.slot);
       if (inUse.length > 0) {
         throw new ApiError(409, msg("api.providers.inUse", { slots: joinList(locale, inUse) }));
       }
@@ -1389,7 +1399,13 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     if (id && action === "models") {
       const provider = found(repos.providers.get(id));
       if (method === "GET") {
-        let saved = repos.providers.listModels(id);
+        const currentProvider = () => {
+          const current = found(repos.providers.get(id));
+          if (current.baseUrl !== provider.baseUrl || current.protocol !== provider.protocol) {
+            throw new ApiError(409, msg("api.common.invalidInput"), "PROVIDER_CHANGED");
+          }
+          return current;
+        };
         let upstream: Array<{ id: string; supportsVision: boolean; contextWindow?: number | null; maxOutputTokens?: number | null; meta?: Partial<ModelMeta> }> = [];
         let upstreamError: string | undefined;
         const providerHint = Object.hasOwn(PROVIDER_PRESETS, provider.id) ? provider.id : provider.protocol;
@@ -1403,20 +1419,12 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
               maxOutputTokens: m.maxOutputTokens ?? null,
               ...(m.meta && Object.keys(m.meta).length ? { meta: m.meta } : {}),
             }));
-            // A saved model nobody described takes the limits its provider lists (never overwrites a value).
+            currentProvider();
             const listed = new Map(list.map((m) => [m.id, m]));
-            let filled = false;
-            for (const row of saved) {
+            for (const row of repos.providers.listModels(id)) {
               const info = listed.get(row.modelId);
-              const contextWindow = row.contextWindow ?? info?.contextWindow ?? null;
-              const maxOutputTokens = row.maxOutputTokens ?? info?.maxOutputTokens ?? null;
-              // The same for what the listing says about capabilities and prices: only fields nobody stated.
-              if (info?.meta && repos.providers.fillModelMeta(id, row.modelId, info.meta, "provider")) filled = true;
-              if (contextWindow === row.contextWindow && maxOutputTokens === row.maxOutputTokens) continue;
-              repos.providers.upsertModel({ providerId: id, modelId: row.modelId, displayName: row.displayName, protocol: row.protocol, baseUrl: row.baseUrl, supportsVision: row.supportsVision, enabled: row.enabled, contextWindow, maxOutputTokens });
-              filled = true;
+              if (info) repos.providers.fillModelMeta(id, row.modelId, info.meta ?? {}, "provider", info);
             }
-            if (filled) saved = repos.providers.listModels(id);
           } else if (llm.listModels) {
             const ids = await llm.listModels(provider, req.signal);
             upstream = ids.slice(0, 200).map((modelId) => ({
@@ -1427,9 +1435,12 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
             upstreamError = t(locale, "api.providers.listUnsupported");
           }
         } catch (err) {
+          if (err instanceof ApiError) throw err;
           upstreamError = redact(errorText(err, locale)).slice(0, 200);
         }
-        return json({ saved: saved.map((m) => maskedModel(provider, m)), upstream, ...(upstreamError ? { upstreamError } : {}) });
+        const current = currentProvider();
+        const saved = repos.providers.listModels(id).map((m) => maskedModel(current, m));
+        return json({ saved, upstream, ...(upstreamError ? { upstreamError } : {}) });
       }
       if (method === "POST") {
         const input = await read(req, providerModelInput);
@@ -1822,11 +1833,29 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
   }
 
   // DU-111: every job read against what its creator holds now. Reads only; a fix is applied per job.
-  if (resource === "jobs" && id === "review" && !action && method === "GET") {
+  if (resource === "jobs" && id === "review" && !action && (method === "GET" || method === "POST")) {
     const reviewer = available(deps.jobReview);
+    const page = z.strictObject({
+      after: z.string().regex(/^\d{1,15}:[a-zA-Z0-9_-]{1,128}$/).optional(),
+      limit: z.coerce.number().int().min(1).max(200).optional(),
+    });
+    const input = validate(page, {
+      ...Object.fromEntries(query),
+      ...(method === "POST" ? await readOptional(req, page) : {}),
+    });
+    // Legacy GET checks every job. Paged callers explicitly opt into one bounded response.
+    const paged = method === "POST" || input.after !== undefined || input.limit !== undefined;
+    const size = input.limit ?? 200;
+    const [time, key] = input.after?.split(":") ?? [];
+    let after = key ? { createdAt: Number(time), id: key } : undefined;
     const reviews = [];
-    for (const job of repos.jobs.list().slice(0, 200)) reviews.push(await reviewer.review(job));
-    return json({ reviews });
+    for (;;) {
+      const batch = repos.jobs.reviewPage(after, size + 1);
+      for (const job of batch.slice(0, size)) reviews.push(await reviewer.review(job));
+      if (batch.length <= size) return json({ reviews, hasMore: false, nextCursor: null });
+      after = batch[size - 1]!;
+      if (paged) return json({ reviews, hasMore: true, nextCursor: after.createdAt + ":" + after.id });
+    }
   }
 
   if (resource === "jobs" && id && action) {

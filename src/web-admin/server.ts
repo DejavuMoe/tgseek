@@ -33,6 +33,7 @@ const SECURITY_HEADERS = {
   "Cache-Control": "no-store",
 };
 
+const LONG_TEXT_BODY_LIMIT = 128 * 1024;
 const API_BODY_LIMIT = 64 * 1024;
 /** JSON may encode each byte of a note or path as a six-byte escape. */
 const KB_BODY_LIMIT = 6 * (KB_MAX_FILE_BYTES + KB_MAX_PATH) + 1024;
@@ -254,6 +255,7 @@ export class WebAdminServer {
     const declared = req.headers.get("content-length");
     const limit = pathname === UPLOAD_PATH || pathname === DEV_UPLOAD_PATH ? UPLOAD_BODY_LIMIT
       : hook || pluginHook ? HOOK_BODY_LIMIT
+      : method === "PUT" && /^\/api\/(?:summaries|agent\/persona(?:\/scopes\/[^/]+)?)$/.test(pathname) ? LONG_TEXT_BODY_LIMIT
       : pathname === "/api/kb/file" && method === "PUT" ? KB_BODY_LIMIT
       : pathname === KB_IMPORT_PATH && method === "POST" ? KB_IMPORT_BODY_LIMIT
       : (pathname === "/api/skills" && method === "POST") || (SKILL_ITEM_PATH.test(pathname) && (method === "PUT" || method === "PATCH"))
@@ -319,6 +321,9 @@ export class WebAdminServer {
     if (session.scope !== "admin") return error(403, ADMIN_SETUP_REQUIRED, ADMIN_SETUP_REQUIRED);
 
     if (STREAM_ROUTES.has(pathname) && method === "GET") allowSlowResponse(0);
+    // A manual sync or a deletion waiting for it can outlast Bun's maximum nonzero idle timeout.
+    else if ((method === "POST" && /^\/api\/kb-sources\/[1-9]\d*\/run$/.test(pathname)) ||
+             (method === "DELETE" && /^\/api\/kb-sources\/[1-9]\d*$/.test(pathname))) allowSlowResponse(255);
     else if (SLOW_ROUTES.some(([slowMethod, path]) => slowMethod === method && path.test(pathname))) allowSlowResponse();
     return handleAdminApi(req, url, this.deps);
   }
