@@ -1092,6 +1092,10 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         case "links": throw new ApiError(409, msg("api.sandbox.snapshotLinks"), "SNAPSHOT_LINKS");
         case "incomplete": throw new ApiError(409, msg("api.sandbox.snapshotIncomplete"), "SNAPSHOT_INCOMPLETE");
         case "invalid": throw new ApiError(400, msg("api.sandbox.snapshotInvalid"), "SNAPSHOT_INVALID");
+        default: {
+          const _: never = err.code;
+          throw err;
+        }
       }
     }
     throw new ApiError(404, msg("api.common.pageNotFound"));
