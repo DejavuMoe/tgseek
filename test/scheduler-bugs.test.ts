@@ -1,11 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { AdminCache, AuthService, OwnerDirectory } from "../src/auth";
-import type { NewJob, ScheduledJob } from "../src/db/repo/jobs";
-import { setDefaultLocale } from "../src/i18n";
+import type { NewJob } from "../src/db/repo/jobs";
+import { msg, setDefaultLocale } from "../src/i18n";
 import type { LlmRegistry } from "../src/llm/registry";
 import { PlaybookRegistry } from "../src/playbooks";
-import { JobRunner } from "../src/scheduler/job-runner";
-import { JobRunningError, JobScheduler, MISSED_ONE_SHOT_GRACE_MS } from "../src/scheduler/jobs";
+import { JobPermanentError, JobRunner } from "../src/scheduler/job-runner";
+import { type JobControl, JobRunningError, JobScheduler, MAX_CONSECUTIVE_FAILURES, MISSED_ONE_SHOT_GRACE_MS } from "../src/scheduler/jobs";
 import { CAPABILITIES, type Capability, scopeKeyOf } from "../src/scope";
 import { SecretsVault } from "../src/secrets/vault";
 import { createToolExecutor } from "../src/tools";
@@ -50,6 +50,8 @@ function world() {
   const tasks = new TaskTracker();
   const runs: string[] = [];
   let gate: Promise<void> | null = null;
+  /** What the next runs throw once the gate opens; none: they finish. */
+  let failWith: (() => unknown) | null = null;
   const started: Array<() => void> = [];
   const scheduler = new JobScheduler({
     repos,
@@ -58,6 +60,7 @@ function world() {
         runs.push(job.id);
         for (const notify of started.splice(0)) notify();
         if (gate) await gate;
+        if (failWith) throw failWith();
         return { status: "done", detail: "ok" };
       },
     },
@@ -86,7 +89,8 @@ function world() {
     const begun = new Promise<void>((resolve) => started.push(resolve));
     return { begun, release: () => { gate = null; open.resolve(); } };
   };
-  return { repos, fake, port, owners, auth, tasks, runs, scheduler, services, executor, ctxFor, owner, manage, input, hold };
+  const failRuns = (make: (() => unknown) | null) => { failWith = make; };
+  return { repos, fake, port, owners, auth, tasks, runs, scheduler, services, executor, ctxFor, owner, manage, input, hold, failRuns };
 }
 
 const ADMIN = { username: "admin", password: "correct horse battery" };
@@ -432,5 +436,136 @@ describe("web push keys opaque feed ids by their feed (BUG-18)", () => {
     expect(p.llm.calls).toHaveLength(0);
     // From then on it is remembered under its feed too.
     expect(p.repos.jobs.get(job.id)!.state.seen).toEqual(expect.arrayContaining([`${a}\n1`]));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Follow-ups of the independent review of the batch.
+
+describe("review follow-ups", () => {
+  const replaceDuringRun = async (w: ReturnType<typeof world>, failure: () => unknown, earlierFailures = 0) => {
+    const job = w.scheduler.create(w.input({ jobKind: "agent", cronExpr: null, runAt: Date.now() + HOUR, instructionPrompt: "x" }));
+    for (let i = 0; i < earlierFailures; i++) w.repos.jobs.recordRun(job.id, Date.now(), "earlier failure");
+    const run = w.hold();
+    w.failRuns(failure);
+    w.scheduler.runNow(job.id);
+    await run.begun;
+    await w.scheduler.update(job.id, { cronExpr: "0 9 * * *", runAt: null });
+    run.release();
+    await w.tasks.idle(2000);
+    return job;
+  };
+
+  test("an old run that fails for good does not pause the schedule that replaced it during the run", async () => {
+    const w = world();
+    const job = await replaceDuringRun(w, () => new JobPermanentError(msg("jobs.error.noUrls")));
+    expect(w.repos.jobs.get(job.id)).toMatchObject({ enabled: true, cronExpr: "0 9 * * *" });
+    expect(w.scheduler.nextRun(job.id)).toBeGreaterThan(Date.now());
+    // Its run is still in the history.
+    expect(w.repos.taskStates.listRuns(job.id).map((r) => r.status)).toEqual(["failed"]);
+  });
+
+  test("an old run that is the fifth failure in a row does not pause the schedule that replaced it", async () => {
+    const w = world();
+    const job = await replaceDuringRun(w, () => new Error("upstream down"), MAX_CONSECUTIVE_FAILURES - 1);
+    expect(w.repos.jobs.get(job.id)).toMatchObject({ enabled: true, cronExpr: "0 9 * * *" });
+    expect(w.scheduler.nextRun(job.id)).toBeGreaterThan(Date.now());
+  });
+
+  test("a paused interrupted one-time job moved without a new time still closes as interrupted when switched on", async () => {
+    const w = world();
+    const was = Date.now() - 10 * 60_000;
+    const job = w.repos.jobs.create(w.input({ jobKind: "agent", cronExpr: null, runAt: was, instructionPrompt: "x" }));
+    w.repos.jobs.setEnabled(job.id, false);
+    w.repos.jobs.saveState(job.id, { runStartedAt: was, seen: ["x"] });
+    await w.scheduler.update(job.id, { scopeKey: ELSEWHERE });
+    // The move starts its state over, but keeps the mark of the cut run.
+    expect(w.repos.jobs.get(job.id)!.state).toEqual({ runStartedAt: was });
+    const resumed = await w.scheduler.setEnabled(job.id, true);
+    expect(resumed).toMatchObject({ enabled: false, lastError: "执行到一半时服务重启，没有再次执行" });
+    await w.tasks.idle(2000);
+    expect(w.runs).toEqual([]);
+  });
+
+  test("two web pushes created at once cannot both pass the global limit", async () => {
+    const w = world();
+    fillToLimit(w, 99);
+    const fetching = Promise.withResolvers<void>();
+    let waiting = 0;
+    w.services.web = {
+      fetchImage: async () => { throw new Error("network disabled in tests"); },
+      fetchClean: async (url) => {
+        waiting++;
+        await fetching.promise;
+        return { url, kind: "feed", title: "Feed", description: "", text: "", truncated: false, items: [] };
+      },
+    };
+    const create = (url: string) => w.manage(w.owner, { action: "create", kind: "web_push", cron: "0 * * * *", urls: [url] });
+    const first = create("https://a.example/feed");
+    const second = create("https://b.example/feed");
+    while (waiting < 2) await Bun.sleep(1);
+    fetching.resolve();
+    const results = await Promise.all([first, second]);
+    expect(results.filter((r) => r.isError)).toHaveLength(1);
+    expect(results.find((r) => r.isError)!.content).toContain("global limit of 100");
+    expect(w.repos.jobs.countEnabled()).toBe(100);
+  });
+
+  test("an update that switches a job on is refused when another activation filled the limit while it waited", async () => {
+    const w = world();
+    const job = w.repos.jobs.create(w.input({ title: "Old" }));
+    w.repos.jobs.setEnabled(job.id, false);
+    const other = w.repos.jobs.create(w.input({ title: "Other", cronExpr: "0 8 * * *" }));
+    w.repos.jobs.setEnabled(other.id, false);
+    fillToLimit(w, 99);
+    // The scheduler is slow to take the change (a curfew's lock being lifted, say).
+    const slow = Promise.withResolvers<void>();
+    let entered = false;
+    const s = w.scheduler;
+    const jobs: JobControl = {
+      create: (input) => s.create(input),
+      update: async (id, patch, opts) => { entered = true; await slow.promise; return s.update(id, patch, opts); },
+      setEnabled: (id, enabled) => s.setEnabled(id, enabled),
+      remove: (id) => s.remove(id),
+      runNow: (id) => s.runNow(id),
+      isRunning: (id) => s.isRunning(id),
+      nextRun: (id) => s.nextRun(id),
+    };
+    w.services.jobs = jobs;
+    const updating = w.manage(w.owner, { action: "update", jobId: job.id, title: "New", enabled: true });
+    while (!entered) await Bun.sleep(1);
+    expect((await w.manage(w.owner, { action: "resume", jobId: other.id })).isError).toBe(false);
+    slow.resolve();
+    const out = await updating;
+    expect(out.isError).toBe(true);
+    expect(out.content).toContain("global limit of 100");
+    expect(w.repos.jobs.get(job.id)).toMatchObject({ title: "Old", enabled: false });
+    expect(w.repos.jobs.countEnabled()).toBe(100);
+  });
+
+  test("switching on a job that is already on keeps its failure count", async () => {
+    const w = world();
+    const job = w.scheduler.create(w.input());
+    w.repos.jobs.recordRun(job.id, Date.now(), "boom");
+    w.repos.jobs.recordRun(job.id, Date.now(), "boom");
+    const again = await w.scheduler.setEnabled(job.id, true);
+    expect(again).toMatchObject({ scheduling: "unchanged", failCount: 2 });
+    expect(w.repos.jobs.get(job.id)!.failCount).toBe(2);
+  });
+
+  test("a one-time job switched on again while its run still goes on is not reported as run now", async () => {
+    const w = world();
+    const job = w.scheduler.create(w.input({ jobKind: "agent", cronExpr: null, runAt: Date.now() + HOUR, instructionPrompt: "x" }));
+    const run = w.hold();
+    w.scheduler.runNow(job.id);
+    await run.begun;
+    // Paused and given a time that has just passed while the run is still going.
+    w.repos.jobs.update(job.id, { runAt: Date.now() - 60_000 });
+    w.repos.jobs.setEnabled(job.id, false);
+    const resumed = await w.scheduler.setEnabled(job.id, true);
+    expect(resumed?.scheduling).not.toBe("ran_now");
+    run.release();
+    await w.tasks.idle(2000);
+    expect(w.runs).toEqual([job.id]);
   });
 });

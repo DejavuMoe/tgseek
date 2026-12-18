@@ -1803,9 +1803,10 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     }
     if ((action === "toggle" || action === "reload") && method === "POST") {
       const { enabled } = await read(req, enabledPatch);
-      // Switching a job on is held to the same limits as in chat (BUG-13); one that is on stays as it is.
+      // Switching a job on is held to the same limits as in chat (BUG-13); one that is on stays as it is. The job and
+      // the counts are read after the body was, and nothing is awaited from this check to the switch.
       if (enabled) {
-        const refusal = activationRefusal(repos.jobs, job, true);
+        const refusal = activationRefusal(repos.jobs, found(repos.jobs.get(id)), true);
         if (refusal?.code === "twin") throw new ApiError(409, msg("api.jobs.twinEnabled"), "JOB_LIMIT");
         if (refusal) throw new ApiError(409, msg("api.jobs.limit", { n: MAX_JOBS_TOTAL }), "JOB_LIMIT");
       }

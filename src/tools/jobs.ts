@@ -175,10 +175,15 @@ function activationError(refusal: ActivationRefusal): ToolError {
   }
 }
 
-/** Refuses switching a job on that would pass a limit; an owner, and a job an owner made, are not held to the per-conversation one. */
-function assertActivatable(ctx: ToolContext, job: ScheduledJob, scopeKey: string = job.scopeKey): void {
-  const exempt = ctx.caller.isOwner || job.createdBy === ADMIN_ACTOR || ctx.services.owners.isOwner(job.channelInstanceId, job.createdBy);
-  const refusal = activationRefusal(ctx.services.repos.jobs, { id: job.id, scopeKey, jobKind: job.jobKind, enabled: job.enabled }, exempt);
+/**
+ * Refuses switching a job on that would pass a limit; an owner, and a job an owner made, are not held to the
+ * per-conversation one. It reads the job and the counts as they are now: called with nothing awaited between it and the
+ * write it guards, no other activation can slip in between.
+ */
+function assertActivatable(ctx: ToolContext, job: ScheduledJob, scopeKey?: string): void {
+  const current = ctx.services.repos.jobs.get(job.id) ?? job;
+  const exempt = ctx.caller.isOwner || current.createdBy === ADMIN_ACTOR || ctx.services.owners.isOwner(current.channelInstanceId, current.createdBy);
+  const refusal = activationRefusal(ctx.services.repos.jobs, { id: current.id, scopeKey: scopeKey ?? current.scopeKey, jobKind: current.jobKind, enabled: current.enabled }, exempt);
   if (refusal) throw activationError(refusal);
 }
 
@@ -624,6 +629,10 @@ async function createJob(args: Args, ctx: ToolContext) {
     ? planTools(ctx, creatorContext(ctx, { ...ctx.caller, caps }, targetScope, title), { current: null, tools: args.tools, requires: args.requires, existingRequires: [], mayWiden: true })
     : null;
   const allowedTools = plan?.allowed ?? [];
+  // Checked again after everything awaited above (links fetched, chats resolved): another job may have been switched on
+  // meanwhile. From here to the write nothing is awaited.
+  const late = activationRefusal(repos.jobs, { scopeKey: targetScope.key, jobKind: kind }, owner);
+  if (late) throw activationError(late);
   const job = jobs.create({
     title,
     scopeKey: targetScope.key,
@@ -872,19 +881,26 @@ async function updateJob(args: Args, ctx: ToolContext) {
   if (Object.keys(patch).length === 0 && args.enabled === undefined) {
     throw new ToolError("Nothing to change: you can change target, runIn, tools, requires, failureTarget, cron / runAt, instruction, title, enabled or the parameters of this job kind.");
   }
-  // Switching it on is checked before anything is written (BUG-12): a refusal leaves the job as it was.
-  if (args.enabled === true) assertActivatable(ctx, job, patch.scopeKey ?? job.scopeKey);
+  // Switching it on is checked before anything is written (BUG-12): a refusal leaves the job as it was. It is checked
+  // again where the change is written, after whatever the scheduler waits for, and the job is switched on in that same
+  // write, so that no other activation slips in between.
+  const enabling = args.enabled === true;
+  if (enabling) assertActivatable(ctx, job, patch.scopeKey ?? job.scopeKey);
   let updated: EnabledJob | null;
   try {
-    updated = Object.keys(patch).length ? await jobs.update(job.id, patch) : job;
+    updated = Object.keys(patch).length
+      ? await jobs.update(job.id, patch, enabling ? { enable: true, check: (current) => assertActivatable(ctx, current, patch.scopeKey ?? current.scopeKey) } : {})
+      : job;
   } catch (err) {
     throw curfewLocked(err);
   }
   if (!updated) throw new ToolError("The job was deleted while it was being changed.");
   if (args.enabled !== undefined && args.enabled !== updated.enabled) {
+    // Nothing is awaited between this check and the switch.
+    if (args.enabled) assertActivatable(ctx, updated);
     updated = (await jobs.setEnabled(job.id, args.enabled)) ?? updated;
-    changed.push(args.enabled ? "enabled" : "paused");
   }
+  if (args.enabled !== undefined && args.enabled !== job.enabled && updated.enabled === args.enabled) changed.push(args.enabled ? "enabled" : "paused");
   return {
     ok: true, changed, job: jobView(updated, ctx), ...(args.enabled ? schedulingReport(updated) : {}),
     ...(Object.keys(toolsReport).length ? { tools: toolsReport } : {}),

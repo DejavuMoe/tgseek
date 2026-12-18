@@ -89,17 +89,17 @@ describe("a goal changed while its report is being delivered (BUG-05)", () => {
     expect(f.repos.goals.get(goal.id)).toMatchObject({ status: "paused", nextWakeAt: paused.nextWakeAt });
   });
 
-  test("a goal deleted during the send records no run", async () => {
+  test("a goal deleted during the send records no run, and the run ends without an error", async () => {
     const f = fixture();
     const goal = f.engine.create({
       scopeKey: GROUP_SCOPE, ownerId: OWNER_ID, byOwner: true, title: "Check", objective: "Ask once", cadenceMin: 0, nextWakeAt: f.clock.now - 1,
     });
-    f.engine.tick();
+    // Run directly, not through tick(), which logs and swallows what a run throws.
+    const running = f.engine.runGoal(goal.id, "followup");
     await f.sending;
     expect(f.engine.delete(goal.id)).toBe(true);
     f.release();
-    await waitFor(() => !f.engine.isRunning(goal.id));
-    await Bun.sleep(5);
+    expect(await running).toBeNull();
     expect(f.repos.goals.get(goal.id)).toBeNull();
     expect(f.repos.goals.runs(goal.id)).toEqual([]);
   });

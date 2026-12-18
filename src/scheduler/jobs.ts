@@ -71,6 +71,17 @@ export type SchedulingOutcome = "ran_now" | "closed_missed" | "scheduled" | "unc
 /** A job as `setEnabled` leaves it, with what switching it on did (absent when it was switched off). */
 export type EnabledJob = ScheduledJob & { scheduling?: SchedulingOutcome };
 
+/** How `update` writes a change. */
+export interface JobUpdateOptions {
+  /**
+   * Called with the job as it is right before the change is written, after anything `update` waits for (a curfew's
+   * lock being lifted); a throw refuses the change. Nothing else runs between it and the write.
+   */
+  check?: (job: ScheduledJob) => void;
+  /** Switch the job on in the same write (a job already on stays as it is). */
+  enable?: boolean;
+}
+
 /** Job lifecycle operations offered to tools (`job_manage`). */
 export interface JobControl {
   create(job: NewJob): ScheduledJob;
@@ -78,7 +89,7 @@ export interface JobControl {
    * Changes a job in place and reschedules it (§7.8.1). Throws `CurfewLockedError` for a curfew whose lock cannot be
    * lifted first, and `JobRunningError` for a one-time job moved to another conversation in the middle of its run.
    */
-  update(id: string, patch: JobPatch): Promise<ScheduledJob | null>;
+  update(id: string, patch: JobPatch, opts?: JobUpdateOptions): Promise<EnabledJob | null>;
   setEnabled(id: string, enabled: boolean): Promise<EnabledJob | null>;
   /** Throws `CurfewLockedError` for a curfew whose lock cannot be lifted first. */
   remove(id: string): Promise<boolean>;
@@ -161,24 +172,30 @@ export class JobScheduler implements JobControl {
     return job;
   }
 
-  async update(id: string, patch: JobPatch): Promise<ScheduledJob | null> {
-    const before = this.deps.repos.jobs.get(id);
-    if (!before) return null;
-    const moved = patch.scopeKey !== undefined && patch.scopeKey !== before.scopeKey;
+  async update(id: string, patch: JobPatch, opts: JobUpdateOptions = {}): Promise<EnabledJob | null> {
+    const first = this.deps.repos.jobs.get(id);
+    if (!first) return null;
     // A curfew that moves or changes its window first lifts the lock it holds.
-    if (before.jobKind === "mod_curfew" && (moved || patch.params !== undefined)) {
+    if (first.jobKind === "mod_curfew" && ((patch.scopeKey !== undefined && patch.scopeKey !== first.scopeKey) || patch.params !== undefined)) {
       this.unschedule(id);
       await this.releaseIdle(id);
       this.refuseWhileLocked(id);
     }
+    // From here to the write nothing is awaited: the job is read again, and the caller's check sees it as it is written.
+    const before = this.deps.repos.jobs.get(id);
+    if (!before) return null;
+    opts.check?.(before);
+    const moved = patch.scopeKey !== undefined && patch.scopeKey !== before.scopeKey;
     // A one-time job in the middle of its run stays where it started until the run ends (BUG-09).
     const inFlight = this.running.has(id) && before.state.runStartedAt !== undefined;
     if (moved && inFlight) throw new JobRunningError(id);
     const retimed = (patch.cronExpr !== undefined && patch.cronExpr !== before.cronExpr) || (patch.runAt !== undefined && patch.runAt !== before.runAt);
     let next: JobPatch = patch;
     if (moved && patch.state === undefined) {
-      // A job that moves starts over in its new conversation.
-      next = { ...patch, state: {} };
+      // A job that moves starts over in its new conversation; only the mark of a run an unclean stop cut goes with it
+      // unless it is given a new time, so that switching it on closes that run instead of repeating it (§3).
+      const mark = before.state.runStartedAt;
+      next = { ...patch, state: mark !== undefined && !retimed ? { runStartedAt: mark } : {} };
     } else if (retimed && !this.running.has(id)) {
       // A mark left by a run that an unclean stop cut is about the old time: given a new time, the job is an ordinary
       // one again, and is not closed as interrupted when it is switched on (BUG-21). Its stored run record stays.
@@ -189,8 +206,11 @@ export class JobScheduler implements JobControl {
       }
     }
     const after = this.deps.repos.jobs.update(id, next);
+    if (!after) return null;
+    // Switched on in the same write as the change (BUG-13): the check above held for both.
+    if (opts.enable && !after.enabled) return this.enable(after);
     const paramsOnly = before.jobKind === "playbook" && patch.params !== undefined && Object.keys(patch).length === 1;
-    if (after && !paramsOnly) this.schedule(after);
+    if (!paramsOnly) this.schedule(after);
     return after;
   }
 
@@ -203,9 +223,17 @@ export class JobScheduler implements JobControl {
       await this.releaseCurfew(job);
       return this.deps.repos.jobs.get(id);
     }
-    this.deps.repos.jobs.setEnabled(id, true);
+    return this.enable(job);
+  }
+
+  /**
+   * Switches a job on and schedules it, reporting what that did. A job that is already on is only scheduled again (a
+   * reload): its failure count stays, and the change is reported as none.
+   */
+  private enable(job: ScheduledJob): EnabledJob | null {
+    const { id } = job;
+    if (!job.enabled) this.deps.repos.jobs.setEnabled(id, true);
     const fresh = this.deps.repos.jobs.get(id);
-    // Scheduled again even when it was on (a reload), but only a change is reported as one.
     const outcome = fresh ? this.schedule(fresh) : null;
     const saved = this.deps.repos.jobs.get(id);
     if (!saved) return null;
@@ -312,7 +340,8 @@ export class JobScheduler implements JobControl {
               // (the job was recurring then, or had another time, or was run by hand) does not count.
               const served = job.lastRunAt !== null && job.lastRunAt >= job.runAt;
               if (!served && late <= MISSED_ONE_SHOT_GRACE_MS) {
-                outcome = this.fire(job.id) ? "ran_now" : null;
+                // A run of it still in progress serves this time: a second one would be skipped, so none is claimed.
+                outcome = !this.running.has(job.id) && this.fire(job.id) ? "ran_now" : null;
               } else {
                 this.finishOneShot(job.id, served ? null : td("jobs.run.missed"));
                 outcome = "closed_missed";
@@ -514,7 +543,10 @@ export class JobScheduler implements JobControl {
         // it does not pause the curfew, which would take a group's nightly curfew away after an hour's outage.
         const lockHeld = repos.jobs.get(id);
         const unlockRefused = lockHeld !== null && this.unlockDue(lockHeld);
-        const pausing = job.enabled && !unlockRefused && (failure instanceof JobPermanentError || failures >= MAX_CONSECUTIVE_FAILURES);
+        // A schedule a person put in place while this run went on is not paused for what the old one did: the run is
+        // recorded, and the replacement keeps its time.
+        const replaced = lockHeld !== null && rescheduled(job, lockHeld);
+        const pausing = job.enabled && !unlockRefused && !replaced && (failure instanceof JobPermanentError || failures >= MAX_CONSECUTIVE_FAILURES);
         // A run cut by the stop is told about after the restart (TaskRecovery), not here.
         let notice: TaskRunDetail = {};
         if (!stopping) {
@@ -535,7 +567,7 @@ export class JobScheduler implements JobControl {
         // Given a new time (or made recurring) while this run went on: the job keeps that schedule, which `update`
         // already set, instead of being closed with the run that started under the old time (BUG-01).
         const fresh = repos.jobs.get(id);
-        if (fresh && (fresh.cronExpr !== job.cronExpr || fresh.runAt !== job.runAt)) {
+        if (fresh && rescheduled(job, fresh)) {
           this.clearMark(id);
           reschedule = true;
         } else {
@@ -723,6 +755,11 @@ export class JobScheduler implements JobControl {
       this.fire(job.id, "unlock");
     }
   }
+}
+
+/** Whether a job was given another schedule (a new cron or a new one-time time) since `before` was read. */
+function rescheduled(before: Pick<ScheduledJob, "cronExpr" | "runAt">, now: Pick<ScheduledJob, "cronExpr" | "runAt">): boolean {
+  return now.cronExpr !== before.cronExpr || now.runAt !== before.runAt;
 }
 
 /** A job that runs once at a set time (not a curfew, a cold-group check or a cron job). */

@@ -109,6 +109,11 @@ function shapeOf(job: Pick<ScheduledJob, "scopeKey" | "deliveryScopeKey" | "allo
   return { scopeKey: job.scopeKey, deliveryScopeKey: job.deliveryScopeKey, allowedTools: [...job.allowedTools], requires: job.requires.map((r) => ({ ...r })) };
 }
 
+/** The mark of a one-time job's run (`runStartedAt`), alone: what a moved job keeps of its state. */
+function runMark(state: JobState): JobState {
+  return state.runStartedAt !== undefined ? { runStartedAt: state.runStartedAt } : {};
+}
+
 export function shapeFingerprint(shape: JobShape): string {
   const canonical = JSON.stringify({ ...shape, allowedTools: [...shape.allowedTools].sort() });
   return new Bun.CryptoHasher("sha256").update(canonical).digest("hex").slice(0, 24);
@@ -308,8 +313,9 @@ export class JobReviewer {
     if (!current) throw new JobRepairError("not_found");
     if (!sameShape(shapeOf(current), proposal.before) || current.instructionPrompt !== job.instructionPrompt) throw new JobRepairError("stale");
     const stored: StoredRepair = { at: this.now(), before: proposal.before, after: shapeOf(proposal.after) };
-    // A job that moves starts over in its new conversation, as any move does; it keeps only the record of this repair.
-    const kept = proposal.after.scopeKey === current.scopeKey ? current.state : {};
+    // A job that moves starts over in its new conversation, as any move does: it keeps the record of this repair and
+    // the mark of a run an unclean stop cut, so that switching it on closes that run instead of repeating it (§3).
+    const kept = proposal.after.scopeKey === current.scopeKey ? current.state : runMark(current.state);
     const updated = await update(job.id, { ...proposal.after, state: { ...kept, lastRepair: stored } });
     if (!updated) throw new JobRepairError("not_found");
     return { job: updated, proposal };
@@ -323,7 +329,7 @@ export class JobReviewer {
     if (!stored?.before || !stored.after) throw new JobRepairError("no_repair");
     if (!sameShape(shapeOf(job), stored.after)) throw new JobRepairError("changed");
     const { lastRepair: _gone, ...rest } = job.state;
-    const updated = await update(job.id, { ...stored.before, state: stored.before.scopeKey === job.scopeKey ? rest : {} });
+    const updated = await update(job.id, { ...stored.before, state: stored.before.scopeKey === job.scopeKey ? rest : runMark(rest) });
     if (!updated) throw new JobRepairError("not_found");
     return updated;
   }
