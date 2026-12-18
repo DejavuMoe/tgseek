@@ -9,13 +9,15 @@
  * - `POST /api/onboarding/test-message`: a short message to every owner's
  *   private chat, the last step of the checklist;
  * - `GET /api/search/status`, `POST /api/search/test`: what a web search would
- *   use right now, and one real search that is not charged against a chat.
+ *   use right now (in `auto` mode with `fallbackReason` when it uses the
+ *   provider's own search because the backend is missing or unusable, DU-36),
+ *   and one real search that is not charged against a chat.
  */
 import { z } from "zod";
 
 import { accessDecided, CHAT_ACCESS, chatAccess, setChatAccess } from "../auth/chat-access";
 import type { Repos } from "../db/repo";
-import { healthHints } from "../features/health";
+import { collectHealthHints } from "../features/health";
 import { chatLocale, errorText, LocalizedError, msg, t, type Msg } from "../i18n";
 import { redact } from "../logger";
 import { ADMIN_ACTOR, isValidScopeKey, parseScopeKey, type Scope } from "../scope";
@@ -26,7 +28,7 @@ import { requestLocale } from "./auth";
 export const TEST_MESSAGE_KEY = "onboarding_test_message_at";
 
 export interface OnboardingApiDeps {
-  repos: Pick<Repos, "acl" | "settings" | "providers" | "channels">;
+  repos: Pick<Repos, "acl" | "settings" | "providers" | "channels"> & Partial<Pick<Repos, "jobs" | "taskStates" | "usage">>;
   search?: Pick<SearchService, "status" | "search"> & Partial<Pick<SearchService, "pluginProviders" | "detectNative">>;
   /** The owners' private chats, on every channel instance. */
   ownerDms?: () => Scope[];
@@ -94,9 +96,12 @@ async function dispatch(req: Request, url: URL, deps: OnboardingApiDeps): Promis
 
   if (section === "onboarding") {
     if (action === undefined && method === "GET") {
+      // Dismissed hints stay out (DU-42); `dismissedHints` says how many that apply now are hidden.
+      const { hints, dismissedCount, dismissedIds } = collectHealthHints({ repos, search: deps.search, now: deps.now });
       return json({
         access: accessView(repos),
-        hints: healthHints({ repos, search: deps.search }),
+        hints,
+        dismissedHints: { count: dismissedCount, ids: dismissedIds },
         testMessage: { sentAt: testMessageAt(repos), owners: deps.ownerDms?.().length ?? 0 },
       });
     }

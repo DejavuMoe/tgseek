@@ -539,7 +539,8 @@ describe("search service", () => {
     const works = await run({ text: "Today is 15 December.", citations: [{ url: "https://example.org/news", title: "News" }] });
     expect(works.found).toEqual({ result: "works", sources: 1, answer: "Today is 15 December." });
     expect(works.noted).toEqual([[relay.provider.id, "claude", true]]);
-    expect(works.status).toEqual({ mode: "auto", provider: "native" });
+    // `auto` says why it searches through the provider: no backend is chosen.
+    expect(works.status).toEqual({ mode: "auto", provider: "native", backendProblem: "no_backend", fallbackReason: "backend_unconfigured" });
     expect(works.calls).toHaveLength(1);
     expect(works.calls[0]).toMatchObject({ slot: "chat", purpose: "search", nativeSearch: { maxUses: 3 } });
     expect(works.calls[0]!.scopeKey).toBeUndefined();
@@ -638,7 +639,7 @@ describe("search service", () => {
     expect(unknown("native")).toEqual({ mode: "native", provider: null, problem: "native_unknown", detectable: true });
     expect(unknown("auto")).toEqual({ mode: "auto", provider: null, problem: "nothing_available", detectable: true });
     expect(unknown("native", "plugin")).toEqual({ mode: "native", provider: "native" });
-    expect(unknown("auto", "plugin")).toEqual({ mode: "auto", provider: "native" });
+    expect(unknown("auto", "plugin")).toEqual({ mode: "auto", provider: "native", backendProblem: "no_backend", fallbackReason: "backend_unconfigured" });
     // In `auto` mode such a model is used only once a real search has shown that it works.
     expect(harness({ mode: "auto" }, { chat: target("openai", "deepseek-flash", "https://api.deepseek.com") }).service.status()).toEqual({
       mode: "auto",

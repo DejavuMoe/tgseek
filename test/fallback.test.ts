@@ -647,7 +647,7 @@ describe("registry failover (§5.5)", () => {
     expect(events).toEqual([
       { slot: "chat", from: { providerId: "main", modelId: "primary" }, to: { providerId: "free", modelId: "freebie" }, reason: "HTTP 429", status: 429 },
     ]);
-    expect(registry.cooldowns()).toEqual([{ target: "main/primary", until: clock.t + QUOTA_COOLDOWN_MS }]);
+    expect(registry.cooldowns()).toEqual([{ target: "main/primary", until: clock.t + QUOTA_COOLDOWN_MS, reason: "rate-limit" }]);
 
     // While cooling down the fallback is asked first; the primary stays untouched.
     hits.length = 0;
@@ -696,7 +696,7 @@ describe("registry failover (§5.5)", () => {
     expect((await ask()).text).toBe("reply from freebie");
     release();
     expect((await slow).text).toBe("reply from primary");
-    expect(registry.cooldowns()).toEqual([{ target: "main/primary", until: clock.t + 7_230_000 }]);
+    expect(registry.cooldowns()).toEqual([{ target: "main/primary", until: clock.t + 7_230_000, reason: "rate-limit" }]);
   });
 
   test("a model without a backup of its own shares the record with the slots that have one", async () => {
@@ -705,7 +705,7 @@ describe("registry failover (§5.5)", () => {
     failures.set("primary", 429);
     retryAfter.set("primary", "7200");
     await expect(ask()).rejects.toThrow("429");
-    expect(registry.cooldowns()).toEqual([{ target: "main/primary", until: clock.t + 7_230_000 }]);
+    expect(registry.cooldowns()).toEqual([{ target: "main/primary", until: clock.t + 7_230_000, reason: "rate-limit" }]);
     // Alone, it is still asked: a request is never refused unsent.
     failures.clear();
     expect((await ask()).text).toBe("reply from primary");
@@ -718,7 +718,7 @@ describe("registry failover (§5.5)", () => {
     retryAfter.set("primary", "7200");
     expect((await ask()).text).toBe("reply from freebie");
     expect(hits).toEqual(["primary", "freebie"]);
-    expect(registry.cooldowns()).toEqual([{ target: "main/primary", until: clock.t + 7_230_000 }]);
+    expect(registry.cooldowns()).toEqual([{ target: "main/primary", until: clock.t + 7_230_000, reason: "server" }]);
   });
 
   test("the model named as answering is the one the request goes to", async () => {
@@ -740,7 +740,7 @@ describe("registry failover (§5.5)", () => {
     messages.set("primary", "Usage limit reached (5-hour, resets in 2h 18m). Turn on Use balance to keep going.");
     expect((await ask()).text).toBe("reply from freebie");
     const until = clock.t + (2 * 60 + 18) * 60_000 + 30_000;
-    expect(registry.cooldowns()).toEqual([{ target: "main/primary", until }]);
+    expect(registry.cooldowns()).toEqual([{ target: "main/primary", until, reason: "rate-limit" }]);
     // Hours inside the window, a failing fallback does not send the request back to the primary.
     clock.t += 2 * 3_600_000;
     failures.set("freebie", 503);
@@ -764,7 +764,7 @@ describe("registry failover (§5.5)", () => {
     failures.set("primary", 429);
     retryAfter.set("primary", "3600");
     await ask();
-    expect(registry.cooldowns()).toEqual([{ target: "main/primary", until: clock.t + 3_600_000 + 30_000 }]);
+    expect(registry.cooldowns()).toEqual([{ target: "main/primary", until: clock.t + 3_600_000 + 30_000, reason: "rate-limit" }]);
   });
 
   test("a fallback the provider account may not use rests for hours, and such a primary fails over", async () => {
@@ -774,7 +774,7 @@ describe("registry failover (§5.5)", () => {
     failures.set("freebie", 400);
     messages.set("freebie", refusal);
     await expect(ask()).rejects.toThrow("trains on request data");
-    expect(registry.cooldowns()).toContainEqual({ target: "free/freebie", until: clock.t + POLICY_COOLDOWN_MS });
+    expect(registry.cooldowns()).toContainEqual({ target: "free/freebie", until: clock.t + POLICY_COOLDOWN_MS, reason: "refusal" });
     registry.clearCooldown();
     failures.clear();
     failures.set("primary", 400);
@@ -839,7 +839,7 @@ describe("registry failover (§5.5)", () => {
     const { registry, clock, ask } = await registrySetup();
     failures.set("primary", 500);
     expect((await ask()).text).toBe("reply from freebie");
-    expect(registry.cooldowns()).toEqual([{ target: "main/primary", until: clock.t + TRANSIENT_COOLDOWN_MS }]);
+    expect(registry.cooldowns()).toEqual([{ target: "main/primary", until: clock.t + TRANSIENT_COOLDOWN_MS, reason: "server" }]);
   });
 
   test("a primary that times out during HTTP retry backoff still fails over", async () => {
@@ -859,7 +859,7 @@ describe("registry failover (§5.5)", () => {
     hits.length = 0;
     expect((await ask()).text).toBe("reply from primary");
     expect(hits).toEqual(["freebie", "freebie", "primary"]); // 503 is retried once by the HTTP layer
-    expect(registry.cooldowns()).toEqual([{ target: "free/freebie", until: clock.t + TRANSIENT_COOLDOWN_MS }]);
+    expect(registry.cooldowns()).toEqual([{ target: "free/freebie", until: clock.t + TRANSIENT_COOLDOWN_MS, reason: "server" }]);
   });
 
   test("request-shaped errors are not retried on the fallback", async () => {
