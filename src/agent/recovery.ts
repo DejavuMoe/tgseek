@@ -207,9 +207,11 @@ export class TaskRecovery {
     // Keep the original run's details in its own chat. A moved job cannot be rerun from there.
     const job = task.kind === "scheduled_job" && typeof task.payload.jobId === "string"
       ? this.deps.services().repos.jobs.get(task.payload.jobId) : null;
-    if (task.caller.id && !rerunnable(task)) {
+    if (task.caller.id && task.kind === "scheduled_job" && (job?.scopeKey !== task.scopeKey || job.createdBy !== task.caller.id)) {
       lines.push(t(locale, "chat.task.interrupted.noRerun"));
-    } else if (task.caller.id && (task.kind !== "scheduled_job" || (job?.scopeKey === task.scopeKey && job.createdBy === task.caller.id))) {
+    } else if (task.caller.id && !rerunnable(task)) {
+      lines.push(t(locale, "chat.task.interrupted.protectedCommand"));
+    } else if (task.caller.id) {
       const data = this.deps.actions.issue<RerunPayload>({
         kind: TASK_RERUN_ACTION,
         scopeKey: task.scopeKey,

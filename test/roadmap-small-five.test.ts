@@ -1,10 +1,11 @@
 import { expect, test } from "bun:test";
 import { OwnerDirectory } from "../src/auth";
+import { td } from "../src/i18n";
 import { JobScheduler } from "../src/scheduler/jobs";
 import { TaskTracker } from "../src/util/tasks";
 import { freshRepos, GROUP_SCOPE, makePort, OWNER_ID, silentLog } from "./helpers";
 
-test("startup clears a paused one-shot's interrupted mark without running it until explicitly resumed", async () => {
+test("startup closes a paused interrupted one-shot and only the creator's Run again can repeat it", async () => {
   const repos = freshRepos();
   const tasks = new TaskTracker();
   const runs: string[] = [];
@@ -27,9 +28,13 @@ test("startup clears a paused one-shot's interrupted mark without running it unt
     scheduler.start();
     expect(await tasks.idle(2000)).toBe(true);
     expect(runs).toEqual([]);
-    expect(repos.jobs.get(job.id)?.enabled).toBe(false);
+    expect(repos.jobs.get(job.id)).toMatchObject({ enabled: false, lastRunAt: now, lastError: td("jobs.run.interrupted") });
     expect(repos.jobs.get(job.id)?.state.runStartedAt).toBeUndefined();
-    expect((await scheduler.setEnabled(job.id, true))?.scheduling).toBe("ran_now");
+    expect(await scheduler.setEnabled(job.id, true)).toMatchObject({ enabled: false, scheduling: "closed_missed" });
+    expect(await tasks.idle(2000)).toBe(true);
+    expect(runs).toEqual([]);
+    expect(scheduler.rerunOneShot(job.id, { scopeKey: GROUP_SCOPE, createdBy: "other" })).toBe(false);
+    expect(scheduler.rerunOneShot(job.id, { scopeKey: GROUP_SCOPE, createdBy: OWNER_ID })).toBe(true);
     expect(await tasks.idle(2000)).toBe(true);
     expect(runs).toEqual([job.id]);
     expect(repos.jobs.get(job.id)?.enabled).toBe(false);
