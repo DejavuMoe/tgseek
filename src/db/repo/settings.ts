@@ -322,6 +322,24 @@ export class SettingsRepo {
     this.db.query("DELETE FROM kv_settings WHERE key = $key").run({ key });
   }
 
+  /** Keep up to 128 caller/conversation partitions per role. Members never displace owners. */
+  sandboxCursors(owner: boolean, partition: string) {
+    const prefix = owner ? "sandbox.read_cursors.owner." : "sandbox.read_cursors.member.";
+    const key = prefix + partition;
+    return {
+      get: () => this.get(key),
+      save: this.db.transaction((value: string) => {
+        this.set(key, value);
+        this.db.query(
+          `DELETE FROM kv_settings WHERE key IN (
+             SELECT key FROM kv_settings WHERE key GLOB $pattern AND key != $key
+             ORDER BY updated_at DESC, rowid DESC LIMIT -1 OFFSET 127
+           )`,
+        ).run({ pattern: prefix + "*", key });
+      }),
+    };
+  }
+
   // ---- chat_configs ------------------------------------------------------
 
   /**

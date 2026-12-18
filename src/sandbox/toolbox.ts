@@ -23,7 +23,7 @@ import { redact } from "../logger";
 // cannot take the same file as text and as a module (scripts/gen-pkg-embed.ts).
 import { HELPER_SOURCE } from "./tgseek-pkg.embedded";
 import {
-  CLI_FOOTER, MANIFEST_HISTORY_MAX, capRefusal, readDebState, readManifest, removeDeb, treeSize, writeManifest,
+  CLI_FOOTER, MANIFEST_HISTORY_MAX, capRefusal, readDebState, readManifest, removeDeb, toolboxLibraries, treeSize, writeManifest,
   type Manifest, type ManifestEntry, type RemovedEntry, type ToolKind,
 } from "./tgseek-pkg";
 
@@ -71,10 +71,10 @@ export function toolboxEnvironment(toolbox: string): Record<string, string> {
 
 /** `PATH` and the library search path of a command: the toolbox first, then the image. */
 export function toolboxSearchPaths(toolbox: string): { PATH: string; LD_LIBRARY_PATH: string } {
+  const { primary, privateDirs } = toolboxLibraries(toolbox);
   return {
     PATH: [path.join(toolbox, "bin"), path.join(toolbox, "usr", "bin"), path.join(toolbox, "usr", "sbin"), "/usr/local/bin", "/usr/bin", "/bin"].join(":"),
-    LD_LIBRARY_PATH: [path.join(toolbox, "lib"), path.join(toolbox, "usr", "lib"), path.join(toolbox, "usr", "lib", "x86_64-linux-gnu"),
-      path.join(toolbox, "usr", "lib", "aarch64-linux-gnu")].join(":"),
+    LD_LIBRARY_PATH: [...primary, ...privateDirs].join(":"),
   };
 }
 

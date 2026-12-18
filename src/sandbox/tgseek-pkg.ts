@@ -19,7 +19,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
-  chmodSync, closeSync, constants, copyFileSync, createWriteStream, existsSync, lstatSync, mkdirSync, openSync,
+  chmodSync, closeSync, constants, copyFileSync, createWriteStream, existsSync, lstatSync, mkdirSync, opendirSync, openSync,
   readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmdirSync, rmSync, statSync,
   symlinkSync, writeFileSync,
 } from "node:fs";
@@ -600,17 +600,22 @@ export function toolPath(bin: string, file: string): string {
   return file.replace(/^([A-Za-z]):[\\/]/, (_m, drive: string) => `/${drive.toLowerCase()}/`).replaceAll("\\", "/");
 }
 
-function runVerifier(verifier: Verifier, args: string[]): void {
+function runVerifier(verifier: Verifier, args: string[]): string {
   const argv = args.map((a) => (path.isAbsolute(a) ? toolPath(verifier.bin, a) : a));
-  const r = spawnSync(verifier.bin, argv, { encoding: "utf8", timeout: 60_000, stdio: ["ignore", "pipe", "pipe"] });
+  const r = spawnSync(verifier.bin, argv, { encoding: "utf8", maxBuffer: 16 * MIB, timeout: 60_000, stdio: ["ignore", "pipe", "pipe"] });
   if (r.error || r.status !== 0) {
     const detail = (r.stderr || r.error?.message || "").trim().split("\n").slice(-3).join(" ");
     throw new PkgError(`The archive signature could not be verified (${verifier.kind}${detail ? `: ${detail}` : ""}). Nothing was installed.`);
   }
+  return r.stdout;
 }
 
 /** A clear-signed `InRelease`: its signature is checked and the *authenticated* text is returned. */
 export function verifyCleartext(verifier: Verifier, keyring: string, signed: string, work: string): string {
+  // Native Windows gpgv can report success without creating its output file. Read its verified stdout instead.
+  if (process.platform === "win32" && verifier.kind === "gpgv") {
+    return runVerifier(verifier, ["--keyring", keyring, "--output", "-", signed]);
+  }
   const out = `${work}.out`;
   rmSync(out, { force: true });
   runVerifier(verifier, verifier.kind === "sqv"
@@ -1440,6 +1445,60 @@ function putBack(toolbox: string, moved: readonly string[], backup: string): voi
   if (complete) rmSync(backup, { recursive: true, force: true });
 }
 
+/** Bound work on the command path. Ignore oversized listings instead of picking a filesystem-dependent subset. */
+function libraryEntries(dir: string, directories: boolean): string[] {
+  const names: string[] = [];
+  try {
+    const handle = opendirSync(dir);
+    try {
+      for (let n = 0; ; n++) {
+        const entry = handle.readSync();
+        if (!entry) break;
+        if (n >= 4096) return [];
+        if (directories) {
+          // Exclude loader separators and token expansion as well as hidden directories and links.
+          if (entry.isDirectory() && /^[a-zA-Z0-9_+][a-zA-Z0-9_.+-]*$/.test(entry.name)) names.push(entry.name);
+        } else if (entry.isFile() && /\.so(?:\..+)?$/.test(entry.name)) names.push(entry.name);
+      }
+    } finally {
+      handle.closeSync();
+    }
+  } catch { return []; } // Optional directories can disappear during removal.
+  return names;
+}
+
+/** Shared by the standalone installer and the runner. mapPath merges /lib into usr/lib. */
+export function toolboxLibraries(toolbox: string) {
+  const primary = [path.join(toolbox, "lib"), path.join(toolbox, "usr", "lib")];
+  const candidates: string[] = [];
+  for (const base of ["usr/lib", "lib", "sys/usr/lib", "sys/lib"]) {
+    archLoop: for (const arch of ["x86_64-linux-gnu", "aarch64-linux-gnu"]) {
+      const dir = path.join(toolbox, base, arch);
+      try {
+        // Do not traverse a link in any parent, including sys itself.
+        let current = toolbox;
+        for (const part of [...base.split("/"), arch]) {
+          current = path.join(current, part);
+          const st = lstatSync(current, { throwIfNoEntry: false });
+          if (!st) {
+            if (base === "usr/lib") primary.push(dir);
+            continue archLoop;
+          }
+          if (!st.isDirectory()) continue archLoop;
+        }
+        primary.push(dir);
+        for (const name of libraryEntries(dir, true)) candidates.push(path.join(dir, name));
+      } catch { /* unreadable optional directory */ }
+    }
+  }
+  const privateDirs: string[] = [];
+  for (const dir of candidates.sort()) {
+    if (libraryEntries(dir, false).length) privateDirs.push(dir);
+    if (privateDirs.length === 64) break;
+  }
+  return { primary, privateDirs };
+}
+
 /** Dependencies nothing needs any more (installed only for another package). */
 export function orphans(toolbox: string): string[] {
   const state = readDebState(toolbox);
@@ -1563,6 +1622,8 @@ export async function install(ctx: Ctx, names: readonly string[], opts: InstallO
     }
   }
   relinkAbsolute(ctx.toolbox, symlinks);
+  const { privateDirs } = toolboxLibraries(ctx.toolbox);
+  if (privateDirs.length) ctx.out(`Next sandbox commands automatically include these directories on LD_LIBRARY_PATH: ${privateDirs.join(", ")}.`);
   try {
     rmdirSync(staging);
   } catch { /* in use or not empty */ }
