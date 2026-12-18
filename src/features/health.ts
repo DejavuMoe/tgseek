@@ -38,10 +38,6 @@ export type HealthHint =
   | { code: "low_prompt_cache"; providerId: string; modelId: string; calls: number; inputTokens: number; cachedTokens: number; rate: number };
 
 export type HealthHintCode = HealthHint["code"];
-export const HEALTH_HINT_CODES: readonly HealthHintCode[] = [
-  "rules_failing",
-  "self_service_wanted", "access_closed", "digest_unset", "search_off", "channel_problem", "jobs_attention", "low_prompt_cache",
-];
 
 export interface HealthDeps {
   repos: Pick<Repos, "acl" | "settings" | "providers" | "channels"> & Partial<Pick<Repos, "jobs" | "taskStates" | "usage" | "moderation">>;

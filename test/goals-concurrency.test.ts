@@ -75,6 +75,19 @@ describe("a goal changed while its report is being delivered (BUG-05)", () => {
     expect(f.repos.goals.runs(goal.id)).toHaveLength(1);
   });
 
+  test("progress notes written during a run do not leave the same heartbeat due", async () => {
+    const f = fixture();
+    const goal = f.engine.create({
+      scopeKey: GROUP_SCOPE, ownerId: OWNER_ID, byOwner: true, title: "Watch", objective: "Watch it", cadenceMin: 10, nextWakeAt: f.clock.now - 1,
+    });
+    const running = f.engine.runGoal(goal.id, "heartbeat");
+    await f.sending;
+    f.engine.update(goal.id, { stateMd: "Checked" });
+    f.release();
+    await running;
+    expect(f.engine.store.get(goal.id)).toMatchObject({ stateMd: "Checked", nextWakeAt: f.clock.now + 10 * MIN });
+  });
+
   test("a goal paused during the send stays paused", async () => {
     const f = fixture();
     const goal = f.engine.create({

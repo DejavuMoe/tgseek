@@ -24,6 +24,8 @@ import {
   symlinkSync, writeFileSync,
 } from "node:fs";
 import path from "node:path";
+import { Readable, Transform, Writable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { gunzipSync, gzipSync } from "node:zlib";
 
@@ -525,30 +527,51 @@ export async function download(url: string, env: Env, opts: { file?: string; max
     void res.body?.cancel();
     return null;
   }
-  if (!res.ok || !res.body) throw new PkgError(`Download of ${url} failed: HTTP ${res.status}`);
+  if (!res.ok || !res.body) {
+    void res.body?.cancel();
+    throw new PkgError(`Download of ${url} failed: HTTP ${res.status}`);
+  }
   const declared = Number(res.headers.get("content-length") ?? 0);
   if (declared > opts.maxBytes) {
     void res.body.cancel();
     throw new PkgError(`${url} is larger than the allowed ${formatBytes(opts.maxBytes)}.`);
   }
   const chunks: Buffer[] = [];
-  const out = opts.file ? createWriteStream(opts.file, { mode: 0o600 }) : null;
+  let out: ReturnType<typeof createWriteStream> | undefined;
+  let opened = false;
+  let closed: Promise<void> | undefined;
   let size = 0;
-  try {
-    for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+  const meter = new Transform({
+    transform(chunk: Buffer, _encoding, done) {
       size += chunk.length;
-      if (size > opts.maxBytes) throw new PkgError(`${url} is larger than the allowed ${formatBytes(opts.maxBytes)}.`);
+      if (size > opts.maxBytes) return done(new PkgError(`${url} is larger than the allowed ${formatBytes(opts.maxBytes)}.`));
       hash.update(chunk);
-      if (out) {
-        if (!out.write(chunk)) await new Promise<void>((resolve) => out.once("drain", resolve));
-      } else {
-        chunks.push(Buffer.from(chunk));
-      }
+      done(null, chunk);
+    },
+  });
+  try {
+    if (opts.file) {
+      const file = createWriteStream(opts.file, { mode: 0o600 });
+      out = file;
+      file.once("open", () => { opened = true; });
+      closed = new Promise<void>((resolve) => file.once("close", resolve));
     }
-    if (out) await new Promise<void>((resolve, reject) => out.end((err?: Error | null) => (err ? reject(err) : resolve())));
+    // Bun's stream declarations require extra convenience methods absent from fetch's DOM type.
+    const body = Readable.fromWeb(res.body as unknown as Parameters<typeof Readable.fromWeb>[0]);
+    await pipeline(body, meter, out ?? new Writable({
+      write(chunk: Buffer, _encoding, done) { chunks.push(chunk); done(); },
+    }));
+    await closed;
   } catch (err) {
+    if (!res.body.locked) void res.body.cancel().catch(() => {});
     out?.destroy();
-    if (opts.file) rmSync(opts.file, { force: true });
+    await closed;
+    if (opts.file && opened) {
+      try {
+        const partial = lstatSync(opts.file);
+        if (partial.isFile() || partial.isSymbolicLink()) rmSync(opts.file, { force: true });
+      } catch { /* preserve the transfer error */ }
+    }
     throw err instanceof PkgError ? err : new PkgError(`Download of ${url} failed: ${(err as Error).message}`);
   }
   return { bytes: out ? null : Buffer.concat(chunks), size, sha256: hash.digest("hex") };
