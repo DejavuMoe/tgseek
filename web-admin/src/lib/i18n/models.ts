@@ -3,7 +3,6 @@ import { messages } from "./define";
 /** Models: slots, providers, catalog, probing, fallback and usage. */
 export const models = messages({
   "models.title": "模型",
-  "models.desc": "为每种用途分配模型，管理供应商与模型目录，查看备用链路和用量。",
   "models.addProvider": "添加供应商",
   "proto.openai": "OpenAI Chat Completions",
   "proto.openai-responses": "OpenAI Responses",
@@ -253,7 +252,6 @@ export const models = messages({
   "fbdrawer.savedAuto": "已切换为自动发现，正在后台探测",
   "fbdrawer.savedOff": "已关闭备用链路",
   "usage.title": "最近 7 天用量",
-  "usage.desc": "最近 7 天按模型汇总的调用与 Token。",
   "usage.col.model": "模型",
   "usage.col.calls": "调用",
   "usage.col.fail": "失败",
@@ -339,7 +337,6 @@ export const models = messages({
   "sdrawer.backupDuplicate": "这个模型已经在这里，或就是主模型",
 }, {
   "models.title": "Models",
-  "models.desc": "Assign a model to each slot, manage providers and the model catalog, and watch fallback and usage.",
   "models.addProvider": "Add provider",
   "proto.openai": "OpenAI Chat Completions",
   "proto.openai-responses": "OpenAI Responses",
@@ -589,7 +586,6 @@ export const models = messages({
   "fbdrawer.savedAuto": "Switched to auto-discovery; probing in the background",
   "fbdrawer.savedOff": "Fallback turned off",
   "usage.title": "Usage, last 7 days",
-  "usage.desc": "Calls and tokens per model over the last 7 days.",
   "usage.col.model": "Model",
   "usage.col.calls": "Calls",
   "usage.col.fail": "Failed",

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import Notice from "../../components/Notice.svelte";
   import { api, enc, errorText } from "../../lib/api";
   import { t } from "../../lib/i18n.svelte";
@@ -7,7 +8,8 @@
   import SelfServiceSettings from "./SelfServiceSettings.svelte";
 
   let { scopeKey, locked = $bindable(false) }: { scopeKey: string; locked: boolean } = $props();
-  const path = "chats/" + enc(scopeKey) + "/conversation";
+  // Mounted anew for each group (`{#key scopeKey}` in RbacTab), so the path never changes.
+  const path = "chats/" + enc(untrack(() => scopeKey)) + "/conversation";
   const keys = ["selfMuteMaxSec", "selfKick", "selfDeleteMaxMin", "selfRemind"] as const;
   let view = $state<ConversationView>();
   let draft = $state<ConversationView>();

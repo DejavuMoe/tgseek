@@ -7,7 +7,6 @@ export const knowledge = messages({
   "kb.tab.search": "检索测试",
   "kb.tab.sharing": "共享给会话",
   "kb.tab.answer": "回答方式",
-  "kb.globalDesc": "所有者的私聊可以读取全部内容；共享给会话后，那个会话的回答也能引用。",
 
   "kbo.documents": "文档",
   "kbo.documentsAll": "所有知识库共 {n} 个",
@@ -72,7 +71,6 @@ export const knowledge = messages({
   "kbi.replaced": "已导入并替换 {path}",
   "kbi.failed": "导入 {name} 失败：{error}",
 
-  "kbs.desc": "输入一个问题，看看机器人会从知识库里找到哪些段落，以及它们的得分。",
   "kbs.query": "问题",
   "kbs.placeholder": "例如：怎么申请退款？",
   "kbs.queryLong": "最多 500 个字符。",
@@ -110,11 +108,9 @@ export const knowledge = messages({
   "kbsh.noDocuments": "全局知识库还没有文档。先在“文档”里新建或导入。",
   "kbsh.noChats": "机器人还没有加入任何会话，暂时无法共享。",
   "kbsh.remove": "停止共享",
-  "kbsh.removeTitle": "停止共享 {path}？",
   "kbsh.removeBody": "“{name}”将不能再读取它，文档本身不会被删除。",
   "kbsh.removed": "已停止共享",
 
-  "kba.desc": "决定这个会话里的回答怎样使用知识库。",
   "kba.mode": "回答方式",
   "kba.assist": "参考知识库",
   "kba.assistHint": "知识库帮助回答；没有相关内容时，机器人照常回答。",
@@ -219,7 +215,6 @@ export const knowledge = messages({
   "kb.tab.search": "Search test",
   "kb.tab.sharing": "Sharing",
   "kb.tab.answer": "Answer mode",
-  "kb.globalDesc": "The owner's direct chat reads all of it; share documents with a conversation so answers there can use them too.",
 
   "kbo.documents": "Documents",
   "kbo.documentsAll": "{n} across all knowledge bases",
@@ -284,7 +279,6 @@ export const knowledge = messages({
   "kbi.replaced": "Imported {path}, replacing the old copy",
   "kbi.failed": "Could not import {name}: {error}",
 
-  "kbs.desc": "Type a question to see which passages the bot would find in the knowledge base, and how they score.",
   "kbs.query": "Question",
   "kbs.placeholder": "For example: how do I get a refund?",
   "kbs.queryLong": "At most 500 characters.",
@@ -322,11 +316,9 @@ export const knowledge = messages({
   "kbsh.noDocuments": "The shared knowledge base has no documents yet. Create or import one under Documents first.",
   "kbsh.noChats": "The bot has not joined any conversation yet, so there is nothing to share with.",
   "kbsh.remove": "Stop sharing",
-  "kbsh.removeTitle": "Stop sharing {path}?",
   "kbsh.removeBody": "“{name}” can no longer read it. The document itself stays.",
   "kbsh.removed": "Sharing stopped",
 
-  "kba.desc": "How answers in this conversation use the knowledge base.",
   "kba.mode": "Answer mode",
   "kba.assist": "Assist",
   "kba.assistHint": "The knowledge base helps; without a match the bot answers as usual.",

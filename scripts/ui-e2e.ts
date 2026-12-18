@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Page } from "playwright";
-import { EN as en, ZH as zh } from "../web-admin/src/lib/i18n";
+import { EN, ZH } from "../web-admin/src/lib/i18n";
 import {
   CHANNEL_NAMES, PERSONA_REPEAT_RULE, ENDED_GOAL_TITLE, ENDED_JOB_TITLE, EPISODE_TITLE, GOAL_TITLE, GROUP_TITLE, JOB_TITLE, KB_PATHS, KB_SOURCE_GROUP, KB_SOURCE_NAME, LEARNING_FACT, LEARNING_PENDING, LESSON_TEXT, LONG_MODEL, MEMBER_ID,
   MEMBER_LESSON, MEMORY_FACT, MODEL_IDS, OWNER_NAMES, PASSWORD, PERSON_NAME, PRIVATE_FACT, PROFILE_FACT, PURPOSES, RETIRED_FACT, RETIRED_LESSON,
@@ -12,6 +12,22 @@ import {
   seedBackgroundTask, seedStorage, startModelFixture,
 } from "./ui-e2e-fixture";
 import { measureLayout } from "./ui-e2e-geometry";
+
+/**
+ * A dictionary that refuses a key it does not hold. A text that is `undefined` would reach a locator as "no name",
+ * which matches anything or waits for the timeout; a missing key stops the run where it is read instead.
+ */
+function strict<T extends Record<string, string>>(language: string, table: T): T {
+  return new Proxy(table, {
+    get(target, key, receiver) {
+      const text: unknown = Reflect.get(target, key, receiver);
+      if (typeof key === "string" && text === undefined) throw new Error(`ui-e2e: the ${language} dictionary has no key "${key}"`);
+      return text;
+    },
+  });
+}
+const zh = strict("zh", ZH);
+const en = strict("en", EN);
 
 async function startApp(dataDir: string) {
   const hostEnv = Object.fromEntries(["PATH", "Path", "SystemRoot", "TEMP", "TMP", "HOME", "USERPROFILE"]
@@ -316,7 +332,7 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   // A retired official skill keeps working: a badge, the reason and a delete button, nothing disabled.
   const retiredSkill = main.locator(".list-item").filter({ hasText: RETIRED_SKILL_NAME });
   await retiredSkill.getByText(zh["retired.badge"], { exact: true }).waitFor();
-  await retiredSkill.getByText(zh["retired.discontinued"] + " " + zh["retired.keepsWorkingSkill"], { exact: true }).waitFor();
+  await retiredSkill.getByText(zh["retired.discontinued"] + zh["retired.keepsWorkingSkill"], { exact: true }).waitFor();
   assert.equal(await retiredSkill.getByRole("switch").first().getAttribute("aria-checked"), "true", "A retired skill stays enabled");
   await check("Agent / Skills");
   await tab(zh["agent.tabs"], zh["agent.tab.memory"]);
@@ -641,7 +657,7 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   const retiredPlugin = main.locator(".setting").filter({ hasText: "Plugin " + RETIRED_PLUGIN_ID });
   await retiredPlugin.getByText(zh["retired.badge"], { exact: true }).waitFor();
   const retiredNote = retiredPlugin.locator(".retired-note");
-  await retiredNote.getByText(zh["retired.discontinued"] + " " + zh["retired.keepsWorking"], { exact: true }).waitFor();
+  await retiredNote.getByText(zh["retired.discontinued"] + zh["retired.keepsWorking"], { exact: true }).waitFor();
   // One uninstall button, with the row's other actions: the note only says why.
   assert.equal(await retiredPlugin.getByRole("button", { name: zh["inst.uninstall"], exact: true }).count(), 1, "One uninstall button on a retired plugin");
   assert.equal(await main.locator(".setting").filter({ hasText: "Plugin e2e-chan" }).getByText(zh["retired.badge"], { exact: true }).count(), 0, "An uploaded plugin is never marked");

@@ -29,6 +29,11 @@ export function list(items: string[], kind: "and" | "or" = "and"): string {
   return new Intl.ListFormat(i18n.lang === "en" ? "en" : "zh-CN", { type: kind === "or" ? "disjunction" : "conjunction" }).format(items);
 }
 
+/** Whole sentences one after another: English parts them with a space, Chinese with nothing (its full stop is the gap). */
+export function sentences(...parts: string[]): string {
+  return parts.filter(Boolean).join(i18n.lang === "en" ? " " : "");
+}
+
 /** Short facts on one line, parted the way the interface language parts them ("a, b" / "a，b"); empty parts are left out. */
 export const joinList = (parts: (string | undefined | false)[]) => parts.filter(Boolean).join(t("common.sep"));
 

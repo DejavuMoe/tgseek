@@ -927,7 +927,6 @@ export interface MarketplaceSource {
   /** Entries the server refused as invalid. */
   skipped?: number;
 }
-export type MarketplaceKind = "plugin" | "template" | "skill";
 export type MarketplaceCategory = PluginCategory;
 interface MarketplaceItemBase {
   sourceId: string; schemaVersion: 2; id: string; name: string; description: string;
@@ -1000,19 +999,6 @@ export interface KnownUser {
   platform: string; userId: string; displayName: string; username: string | null; isBot: boolean;
   /** Scope key of the conversation the user was last seen in. */
   lastSeenScope: string | null; updatedAt: number;
-}
-export type PermissionPreset = "viewer" | "moderator" | "automation" | "admin";
-export interface PermissionDirectory<T> {
-  directory: "users" | "chats"; items: T[]; total: number;
-  presets: Record<PermissionPreset, string[]>; grantableCapabilities: string[];
-}
-export type PermissionSource = { kind: "owner" } | { kind: "rule"; rule: AclRule };
-export interface PermissionInspection {
-  explicitRule: AclRule | null;
-  effective: string[];
-  sources: PermissionSource[];
-  /** `partial`: the platform could not confirm whether the user is a group admin. */
-  previewStatus: "complete" | "partial";
 }
 
 export interface ScopeStats {

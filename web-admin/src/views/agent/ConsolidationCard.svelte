@@ -153,7 +153,7 @@
     <span>{scopeKey ? t("cons.scopeOne") : t("cons.scopeAll")}</span>
   </div>
   {#if statsError}<p class="consolidate-result danger-fg" role="alert"><Icon name="alert" size={14} />{t("common.loadFailedWith", { error: statsError })}</p>{/if}
-  <Stats {items} compact />
+  <Stats {items} />
   <div class="consolidate-bar">
     <Segmented label={t("cons.mode")} value={mode} onchange={(value) => (mode = value)}
       options={[{ value: "deterministic", label: t("cons.mode.deterministic") }, { value: "full", label: t("cons.mode.full") }]} />

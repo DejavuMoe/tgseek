@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import Badge from "../../components/Badge.svelte";
   import Empty from "../../components/Empty.svelte";
   import Notice from "../../components/Notice.svelte";
@@ -25,7 +26,8 @@
   const busy = $derived(op !== "idle");
 
   const dirty = $derived(editing !== null && draft !== original);
-  const mark = editorKeys.summary(scopeKey);
+  // The panel is mounted anew for each conversation (`{#key}` in MemoryTab), so its scope never changes.
+  const mark = editorKeys.summary(untrack(() => scopeKey));
   // Switching chats, tabs or pages asks before an unsaved summary edit is dropped.
   $effect(() => {
     markUnsaved(mark, dirty);

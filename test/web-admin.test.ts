@@ -254,44 +254,70 @@ describe("web admin startup and assets", () => {
       expect(source).not.toMatch(/\sstyle=|\s(?:style|transition|in|out|animate):[A-Za-z_$]/);
       expect(source).not.toMatch(/(?:src|href)=["']?https?:/);
       // One custom Select, Checkbox and FilePicker for the whole console: no OS-drawn dropdowns, checkboxes, radios or file inputs.
-      expect(source).not.toMatch(/<(?:select|option|datalist)[\s>]|type=["'](?:checkbox|radio)["']/);
+      expect(source).not.toMatch(/<(?:select|option|datalist)[\s/>]|\btype\s*=\s*(?:\{\s*)?["']?(?:checkbox|radio)(?=["'\s/>}])/);
       if (!file.endsWith("FilePicker.svelte")) expect(source).not.toMatch(/type=["']file["']/);
       else expect(source).toMatch(/class="[^"]*\bsr-only\b[^"]*"[^>]*type="file"|type="file"[^>]*class="[^"]*\bsr-only\b[^"]*"/);
     }
     expect(files).toBeGreaterThan(10);
   });
 
-  // The rules of the design system (web-admin/src/lib/styles.css). Each one is a property of the stylesheet that a
-  // later change could quietly undo, so it is checked on the source.
+  // The rules of the design system (web-admin/src/lib/styles.css). Each one is a property of the console's sources
+  // that a later change could quietly undo, so it is checked on every file under web-admin/src: the stylesheet, the
+  // shell, the primitives and every view.
   describe("design system", () => {
     const root = new URL("../web-admin/", import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1");
     const stylesheet = async () => (await Bun.file(root + "src/lib/styles.css").text()).replace(/\/\*[\s\S]*?\*\//g, "");
-    /** The global stylesheet and the scoped `<style>` blocks of the shell and the primitives. */
+    /** Every Svelte, TypeScript and CSS file of the console as written, comments included; paths use `/`. */
+    const allSources = async () => {
+      const sources: [string, string][] = [];
+      for await (const file of new Bun.Glob("**/*.{svelte,ts,css,html}").scan({ cwd: root + "src" })) sources.push([file.replaceAll("\\", "/"), await Bun.file(root + "src/" + file).text()]);
+      return sources.sort(([a], [b]) => a.localeCompare(b));
+    };
+    /** The global stylesheet first, then the scoped `<style>` block of every component and view; comments removed. */
     const styleSources = async () => {
       const sources: [string, string][] = [["lib/styles.css", await stylesheet()]];
-      const files = ["App.svelte"];
-      for await (const file of new Bun.Glob("*.svelte").scan({ cwd: root + "src/components" })) files.push("components/" + file);
-      for (const file of files) {
-        const source = await Bun.file(root + "src/" + file).text();
+      for (const [file, source] of await allSources()) {
+        if (file.endsWith(".css") && file !== "lib/styles.css") sources.push([file, source.replace(/\/\*[\s\S]*?\*\//g, "")]);
+        if (!/\.(svelte|html)$/.test(file)) continue;
         for (const block of source.matchAll(/<style[^>]*>([\s\S]*?)<\/style>/g)) sources.push([file, block[1]!.replace(/\/\*[\s\S]*?\*\//g, "")]);
       }
       return sources;
     };
+    /** What a file holds besides CSS: markup and script. The stylesheet has none. */
+    const outsideStyles = (file: string, source: string) => file.endsWith(".css") ? "" : source.replace(/<style[^>]*>[\s\S]*?<\/style>/g, "");
+
+    test("the checks read every file of the console", async () => {
+      const files = (await allSources()).map(([file]) => file);
+      expect(files).toContain("lib/styles.css");
+      expect(files).toContain("App.svelte");
+      expect(files).toContain("views/labels.ts");
+      for (const area of ["components", "lib/i18n", "views", "views/agent", "views/automation", "views/channels", "views/extensions", "views/models", "views/system"]) {
+        expect(files.filter((file) => file.startsWith(area + "/") && !file.slice(area.length + 1).includes("/")).length).toBeGreaterThan(0);
+      }
+      expect(files.length).toBeGreaterThan(150);
+      // Scoped styles of views are read too, not only those of the primitives.
+      expect((await styleSources()).some(([file]) => file.startsWith("views/"))).toBe(true);
+    });
 
     test("type has three sizes", async () => {
       const allowed = new Set(["var(--text-sm)", "var(--text)", "var(--text-lg)", "inherit"]);
       let seen = 0;
       for (const [file, css] of await styleSources()) {
-        for (const match of css.matchAll(/(?<![\w-])font-size:\s*([^;}]+)/g)) {
+        for (const match of css.matchAll(/(?<![\w-])font-size\s*:\s*([^;}]+)/gi)) {
           seen++;
           if (!allowed.has(match[1]!.trim())) throw new Error(file + ": font-size " + match[1]!.trim() + " is not one of the three type sizes");
         }
         // The shorthand may not smuggle in a fourth size.
-        for (const match of css.matchAll(/(?<![\w-])font:\s*([^;}]+)/g)) {
-          if (/\d(?:px|rem|em|pt|%)/.test(match[1]!)) throw new Error(file + ": font shorthand with a literal size: " + match[1]!.trim());
+        for (const match of css.matchAll(/(?<![\w-])font\s*:\s*([^;}]+)/gi)) {
+          if (match[1]!.trim() !== "inherit" && !/^(?:\d+\s+)?var\(--text(?:-sm|-lg)?\)(?=[\s/])/.test(match[1]!)) throw new Error(file + ": font shorthand outside the type scale: " + match[1]!.trim());
         }
       }
       expect(seen).toBeGreaterThan(100);
+      // Nor may script or markup set a size of its own (an SVG attribute, a style written from code).
+      for (const [file, source] of await allSources()) {
+        const stray = outsideStyles(file, source).match(/\bfont-size\s*[:=]|\bfontSize\b/);
+        if (stray) throw new Error(file + ": a type size set outside a stylesheet: " + stray[0]);
+      }
       const css = await stylesheet();
       expect(css).toMatch(/--text-sm:\s*12px;/);
       expect(css).toMatch(/--text:\s*14px;/);
@@ -300,26 +326,59 @@ describe("web admin startup and assets", () => {
 
     test("every edge is a border, never a box-shadow ring", async () => {
       for (const [file, css] of await styleSources()) {
-        for (const match of css.matchAll(/box-shadow:\s*([^;}]+)/g)) {
+        for (const match of css.matchAll(/(?:box-shadow|--shadow-[\w-]+)\s*:\s*([^;}]+)/gi)) {
           // Any spread, any layer: a ring is `0 0 0 <width>` however wide, alone or inside a stack of shadows.
-          if (/(?:^|[\s,])(?:inset\s+)?0(?:px)? 0(?:px)? 0(?:px)? (?:[\d.]+(?:px|r?em)|var\(--[\w-]+\))/.test(match[1]!)) throw new Error(file + ": a ring drawn with box-shadow: " + match[1]!.trim());
+          if (/(?:^|[\s,])(?:0(?:px)?\s+){3}(?:[\d.]+[a-z]+|(?:var|calc)\()/i.test(match[1]!)) throw new Error(file + ": a ring drawn with box-shadow: " + match[1]!.trim());
         }
       }
       expect(await stylesheet()).toMatch(/--hairline:\s*0\.5px;/);
     });
 
     test("motion never overshoots and the retired tokens stay gone", async () => {
-      for (const [file, css] of await styleSources()) {
-        for (const token of ["--spring", "--ease", "--fg-3", "--fg-4", "--fg-inverse", "--r-xl", "--r-menu-item"]) {
-          if (new RegExp(token + "(?![\\w-])").test(css)) throw new Error(file + ": retired token " + token);
+      // Retired names may not come back anywhere: not in a style, not in a class list, not in a string a script builds.
+      for (const [file, text] of await allSources()) {
+        for (const token of ["--spring", "--ease", "--fg-3", "--fg-4", "--fg-inverse", "--r-xl", "--r-menu-item", "--r-md"]) {
+          if (new RegExp(token + "(?![\\w-])").test(text)) throw new Error(file + ": retired token " + token);
         }
-        // One easing: ease-out. The only other timing function is the pulse of a spinner that may not turn.
-        const timed = css.replace(/\/\*[\s\S]*?\*\//g, "").split("\n").filter((line) => !/animation:\s*busy\b/.test(line)).join("\n");
-        const stray = timed.match(/(?<![\w-])ease-in(?:-out)?(?![\w-])|(?<![\w-])(?:ease|step-start|step-end)(?![\w-])|steps\(/);
+        // The class aliases that went with them: `fg-3` (now `fg-2`) and `danger-fg` on a button (now `danger`).
+        if (/(?<![\w-])fg-[34](?![\w-])/.test(text)) throw new Error(file + ": retired class fg-3 / fg-4");
+        const button = text.match(/class="[^"]*\bbtn\b[^"]*\bdanger-fg\b[^"]*"|class="[^"]*\bdanger-fg\b[^"]*\bbtn\b[^"]*"|\.btn[.\w-]*\.danger-fg|\.btn\b[^{};]*:is\([^)]*\.danger-fg/);
+        if (button) throw new Error(file + ": danger-fg on a button: " + button[0]);
+      }
+      for (const [file, css] of await styleSources()) {
+        // Linear progress and the reduced-motion spinner are the exceptions to ease-out.
+        const timed = css.replace(/animation:\s*busy 1\.2s ease-in-out infinite;|(?:tabs-fade|appear 0s|spin 0\.8s|countdown 6s|transform 0\.9s|visibility 0s) linear\b/g, "");
+        const stray = timed.match(/(?<![\w-])(?:ease-in(?:-out)?|ease|step-start|step-end|linear)(?![\w-])|steps\(/);
         if (stray) throw new Error(file + ": a timing function other than ease-out: " + stray[0]);
         for (const match of css.matchAll(/cubic-bezier\(([^)]*)\)/g)) {
           const values = match[1]!.split(",").map((value) => Number(value.trim()));
           if (values.length !== 4 || values.some((value) => !Number.isFinite(value) || value > 1 || value < 0)) throw new Error(file + ": an easing that overshoots: " + match[0]);
+        }
+      }
+    });
+
+    test("reduced motion stops travel and replaces the rotating spinner", async () => {
+      const css = await stylesheet();
+      for (const token of ["fade", "fast", "move", "exit"]) expect(css).toMatch(new RegExp("--t-" + token + ":\\s*\\d+ms ease-out;"));
+      const reduced = css.match(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/)?.[1] ?? "";
+      expect(reduced).toMatch(/\.spin\s*\{\s*animation:\s*busy 1\.2s ease-in-out infinite;\s*\}/);
+      expect(css).toMatch(/@keyframes busy\s*\{\s*50%\s*\{\s*opacity:\s*[\d.]+;\s*\}\s*\}/);
+      const stopped = new Set<string>();
+      for (const [, selectors, prop] of reduced.matchAll(/([^{}]+)\{\s*(animation|transition):\s*none;\s*\}/g)) {
+        for (const selector of selectors!.split(",")) stopped.add(prop + " " + selector.trim());
+      }
+      for (const [file, source] of await styleSources()) {
+        for (const [, selectors, body] of source.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+          for (const [, prop, value] of body!.matchAll(/\b(animation|transition)\s*:\s*([^;}]+)/g)) {
+            // Feedback that must stay visible, even with reduced motion.
+            if (/^(?:none$|(?:tabs-fade|countdown|appear)\s)/.test(value!)) continue;
+            if (selectors!.trim() === ".spin" && /^(?:spin|busy)\s/.test(value!)) continue;
+            for (const selector of selectors!.split(",")) {
+              if (selector.trim().startsWith(".btn.hold")) continue;
+              const rule = prop + " " + selector.trim();
+              if (!stopped.has(rule)) throw new Error(file + ": missing reduced-motion override for " + rule);
+            }
+          }
         }
       }
     });
@@ -345,6 +404,13 @@ describe("web admin startup and assets", () => {
       for (const [file, scoped] of (await styleSources()).slice(1)) {
         if (literal.test(values(scoped))) throw new Error(file + ": a literal colour in a scoped style: " + values(scoped).match(literal)![0]);
       }
+      // Markup and script carry no colour either: a fill, a stroke or a value handed to a style comes from a token.
+      // (Icon.svelte holds path data only; its strokes are `currentColor`.) A hex colour is 3, 4, 6 or 8 digits.
+      const written = /(?<![\w&])#(?:[0-9a-fA-F]{8}|[0-9a-fA-F]{6}|[0-9a-fA-F]{3,4})(?![\w-])|\b(?:rgba?|hsla?|oklch|oklab|hwb)\(/;
+      for (const [file, source] of await allSources()) {
+        const stray = outsideStyles(file, source).match(written);
+        if (stray) throw new Error(file + ": a literal colour outside the token block: " + stray[0]);
+      }
       // The scales are copied in, not loaded: all twelve steps of every scale, each a light-dark() pair.
       const tokens = css.slice(start, end);
       // Every scale line is two real hex colours (3, 6 or 8 digits): no seven-digit typo, no named colour.
@@ -364,14 +430,14 @@ describe("web admin startup and assets", () => {
     });
 
     test("facts are parted by space, not by a middle dot", async () => {
+      // Everywhere: markup, the texts of both languages, labels built in script, generated content in a style.
       const dot = String.fromCharCode(0xb7);
       let files = 0;
-      for await (const file of new Bun.Glob("*.svelte").scan({ cwd: root + "src/components" })) {
+      for (const [file, source] of await allSources()) {
         files++;
-        if ((await Bun.file(root + "src/components/" + file).text()).includes(dot)) throw new Error("components/" + file + ": a middle dot between facts");
+        if (source.includes(dot)) throw new Error(file + ": a middle dot between facts");
       }
-      expect(files).toBeGreaterThan(30);
-      expect(await stylesheet()).not.toContain(dot);
+      expect(files).toBeGreaterThan(150);
     });
   });
 });

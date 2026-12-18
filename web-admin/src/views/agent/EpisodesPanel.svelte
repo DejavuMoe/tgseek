@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import Badge from "../../components/Badge.svelte";
   import Empty from "../../components/Empty.svelte";
   import Icon from "../../components/Icon.svelte";
@@ -57,7 +58,8 @@
     }
   }
 
-  void loadList(scope, null);
+  // The panel is mounted anew for each conversation (`{#key}` in MemoryTab), so its scope never changes.
+  void loadList(untrack(() => scope), null);
 
   /**
    * Writes the records of every conversation at rest now (up to ten model summaries), then shows the new list.

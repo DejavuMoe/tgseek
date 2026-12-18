@@ -306,7 +306,7 @@ body {
 [hidden] { display: none !important; }
 h1, h2, h3, p, dl, dd { margin: 0; }
 /* Headings break into even lines; running text never ends on a single orphaned word or character. */
-h1, h2, h3, .empty-title, .card-title, .setup-title { text-wrap: balance; }
+h1, h2, h3, .empty-title, .card-title, .setup-title, .setup-desc { text-wrap: balance; }
 p, .field-hint, .setting-desc, .empty-hint, .check-desc, .notice-body, .dialog-body p { text-wrap: pretty; hanging-punctuation: first allow-end; }
 /* A centred hint: lines of even length. Text that starts at the left edge fills its measure instead (balanced, it would stop at half of it). */
 .empty-hint { text-wrap: balance; }
@@ -329,7 +329,6 @@ svg { flex-shrink: 0; }
 .mono { font-family: var(--mono); font-size: var(--text-sm); font-weight: 400; }
 .tnum { font-variant-numeric: tabular-nums; }
 .fg-2 { color: var(--fg-2); }
-.fg-3 { color: var(--fg-2); } /* temporary alias removed in Batch C7 */
 .muted { color: var(--fg-2); }
 .ok-fg { color: var(--ok-fg); }
 .warn-fg { color: var(--warn-fg); }
@@ -437,9 +436,9 @@ code, .code {
 .btn.ghost.ok-fg { color: var(--ok-fg); }
 .btn[aria-pressed="true"] { background: var(--accent-soft); border-color: var(--accent-line); color: var(--fg); }
 /* Destructive actions: `danger` is red text on a neutral or ghost button, `danger-solid` the red fill of a confirmation. */
-.btn.danger, .btn.danger-fg { color: var(--danger-fg); } /* danger-fg on a button: temporary alias removed in Batch C7 */
-.btn:is(.danger, .danger-fg):hover:not(:disabled) { background: var(--danger-soft); border-color: var(--danger-line); color: var(--danger-fg); }
-.btn.ghost:is(.danger, .danger-fg):hover:not(:disabled) { border-color: transparent; }
+.btn.danger { color: var(--danger-fg); }
+.btn.danger:hover:not(:disabled) { background: var(--danger-soft); border-color: var(--danger-line); color: var(--danger-fg); }
+.btn.ghost.danger:hover:not(:disabled) { border-color: transparent; }
 .btn.danger-solid { background: var(--danger); border-color: transparent; color: var(--on-solid); font-weight: 600; }
 .btn.danger-solid:hover:not(:disabled), .btn.danger-solid:active:not(:disabled) { background: var(--danger-hover); border-color: transparent; }
 .btn.sm { height: var(--h-sm); padding: 0 10px; gap: 6px; }
@@ -1387,6 +1386,9 @@ a.tile:hover { border-color: var(--border-hover); }
 @media (max-width: 640px) {
   .container { padding: 20px 14px 56px; }
   .tile-grid { grid-template-columns: minmax(0, 1fr); }
+  /* Phones: a step's button goes under its text instead of squeezing the text into a narrow column. */
+  .setup-step { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; row-gap: 10px; }
+  .setup-step > .btn { grid-column: 2 / -1; justify-self: start; }
   /* Phones: more room for the step indicator and the recovery codes. */
   .login-card { padding: 24px 20px; }
   .recovery-codes { grid-template-columns: minmax(0, 1fr); }
@@ -1477,8 +1479,9 @@ a.tile:hover { border-color: var(--border-hover); }
 .tab-toolbar > .fg-2 { margin-right: auto; }
 /* Keep column boundaries independent of the current filter, even for an empty result. */
 .automation-table { table-layout: fixed; }
-.automation-table.jobs { min-width: 1232px; }
-.automation-table.goals { min-width: 1136px; }
+/* 1116px is the table's room in a 1440px window: there every column of the jobs and the goals shows without scrolling. */
+.automation-table.jobs { min-width: 1116px; }
+.automation-table.goals { min-width: 1116px; }
 .automation-table.tasks { min-width: 960px; }
 .automation-table .col-actions { width: 196px; }
 .automation-table .col-target { width: 152px; }
@@ -1489,6 +1492,13 @@ a.tile:hover { border-color: var(--border-hover); }
 .automation-table .col-elapsed { width: 108px; }
 .automation-table .col-status { width: 132px; }
 .automation-table.tasks .col-actions { width: 164px; }
+/* The job table has the most columns, so its short ones are narrower than the goals'. */
+.automation-table.jobs .col-target { width: 136px; }
+.automation-table.jobs .col-time { width: 148px; }
+.automation-table.jobs .col-next { width: 104px; }
+.automation-table.jobs .col-latest { width: 116px; }
+.automation-table.jobs .col-spend { width: 88px; }
+.automation-table.jobs .col-status { width: 112px; }
 .automation-table .job-target { display: block; max-width: 100%; }
 .automation-table .row-actions { flex-wrap: wrap; }
 .automation-table .hold-wrap { flex-shrink: 0; }

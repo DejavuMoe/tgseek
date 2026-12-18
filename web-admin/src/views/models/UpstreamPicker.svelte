@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import Badge from "../../components/Badge.svelte";
   import Drawer from "../../components/Drawer.svelte";
   import Empty from "../../components/Empty.svelte";
@@ -21,7 +22,8 @@
   const fetching = $derived(listState.status === "idle" || isLoading(listState));
   /** The request's own failure, or what the provider reported next to a partial list. */
   const error = $derived(errorOf(listState) || (dataOf(listState)?.upstreamError ?? ""));
-  let saved = $state(new Set(provider.models.map((m) => m.modelId)));
+  // What the provider had when the picker opened; a model added here joins the set.
+  let saved = $state(new Set(untrack(() => provider.models).map((m) => m.modelId)));
   let query = $state("");
   /** Models being added; several can be added at once. */
   let adding = $state(new Set<string>());

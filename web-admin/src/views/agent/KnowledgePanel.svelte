@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from "svelte";
   import Badge from "../../components/Badge.svelte";
   import Empty from "../../components/Empty.svelte";
   import Field from "../../components/Field.svelte";
@@ -26,7 +27,8 @@
   const SIZE_LIMIT = 1024 * 1024;
   /** The bot's own notes (`RESERVED_NOTES` in src/memory/kb.ts) are editable here but never indexed. */
   const RESERVED = new Set(["MEMORY.md", "LESSONS.md", "USER.md"]);
-  const mark = editorKeys.kb(scope);
+  // The panel is mounted anew for each knowledge base (`{#key}` in MemoryTab), so its scope never changes.
+  const mark = editorKeys.kb(untrack(() => scope));
 
   /** The files and, when the index answered, what it made of them. */
   interface KbList {
@@ -328,7 +330,7 @@
 
 <div class="kb-panel">
   <div class="card kb-overview">
-    <Stats items={stats} compact />
+    <Stats items={stats} />
     <div class="kb-overview-bar">
       <span class="panel-note grow">
         {#if overview && !overview.indexing}{t("kbo.indexOff")}{:else if embeddingModel}{t("kbo.semanticOn")}{:else}{t("kbo.wordsOnly")}{/if}
