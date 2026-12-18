@@ -483,6 +483,7 @@ export function searchProblemLabel(problem: string): string {
     case "no_key": return t("srch.problem.no_key");
     case "no_vault": return t("srch.problem.no_vault");
     case "no_chat_model": return t("srch.problem.no_chat_model");
+    case "provider_search_off": return t("srch.problem.provider_search_off");
     case "no_native_search": return t("srch.problem.no_native_search");
     case "native_unknown": return t("srch.problem.native_unknown");
     case "nothing_available": return t("srch.problem.nothing_available");
