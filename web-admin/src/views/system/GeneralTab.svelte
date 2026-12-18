@@ -604,7 +604,7 @@
   {#if saved}<SandboxActivityPanel />{/if}
   {#if saved}{#key workspaceRevision}<SandboxFilesPanel />{/key}{/if}
   {#if saved && saved.sandboxMode !== "off"}
-    <ToolboxPanel reloadKey={(saved.sandboxToolboxMaxGiB ?? 0) + toolboxRevision} />
+    <ToolboxPanel reloadKey={`${saved.sandboxToolboxMaxGiB ?? 0}:${toolboxRevision}`} />
     <SnapshotsPanel reloadKey={saved.sandboxToolboxMaxGiB} onchange={() => toolboxRevision++} onrestore={() => workspaceRevision++} />
   {/if}
 {/if}

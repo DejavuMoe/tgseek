@@ -18,16 +18,21 @@ const meta = z.object({
   note: z.string().max(MAX_SNAPSHOT_NOTE),
 });
 export type WorkspaceSnapshot = z.infer<typeof meta>;
-export class SnapshotError extends Error {}
+export class SnapshotError extends Error {
+  override name = "SnapshotError";
+  constructor(message: string, readonly code: "not_found" | "busy" | "exists" | "limit" | "cap" | "changed" | "invalid_name" | "links" | "incomplete" | "invalid") {
+    super(message);
+  }
+}
 
 function checkName(name: string) {
   if (typeof name !== "string" || !/^[a-z0-9][a-z0-9._-]{0,47}$/.test(name) || name.includes("..")) {
-    throw new SnapshotError("Invalid snapshot name. Use 1-48 lowercase letters, digits, dots, underscores or hyphens, starting with a letter or digit, without '..'.");
+    throw new SnapshotError("Invalid snapshot name. Use 1-48 lowercase letters, digits, dots, underscores or hyphens, starting with a letter or digit, without '..'.", "invalid_name");
   }
 }
 
 function directory(dir: string) {
-  if (!fs.lstatSync(dir).isDirectory()) throw new SnapshotError("Invalid snapshot directory.");
+  if (!fs.lstatSync(dir).isDirectory()) throw new SnapshotError("Invalid snapshot directory.", "invalid");
 }
 
 function readEntry(folder: string, name: string): WorkspaceSnapshot {
@@ -35,9 +40,9 @@ function readEntry(folder: string, name: string): WorkspaceSnapshot {
   directory(folder);
   const file = join(folder, ".meta.json");
   const st = fs.lstatSync(file);
-  if (!st.isFile() || st.nlink !== 1 || st.size > 4096) throw new SnapshotError("Invalid snapshot manifest.");
+  if (!st.isFile() || st.nlink !== 1 || st.size > 4096) throw new SnapshotError("Invalid snapshot manifest.", "invalid");
   const entry = meta.parse(JSON.parse(fs.readFileSync(file, "utf8")));
-  if (entry.name !== name) throw new SnapshotError("Snapshot manifest name mismatch.");
+  if (entry.name !== name) throw new SnapshotError("Snapshot manifest name mismatch.", "invalid");
   directory(join(folder, "payload"));
   return { ...entry, note: redact(entry.note).slice(0, MAX_SNAPSHOT_NOTE) };
 }
@@ -58,7 +63,7 @@ async function walk(root: string, dest?: string) {
         sizeBytes += st.size;
         fileCount++;
         if (to) await copyFile(from, to, fs.constants.COPYFILE_EXCL);
-      } else throw new SnapshotError("Snapshots cannot contain links or special files.");
+      } else throw new SnapshotError("Snapshots cannot contain links or special files.", "links");
     }
   }
   directory(root);
@@ -142,12 +147,12 @@ export class WorkspaceSnapshotManager {
 
   private async change<T>(name: string, fn: (owner: string, folder: string, entries: WorkspaceSnapshot[], current?: WorkspaceSnapshot) => Promise<T>) {
     checkName(name);
-    if (this.active || this.opts.busy()) throw new SnapshotError("The owner workspace is busy.");
+    if (this.active || this.opts.busy()) throw new SnapshotError("The owner workspace is busy.", "busy");
     const owner = this.opts.owner();
     const entries = this.list();
     const folder = join(this.opts.dir, name);
     const current = entries.find(e => e.name === name);
-    if (!current && fs.lstatSync(folder, { throwIfNoEntry: false })) throw new SnapshotError("Invalid snapshot.");
+    if (!current && fs.lstatSync(folder, { throwIfNoEntry: false })) throw new SnapshotError("Invalid snapshot.", "invalid");
     this.active = true;
     try {
       return await fn(owner, folder, entries, current);
@@ -159,16 +164,16 @@ export class WorkspaceSnapshotManager {
 
   create(name: string, options: { note?: string; overwrite?: boolean } = {}) {
     return this.change(name, async (owner, folder, entries, current) => {
-      if (current && !options.overwrite) throw new SnapshotError("Snapshot already exists. Set overwrite to replace it.");
-      if (!current && entries.length >= MAX_SNAPSHOTS) throw new SnapshotError(`At most ${MAX_SNAPSHOTS} snapshots are allowed.`);
+      if (current && !options.overwrite) throw new SnapshotError("Snapshot already exists. Set overwrite to replace it.", "exists");
+      if (!current && entries.length >= MAX_SNAPSHOTS) throw new SnapshotError(`At most ${MAX_SNAPSHOTS} snapshots are allowed.`, "limit");
       const note = options.note ?? "";
-      if (note.length > MAX_SNAPSHOT_NOTE) throw new SnapshotError(`Snapshot note exceeds ${MAX_SNAPSHOT_NOTE} characters.`);
+      if (note.length > MAX_SNAPSHOT_NOTE) throw new SnapshotError(`Snapshot note exceeds ${MAX_SNAPSHOT_NOTE} characters.`, "invalid");
       const measured = await walk(owner);
       const checkRoom = () => {
         const tools = this.opts.toolbox;
         const usage = tools.currentBytes();
         if (usage - (current?.sizeBytes ?? 0) + measured.sizeBytes > tools.maxBytes) {
-          throw new SnapshotError(`Toolbox cap ${tools.maxBytes} bytes, current usage ${usage} bytes. Snapshot needs ${measured.sizeBytes} bytes.`);
+          throw new SnapshotError(`Toolbox cap ${tools.maxBytes} bytes, current usage ${usage} bytes. Snapshot needs ${measured.sizeBytes} bytes.`, "cap");
         }
       };
       checkRoom();
@@ -179,7 +184,7 @@ export class WorkspaceSnapshotManager {
       const old = join(dir, ".replace-" + name);
       try {
         const copied = await walk(owner, join(stage, "payload"));
-        if (copied.sizeBytes !== measured.sizeBytes || copied.fileCount !== measured.fileCount) throw new SnapshotError("Workspace changed during snapshot.");
+        if (copied.sizeBytes !== measured.sizeBytes || copied.fileCount !== measured.fileCount) throw new SnapshotError("Workspace changed during snapshot.", "changed");
         const entry = { name, createdAt: new Date().toISOString(), ...copied, note: redact(note).slice(0, MAX_SNAPSHOT_NOTE) };
         fs.writeFileSync(join(stage, ".meta.json"), JSON.stringify(entry), { mode: 0o600, flag: "wx" });
         checkRoom();
@@ -203,13 +208,13 @@ export class WorkspaceSnapshotManager {
 
   restore(name: string) {
     return this.change(name, async (owner, folder, _entries, current) => {
-      if (!current) throw new SnapshotError("Snapshot not found.");
+      if (!current) throw new SnapshotError("Snapshot not found.", "not_found");
       const stage = fs.mkdtempSync(join(this.opts.dir, ".tmp-"));
       this.staging = stage;
       try {
         const next = join(stage, "next");
         const copied = await walk(join(folder, "payload"), next);
-        if (copied.sizeBytes !== current.sizeBytes || copied.fileCount !== current.fileCount) throw new SnapshotError("Incomplete snapshot.");
+        if (copied.sizeBytes !== current.sizeBytes || copied.fileCount !== current.fileCount) throw new SnapshotError("Incomplete snapshot.", "incomplete");
         // No awaits during the swap. Keep the rollback directory outside staging if recovery itself fails.
         const old = fs.mkdtempSync(join(this.opts.dir, ".restore-old-"));
         const installed: string[] = [];
@@ -237,7 +242,7 @@ export class WorkspaceSnapshotManager {
 
   delete(name: string) {
     return this.change(name, async (_owner, folder, _entries, current) => {
-      if (!current) throw new SnapshotError("Snapshot not found.");
+      if (!current) throw new SnapshotError("Snapshot not found.", "not_found");
       const trash = join(this.opts.dir, ".tmp-" + randomUUID());
       fs.renameSync(folder, trash);
       this.staging = trash;
