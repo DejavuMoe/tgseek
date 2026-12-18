@@ -134,19 +134,20 @@ function build(req: AdapterRequest): { url: string; headers: Record<string, stri
   if (req.jsonMode && !format) {
     system.push({ type: "text", text: "Output exactly one valid JSON object and nothing else." });
   }
+  // Effort is Claude's own parameter; other models served over this protocol are left alone.
+  const effort = /(?:^|\/)claude-/i.test(target.modelId) ? req.reasoningEffort : undefined;
+  const enableThinking = Boolean(effort && effort !== "off");
   const body: Record<string, unknown> = {
     model: target.modelId,
     max_tokens: target.maxTokens,
-    // The newer Claude models answer with fixed sampling and refuse a temperature.
-    ...(req.caps?.fixedSampling ? {} : { temperature: Math.min(target.temperature, 1) }),
+    ...(req.caps?.fixedSampling || enableThinking ? {} : { temperature: Math.min(target.temperature, 1) }),
     messages: turns,
   };
   const outputConfig: Record<string, unknown> = {};
-  // Effort is Claude's own parameter; other models served over this protocol are left alone.
-  if (req.reasoningEffort && /(?:^|\/)claude-/i.test(target.modelId)) {
+  if (effort) {
     // Thinking cannot be switched off on the current models: the lowest effort is the nearest thing.
-    outputConfig.effort = req.reasoningEffort === "off" ? "low" : req.reasoningEffort;
-    if (req.reasoningEffort !== "off") body.thinking = { type: "adaptive" };
+    outputConfig.effort = effort === "off" ? "low" : effort;
+    if (enableThinking) body.thinking = { type: "adaptive" };
   }
   if (format) outputConfig.format = { type: "json_schema", schema: format };
   if (Object.keys(outputConfig).length) body.output_config = outputConfig;
