@@ -30,6 +30,7 @@ import { TaskTracker } from "../src/util/tasks";
 import {
   dmScope, FakeLlm, freshRepos, GROUP_ID, GROUP_SCOPE, groupScope, inbound, INSTANCE, makePort, makeServices, OWNER_DM, OWNER_ID, PLATFORM, sender, silentLog,
 } from "./helpers";
+import { closeAll, learningWorld } from "./learning-helpers";
 import { fullPermissions } from "./plugin-bundles";
 
 const ALICE = "7";
@@ -719,8 +720,8 @@ describe("the command menu", () => {
 
 // ---------------------------------------------------------------- through the inbound pipeline
 
-function pipeline(opts: { compaction?: boolean; onPrepare?: (repos: Repos) => void; dataDir?: string } = {}) {
-  const repos = freshRepos();
+function pipeline(opts: { compaction?: boolean; onPrepare?: (repos: Repos) => void; dataDir?: string; world?: ReturnType<typeof learningWorld> } = {}) {
+  const repos = opts.world?.repos ?? freshRepos();
   const skills = new SkillManager({ repo: repos.skills, dataDir: opts.dataDir, log: silentLog });
   const { port, fake, channels } = makePort(repos);
   const admins = new AdminCache(channels, silentLog);
@@ -739,6 +740,7 @@ function pipeline(opts: { compaction?: boolean; onPrepare?: (repos: Repos) => vo
     skills,
   });
   const inboundPipeline = new InboundPipeline({
+    learning: opts.world?.learning.pipeline,
     timeZone: "UTC", repos, port, llm, auth, admins, executor, services, tasks, shutdown: shutdown.signal, log: silentLog, commands, hooks,
     skills,
     verification: {
@@ -757,7 +759,7 @@ function pipeline(opts: { compaction?: boolean; onPrepare?: (repos: Repos) => vo
     await inboundPipeline.handle({ type: "message", message: inbound({ text, sender: from, ...over }) });
     expect(await tasks.idle(5_000)).toBe(true);
   };
-  return { repos, fake, llm, scopes, hooks, deliver, shutdown, skills };
+  return { repos, fake, llm, scopes, hooks, deliver, shutdown, skills, auth };
 }
 
 describe("/new", () => {
@@ -1536,6 +1538,23 @@ test("a DM reset in A leaves B's request and tool work available", async () => {
   p.shutdown.abort();
 });
 
+test("explicit retry marks a short skill request once even without enough words for rephrase detection", async () => {
+  const world = learningWorld({ slots: () => false });
+  const p = pipeline({ world, compaction: true });
+  try {
+    p.skills.create({ id: "brief", content: "---\nname: Brief\ndescription: Summarize\n---\nWrite a summary." });
+    await p.deliver("/skill brief hi");
+    const [first] = p.repos.sessionEvents.laneTurns(OWNER_DM, 1);
+    await p.deliver("/retry");
+    expect(p.repos.outcomes.get(first!.turnId)?.retried).toBe(true);
+    expect(p.repos.traces.recent({ limit: 10 }).filter(t => t.kind === "retry" && t.turnId === first!.turnId)).toHaveLength(1);
+  } finally {
+    p.shutdown.abort();
+    await world.tasks.idle(2000);
+    closeAll();
+  }
+});
+
 test("retry rechecks the original skill before asking for it again", async () => {
   const p = pipeline({ compaction: true });
   p.skills.create({ id: "brief", content: "---\nname: Brief\ndescription: Summarize\n---\nWrite a summary." });
@@ -1548,6 +1567,26 @@ test("retry rechecks the original skill before asking for it again", async () =>
   expect(p.fake.sentTexts).toContain(t(defaultLocale(), "chat.command.retry.disabledSkill"));
   expect(JSON.stringify(p.llm.calls.at(-1)!.messages)).not.toContain("the sender sent /skill brief");
   p.shutdown.abort();
+});
+
+test("retry drops a skill disabled between command admission and the queued turn's live access check", async () => {
+  const p = pipeline({ compaction: true });
+  try {
+    p.skills.create({ id: "brief", content: "---\nname: Brief\ndescription: Summarize\n---\nWrite a summary." });
+    await p.deliver("/skill brief summarize this");
+    const access = p.auth.accessFor.bind(p.auth);
+    let checks = 0;
+    p.auth.accessFor = (...args) => {
+      if (++checks === 2) p.skills.update("brief", { enabled: false });
+      return access(...args);
+    };
+    await p.deliver("/retry");
+    expect(p.llm.calls).toHaveLength(2);
+    expect(JSON.stringify(p.llm.calls.at(-1)!.messages)).not.toContain("the sender sent /skill brief");
+    expect(p.fake.sentTexts).toContain(t(defaultLocale(), "chat.command.retry.disabledSkill"));
+  } finally {
+    p.shutdown.abort();
+  }
 });
 
 test("only speaker facts shown in the prompt survive aging without extra recall counts", async () => {
