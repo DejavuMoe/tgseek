@@ -496,10 +496,25 @@ export const sysPersonaUpdate = defineTool({
   },
 });
 
+const INSPECT_MAX_CHARS = 32_000;
+const INSPECT_BUDGET = INSPECT_MAX_CHARS - 1_000;
+
+// Reserve room for truncation metadata. Count escaped JSON, removing only whole entries.
+function trimInspection(payload: object, lists: unknown[][], oldestFirst?: unknown[]): boolean {
+  let excess = JSON.stringify(payload).length - INSPECT_BUDGET;
+  if (excess <= 0) return false;
+  for (const list of lists) {
+    while (list.length && excess > 0) {
+      const item = list === oldestFirst ? list.shift() : list.pop();
+      excess -= JSON.stringify(item).length + (list.length ? 1 : 0);
+    }
+  }
+  return true;
+}
+
 export const sysInspectChats = defineTool({
   name: "sys_inspect_chats",
-  // A full 100-chat listing or 50-message sample exceeds the default 6,000-character tool limit.
-  maxResultChars: 32_000,
+  maxResultChars: INSPECT_MAX_CHARS,
   readOnly: true,
   description:
     "Read-only inspection across groups: without chat it lists every group/channel/direct chat the bot knows; with chat (chat_id, @username, scope key or name) it returns that conversation's settings, recent messages, memories and grants.",
@@ -511,24 +526,29 @@ export const sysInspectChats = defineTool({
   async execute(args, ctx) {
     const { repos, timeZone } = ctx.services;
     if (args.chat === undefined) {
-      const chats = repos.settings.listChats();
-      return {
-        count: chats.length,
-        chats: chats.slice(0, 100).map((c) => ({
+      const all = repos.settings.listChats();
+      let truncated = all.length > 100;
+      const chats = all.slice(0, 100).map((c) => {
+        const title = /^.{0,80}/su.exec(c.title)![0];
+        if (title !== c.title) truncated = true;
+        return {
           chatId: c.chatId,
           scopeKey: c.scopeKey,
           type: c.chatType,
-          title: c.title,
+          title,
           username: c.username ? `@${c.username}` : undefined,
           botIsMember: c.isMember,
           lastMessageAt: c.lastMessageAt ? formatLocal(c.lastMessageAt, timeZone) : null,
           messagesStored: repos.messages.countByScope(c.scopeKey),
-        })),
-      };
+        };
+      });
+      const count = all.length;
+      if (trimInspection({ count, chats }, [chats])) truncated = true;
+      return { count, shown: chats.length, chats, ...(truncated && { truncated }) };
     }
     const cfg = await resolveChat(ctx, args.chat);
     const scopeKey = scopeOfChat(cfg).key;
-    return {
+    const detail = {
       config: { ...cfg, sessionUuid: undefined },
       scopeKey,
       recentMessages: repos.messages.recent(scopeKey, args.messages).map((m) => ({
@@ -541,6 +561,13 @@ export const sysInspectChats = defineTool({
       memories: repos.memories.listRecent(scopeKey, 20).map((m) => ({ id: m.id, fact: m.fact })),
       acl: repos.acl.list(scopeKey),
     };
+    const { recentMessages, memories, acl } = detail;
+    if (!trimInspection(detail, [recentMessages, memories, acl], recentMessages)) return detail;
+    // A persona or rule set can exceed the budget even without any history.
+    if (JSON.stringify(detail).length > INSPECT_BUDGET) {
+      return { ...detail, config: { chatId: cfg.chatId, chatType: cfg.chatType }, truncated: true };
+    }
+    return { ...detail, truncated: true };
   },
 });
 
