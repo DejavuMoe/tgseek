@@ -19,7 +19,7 @@
 
 ## 用户指南
 
-[用户指南](guide/README.md)写给运维人员：快速上手、每个聊天平台一页、谁可以对话、[模型、费用与每日预算](guide/models.md)、联网搜索、记忆、知识库与学习、[自动化](guide/automation.md)（目标、定时任务、后台任务）、[助手沙盒与工具箱](guide/sandbox.md)、插件（安装插件、官方功能插件、编写自己的插件）、通过 MCP 接入浏览器，以及问题排查。
+[用户指南](guide/README.md)写给运维人员：快速上手、每个聊天平台一页、谁可以对话、[模型、费用与每日预算](guide/models.md)、[语音、图片与按语义搜索](guide/multimodal.md)、联网搜索、记忆、知识库与学习、[自动化](guide/automation.md)（目标、定时任务、后台任务）、[助手沙盒与工具箱](guide/sandbox.md)、插件（安装插件、官方功能插件、编写自己的插件）、通过 MCP 接入浏览器，以及问题排查。
 
 - [人设与技能](guide/persona-and-skills.md)和[群管理与入群验证](guide/moderation.md)
 - [MCP 服务](guide/mcp.md)和[凭据保险箱与网络出口](guide/vault-and-proxy.md)
