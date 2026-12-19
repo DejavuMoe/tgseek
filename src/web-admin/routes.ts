@@ -531,7 +531,9 @@ function secretConsumers({ playbooks, plugins, marketplace, mcp, repos }: WebAdm
   const used = new Set(consumers.map((consumer) => consumer.id));
   for (const item of marketplace?.cachedItems() ?? []) {
     const id = pluginConsumer(item.id);
-    if (used.has(id)) continue;
+    // A listing describes a plugin that is not installed. For an installed one, also one that failed to load and so
+    // is not among the running, only the approved permissions count: the listing's kinds are not shown for it.
+    if (used.has(id) || granted.has(item.id)) continue;
     used.add(id);
     consumers.push({ id, type: "plugin", label: item.name, installed: false, kinds: secretKindsOf(item.permissions) });
   }
@@ -587,12 +589,20 @@ export function consumerPresence(deps: Pick<WebAdminDeps, "repos" | "plugins" | 
 
 /**
  * Whether a consumer that still exists declares the secret kinds it reads and `kind` is not among them (OPS-03): the
- * vault releases no such secret to it, so the grant is dead. Read from what the console itself shows: a plugin's
- * approved `secrets` permission (its tools read through it) and, for a channel instance, its driver's kinds.
- * A consumer that declares nothing is never reported.
+ * vault releases no such secret to it, so the grant is dead. Decided only from what the operator approved on this
+ * installation: an installed plugin's approved `secrets` permission (loaded or not; the tools of a running plugin
+ * read through it) and, for a channel instance, the kinds of its loaded driver. A marketplace listing is remote text
+ * and never decides this. A consumer that declares nothing is never reported.
  */
-export function consumerRefusal(deps: WebAdminDeps): (consumer: string, kind: string) => boolean {
-  const declared = new Map(secretConsumers(deps).consumers.flatMap((consumer) => (consumer.kinds ? [[consumer.id, consumer.kinds] as const] : [])));
+export function consumerRefusal(deps: Pick<WebAdminDeps, "repos" | "plugins" | "channelDrivers">): (consumer: string, kind: string) => boolean {
+  const granted = new Map((deps.repos.plugins?.list() ?? []).map((plugin) => [plugin.id, secretKindsOf(plugin.permissions)]));
+  const declared = new Map<string, readonly string[]>();
+  for (const [id, kinds] of granted) declared.set(pluginConsumer(id), kinds);
+  for (const plugin of deps.plugins?.status() ?? []) {
+    const kinds = plugin.kind === "extension" ? granted.get(plugin.id) : undefined;
+    if (!kinds) continue;
+    for (const tool of plugin.contributes.tools) declared.set(toolConsumer(tool), kinds);
+  }
   const drivers = new Map((deps.channelDrivers?.list() ?? []).map((driver) => [driver.pluginId, driver.secretKinds]));
   return (consumer, kind) => {
     let kinds = declared.get(consumer);
@@ -2038,7 +2048,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     // Removes the consumers that no longer exist, decided here and now; nothing else of the secret changes. `refused`
     // names consumers the operator confirmed that exist but never get this kind of secret (OPS-03): each is removed
     // only when this service agrees it is refused. Both only take grants away.
-    const { refused = [] } = await readIfSent(req, z.strictObject({ refused: z.array(z.string().min(1).max(200)).max(64).optional() }));
+    const { refused = [] } = await readIfSent(req, z.strictObject({ refused: z.array(z.string().min(1).max(200)).max(100).optional() }));
     if (!secrets.configured) throw new ApiError(503, msg("api.secrets.vaultUnavailable"));
     const secret = found(secrets.list().find((item) => item.name === id), msg("api.secrets.notFound"));
     const gone = consumerPresence(deps);

@@ -204,7 +204,7 @@
     const own = (slot.fallbacks ?? []).find(free);
     const shared = overview?.fallback;
     if (own || isMultimodalSlot(slot.slot) || !shared || shared.mode === "off") return own ?? null;
-    const chain = [...(shared.modelId ? [{ providerId: shared.providerId ?? "", modelId: shared.modelId }] : []), ...shared.backups];
+    const chain = [...(shared.providerId && shared.modelId ? [{ providerId: shared.providerId, modelId: shared.modelId }] : []), ...shared.backups];
     return chain.find(free) ?? null;
   };
 
