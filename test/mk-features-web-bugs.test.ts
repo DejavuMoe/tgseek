@@ -85,7 +85,8 @@ for (const mime of ["application/json", "application/problem+json; charset=windo
     const body = JSON.stringify({ sample: "<meta charset=windows-1252>", name: "café" });
     const fetcher = web(mime, body);
     expect(await fetcher.fetchJsonText(url)).toBe(body);
-    expect((await fetcher.fetchClean(url)).text).toBe(body);
+    // A JSON page is read indented (the content, the UTF-8 decoding and the unescaped markup stay as sent).
+    expect((await fetcher.fetchClean(url)).text).toBe(JSON.stringify(JSON.parse(body), null, 2));
   });
 }
 

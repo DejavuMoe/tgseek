@@ -205,7 +205,7 @@ export function makePort(
   return { port: new ActionPort(channels, repos, silentLog, privacy), fake, channels };
 }
 
-let messageSeq = 1;
+let messageSeq = 100_000;
 
 export function sender(id: string, over: Partial<InboundSender> = {}): InboundSender {
   return { id, name: `user${id}`, isBot: false, ...over };

@@ -22,7 +22,7 @@ import type { Logger } from "../logger";
 import { isValidInstanceId } from "../scope";
 import type { ChannelSocketHandlers } from "../sdk/types";
 import { channelSocketPath, channelWebhookPath, ChannelDriverError, type ChannelDriverRegistry, type DriverInfo } from "./drivers";
-import type { ChannelHealth, ChannelRegistry } from "./registry";
+import type { ChannelHealth, ChannelRegistry, RegistryHealth } from "./registry";
 
 /** A change to a channel instance that cannot be made; worded for the operator. */
 export class ChannelManagerError extends LocalizedError {
@@ -34,6 +34,34 @@ export class ChannelManagerError extends LocalizedError {
 
 /** Live state of one instance, as the console shows it. */
 export type ChannelState = "running" | "registered" | "stopped" | "disabled" | "unavailable" | "error" | "starting" | "awaiting_qr" | "reconnecting";
+
+/** A channel's health with the live state the console shows for it (`running` is true only in state `running`). */
+export type LiveChannelHealth = ChannelHealth & { state?: ChannelState };
+export type LiveRegistryHealth = Omit<RegistryHealth, "channels"> & { channels: LiveChannelHealth[] };
+
+/**
+ * Lays the live state of each instance over the registry's health. A registered adapter says only whether it is
+ * running; a driver that reports `reconnecting`, `error` or `awaiting_qr` is not serving its chats then, so it is
+ * not counted as running here (the console's channel list, the overview and the self-inspection tool agree).
+ */
+export function withLiveChannelStates(
+  health: RegistryHealth,
+  rows: ReadonlyArray<Pick<ChannelInstance, "id" | "enabled" | "status">>,
+): LiveRegistryHealth {
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  const channels = health.channels.map((channel): LiveChannelHealth => {
+    const row = byId.get(channel.instanceId);
+    if (!row) return channel;
+    const stored = typeof row.status.state === "string" ? row.status.state : null;
+    let state: ChannelState;
+    if (!row.enabled) state = "disabled";
+    else if (stored === "awaiting_qr" || stored === "reconnecting" || stored === "error") state = stored;
+    else state = channel.running ? "running" : "registered";
+    return { ...channel, state, running: channel.running && state === "running" };
+  });
+  const running = channels.filter((channel) => channel.running).length;
+  return { ok: channels.length > 0 && running === channels.length, running, total: health.total, channels };
+}
 
 export interface ChannelInstanceView extends ChannelInstance {
   /** Live state: combines running adapter status with driver-reported states such as awaiting_qr, reconnecting and error. */

@@ -48,7 +48,7 @@ test("a JSON endpoint is read as text by the clean fetch; feeds and connectors s
     },
   });
   const accepts: string[] = [];
-  expect(await web.fetchClean("https://api.example/v1/info")).toMatchObject({ kind: "article", text: body, truncated: false });
+  expect(await web.fetchClean("https://api.example/v1/info")).toMatchObject({ kind: "article", text: JSON.stringify(JSON.parse(body), null, 2), truncated: false });
   await expect(web.fetchClean("https://api.example/v1/info", "rss")).rejects.toThrow();
   await expect(web.fetchDocument("https://api.example/v1/info")).rejects.toThrow("application/json");
   expect(accepts[0]).toContain("application/json");

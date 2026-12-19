@@ -27,7 +27,7 @@ import type { BudgetService } from "../llm/budget";
 import { catalogStatus, kindMismatch, mediaKindOf, modelCapabilities, refreshModelCatalog, resetCatalogOverlay, slotKind } from "../llm/model-catalog";
 import type { ActionTokenStore } from "../format/action-tokens";
 import { ChannelDriverError, type ChannelDriverRegistry } from "../channels/drivers";
-import type { ChannelManager } from "../channels/manager";
+import { type ChannelManager, withLiveChannelStates } from "../channels/manager";
 import type { PluginManager } from "../kernel/plugin-manager";
 import type { KbSyncService } from "../kb/sync";
 import type { PluginEngine, PluginView } from "../plugins/engine";
@@ -40,7 +40,7 @@ import type { MarketplaceService } from "../plugins/marketplace";
 import { PluginApprovalError, pluginIdSchema, type PluginApproval } from "../plugins/permissions";
 import type { PluginWebhookRegistry } from "../plugins/webhooks";
 import { backupAllowed, loadFallbackState, MAX_MANUAL_FALLBACKS, type FallbackManager } from "../llm/fallback";
-import { modelSupportsVision, OPENCODE_GO_BASE_URLS, PROVIDER_PRESETS } from "../llm/presets";
+import { effectiveProvider, modelSupportsVision, OPENCODE_GO_BASE_URLS, PROVIDER_PRESETS } from "../llm/presets";
 import { LLM_CONSOLIDATION_MIN } from "../memory/consolidator";
 import { personaRepeat } from "../memory/rule-merge";
 import { loadPersona } from "../llm/persona";
@@ -769,6 +769,7 @@ function healthDeps(deps: WebAdminDeps): HealthDeps {
     repos: deps.repos,
     search: deps.search,
     cooldowns: () => cooldownEntries(activeCooldowns(deps)),
+    ...(deps.channelDrivers ? { channelRunning: (instanceId: string) => deps.channelDrivers!.isRunning(instanceId) } : {}),
     hookStats: deps.pluginHooks && (deps.pluginEngine || deps.plugins)
       ? () => {
         const activeIds = deps.pluginEngine
@@ -837,7 +838,8 @@ async function overview(deps: WebAdminDeps) {
     version: APP_VERSION, revision: APP_REVISION,
     uptimeSec: Math.floor(runtimeInfo ? (now - runtimeInfo.startedAt) / 1000 : process.uptime()),
     memory: { rss, heapUsed, heapTotal },
-    channels: runtimeInfo?.channels?.() ?? null,
+    // The registry's health with each instance's live state: a channel that is reconnecting is not "running".
+    channels: runtimeInfo?.channels ? withLiveChannelStates(runtimeInfo.channels(), repos.channels.list()) : null,
     counts: {
       chats: count("chat_configs"), messages: count("messages"), memories: activeMemories,
       jobs: count("scheduled_jobs"), providers: repos.providers.count(),
@@ -921,6 +923,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     cooldowns: hintsDeps.cooldowns,
     hookStats: hintsDeps.hookStats,
     vaultIssues: hintsDeps.vaultIssues,
+    channelRunning: hintsDeps.channelRunning,
     // A minimal runtime (some tests) has no owner directory at all.
     ownerDms: deps.owners?.dmScopes ? () => deps.owners.dmScopes!() : undefined,
     send: port?.sendHtml ? (scopeKey, html) => port.sendHtml!(scopeKey, html, { record: false }) : undefined,
@@ -1003,9 +1006,8 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
           providers: repos.providers.list().map((p) => {
             const models = (byProvider.get(p.id) ?? []).map((m) => ({
               ...maskedModel(p, m),
-              effectiveProtocol: m.protocol ?? p.protocol,
-              effectiveBaseUrl: maskedUrl(p, m.baseUrl ??
-                (m.protocol && p.id === "opencode-go" ? OPENCODE_GO_BASE_URLS[m.protocol] : p.baseUrl)),
+              effectiveProtocol: effectiveProvider(p, m).protocol,
+              effectiveBaseUrl: maskedUrl(p, effectiveProvider(p, m).baseUrl),
               effectiveVision: modelSupportsVision(
                 Object.hasOwn(PROVIDER_PRESETS, p.id) ? p.id : (m.protocol ?? p.protocol),
                 m.modelId,
