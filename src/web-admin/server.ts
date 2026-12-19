@@ -59,6 +59,8 @@ const SLOW_ROUTES: ReadonlyArray<readonly [method: string, path: RegExp]> = [
   ["POST", /^\/api\/jobs\/review$/],
   ["POST", /^\/api\/(providers\/[^/]+\/test|jobs\/[^/]+\/run|playground\/run|skills\/import-url)$/],
   ["POST", /^\/api\/(?:llm\/)?slots\/[^/]+\/test$/],
+  // The batch health check probes up to thirty models, three at a time, and ends on its own after 140 s.
+  ["POST", /^\/api\/providers\/[^/]+\/models\/probe-batch$/],
   ["POST", /^\/api\/(mcp\/servers|mcp\/servers\/[^/]+\/(sync|test)|channels|channels\/[^/]+\/(start|stop|restart))$/],
   ["PATCH", /^\/api\/(mcp\/servers|channels)\/[^/]+$/],
   ["GET", /^\/api\/providers\/[^/]+\/models$/],

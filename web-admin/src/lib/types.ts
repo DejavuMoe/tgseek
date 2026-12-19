@@ -98,7 +98,45 @@ export interface ProviderModel {
   effective: EffectiveCapabilities;
 }
 export type MetaSource = "manual" | "provider" | "preset";
-export type ModelKind = "chat" | "embedding" | "stt" | "tts" | "image";
+/**
+ * What a model is for. A text model answers chats; the others have endpoints of their own. `realtime` and
+ * `moderation` models are listed and labelled, and no slot takes them.
+ */
+export type ModelKind = "chat" | "decision" | "embedding" | "stt" | "tts" | "image" | "music" | "video" | "realtime" | "moderation";
+/** One model of a provider's own listing (`GET /api/providers/<id>/models`), labelled by the service. */
+export interface UpstreamModel {
+  id: string;
+  kind: ModelKind;
+  /** False when the kind is only assumed (a name that says nothing). */
+  kindKnown: boolean;
+  supportsVision: boolean;
+  /** The listing itself said whether the model reads images. */
+  visionStated: boolean;
+  contextWindow: number | null; maxOutputTokens: number | null;
+  /** Capabilities and prices the listing states. */
+  meta?: Partial<Pick<ProviderModel, "supportsTools" | "supportsStreaming" | "supportsDocuments" | "supportsReasoning" | "supportsJsonSchema" | "nativeSearch" | "priceIn" | "priceOut" | "priceCached">>;
+  /** The model a dated snapshot belongs to (its own id when it is none), and the date at the end of its name. */
+  baseId: string; snapshotTag: string | null;
+}
+export interface UpstreamListing {
+  saved: Array<{ modelId: string }>;
+  upstream: UpstreamModel[];
+  /** How many models the provider listed; `truncated` when that is more than the service passes on. */
+  totalCount: number; truncated: boolean;
+  /** Saved models a whole listing no longer carries. */
+  removedSaved: string[];
+  upstreamError?: string;
+}
+export interface ModelBatchRemoval { deleted: string[]; skippedInUse: Array<{ modelId: string; slots: string[] }> }
+/** One model of a batch health check. `reason` is a code the console words; `detail` is the provider's own answer. */
+export interface BatchProbeResult {
+  modelId: string; kind: ModelKind; ok: boolean;
+  /** `live`: a real request; `presence`: nothing billed was sent; `unsupported`: no test reaches this kind. */
+  mode: "live" | "presence" | "unsupported";
+  latencyMs: number; skippedExpensive?: boolean;
+  reason?: "provider_disabled" | "not_listed" | "listing_failed" | "unverified" | "no_live_probe" | "unsupported_kind" | "timeout";
+  detail?: string;
+}
 export interface EffectiveCapabilities {
   vision: boolean; documents: boolean; tools: boolean; streaming: boolean; reasoning: boolean; jsonSchema: boolean;
   fixedSampling: boolean;
@@ -140,6 +178,8 @@ export interface ProvidersResponse {
   serving?: Partial<Record<TextSlotName, SlotName | null>>;
   /** Running plugins that registered a speech, transcription or image backend (v0.6.22); absent on an older service. */
   pluginMediaProviders?: PluginMediaProviders;
+  /** The kinds a model row can state on this service; absent on an older one. */
+  modelKinds?: ModelKind[];
 }
 export interface Preset {
   id: string; name: string; protocol: Protocol; baseUrl: string;
