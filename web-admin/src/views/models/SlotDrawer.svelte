@@ -13,7 +13,10 @@
   import type { ModelRef, Provider, ReasoningEffort, Slot, SlotName } from "../../lib/types";
   import { confirmAction, toast } from "../../lib/ui.svelte";
   import { list } from "../../lib/format";
-  import { isEndpointSlot, isMultimodalSlot, kindUncertain, modelKindLabel, OPTIONAL_TEXT_SLOTS, fitsSlot, protocolLabel, servesDecisions, SLOT_STAND_INS, slotLabel, slotModelKind } from "../labels";
+  import {
+    firstFitting, fitsSlot, isEndpointSlot, isGenerationSlot, isMultimodalSlot, kindUncertain, modelKindLabel, OPTIONAL_TEXT_SLOTS, protocolLabel, servesDecisions,
+    servesGeneration, SLOT_FORM_DEFAULTS, SLOT_STAND_INS, slotLabel, slotModelKind,
+  } from "../labels";
 
   let { slot, current, providers, onclose, onsaved, onchanged }: {
     slot: SlotName; current: Slot | null; providers: Provider[]; onclose: () => void; onsaved: () => void;
@@ -22,27 +25,20 @@
   } = $props();
 
   const CUSTOM = "__custom__";
+  /** DU-98: a slot offers only models of its kind (the model's stated kind, else its name), and those whose kind nobody knows; the service refuses the others. */
+  const wanted = slotModelKind(slot);
+  /** A slot with a kind of its own opens on a provider that has a saved model of that kind, when there is one. */
+  const hasOwnKind = (p: Provider) => wanted !== "chat" && p.enabled && p.models.some((m) => m.enabled && m.effective.kindKnown && m.effective.kind === wanted);
   // A disabled provider is offered only when the slot already uses it (calls to it fail until it is enabled).
-  const initialProvider = current?.providerId ?? providers.find((p) => p.enabled)?.id ?? "";
+  const initialProvider = current?.providerId ?? (providers.find(hasOwnKind) ?? providers.find((p) => p.enabled))?.id ?? "";
   const initialCatalog = providers.find((p) => p.id === initialProvider)?.models ?? [];
-  const initialModel = current?.modelId ?? initialCatalog.find((m) => fitsSlot(m, slot))?.modelId ?? "";
+  const initialModel = current?.modelId ?? firstFitting(initialCatalog, slot)?.modelId ?? "";
   const inCatalog = initialCatalog.some((m) => m.modelId === initialModel);
 
-  const slotDefaults: Record<SlotName, { temperature: number; maxTokens: number; timeoutSec: number }> = {
-    chat: { temperature: 0.7, maxTokens: 16384, timeoutSec: 120 },
-    guard: { temperature: 0.9, maxTokens: 4096, timeoutSec: 60 },
-    digest: { temperature: 0.3, maxTokens: 16384, timeoutSec: 120 },
-    planner: { temperature: 0.4, maxTokens: 16384, timeoutSec: 120 },
-    fast: { temperature: 0.2, maxTokens: 8192, timeoutSec: 45 },
-    agent: { temperature: 0.5, maxTokens: 16384, timeoutSec: 120 },
-    decision: { temperature: 0, maxTokens: 512, timeoutSec: 15 },
-    stt: { temperature: 0, maxTokens: 4096, timeoutSec: 30 },
-    tts: { temperature: 0, maxTokens: 4096, timeoutSec: 60 },
-    image: { temperature: 0, maxTokens: 4096, timeoutSec: 120 },
-    embedding: { temperature: 0, maxTokens: 4096, timeoutSec: 10 },
-  };
-  const rec = $derived(slotDefaults[slot]);
+  const rec = $derived(SLOT_FORM_DEFAULTS[slot]);
   const multimodal = $derived(isMultimodalSlot(slot));
+  /** Music or video (v0.6.26): the Gemini protocol only, no live test, and owners only until a group lets its members. */
+  const generates = $derived(isGenerationSlot(slot));
   /** The decision slot: one model on the Decisions endpoint. It has no backups of its own: a failed request falls to a text slot. */
   const decision = $derived(slot === "decision");
   /** A speech, image, embedding or decision model answers on an endpoint of its own. */
@@ -55,16 +51,14 @@
   let providerId = $state(initialProvider);
   let choice = $state(inCatalog || !initialModel ? initialModel : CUSTOM);
   let custom = $state(inCatalog ? "" : initialModel);
-  let temperature = $state<NumberField>(current?.temperature ?? slotDefaults[slot].temperature);
-  let maxTokens = $state<NumberField>(current?.maxTokens ?? slotDefaults[slot].maxTokens);
-  let timeoutSec = $state<NumberField>(current ? Math.min(600, Math.max(1, Math.round(current.timeoutMs / 1000))) : slotDefaults[slot].timeoutSec);
+  let temperature = $state<NumberField>(current?.temperature ?? SLOT_FORM_DEFAULTS[slot].temperature);
+  let maxTokens = $state<NumberField>(current?.maxTokens ?? SLOT_FORM_DEFAULTS[slot].maxTokens);
+  let timeoutSec = $state<NumberField>(current ? Math.min(600, Math.max(1, Math.round(current.timeoutMs / 1000))) : SLOT_FORM_DEFAULTS[slot].timeoutSec);
   /** How hard a reasoning model thinks on this slot; empty leaves it to the model. */
   let reasoning = $state<ReasoningEffort | "">(current?.reasoningEffort ?? "");
   /** The slot's own backup models, tried in this order before the shared backup chain (at most `MAX_SLOT_FALLBACKS`). */
   const MAX_BACKUPS = 5;
   let backups = $state<ModelRef[]>((current?.fallbacks ?? []).map(({ providerId, modelId }) => ({ providerId, modelId })));
-  /** DU-98: a slot offers only models of its kind (the model's stated kind, else its name), and those whose kind nobody knows; the service refuses the others. */
-  const wanted = slotModelKind(slot);
   const usable = providers.filter((p) => p.enabled).map((p) => ({ ...p, models: p.models.filter((m) => m.enabled && fitsSlot(m, slot)) }));
   let backupProvider = $state(usable[0]?.id ?? "");
   let backupChoice = $state((usable[0]?.models ?? [])[0]?.modelId ?? CUSTOM);
@@ -121,6 +115,8 @@
   const kindUnknown = $derived(Boolean(pickedModel && kindUncertain(pickedModel, slot)));
   const modelId = $derived(choice === CUSTOM || catalog.length === 0 ? custom.trim() : choice);
   const picked = $derived(providers.find((p) => p.id === providerId));
+  /** The protocol the picked model is asked over: its own when the catalog states one, else its provider's. */
+  const pickedProtocol = $derived(pickedModel?.effectiveProtocol ?? picked?.protocol ?? "");
   /** Only chat-style slots and speech-to-text take a temperature and an output limit. */
   const generation = $derived(!ownEndpoint || slot === "stt");
 
@@ -171,7 +167,7 @@
 
   function changeProvider(id: string) {
     providerId = id;
-    choice = (providers.find((p) => p.id === id)?.models ?? []).find((m) => fitsSlot(m, slot))?.modelId ?? CUSTOM;
+    choice = firstFitting(providers.find((p) => p.id === id)?.models ?? [], slot)?.modelId ?? CUSTOM;
     custom = "";
   }
 
@@ -229,7 +225,7 @@
   }
 </script>
 
-<Drawer title={t("sdrawer.title", { slot: slotLabel(slot) })} subtitle={t(decision ? "sdrawer.decisionSub" : multimodal ? "sdrawer.multimodalSub" : OPTIONAL_TEXT_SLOTS.includes(slot) ? "sdrawer.optionalSub" : "sdrawer.sub")} {dirty} {busy} {onclose}>
+<Drawer title={t("sdrawer.title", { slot: slotLabel(slot) })} subtitle={t(decision ? "sdrawer.decisionSub" : generates ? "sdrawer.generationSub" : multimodal ? "sdrawer.multimodalSub" : OPTIONAL_TEXT_SLOTS.includes(slot) ? "sdrawer.optionalSub" : "sdrawer.sub")} {dirty} {busy} {onclose}>
   <form id="slot-form" class="form" onsubmit={save} novalidate>
     {#if !providers.some((p) => p.enabled) && !current}
       <Notice tone="warn">{t("fbdrawer.noProvider")}</Notice>
@@ -238,6 +234,13 @@
     {/if}
     {#if decision && picked && !servesDecisions(picked.protocol)}
       <Notice tone="warn">{t("sdrawer.decisionProtocol", { id: picked.id })}</Notice>
+    {/if}
+    {#if generates}
+      <!-- Who may use it: owners, until a group's own switch lets its members. The switch is named as the group's settings name it. -->
+      <Notice>{t("sdrawer.ownersOnly", { switch: t(slot === "music" ? "conv.memberMusic" : "conv.memberVideo") })}</Notice>
+      {#if picked && !servesGeneration(pickedProtocol)}
+        <Notice tone="warn">{t("sdrawer.generationProtocol", { id: picked.id })}</Notice>
+      {/if}
     {/if}
     {#if wrongKind}
       <Notice tone="warn">{t("sdrawer.wrongKind", { model: modelId, kind: modelKindLabel(wrongKind), wanted: modelKindLabel(wanted) })}</Notice>

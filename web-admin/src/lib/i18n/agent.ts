@@ -609,6 +609,12 @@ export const agent = messages({
   "conv.selfRemindHint": "成员可以请机器人以后提醒自己某件事。提醒会回复在本群，群内其他人也能看到。",
   "conv.modRequests": "允许成员发起群管申请",
   "conv.modRequestsHint": "打开后，成员可以请机器人向群管理员申请置顶或取消置顶消息、删除消息、禁言某人。申请以带“批准 / 拒绝”按钮的卡片发在群里，只有管理员点“批准”后才执行，并且按批准者自己的权限执行；成员不会因此获得任何管理权限。需要平台支持按钮。",
+  "conv.media.title": "成员可以生成的媒体",
+  "conv.media.desc": "音乐和视频生成默认只对所有者开放。在这里为这个群打开后，能和机器人说话的成员也可以使用。",
+  "conv.memberMusic": "允许群成员生成音乐",
+  "conv.memberMusicHint": "默认关闭，只有所有者可以生成音乐。打开后，这个群里能和机器人说话的成员也可以让它生成音乐，每人受“模型 → 媒体设置”里每日音乐上限的约束。需要先为“音乐生成”分配模型。",
+  "conv.memberVideo": "允许群成员生成视频",
+  "conv.memberVideoHint": "默认关闭，只有所有者可以生成视频。打开后，这个群里能和机器人说话的成员也可以让它生成视频，每人受“模型 → 媒体设置”里每日视频上限的约束。需要先为“视频生成”分配模型。",
 }, {
   "agent.title": "Agent & RBAC",
   "agent.tab.persona": "Persona",
@@ -1217,4 +1223,10 @@ export const agent = messages({
   "conv.selfRemindHint": "A member may ask the bot to remind them of something later. The reminder is posted in this group where others can see it.",
   "conv.modRequests": "Member moderation requests",
   "conv.modRequestsHint": "When on, a member may have the bot ask the group's moderators to pin or unpin a message, delete messages or mute someone. The request is posted in the group as a card with Approve and Decline buttons and runs only once a moderator approves it, within that moderator's own limits; the member gains no moderation rights. Needs a platform that shows buttons.",
+  "conv.media.title": "What members may generate",
+  "conv.media.desc": "Music and video generation is for owners only by default. Switched on here for this group, members who may talk to the bot can use it too.",
+  "conv.memberMusic": "Allow members to generate music",
+  "conv.memberMusicHint": "Off by default: only owners can generate music. When on, members of this group who may talk to the bot can ask it for music too, each within the daily music limit under Models → Media settings. Needs a model on the Music generation slot.",
+  "conv.memberVideo": "Allow members to generate video",
+  "conv.memberVideoHint": "Off by default: only owners can generate video. When on, members of this group who may talk to the bot can ask it for video too, each within the daily video limit under Models → Media settings. Needs a model on the Video generation slot.",
 });
