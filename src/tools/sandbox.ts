@@ -17,6 +17,7 @@ import { readHistory, recordArtifact, recordCommand } from "../sandbox/records";
 import { MAX_SNAPSHOT_NOTE, SnapshotError } from "../sandbox/snapshots";
 import { SANDBOX_MAX_READ_BYTES, SANDBOX_MAX_WRITE_BYTES, SANDBOX_READ_PAGE_BYTES, SANDBOX_TIMEOUT_MIN_SEC, SandboxError, type ExecResult, type SandboxRunner } from "../sandbox/runner";
 import { SANDBOX_TIMEOUT_MAX_SEC } from "../settings";
+import { scopeFromKey } from "../scope";
 import { resolveChat, turnEnded } from "./resolve";
 import { defineTool, type ToolContext, ToolError } from "./types";
 
@@ -332,7 +333,6 @@ export function createSandboxTools(runner: SandboxRunner, options: SandboxToolOp
       visible,
       unavailableReason,
       execute: (args, ctx) => guarded(async () => {
-        const { name, bytes } = runner.readArtifact(args.path, ctx);
         // Elsewhere is an owner's decision alone, and only a channel the bot may post to (as `channel_publish`).
         let target = ctx.scope.key;
         let channel: string | undefined;
@@ -345,8 +345,11 @@ export function createSandboxTools(runner: SandboxRunner, options: SandboxToolOp
         // The turn was stopped or ran out of time while the channel was looked up: nothing is published after that.
         if (turnEnded(ctx)) throw new ToolError("The turn was stopped; the file was not sent.");
         const elsewhere = target !== ctx.scope.key;
+        const destination = scopeFromKey(target);
+        const allowServerDetails = ctx.caller.isOwner && destination.type === "dm" && destination.instanceId === ctx.scope.instanceId && destination.chatId === ctx.caller.id;
+        const { name, bytes } = runner.readArtifact(args.path, ctx, { allowServerDetails });
         // What the owner sees unmasked in their own direct chat is masked again for any other audience.
-        const filename = ctx.services.privacy.forModel(name, ctx.isOwnerDm && !elsewhere);
+        const filename = ctx.services.privacy.forModel(name, allowServerDetails);
         const media = detectArtifactMedia(filename, bytes, args.kind);
         const opts = !elsewhere && ctx.turn?.threadId ? { threadId: ctx.turn.threadId } : {};
         const upload = (kind: typeof media.kind) =>

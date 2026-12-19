@@ -1012,6 +1012,7 @@ export function mapPath(archivePath: string): string | null {
 }
 
 const SKIPPED_DOCS = ["usr/share/doc/", "usr/share/man/", "usr/share/info/", "usr/share/lintian/", "usr/share/bug/", "usr/share/doc-base/", "usr/share/menu/", "usr/share/locale/"];
+const strippedModes = new Map<string, Set<string>>();
 
 export interface StagedFile { rel: string; type: "file" | "dir" | "symlink"; mode: number; size: number; target?: string }
 
@@ -1024,6 +1025,7 @@ function chmodQuiet(file: string, mode: number): void {
 /** Everything under `stage`, with set-user-id and set-group-id bits removed on the spot. */
 export function collectStaged(stage: string, warn: (line: string) => void): StagedFile[] {
   const out: StagedFile[] = [];
+  const archiveModes = strippedModes.get(stage);
   const walk = (dir: string, rel: string): void => {
     chmodQuiet(dir, (lstatSync(dir).mode & 0o777) | 0o700);
     for (const name of readdirSync(dir).sort()) {
@@ -1037,9 +1039,9 @@ export function collectStaged(stage: string, warn: (line: string) => void): Stag
         walk(file, r);
       } else if (st.isFile()) {
         let mode = st.mode & 0o7777;
-        if (mode & 0o6000) {
+        if ((mode & 0o7000) || archiveModes?.has(r)) {
           warn(`${r} had a setuid/setgid bit; it was removed (nothing here can run with other privileges).`);
-          mode &= 0o1777;
+          mode &= 0o777;
           chmodQuiet(file, mode);
         }
         out.push({ rel: r, type: "file", mode, size: st.size });
@@ -1130,28 +1132,60 @@ function throughLink(root: string, target: string): boolean {
 
 function untar(tar: Buffer, dest: string): void {
   mkdirSync(dest, { recursive: true });
+  const seen = new Set<string>();
+  const archiveModes = new Set<string>();
   for (const e of readTar(tar)) {
     const target = safeJoin(dest, e.name);
-    if (!target || throughLink(dest, target)) continue;
+    if (!target) continue;
+    const existing = lstatSync(target, { throwIfNoEntry: false });
+    if (e.type !== "5") {
+      if (seen.has(target) || existing) throw new PkgError(`Archive repeats or overwrites ${e.name}.`);
+      seen.add(target);
+    } else if (existing && !existing.isDirectory()) throw new PkgError(`Archive directory ${e.name} conflicts with an existing entry.`);
+    // A link in a parent is ignored, preserving dpkg-style best effort for unsafe package paths.
+    if (throughLink(dest, target)) continue;
     if (e.type === "5") mkdirSync(target, { recursive: true, mode: 0o755 });
     else if (e.type === "0" || e.type === "\0" || e.type === "7") {
       mkdirSync(path.dirname(target), { recursive: true, mode: 0o755 });
-      writeFileSync(target, e.data, { mode: e.mode & 0o7777 });
+      const fd = openSync(target, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, e.mode & 0o777);
+      try {
+        writeSync(fd, e.data, 0, e.data.length, 0);
+      } finally {
+        closeSync(fd);
+      }
       // open(2) ignores set-user-id and set-group-id bits: set the mode again so the stage looks as dpkg-deb leaves it
       // and `collectStaged` can name (and remove) them.
-      chmodQuiet(target, e.mode & 0o7777);
+      if (e.mode & 0o7000) archiveModes.add(path.relative(dest, target));
+      chmodQuiet(target, e.mode & 0o777);
     } else if (e.type === "2") {
       mkdirSync(path.dirname(target), { recursive: true, mode: 0o755 });
-      rmSync(target, { force: true });
       symlinkSync(e.linkname, target);
     } else if (e.type === "1") {
       const from = safeJoin(dest, e.linkname);
-      if (from && existsSync(from)) {
-        mkdirSync(path.dirname(target), { recursive: true, mode: 0o755 });
-        copyFileSync(from, target);
+      const source = from && !throughLink(dest, from) ? lstatSync(from, { throwIfNoEntry: false }) : undefined;
+      if (!from || !source?.isFile() || source.isSymbolicLink()) throw new PkgError(`Hardlink ${e.name} does not point to a regular staged file.`);
+      mkdirSync(path.dirname(target), { recursive: true, mode: 0o755 });
+      const sourceFd = openSync(from, constants.O_RDONLY | constants.O_NOFOLLOW);
+      let data: Buffer;
+      try {
+        const size = fstatSync(sourceFd).size;
+        data = Buffer.alloc(size);
+        let offset = 0;
+        while (offset < size) offset += readSync(sourceFd, data, offset, size - offset, offset);
+      } finally {
+        closeSync(sourceFd);
       }
+      const targetFd = openSync(target, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, source.mode & 0o777);
+      try {
+        writeSync(targetFd, data, 0, data.length, 0);
+      } finally {
+        closeSync(targetFd);
+      }
+      if ((e.mode | source.mode) & 0o7000) archiveModes.add(path.relative(dest, target));
+      chmodQuiet(target, source.mode & 0o777);
     }
   }
+  strippedModes.set(dest, archiveModes);
 }
 
 function member(members: Map<string, Buffer>, base: string): Buffer | null {

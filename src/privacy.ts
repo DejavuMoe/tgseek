@@ -2,7 +2,7 @@ import { isIP } from "node:net";
 import { networkInterfaces } from "node:os";
 import { USER_AGENT } from "./config";
 import { LOCALES, t, td } from "./i18n";
-import { type Logger, longestSecret, prefixOverlap, redact as maskSecrets, secretAround, unfinishedSecretHead, unfinishedSecretTail } from "./logger";
+import { containsRegisteredSecret, type Logger, longestSecret, prefixOverlap, redact as maskSecrets, secretAround, unfinishedSecretHead, unfinishedSecretTail } from "./logger";
 import { expandV6, isPublicIPv6 } from "./web/ssrf";
 
 /**
@@ -54,6 +54,26 @@ const hex = (h: number[]) => h.map((x) => x.toString(16)).join(":");
 function v4Key(parts: string[]): string | null {
   const nums = parts.map(Number);
   return nums.every((n) => n >= 0 && n <= 255) ? nums.join(".") : null;
+}
+
+function hasBytes(haystack: Uint8Array, needle: Uint8Array): boolean {
+  if (!needle.length || needle.length > haystack.length) return false;
+  outer: for (let i = 0; i <= haystack.length - needle.length; i++) {
+    for (let j = 0; j < needle.length; j++) if (haystack[i + j] !== needle[j]) continue outer;
+    return true;
+  }
+  return false;
+}
+
+function utf16Bytes(value: string, bigEndian: boolean): Uint8Array {
+  const little = new Uint8Array(Buffer.from(value, "utf16le"));
+  if (!bigEndian) return little;
+  const out = new Uint8Array(little.length);
+  for (let i = 0; i < little.length; i += 2) {
+    out[i] = little[i + 1]!;
+    out[i + 1] = little[i]!;
+  }
+  return out;
 }
 
 export interface PrivacyGuardOptions {
@@ -118,6 +138,30 @@ export class PrivacyGuard {
       .join("|");
     this.literalRe = new RegExp(alternation, "gi");
     return true;
+  }
+
+  /** Checks an artifact before it leaves the service, including binary encodings of protected text. */
+  containsProtectedBytes(data: Uint8Array, opts: { allowServerDetails?: boolean } = {}): boolean {
+    // The latin-1 view keeps ASCII secrets and addresses visible even when a binary header makes UTF-8 invalid.
+    const forms = [Buffer.from(data).toString("latin1")];
+    try { forms.push(new TextDecoder("utf-8", { fatal: true }).decode(data)); } catch { /* binary */ }
+    forms.push(new TextDecoder("utf-8").decode(data));
+    for (const bigEndian of [false, true]) {
+      try {
+        const bytes = bigEndian ? Uint8Array.from(data, (value, index) => index % 2 ? data[index - 1]! : data[index + 1]!) : data;
+        forms.push(new TextDecoder("utf-16le").decode(bytes));
+      } catch { /* malformed binary */ }
+    }
+    if (forms.some((text) => containsRegisteredSecret(text))) return true;
+
+    // Configured literals are kept here with the same minimum length as `add`, and are blocked in every chat.
+    for (const literal of this.literals) {
+      const utf8 = Buffer.from(literal, "utf8");
+      if (hasBytes(data, utf8) || hasBytes(data, utf16Bytes(literal, false)) || hasBytes(data, utf16Bytes(literal, true))) return true;
+      if (forms.some((text) => text.toLowerCase().includes(literal))) return true;
+    }
+    if (opts.allowServerDetails) return false;
+    return forms.some((text) => this.hideServerDetails(text) !== text);
   }
 
   /** The machine's own interface addresses (container or host), loopback and link-local excluded. */
