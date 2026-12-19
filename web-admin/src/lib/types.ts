@@ -296,6 +296,8 @@ export interface RuntimeSettingsValues {
   sandboxToolboxMaxGiB?: number;
   /** The same limits for member commands (v0.6.6). */
   sandboxCodeMaxProcs?: number; sandboxCodeMaxCpuSec?: number; sandboxCodeMaxMemMiB?: number;
+  /** Member workspace quotas (v0.6.21): disk in MiB, and commands per member within any 60 seconds. */
+  sandboxCodeDiskMiB?: number; sandboxCodeExecPerMin?: number;
   /** How agent-written skill changes land: at once (`auto`), as drafts the owner approves (`confirm`), or never (`off`). */
   learningMode: LearningMode;
   /** Compatibility flag: true whenever `factLearningMode` is not `off`. The console no longer sends it. */

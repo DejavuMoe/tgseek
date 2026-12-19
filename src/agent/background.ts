@@ -13,6 +13,7 @@ import type { Capability } from "../scope";
 import { parseFailMarker } from "../scheduler/completion";
 import { BG_MAX_ITERATIONS_DEFAULT } from "../settings";
 import type { ToolExecutor } from "../tools/executor";
+import { isJobFinishCall, RunCompletion, withJobFinish } from "../tools/job-finish";
 import { ToolError, type ToolContext } from "../tools/types";
 import { TaskTracker } from "../util/tasks";
 import { skillIdOfCall, type AutonomousRun } from "../learning/autonomous";
@@ -27,7 +28,7 @@ const MAX_STEPS = 30;
 const DEFAULT_TIMEOUT_MS = 600_000;
 
 const BACKGROUND_TASK_RULES =
-  "## Background task\nYou are running a separate background task; nobody is waiting on the chat for it. When you finish, summarize in Markdown what was actually achieved and what is still open. If you cannot complete the task (for example, a needed tool or permission is unavailable), begin your reply with [FAIL] followed by the reason. Your reply is sent to the conversation that started the task: write it in the language of the task instruction.";
+  "## Background task\nYou are running a separate background task; nobody is waiting on the chat for it. When you finish, summarize in Markdown what was actually achieved and what is still open. If you cannot complete the task (for example, a needed tool or permission is unavailable), begin your reply with [FAIL] followed by the reason, or call the job_finish tool with status=fail and the reason. Your reply is sent to the conversation that started the task: write it in the language of the task instruction.";
 
 export interface BackgroundTask {
   id: string;
@@ -335,7 +336,9 @@ export class BackgroundTaskManager {
     // The result is posted to the conversation that started the task, in its language.
     const locale = chatLocale(ctx.services.repos.settings, task.scopeKey);
     try {
-      const runner = this.deps.executor.runner(ctx, undefined, { lane: `bg:${task.id}` });
+      // `job_finish` belongs to this task alone: its signal is recorded here and weighed below.
+      const completion = new RunCompletion();
+      const runner = withJobFinish(this.deps.executor.runner(ctx, undefined, { lane: `bg:${task.id}` }), completion);
       const persona = personaFor(ctx.services.repos.settings, task.scopeKey);
       const runtimeSnap = this.deps.snapshot?.(ctx);
       const lessons = this.deps.lessons?.(ctx, task.prompt);
@@ -370,7 +373,8 @@ export class BackgroundTaskManager {
             this.step(task, td("chat.background.stepRun", { tool: call.name }));
             const outcome = await runner.run(call, limits);
             transcript.tool(call, outcome);
-            toolRuns.push({ name: call.name, isError: outcome.isError });
+            // The task's own end signal is not work the run did.
+            if (!isJobFinishCall(call)) toolRuns.push({ name: call.name, isError: outcome.isError });
             if (call.name === "skill_read" && !outcome.isError) {
               const id = skillIdOfCall(call.argumentsJson);
               if (id) skillsRead.add(id);
@@ -382,8 +386,12 @@ export class BackgroundTaskManager {
         },
       });
       signal.throwIfAborted();
-      const raw = this.scrub(result.text.trim());
-      const failReason = parseFailMarker(raw);
+      const finish = completion.result;
+      // An explicit done (or skip) without a final reply reports its summary (or reason): a task always reports back.
+      const declared = finish?.status === "done" ? finish.summary : finish?.status === "skip" ? finish.reason : undefined;
+      const raw = this.scrub(result.text.trim() || declared || "");
+      // An explicit `job_finish` fail always stands; without one the reply's own [FAIL] marker decides.
+      const failReason = finish?.status === "fail" ? this.scrub(finish.reason ?? "") : parseFailMarker(raw);
       if (failReason !== null) {
         body = failReason || raw;
         transcript.assistant(raw);

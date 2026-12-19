@@ -11,6 +11,7 @@ import {
   denialCorrectionNotice, describeToolLoad, groupRank, groupsForTopic, mayActOnMembers, toolGroupOf, type DeferredGroup, type WithheldKind,
 } from "./groups";
 import { denialSentences, looksLikeToolDenial } from "../llm/guards";
+import { JOB_FINISH_TOOL } from "./job-finish";
 import { holdsTool, intersectAccess, ToolError, ToolImageOutput, type ToolActivity, type ToolContext, type ToolRoute, type ToolSpec, type ToolSurface } from "./types";
 
 // biome-ignore lint/suspicious/noExplicitAny: heterogeneous registry of tool specs
@@ -83,7 +84,7 @@ export class ToolExecutor {
   ) {
     for (const s of specs) {
       // `tool_load` is the executor's own: nothing else may take the name.
-      if (this.byName.has(s.name) || s.name === TOOL_LOAD) throw new Error(`duplicate tool name: ${s.name}`);
+      if (this.byName.has(s.name) || s.name === TOOL_LOAD || s.name === JOB_FINISH_TOOL) throw new Error(`duplicate tool name: ${s.name}`);
       this.byName.set(s.name, s);
     }
   }
@@ -249,7 +250,8 @@ export class ToolExecutor {
    * again, or after the name was re-registered by someone else, is a no-op.
    */
   register(spec: AnyToolSpec): () => void {
-    if (this.byName.has(spec.name) || spec.name === TOOL_LOAD) throw new Error(`duplicate tool name: ${spec.name}`);
+    // `job_finish` is an autonomous run's own (`withJobFinish`): no registered tool may take its name.
+    if (this.byName.has(spec.name) || spec.name === TOOL_LOAD || spec.name === JOB_FINISH_TOOL) throw new Error(`duplicate tool name: ${spec.name}`);
     this.byName.set(spec.name, spec);
     let disposed = false;
     return () => {

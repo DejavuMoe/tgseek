@@ -30,7 +30,7 @@ On Linux the sandbox needs the launcher program that ships in the official image
 
 - **Owners** use the sandbox as the preset above says. Their workspace is `./data/sandbox/owner`.
 - **Members** can use it only after an owner grants them the **Code** permission under **Agent & RBAC → RBAC & verification** (or by telling the bot to). Any preset except **Off** then gives that member a workspace of their own, separate from everybody else's. **Code** never implies any other permission, and only an owner can grant it.
-- A member's workspace is small on purpose: 50 MiB, six commands a minute, and by default no network. Their commands are shorter (20 s by default, at most 60 s) and have lower limits than an owner's.
+- A member's workspace is small on purpose: 50 MiB and 12 commands a minute by default (`sandboxCodeDiskMiB` and `sandboxCodeExecPerMin` in the runtime settings), and by default no network. Their commands are shorter (20 s by default, at most 60 s) and have lower limits than an owner's.
 
 You can empty the owner's workspace with **Clear owner workspace** on the same card. Members' workspaces are not touched.
 

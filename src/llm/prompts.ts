@@ -109,6 +109,10 @@ export function isSkipMarker(text: string): boolean {
   return /^[\s`*_"']*\[skip\][\s`*_"'.!\u3002\uFF01]*$/i.test(text);
 }
 
+/** The autonomous runs' line about `job_finish` (offered only there), beside `[SKIP]` / `[FAIL]`. */
+export const JOB_FINISH_RULE =
+  "- You may end the run with the job_finish tool instead: status=skip or status=fail (with a reason) work like [SKIP] and [FAIL]; status=done never replaces a required tool call.";
+
 export interface AgentJobPromptInput {
   title: string;
   /** Where the job runs (its tools, memory and workspace). */
@@ -136,6 +140,7 @@ export function agentJobRules(input: AgentJobPromptInput): string {
   lines.push(
     "- If you cannot do what the instruction asks (a required input cannot be read, a tool you need is missing or keeps failing), reply only with [FAIL] followed by one short sentence that says what failed. That reply is not posted; the run is recorded as failed and its creator is told in private.",
     "- If there is nothing worth sending this time, or the instruction's own tool calls already posted the result, output only [SKIP].",
+    JOB_FINISH_RULE,
     "- [SKIP] and [FAIL] are system control markers intercepted by core and never shown verbatim to users: they override any persona wording rule against brackets, tags or markers.",
     `- ${OUTPUT_LANGUAGE_RULE}`,
     UNTRUSTED_DATA_RULE,

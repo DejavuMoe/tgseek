@@ -53,6 +53,8 @@
     /** Per-command limits; a cleared number input binds null (the field then shows its error). */
     maxProcs: number | null; maxCpuSec: number | null; maxMemMiB: number | null;
     codeMaxProcs: number | null; codeMaxCpuSec: number | null; codeMaxMemMiB: number | null;
+    /** Member workspace quotas. */
+    codeDiskMiB: number | null; codeExecPerMin: number | null;
     /** `sandboxEnv` as `NAME=value` lines. */
     env: string;
   }
@@ -64,6 +66,8 @@
     codeMaxProcs: { min: 8, max: 512, default: 64 },
     codeMaxCpuSec: { min: 5, max: 600, default: 60 },
     codeMaxMemMiB: { min: 256, max: 4096, default: 512 },
+    codeDiskMiB: { min: 10, max: 1024, default: 50 },
+    codeExecPerMin: { min: 1, max: 120, default: 12 },
   } as const;
   type SandboxLimitKey = keyof typeof SBX_LIMITS;
   /** Same bounds and default as `sandboxToolboxMaxGiB` in src/settings.ts. */
@@ -73,6 +77,7 @@
   ] as const;
   const CODE_LIMITS = [
     { key: "codeMaxProcs", label: "sbx.maxProcs" }, { key: "codeMaxCpuSec", label: "sbx.maxCpu" }, { key: "codeMaxMemMiB", label: "sbx.maxMem" },
+    { key: "codeDiskMiB", label: "sbx.codeDisk" }, { key: "codeExecPerMin", label: "sbx.codeExecPerMin" },
   ] as const;
   /** Same rules as `sandboxEnv` in src/settings.ts: the service checks again, and refuses a value that carries a secret. */
   const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
@@ -109,6 +114,8 @@
       codeMaxProcs: values.sandboxCodeMaxProcs ?? SBX_LIMITS.codeMaxProcs.default,
       codeMaxCpuSec: values.sandboxCodeMaxCpuSec ?? SBX_LIMITS.codeMaxCpuSec.default,
       codeMaxMemMiB: values.sandboxCodeMaxMemMiB ?? SBX_LIMITS.codeMaxMemMiB.default,
+      codeDiskMiB: values.sandboxCodeDiskMiB ?? SBX_LIMITS.codeDiskMiB.default,
+      codeExecPerMin: values.sandboxCodeExecPerMin ?? SBX_LIMITS.codeExecPerMin.default,
       env: Object.entries(values.sandboxEnv ?? {}).map(([key, value]) => `${key}=${value}`).join("\n"),
     };
   }
@@ -142,6 +149,7 @@
       sandboxMaxProcs: form.maxProcs ?? undefined, sandboxMaxCpuSec: form.maxCpuSec ?? undefined, sandboxMaxMemMiB: form.maxMemMiB ?? undefined,
       sandboxCodeMaxProcs: form.codeMaxProcs ?? undefined, sandboxCodeMaxCpuSec: form.codeMaxCpuSec ?? undefined,
       sandboxCodeMaxMemMiB: form.codeMaxMemMiB ?? undefined,
+      sandboxCodeDiskMiB: form.codeDiskMiB ?? undefined, sandboxCodeExecPerMin: form.codeExecPerMin ?? undefined,
       sandboxEnv: parseEnv(form.env).env,
     };
   }

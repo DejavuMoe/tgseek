@@ -6,6 +6,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **`job_finish` for automated runs.** A scheduled agent job, a goal wakeup and a background task can end with the `job_finish` tool (`done`, `skip` or `fail`, with a reason or a summary) instead of the `[SKIP]` / `[FAIL]` markers. A `fail` always marks the run failed, even when the reply looks normal; a `skip` posts nothing, and a skip after the run's own tools already posted is still recorded as done by its tools; a `done` never replaces a required tool (a run that did not call it still fails). The tool exists only in automated runs: a chat turn never offers it and a job cannot be given it. Runs that do not call it work as before.
+- **Member sandbox quotas in the console's runtime settings.** `sandboxCodeDiskMiB` (disk quota of one member workspace, 10–1024 MiB, default 50; also the largest file one member command may write) and `sandboxCodeExecPerMin` (commands one member may start within any 60 seconds, 1–120, default 12) replace the fixed 50 MiB and six commands a minute. Owners are never throttled.
+
+### Changed
+
+- **Member command rate.** The default is now 12 commands a minute per member (it was six); set `sandboxCodeExecPerMin` to 6 to keep the old value.
+
+### Fixed
+
+- **No core dumps from sandbox commands.** The Linux launcher sets the core file size to 0 (soft and hard) for every command, owners' and members', so a crashing runtime can no longer leave multi-GiB `core` files in `<DATA_DIR>/sandbox`.
+- **A file sent into the sandbox cannot be led out of the workspace.** Saving an upload to `.inbox/` and writing a workspace file now open each directory without following a link and create the file through that directory's descriptor (checked through `/proc/self/fd` on Linux), so a command that swaps `.inbox` or a parent directory for a link at the same moment makes the save fail instead of writing outside the workspace.
+
 ## [v0.6.20] - 2026-12-19
 
 Twelve audited quality, learning, autonomous-safety, operations and console batches (W0-1 to W0-4, W1-1 to W1-4, R1 to R4), each with an independent review and regression tests.

@@ -556,7 +556,7 @@ describe("member isolation and quotas", () => {
     const member = toolCtx(services, { scopeKey: GROUP_SCOPE, callerId: "2000", caps: ["code"] });
     const sameUserElsewhere = toolCtx(services, { callerId: "2000", caps: ["code"] });
     const otherUser = toolCtx(services, { scopeKey: GROUP_SCOPE, callerId: "2001", caps: ["code"] });
-    settings.update({ sandboxCodeMaxOutputBytes: 3 });
+    settings.update({ sandboxCodeMaxOutputBytes: 3, sandboxCodeExecPerMin: 6 });
     for (let i = 0; i < 6; i++) {
       const out = await sandbox.exec("printf abcdef", { maxOutputBytes: 500 }, i % 2 ? member : sameUserElsewhere);
       expect(out).toMatchObject({ stdout: "abc\n[truncated]", truncated: true, exitCode: 0 });

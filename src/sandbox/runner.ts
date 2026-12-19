@@ -46,8 +46,8 @@ const OWNER_ARTIFACT_BYTES = 50 * 1024 * 1024;
 /** Where files a user sent in chat are saved, inside the caller's own workspace. */
 export const SANDBOX_INBOX_DIR = ".inbox";
 export const SANDBOX_INBOX_MAX_BYTES = 4 * 1024 * 1024;
+/** The default disk quota of a member workspace (`sandboxCodeDiskMiB`). */
 export const SANDBOX_CODE_DISK_BYTES = 50 * 1024 * 1024;
-const CODE_EXEC_PER_MIN = 6;
 const MOUNT_PREFIX = "@workspace";
 /** The launcher ends what a stopped command left within ~0.5 s; this is the backstop. */
 const KILL_GRACE_MS = 2_000;
@@ -85,7 +85,25 @@ export class SandboxError extends Error {
 export type SandboxSettings = Pick<RuntimeSettingsValues, "sandboxMode" | "sandboxTimeoutSec" | "sandboxMaxOutputBytes" |
   "sandboxMountEnabled" | "sandboxCodeTimeoutSec" | "sandboxCodeMaxOutputBytes" | "sandboxCodeAllowNetwork"> &
   Partial<Pick<RuntimeSettingsValues, "sandboxEnv" | "sandboxMaxProcs" | "sandboxMaxCpuSec" | "sandboxMaxMemMiB" |
-    "sandboxCodeMaxProcs" | "sandboxCodeMaxCpuSec" | "sandboxCodeMaxMemMiB" | "sandboxToolboxMaxGiB">>;
+    "sandboxCodeMaxProcs" | "sandboxCodeMaxCpuSec" | "sandboxCodeMaxMemMiB" | "sandboxToolboxMaxGiB" | "sandboxCodeDiskMiB" | "sandboxCodeExecPerMin">>;
+
+/** A workspace directory opened to create files in it (`openWriteDir`). */
+interface WriteDir {
+  /** Its canonical path. */
+  real: string;
+  /** The path that reaches `name` inside it: through its descriptor on Linux, so a swapped segment is not followed. */
+  at(name: string): string;
+  /** Checks again that it is still the directory that was opened. */
+  verify(): void;
+  close(): void;
+}
+
+/** The live quotas of a member workspace (`sandboxCodeDiskMiB`, `sandboxCodeExecPerMin`). */
+export interface SandboxMemberQuotas {
+  diskMiB: number;
+  diskBytes: number;
+  execPerMin: number;
+}
 
 /** A limit the launcher ended a command for. */
 export type SandboxLimit = "memory" | "cpu" | "procs" | "fsize";
@@ -155,6 +173,8 @@ export interface SandboxRunnerOptions {
    * conversation finds them read-only under `TGSEEK_SKILLS_DIR` (SK-2). Without it no skill script is visible.
    */
   skillScripts?: (scopeKey: string) => ScriptSet[];
+  /** Clock of the member rate limit (tests). */
+  now?: () => number;
 }
 
 export interface ExecOptions {
@@ -503,7 +523,8 @@ export class SandboxRunner {
   private readonly running = new Set<string>();
   /** Long-running jobs (SB-7): they run beside ordinary commands, so they do not hold `running`. */
   private readonly jobProcs = new Set<SandboxJobProcess>();
-  private readonly limits = new ChatRateLimiter({ limits: { chatPerMin: 0, userPerMin: CODE_EXEC_PER_MIN } });
+  /** Member commands per minute (`sandboxCodeExecPerMin`), read on every check; a sliding 60-second window per member. */
+  private readonly limits: ChatRateLimiter;
   private probed: SandboxCapabilities | undefined;
   private readonly skillMirror: SkillScriptMirror;
 
@@ -528,6 +549,18 @@ export class SandboxRunner {
     });
     this.snapshots.recover(this.root);
     this.skillMirror = new SkillScriptMirror(this.base);
+    this.limits = new ChatRateLimiter({
+      limits: () => ({ chatPerMin: 0, userPerMin: this.memberQuotas().execPerMin }),
+      ...(opts.now ? { now: opts.now } : {}),
+    });
+  }
+
+  /** The member quotas as configured now; the defaults where the settings leave them out. */
+  memberQuotas(): SandboxMemberQuotas {
+    const s = this.opts.settings();
+    const d = DEFAULT_RUNTIME_SETTINGS;
+    const diskMiB = s.sandboxCodeDiskMiB ?? d.sandboxCodeDiskMiB;
+    return { diskMiB, diskBytes: diskMiB * MIB, execPerMin: s.sandboxCodeExecPerMin ?? d.sandboxCodeExecPerMin };
   }
 
   /** The installed tools as the runtime snapshot names them; null where the sandbox is off. */
@@ -622,7 +655,7 @@ export class SandboxRunner {
       maxCpuSec,
       maxMemBytes,
       dataBytes: Math.max(maxMemBytes * 2, member ? MEMBER_DATA_MIN : OWNER_DATA_MIN),
-      maxFileBytes: member ? SANDBOX_CODE_DISK_BYTES : 0,
+      maxFileBytes: member ? this.memberQuotas().diskBytes : 0,
       nice: member ? MEMBER_NICE : OWNER_NICE,
     };
   }
@@ -763,8 +796,11 @@ export class SandboxRunner {
     const maxOutput = clamp(opts.maxOutputBytes ?? (member ? outputLimit : settings.sandboxMaxOutputBytes), 1, outputLimit);
     if (member) {
       this.assertQuota(root);
-      if (!this.limits.check(actor!.scope.key, globalSubjectId(actor!.scope.instanceId, user)).allowed) {
-        throw new SandboxError(`Sandbox execution rate limit exceeded (${CODE_EXEC_PER_MIN} commands per minute).`);
+      // One member across the conversations of a channel instance: another group does not buy more commands.
+      const verdict = this.limits.check(actor!.scope.key, globalSubjectId(actor!.scope.instanceId, user));
+      if (!verdict.allowed) {
+        const perMin = this.memberQuotas().execPerMin;
+        throw new SandboxError(`Sandbox execution rate limit exceeded (${perMin} command${perMin === 1 ? "" : "s"} per minute for members); try again in ${Math.max(1, Math.ceil(verdict.retryAfterMs / 1000))} s.`);
       }
     }
     const network = !member || settings.sandboxCodeAllowNetwork;
@@ -1535,32 +1571,41 @@ export class SandboxRunner {
     if (existingDir && !existingDir.isDirectory()) throw new SandboxError("Invalid inbox directory.");
     const member = this.memberId(actor) !== null;
     if (member && !existingDir) this.assertQuota(root, 4096 + Math.max(bytes.byteLength, 4096));
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const realDir = realpathSync(dir);
-    if (!isInside(realpathSync(root), realDir)) throw new SandboxError("Invalid inbox directory.");
-    const original = sanitizeUploadName(filename);
-    const ext = path.extname(original);
-    const stem = original.slice(0, original.length - ext.length);
-    for (let n = 0; n < 100; n++) {
-      const name = n === 0 ? original : `${stem}-${n}${ext}`;
-      const rel = `${SANDBOX_INBOX_DIR}/${name}`;
-      const file = path.join(realDir, name);
-      resolveSandboxPath(root, rel);
-      const current = lstatSync(file, { throwIfNoEntry: false });
-      if (current) {
-        if (current.isFile() && current.nlink === 1 && current.size === bytes.byteLength
-          && Buffer.compare(this.readBytes(file, [root], SANDBOX_INBOX_MAX_BYTES, { label: rel, allowSymlink: false }).bytes, bytes) === 0) return rel;
-        continue;
-      }
-      if (member && existingDir) this.assertQuota(root, Math.max(bytes.byteLength, 4096));
-      try {
-        writeFileSync(file, bytes, { flag: "wx", mode: 0o600 });
-        return rel;
-      } catch (err) {
-        if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
-      }
+    // A command (an owner's long-running job) may swap `.inbox` for a link meanwhile: the directory is opened without
+    // following one and the file is created through that descriptor, never through the path again (W0-1 N2).
+    let inbox: WriteDir;
+    try {
+      inbox = this.openWriteDir(root, dir, true);
+    } catch (err) {
+      if (err instanceof SandboxError) throw new SandboxError("Invalid inbox directory.");
+      throw err;
     }
-    throw new SandboxError("Too many uploads with the same name.");
+    try {
+      const original = sanitizeUploadName(filename);
+      const ext = path.extname(original);
+      const stem = original.slice(0, original.length - ext.length);
+      for (let n = 0; n < 100; n++) {
+        const name = n === 0 ? original : `${stem}-${n}${ext}`;
+        const rel = `${SANDBOX_INBOX_DIR}/${name}`;
+        resolveSandboxPath(root, rel);
+        const current = lstatSync(inbox.at(name), { throwIfNoEntry: false });
+        if (current) {
+          if (current.isFile() && current.nlink === 1 && current.size === bytes.byteLength
+            && Buffer.compare(this.readBytes(path.join(inbox.real, name), [root], SANDBOX_INBOX_MAX_BYTES, { label: rel, allowSymlink: false }).bytes, bytes) === 0) return rel;
+          continue;
+        }
+        if (member && existingDir) this.assertQuota(root, Math.max(bytes.byteLength, 4096));
+        try {
+          this.createIn(inbox, name, bytes, 0o600);
+          return rel;
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+        }
+      }
+      throw new SandboxError("Too many uploads with the same name.");
+    } finally {
+      inbox.close();
+    }
   }
 
   readFile(relPath: string, maxBytes = SANDBOX_MAX_READ_BYTES, actor?: SandboxActor) {
@@ -1759,7 +1804,7 @@ export class SandboxRunner {
   private store(root: string, relPath: string, mount: string | undefined, content: string, member: boolean) {
     const bytes = Buffer.byteLength(content, "utf8");
     if (bytes > SANDBOX_MAX_WRITE_BYTES) throw new SandboxError(`Content is too large (${bytes} bytes; at most ${SANDBOX_MAX_WRITE_BYTES}).`);
-    const { file, display } = this.target(root, relPath, mount);
+    const { file, display, base } = this.target(root, relPath, mount);
     const existing = lstatSync(file, { throwIfNoEntry: false });
     if (existing && (!existing.isFile() || existing.nlink !== 1)) throw new SandboxError(`Not a regular file: ${relPath}`);
     if (member) {
@@ -1767,16 +1812,134 @@ export class SandboxRunner {
       for (let parent = path.dirname(file); !existsSync(parent); parent = path.dirname(parent)) added += 4096;
       this.assertQuota(root, added);
     }
-    mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-    const parent = realpathSync(path.dirname(this.target(root, relPath, mount).file));
-    const tmp = path.join(parent, `.sandbox-write-${randomUUID()}`);
+    // The parent is created and opened one segment at a time without following a link, and the file is written and
+    // renamed through its descriptor: a command that swaps a segment for a link meanwhile cannot lead it out (W0-1 N2).
+    const parent = this.openWriteDir(base, path.dirname(file), true);
+    const name = path.basename(file);
+    const tmp = `.sandbox-write-${randomUUID()}`;
     try {
-      writeFileSync(tmp, content, { flag: "wx", mode: existing ? existing.mode & 0o777 : 0o600 });
-      renameSync(tmp, path.join(parent, path.basename(file)));
+      const current = lstatSync(parent.at(name), { throwIfNoEntry: false });
+      if (current && (!current.isFile() || current.nlink !== 1)) throw new SandboxError(`Not a regular file: ${relPath}`);
+      try {
+        this.createIn(parent, tmp, content, current ? current.mode & 0o777 : existing ? existing.mode & 0o777 : 0o600);
+        renameSync(parent.at(tmp), parent.at(name));
+      } finally {
+        rmSync(parent.at(tmp), { force: true });
+      }
     } finally {
-      rmSync(tmp, { force: true });
+      parent.close();
     }
     return { path: display, bytes };
+  }
+
+  /**
+   * Opens `dir` (inside `base`) to create files in it without following a link on the way (W0-1 N2). On Linux the walk
+   * starts at the real `base` and opens one segment at a time with `O_DIRECTORY | O_NOFOLLOW` through the descriptor
+   * of its parent (`/proc/self/fd/<fd>/<name>`), creating a missing one when `create`; the final descriptor is checked
+   * through `/proc/self/fd` and files are created through it. A segment swapped for a link fails the walk instead of
+   * leading it out of the workspace. Elsewhere (no `O_NOFOLLOW`, no `/proc`) the real path is compared before and
+   * after, which is the best that host offers; the sandbox runs commands only on Linux.
+   */
+  private openWriteDir(base: string, dir: string, create: boolean): WriteDir {
+    const absBase = path.resolve(base);
+    const rel = path.relative(absBase, path.resolve(dir));
+    if (rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) throw new SandboxError("Path escapes the sandbox workspace.");
+    if (rel && hasProtectedSegment(rel)) throw new SandboxError(`Path is protected: ${rel}`);
+    const realBase = realpathSync(absBase);
+    const expected = rel ? path.join(realBase, rel) : realBase;
+    const escaped = () => new SandboxError("Directory escapes the sandbox workspace through a link.");
+    if (process.platform !== "linux") {
+      if (create && rel) mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const check = (): void => {
+        const info = lstatSync(dir, { throwIfNoEntry: false });
+        if (!info) throw new SandboxError("Directory not found.");
+        if (info.isSymbolicLink() || !info.isDirectory()) throw escaped();
+        if (realpathSync(dir) !== expected) throw escaped();
+      };
+      check();
+      return { real: expected, at: (name) => path.join(expected, name), verify: check, close() {} };
+    }
+    const nofollow = (constants as { O_NOFOLLOW?: number }).O_NOFOLLOW ?? 0;
+    const directory = (constants as { O_DIRECTORY?: number }).O_DIRECTORY ?? 0;
+    const flags = constants.O_RDONLY | directory | nofollow;
+    let fd = openSync(realBase, flags);
+    try {
+      for (const segment of rel ? rel.split(path.sep) : []) {
+        const next = `/proc/self/fd/${fd}/${segment}`;
+        if (create) {
+          try {
+            mkdirSync(next, { mode: 0o700 });
+          } catch (err) {
+            if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+          }
+        }
+        let opened: number;
+        try {
+          opened = openSync(next, flags);
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException).code;
+          if (code === "ELOOP") throw escaped();
+          // Not a link: a plain file in the way. Anything else that is not a directory is refused the same way.
+          if (code === "ENOTDIR") throw lstatSync(next, { throwIfNoEntry: false })?.isSymbolicLink() ? escaped() : new SandboxError(`Not a directory: ${segment}`);
+          if (code === "ENOENT") throw new SandboxError("Directory not found.");
+          throw err;
+        }
+        closeSync(fd);
+        fd = opened;
+      }
+      const st = fstatSync(fd);
+      if (!st.isDirectory()) throw escaped();
+      const verified = this.verifyLinuxFd(fd, st, [realBase], "dir");
+      if (verified.fdPath !== expected) throw new SandboxError("Directory changed before it could be written.");
+      const held = fd;
+      return {
+        real: expected,
+        at: (name) => `/proc/self/fd/${held}/${name}`,
+        verify: () => {
+          const now = fstatSync(held);
+          if (this.verifyLinuxFd(held, now, [realBase], "dir").fdPath !== expected) throw new SandboxError("Directory changed before it could be written.");
+        },
+        close: () => closeSync(held),
+      };
+    } catch (err) {
+      closeSync(fd);
+      throw err;
+    }
+  }
+
+  /**
+   * Creates `name` in a directory opened by `openWriteDir` (`O_CREAT | O_EXCL | O_NOFOLLOW`: never an existing entry,
+   * never through a link) and writes `content`. On Linux the new file's descriptor is checked through `/proc/self/fd`
+   * before a byte is written; a file that fails a check is removed again.
+   */
+  private createIn(dir: WriteDir, name: string, content: Uint8Array | string, mode: number): void {
+    const nofollow = (constants as { O_NOFOLLOW?: number }).O_NOFOLLOW ?? 0;
+    const target = dir.at(name);
+    const fd = openSync(target, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | nofollow, mode);
+    let written = false;
+    try {
+      if (process.platform === "linux") {
+        let fdPath: string;
+        try {
+          fdPath = readlinkSync(`/proc/self/fd/${fd}`);
+        } catch {
+          throw new SandboxError("Cannot verify open file descriptor.");
+        }
+        if (fdPath !== path.join(dir.real, name)) throw new SandboxError("Path escapes the sandbox workspace through a link.");
+      } else {
+        dir.verify();
+      }
+      const buf = typeof content === "string" ? Buffer.from(content, "utf8") : content;
+      for (let off = 0; off < buf.byteLength;) {
+        const wrote = writeSync(fd, buf, off, buf.byteLength - off);
+        if (wrote <= 0) throw new SandboxError("The file could not be written.");
+        off += wrote;
+      }
+      written = true;
+    } finally {
+      closeSync(fd);
+      if (!written) rmSync(target, { force: true });
+    }
   }
 
   listFiles(relPath = ".", maxEntries = SANDBOX_MAX_LIST_ENTRIES, actor?: SandboxActor): { path: string; entries: SandboxEntry[]; truncated: boolean } {
@@ -1854,7 +2017,8 @@ export class SandboxRunner {
 
   private assertQuota(root: string, delta = 0): void {
     // shortcut: checks between operations and a per-file shell limit, use a dedicated filesystem quota for a hard live cap.
-    const over = () => new SandboxError("Sandbox disk quota exceeded (50 MiB per workspace).");
+    const { diskMiB, diskBytes } = this.memberQuotas();
+    const over = () => new SandboxError(`Sandbox disk quota exceeded (${diskMiB} MiB per workspace).`);
     // The runtime reads a directory as a whole, and a directory keeps its size after its entries are removed. So a
     // directory's own size counts towards the quota (which bounds what all of them together cost to read), and one
     // too large to read is refused by name without being opened.
@@ -1871,7 +2035,7 @@ export class SandboxRunner {
           const file = path.join(dir.path, entry.name);
           const stat = lstatSync(file);
           bytes += Math.max(stat.isFile() || stat.isDirectory() ? stat.size : 0, 4096);
-          if (bytes > SANDBOX_CODE_DISK_BYTES) throw over();
+          if (bytes > diskBytes) throw over();
           if (stat.isDirectory()) {
             if (stat.size > CHANGES_DIR_MAX_BYTES) throw tooLarge(file);
             pending.push(file);
