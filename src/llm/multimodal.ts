@@ -162,7 +162,7 @@ export class MultimodalClient {
       if (!resolved) throw new ToolError(msg("llm.media.providerUnavailable", { slot }));
       if (!speaks(slot, resolved.provider.protocol)) throw new ToolError(msg("llm.media.protocolUnsupported", { slot, protocol: resolved.provider.protocol }));
       const mismatch = this.wrongKind(slot, resolved);
-      if (mismatch) throw new ToolError(`Model "${resolved.provider.id}/${resolved.modelId}" is a ${mismatch} model and cannot serve the ${slot} slot.`);
+      if (mismatch) throw new ToolError(msg("llm.media.wrongKind", { model: `${resolved.provider.id}/${resolved.modelId}`, kind: mismatch, slot }));
       target = resolved;
     } else {
       this.require(slot);
@@ -208,6 +208,8 @@ export class MultimodalClient {
   private resolveRef(slot: MultimodalSlotName, ref: ModelRef): ResolvedTarget | null {
     const provider = this.repos.providers.get(ref.providerId);
     if (!provider?.enabled) return null;
+    const saved = this.repos.providers.getModel(provider.id, ref.modelId);
+    if (saved && !saved.enabled) return null;
     const slotRow = this.repos.providers.getSlot(slot);
     const settings = slotRow ?? SLOT_DEFAULTS[slot];
     return {
@@ -244,7 +246,7 @@ export class MultimodalClient {
         });
         return backup;
       }
-      throw new ToolError(`Model "${target.provider.id}/${target.modelId}" is a ${mismatch} model and cannot serve the ${slot} slot.`);
+      throw new ToolError(msg("llm.media.wrongKind", { model: `${target.provider.id}/${target.modelId}`, kind: mismatch, slot }));
     }
     return target;
   }

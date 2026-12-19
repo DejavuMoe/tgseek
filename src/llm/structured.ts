@@ -102,38 +102,34 @@ export function extractJsonObject(text: string): unknown {
     const after = skipWhitespace(text, close + 1);
     if (!text.startsWith("```", after)) continue;
     const parsed = parseObjectSlice(text, open, close);
+    JSON_FENCE_RE.lastIndex = after + 3;
     if (parsed !== undefined) {
       fenced.push(parsed);
       if (fenced.length > 1) return undefined;
-      JSON_FENCE_RE.lastIndex = after + 3;
     }
   }
   if (fenced.length === 1) return fenced[0];
 
-  // 2. Fallback: string-aware balanced-brace scan across the full text.
-  const lastClose = text.lastIndexOf("}");
-  if (lastClose < 0) return undefined;
+  // 2. Fallback: scan top-level `{ ... }` spans across the full text without ever stepping into a nested object.
+  if (text.lastIndexOf("}") < 0) return undefined;
   let found: unknown;
   let count = 0;
   let attempts = 0;
-  for (let i = text.indexOf("{"); i >= 0 && i < lastClose; ) {
-    if (!isJsonObjectStart(text, i)) {
-      i = text.indexOf("{", i + 1);
-      continue;
-    }
-    if (++attempts > MAX_OBJECT_SCAN_ATTEMPTS) break;
+  for (let i = text.indexOf("{"); i >= 0; ) {
     const end = scanBalancedObject(text, i);
-    if (end > i) {
+    // An unbalanced (truncated) top-level object must fail immediately rather than extracting a nested object inside it.
+    if (end < 0) return undefined;
+    if (isJsonObjectStart(text, i)) {
+      if (++attempts > MAX_OBJECT_SCAN_ATTEMPTS) return undefined;
       const parsed = parseObjectSlice(text, i, end);
       if (parsed !== undefined) {
         count++;
         if (count > 1) return undefined;
         found = parsed;
-        i = text.indexOf("{", end + 1);
-        continue;
       }
     }
-    i = text.indexOf("{", i + 1);
+    // Always skip past the matching closing `}` of this top-level span; never step into its interior.
+    i = text.indexOf("{", end + 1);
   }
   return count === 1 ? found : undefined;
 }

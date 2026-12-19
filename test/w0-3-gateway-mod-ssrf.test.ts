@@ -3,10 +3,14 @@ import { z } from "zod";
 import { AdminCache, AuthService, OwnerDirectory } from "../src/auth";
 import { SLOT_DEFAULTS } from "../src/config";
 import { ReadOnlyHttpClient } from "../src/connectors";
+import { parseAssessment } from "../src/features/profile-inspect";
+import { errorText } from "../src/i18n";
+import { LearningPassSchema } from "../src/learning/pipeline";
 import { MultimodalClient } from "../src/llm/multimodal";
 import { COOLDOWNS_KEY, LlmRegistry } from "../src/llm/registry";
 import { MAX_RETRY_HINT_MS, retryAfterHeadersMs, retryAfterTextMs } from "../src/llm/retry-hint";
 import { extractJsonObject, parseJsonAnswer } from "../src/llm/structured";
+import { AutoExtractSchema } from "../src/memory/auto-extract";
 import { normalizePermissions } from "../src/plugins/permissions";
 import { createHttp } from "../src/sdk/runtime";
 import { PluginPermissionError, PluginToolError } from "../src/sdk/errors";
@@ -117,7 +121,14 @@ describe("COG-02 + DEF-01: multimodal kind enforcement and embeddingStatus()", (
     expect(multimodal.configured("stt")).toBe(false);
     expect(multimodal.configured("embedding")).toBe(false);
 
-    await expect(multimodal.generateImage("circle")).rejects.toThrow(ToolError);
+    const imageWrongKind = await multimodal.generateImage("circle").catch((err: unknown) => err);
+    expect(imageWrongKind).toBeInstanceOf(ToolError);
+    expect((imageWrongKind as ToolError).msg?.key).toBe("llm.media.wrongKind");
+    expect(errorText(imageWrongKind, "en")).toContain("gateway/claude-sonnet-4-6");
+    expect(errorText(imageWrongKind, "zh-CN")).toContain("gateway/claude-sonnet-4-6");
+    const probeWrongKind = await multimodal.probe("image", undefined, { providerId: "gateway", modelId: "claude-sonnet-4-6" }).catch((err: unknown) => err);
+    expect(probeWrongKind).toBeInstanceOf(ToolError);
+    expect((probeWrongKind as ToolError).msg?.key).toBe("llm.media.wrongKind");
     await expect(multimodal.synthesize("hello")).rejects.toThrow(ToolError);
     await expect(multimodal.transcribe(AUDIO, {})).rejects.toThrow(ToolError);
     expect(multimodal.memoryEmbedder()).toBeUndefined();
@@ -183,6 +194,33 @@ describe("COG-02 + DEF-01: multimodal kind enforcement and embeddingStatus()", (
     });
     expect(await multimodal.embed("hello")).toBeNull();
     expect(seen.map((r) => (r.body as { model: string }).model)).toEqual(["text-embedding-limited"]);
+
+    // Disabled saved catalog row is skipped as a multimodal backup, while an unsaved valid backup model is still honored.
+    seen.length = 0;
+    repos.providers.upsertModel({
+      providerId: "gateway",
+      modelId: "text-embedding-disabled",
+      displayName: "Disabled Embed",
+      protocol: null,
+      baseUrl: null,
+      supportsVision: null,
+      enabled: false,
+      kind: "embedding",
+    });
+    repos.providers.assignSlot({
+      slot: "embedding",
+      providerId: "gateway",
+      modelId: "claude-sonnet-4-6",
+      ...SLOT_DEFAULTS.embedding,
+      fallbacks: [
+        { providerId: "gateway", modelId: "text-embedding-disabled" },
+        { providerId: "gateway", modelId: "text-embedding-3-large" },
+      ],
+    });
+    expect(multimodal.configured("embedding")).toBe(true);
+    expect(await multimodal.embed("hello")).toEqual(new Float32Array([0.5, 0.5]));
+    expect(seen.map((r) => (r.body as { model: string }).model)).toEqual(["text-embedding-3-large"]);
+    await expect(multimodal.probe("embedding", undefined, { providerId: "gateway", modelId: "text-embedding-disabled" })).rejects.toThrow(ToolError);
   });
 
   test("embeddingStatus() distinguishes unconfigured, ready, cooling, and provider_disabled", async () => {
@@ -296,20 +334,33 @@ describe("COG-02: describeSlot override, ghost override fallback, backup maxToke
     expect(desc).toContain("slot-primary");
   });
 
-  test("targetFor(slot, override) falls back to slot primary with warning when override is deleted or disabled in a populated catalog", async () => {
-    const { repos, registry, seen, warnings } = setupGateway();
+  test("targetFor/describeSlot/answering skip disabled saved rows and unavailable providers while honoring unsaved overrides", async () => {
+    const { repos, registry, seen, responses, warnings } = setupGateway();
     repos.providers.assignSlot({
       slot: "chat",
       providerId: "p",
-      modelId: "slot-primary",
+      modelId: "gpt-4o",
+      temperature: 0.5,
+      maxTokens: 2048,
+      timeoutMs: 5000,
+      fallbacks: [
+        { providerId: "p", modelId: "disabled-model" },
+        { providerId: "p", modelId: "backup-model" },
+      ],
+    });
+    repos.providers.assignSlot({
+      slot: "agent",
+      providerId: "p",
+      modelId: "gpt-4.1",
       temperature: 0.5,
       maxTokens: 2048,
       timeoutMs: 5000,
     });
+    // Partial provider_models catalog: only gpt-4o (enabled) and disabled-model (disabled) have saved rows; gpt-4.1 has no row.
     repos.providers.upsertModel({
       providerId: "p",
-      modelId: "slot-primary",
-      displayName: "Primary",
+      modelId: "gpt-4o",
+      displayName: "GPT-4o",
       protocol: null,
       baseUrl: null,
       supportsVision: null,
@@ -325,29 +376,60 @@ describe("COG-02: describeSlot override, ghost override fallback, backup maxToke
       enabled: false,
     });
 
-    // Deleted (ghost) model override falls back to slot primary.
-    const ghost = registry.targetFor("chat", { providerId: "p", modelId: "deleted-ghost" });
-    expect(ghost.own).toBe(false);
-    expect(ghost.target.modelId).toBe("slot-primary");
-    expect(warnings.length).toBeGreaterThanOrEqual(1);
+    // Unsaved model ID (e.g. /model choice from agent slot or sys_conversation_model after probe) is STILL honored.
+    const unsavedRef = { providerId: "p", modelId: "gpt-4.1" };
+    const unsaved = registry.targetFor("chat", unsavedRef);
+    expect(unsaved.own).toBe(true);
+    expect(unsaved.target.modelId).toBe("gpt-4.1");
+    expect(registry.describeSlot("chat", unsavedRef)).toBe("gpt-4.1");
+    expect(registry.answering("chat", unsavedRef)?.modelId).toBe("gpt-4.1");
+    expect(warnings).toHaveLength(0);
 
-    // Disabled model override falls back to slot primary.
-    warnings.length = 0;
-    const disabled = registry.targetFor("chat", { providerId: "p", modelId: "disabled-model" });
-    expect(disabled.own).toBe(false);
-    expect(disabled.target.modelId).toBe("slot-primary");
-    expect(warnings.length).toBeGreaterThanOrEqual(1);
-
-    // generate() with ghost override succeeds on slot primary instead of hitting ghost model.
-    const out = await registry.generate({
+    const unsavedOut = await registry.generate({
       purpose: "chat",
       slot: "chat",
-      sessionKey: "s2",
-      model: { providerId: "p", modelId: "deleted-ghost" },
+      sessionKey: "s-unsaved",
+      model: unsavedRef,
       messages: [{ role: "user", content: "hi" }],
     });
-    expect(out.text).toBe("ok:slot-primary");
-    expect(seen.map((r) => r.model)).toEqual(["slot-primary"]);
+    expect(unsavedOut.text).toBe("ok:gpt-4.1");
+    expect(seen.map((r) => r.model)).toEqual(["gpt-4.1"]);
+
+    // Explicitly disabled saved row falls back to slot primary across targetFor, describeSlot, answering, and generate.
+    seen.length = 0;
+    warnings.length = 0;
+    const disabledRef = { providerId: "p", modelId: "disabled-model" };
+    const disabled = registry.targetFor("chat", disabledRef);
+    expect(disabled.own).toBe(false);
+    expect(disabled.target.modelId).toBe("gpt-4o");
+    expect(warnings.length).toBeGreaterThanOrEqual(1);
+    expect(registry.describeSlot("chat", disabledRef)).toBe("gpt-4o");
+    expect(registry.answering("chat", disabledRef)?.modelId).toBe("gpt-4o");
+
+    const disabledOut = await registry.generate({
+      purpose: "chat",
+      slot: "chat",
+      sessionKey: "s-disabled",
+      model: disabledRef,
+      messages: [{ role: "user", content: "hi" }],
+    });
+    expect(disabledOut.text).toBe("ok:gpt-4o");
+    expect(seen.map((r) => r.model)).toEqual(["gpt-4o"]);
+
+    // Missing or disabled provider override also falls back cleanly in describeSlot (including when primary is cooling).
+    expect(registry.describeSlot("chat", { providerId: "missing-provider", modelId: "anything" })).toBe("gpt-4o");
+    responses.set("gpt-4o", () => new Response("rate limited", { status: 429 }));
+    await registry.generate({
+      purpose: "chat",
+      slot: "chat",
+      sessionKey: "s-cool",
+      model: disabledRef,
+      messages: [{ role: "user", content: "hi" }],
+    });
+    const coolingDesc = registry.describeSlot("chat", disabledRef);
+    expect(coolingDesc).toContain("gpt-4o");
+    expect(coolingDesc).toContain("backup-model");
+    expect(coolingDesc).not.toContain("disabled-model");
   });
 
   test("resolveFallbacks() clamps maxTokens to backup model's known maxOutputTokens", async () => {
@@ -441,14 +523,18 @@ describe("COG-05: balanced-brace JSON extraction with fence priority", () => {
     expect(extractJsonObject(nestedFence)).toEqual({ summary: "Example:\n```json\n{}\n```" });
   });
 
-  test("handles prose containing { or } before and after a single JSON object and braces inside strings", () => {
+  test("handles prose containing balanced braces or stray } around a single JSON object and braces inside strings", () => {
     expect(extractJsonObject('Use {format} as requested: {"msg": "hello {world} \\"quoted\\" }"} Hope {this} helps! }')).toEqual({
       msg: 'hello {world} "quoted" }',
     });
-    expect(extractJsonObject('Unclosed brace { in prose before {"ok": true, "nested": {"n": 2}} and stray }')).toEqual({
+    expect(extractJsonObject('{note} {"ok":true}')).toEqual({ ok: true });
+    expect(extractJsonObject('Stray } before {"ok": true, "nested": {"n": 2}} and stray }')).toEqual({
       ok: true,
       nested: { n: 2 },
     });
+    // First fence invalid, second fence valid -> extracts second; two valid fences -> undefined.
+    expect(extractJsonObject('```json\n{"bad": tru}\n```\n```json\n{"ok": 2}\n```')).toEqual({ ok: 2 });
+    expect(extractJsonObject('```json\n{"a": 1}\n```\n```json\n{"b": 2}\n```')).toBeUndefined();
     // Preserves rejection of two side-by-side objects.
     expect(extractJsonObject('{"a": 1} and {"b": 2}')).toBeUndefined();
     // Preserves dropNulls safe fallback in parseJsonAnswer.
@@ -457,6 +543,38 @@ describe("COG-05: balanced-brace JSON extraction with fence priority", () => {
       ok: true,
       value: { summary: "done" },
     });
+  });
+
+  test("never extracts a nested inner object from a truncated or malformed outer object (B1 regressions)", () => {
+    // Probe 1: truncated learning answer must NOT parse the completed inner lesson object as `{ lessons: [] }`.
+    const truncatedLearning = '{"lessons":[{"text":"always cite sources","about":"general"},{"text":"never';
+    expect(extractJsonObject(truncatedLearning)).toBeUndefined();
+    expect(parseJsonAnswer(truncatedLearning, LearningPassSchema).ok).toBe(false);
+
+    // Probe 2: truncated AutoExtract answer must NOT silently succeed as `{ facts: [] }`.
+    const truncatedExtract = '{"facts":[{"fact":"Alice likes tea","category":"preference"},{"fact":"Bob li';
+    expect(extractJsonObject(truncatedExtract)).toBeUndefined();
+    expect(parseJsonAnswer(truncatedExtract, AutoExtractSchema).ok).toBe(false);
+
+    // Probe 3: malformed outer moderation assessment must NOT promote a nested inner object as the spam verdict.
+    const malformedAssessment = '{"spam": tru, "detail": {"spam": true, "confidence": 0.99}}';
+    expect(extractJsonObject(malformedAssessment)).toBeUndefined();
+    expect(parseAssessment(malformedAssessment)).toBeNull();
+    // Same when the outer malformed object uses an unquoted key.
+    expect(parseAssessment('{spam: tru, "detail": {"spam": true, "confidence": 0.99}}')).toBeNull();
+
+    // Probe 4: outer object with trailing comma must NOT return its nested `facts` object.
+    expect(extractJsonObject('{"summary":"s","facts":{"x":1},}')).toBeUndefined();
+
+    // Unbalanced outer `{` in prose wrapping a JSON object also fails closed rather than stepping inside.
+    expect(extractJsonObject('Unclosed brace { before {"ok": true}')).toBeUndefined();
+
+    // Pathological 200k inputs stay O(N) and return undefined.
+    const t0 = performance.now();
+    expect(extractJsonObject("{".repeat(200_000))).toBeUndefined();
+    expect(extractJsonObject("{".repeat(100_000) + "}".repeat(100_000))).toBeUndefined();
+    expect(extractJsonObject('{"a":'.repeat(40_000) + "}")).toBeUndefined();
+    expect(performance.now() - t0).toBeLessThan(1_000);
   });
 });
 
@@ -514,8 +632,16 @@ describe("SEC-01: AdminCache fetchFailed and fail-closed assertModeratable()", (
     repos.acl.grant(GROUP_SCOPE, "user", "8", ["chat", "mod"], OWNER_ID);
     const ctx = toolCtx(services, { callerId: "8", caps: ["chat", "mod"], scopeKey: GROUP_SCOPE });
 
-    await expect(assertModeratable(ctx, "51")).rejects.toThrow(ToolError);
-    await expect(assertModeratable(ctx, "7")).rejects.toThrow(ToolError);
+    await expect(assertModeratable(ctx, "51")).rejects.toThrow("cannot verify administrators (channel error)");
+    await expect(assertModeratable(ctx, "7")).rejects.toThrow("cannot verify administrators (channel error)");
+
+    // Unsupported listAdministrators also fails closed with its distinct diagnostic reason.
+    const noListChannel = new FakeChannel("nolist");
+    (noListChannel.port.directory as { listAdministrators?: unknown }).listAdministrators = undefined;
+    noListChannel.handlers.getMember = () => null;
+    channels.register(noListChannel);
+    const noListCtx = toolCtx(services, { callerId: "8", caps: ["chat", "mod"], scopeKey: "nolist:chat:-100123" });
+    await expect(assertModeratable(noListCtx, "7")).rejects.toThrow("cannot verify administrators (channel does not report administrators)");
 
     const executor = createToolExecutor(silentLog);
     const mute = await executor.execute(

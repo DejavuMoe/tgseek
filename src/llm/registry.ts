@@ -360,25 +360,21 @@ export class LlmRegistry implements LlmClient {
 
   /**
    * The model a request on `slot` is answered with: the conversation's own
-   * (`model`) when its provider exists and is switched on, else the slot's.
-   * `own` says which it was.
+   * (`model`) when its provider exists, is switched on, and the model is not
+   * explicitly disabled in `provider_models`, else the slot's. `own` says which it was.
    */
   targetFor(slot: ModelSlotName, model?: ModelRef | null): { target: ResolvedTarget; own: boolean } {
     if (model) {
       const provider = this.repos.providers.get(model.providerId);
       if (provider?.enabled) {
-        const catalog = this.repos.providers.listModels(provider.id);
-        if (catalog.length > 0) {
-          const entry = catalog.find((item) => item.modelId === model.modelId);
-          if (!entry || !entry.enabled) {
-            this.log.warn("model override is unavailable in provider catalog; falling back to slot primary", {
-              slot,
-              provider: model.providerId,
-              model: model.modelId,
-              reason: entry ? "disabled" : "deleted",
-            });
-            return { target: this.resolveForRequest(slot), own: false };
-          }
+        const saved = this.repos.providers.getModel(provider.id, model.modelId);
+        if (saved && !saved.enabled) {
+          this.log.warn("model override is disabled in provider catalog; falling back to slot primary", {
+            slot,
+            provider: model.providerId,
+            model: model.modelId,
+          });
+          return { target: this.resolveForRequest(slot), own: false };
         }
         // The slot's settings apply to the conversation's own model too; the defaults when the slot is empty.
         let settings: Pick<ResolvedTarget, "temperature" | "maxTokens" | "timeoutMs" | "reasoningEffort"> = SLOT_DEFAULTS[slot];
@@ -495,6 +491,8 @@ export class LlmRegistry implements LlmClient {
       const key = `${providerId}/${modelId}`;
       const provider = this.repos.providers.get(providerId);
       if (!provider?.enabled || seen.has(key)) return;
+      const saved = this.repos.providers.getModel(provider.id, modelId);
+      if (saved && !saved.enabled) return;
       seen.add(key);
       const effective = this.effectiveProvider(provider, modelId);
       const limit = this.capabilities(effective, modelId).maxOutputTokens;
