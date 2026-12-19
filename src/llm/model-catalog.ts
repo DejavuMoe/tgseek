@@ -134,7 +134,7 @@ export interface ModelCapabilities {
  * sends a chat request to a speech or an embedding model says nothing about it. Null: a text model as far as the name tells.
  */
 export function mediaKindOf(modelId: string): Exclude<ModelKind, "chat"> | null {
-  const id = modelId.toLowerCase();
+  const id = modelSnapshotInfo(modelId).baseId.toLowerCase();
   if (/(?:^|[^a-z])(?:realtime|live)(?:[^a-z]|$)/.test(id)) return "realtime";
   if (/moderation/.test(id)) return "moderation";
   if (/(?:^|[-_/:])(?:gpt-6-luna|luna|rerank(?:er)?)(?:$|[-_.:])/.test(id)) return "decision";
@@ -265,7 +265,7 @@ export function modelCapabilities(
   const family = exact ?? (kind === "chat" ? familyRow(modelId) : undefined);
   const vision = row?.supportsVision ?? listedVision ?? (
     kind === "chat" ? has(family, "v") ?? nameSaysVision(visionHint(provider), modelId)
-    : kind === "decision" ? /(?:^|[-_/:])gpt-6-luna(?:$|[-_.:])/i.test(modelId)
+    : kind === "decision" ? /(?:^|[-_/:])gpt-6-luna(?:$|[-_.:])/i.test(modelSnapshotInfo(modelId).baseId)
     : (kind === "image" || kind === "video") && /nano-?banana|gemini-omni|gpt-image/i.test(modelId)
   );
   return {
