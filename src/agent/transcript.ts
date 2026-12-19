@@ -94,9 +94,11 @@ export interface TranscriptLane {
 /**
  * Tool arguments are JSON, so a secret with a quote or a backslash in it is
  * stored escaped and a literal matcher would miss it: every string inside is
- * scrubbed in its decoded form. Text that is not JSON is returned unchanged.
+ * scrubbed in its decoded form. Malformed non-empty JSON is omitted because
+ * its escaped text cannot be safely scrubbed.
  */
 function scrubArguments(json: string, scrub: (text: string) => string): string {
+  if (!json.trim()) return json;
   const walk = (value: unknown): unknown => {
     if (typeof value === "string") return scrub(value);
     if (Array.isArray(value)) return value.map(walk);
@@ -108,7 +110,7 @@ function scrubArguments(json: string, scrub: (text: string) => string): string {
   try {
     return JSON.stringify(walk(JSON.parse(json)));
   } catch {
-    return json;
+    return "[malformed tool arguments omitted]";
   }
 }
 
