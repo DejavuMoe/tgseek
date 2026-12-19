@@ -32,6 +32,7 @@ export interface OnboardingApiDeps {
   cooldowns?: HealthDeps["cooldowns"];
   hookStats?: HealthDeps["hookStats"];
   vaultIssues?: HealthDeps["vaultIssues"];
+  channelRunning?: HealthDeps["channelRunning"];
   /** The owners' private chats, on every channel instance. */
   ownerDms?: () => Scope[];
   send?: (scopeKey: string, html: string) => Promise<unknown>;
@@ -105,6 +106,7 @@ async function dispatch(req: Request, url: URL, deps: OnboardingApiDeps): Promis
         cooldowns: deps.cooldowns,
         hookStats: deps.hookStats,
         vaultIssues: deps.vaultIssues,
+        channelRunning: deps.channelRunning,
         now: deps.now,
       });
       return json({

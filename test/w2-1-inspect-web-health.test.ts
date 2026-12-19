@@ -2,8 +2,12 @@
  * v0.6.21 W2-1: `context_inspect`, JSON pages in `web_fetch_clean`, the live channel state in the overview,
  * the shared `effectiveProvider`, structured media reasons, the reconnecting health guard and the test-id fix.
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { OwnerDirectory } from "../src/auth";
+import { ChannelDriverRegistry, type DriverRegistration } from "../src/channels/drivers";
+import { ChannelRegistry } from "../src/channels/registry";
+import type { ChannelInstanceContext } from "../src/sdk/types";
+import { z } from "zod";
 import { SLOT_DEFAULTS } from "../src/config";
 import { healthHints, RECONNECT_GRACE_MS } from "../src/features/health";
 import { mediaSlotState } from "../src/llm/media";
@@ -15,7 +19,7 @@ import { createToolExecutor } from "../src/tools";
 import { createContextInspectTool } from "../src/tools/inspect";
 import { webFetchClean } from "../src/tools/tasks";
 import { ToolError } from "../src/tools/types";
-import { WebFetcher } from "../src/web/fetch";
+import { prettyJson, WebFetcher } from "../src/web/fetch";
 import { handleAdminApi, type WebAdminDeps } from "../src/web-admin/routes";
 import {
   FakeChannel, freshRepos, GROUP_ID, GROUP_SCOPE, inbound, INSTANCE, makePort, makeServices, OWNER_DM, OWNER_ID, PLATFORM, silentLog, TEST_KEY, toolCtx,
@@ -91,7 +95,7 @@ describe("context_inspect", () => {
     expect(out.tools.withheld.map((w: { kind: string }) => w.kind)).toContain("admin");
     expect(out.runtime).toMatchObject({ model: "main-p/chat-1", modelSource: "chat slot", enabledSkills: ["alpha", "weekly-report"] });
     expect(out.runtime.sandbox).toEqual({ available: false, tier: "off" });
-    expect(out.runtime.mediaSlots.embedding).toEqual({ available: false, unavailableReason: "unconfigured" });
+    expect(out.runtime.mediaSlots.embedding).toEqual({ available: false });
     expect(out.system).toBeUndefined();
     const text = JSON.stringify(out);
     for (const leak of [SECRET_KEY, SECRET_HOST, "Secret Group Title", "sys_status", "ok-chan", "channel-wx"]) expect(text).not.toContain(leak);
@@ -148,6 +152,27 @@ describe("context_inspect", () => {
     // section=system alone returns only that block.
     const only = await run(owner, { section: "system" });
     expect(Object.keys(only).sort()).toEqual(["section", "system"]);
+  });
+
+  test("which model serves an optional slot, and that it rests, is for the owner only", async () => {
+    const { repos: r, services, run } = inspectSetup();
+    r.providers.upsert({ id: "gw", protocol: "openai", baseUrl: "https://gw.internal.example/v1", apiKey: "sk-gw-12345678", extraHeaders: {}, enabled: true });
+    r.providers.assignSlot({ slot: "embedding", providerId: "gw", modelId: "embed-1", ...SLOT_DEFAULTS.embedding });
+    (services.llm as { cooldowns: () => unknown }).cooldowns = () => [{ target: "gw/embed-1", until: Date.now() + 60_000 }];
+    const member = await run(toolCtx(services, { callerId: MEMBER, scopeKey: GROUP_SCOPE, isOwner: false }), { section: "runtime" });
+    expect(member.runtime.mediaSlots.embedding).toEqual({ available: false });
+    expect(JSON.stringify(member)).not.toMatch(/gw\/embed-1|cooling/);
+    const owner = await run(toolCtx(services, { callerId: OWNER_ID, scopeKey: GROUP_SCOPE }), { section: "runtime" });
+    expect(owner.runtime.mediaSlots.embedding).toEqual({ available: false, unavailableReason: "cooling", model: "gw/embed-1" });
+  });
+
+  test("plugins switched on for this conversation are listed even without a tool", async () => {
+    const { repos: r, services, run } = inspectSetup();
+    r.pluginScopes.set("observer-plugin", GROUP_SCOPE, true, OWNER_ID);
+    r.pluginScopes.set("off-plugin", GROUP_SCOPE, false, OWNER_ID);
+    r.pluginScopes.set("elsewhere", OWNER_DM, true, OWNER_ID);
+    const out = await run(toolCtx(services, { callerId: MEMBER, scopeKey: GROUP_SCOPE, isOwner: false }), { section: "runtime" });
+    expect(out.runtime.enabledPlugins).toEqual(["observer-plugin"]);
   });
 
   test("the tool is a read-only core tool of the chat capability", () => {
@@ -225,6 +250,26 @@ describe("web_fetch_clean JSON", () => {
     const out = await fetchTool(webOf("text/html", "<html><title>T</title><body><article><p>Hello page</p></article></body></html>"), { url });
     expect(out.title).toBe("T");
     expect(out.text).toContain("Hello page");
+  });
+});
+
+describe("lossless JSON formatting", () => {
+  test("numbers, -0, long ids, literals and repeated keys come out as they went in", async () => {
+    const raw = '{"id":1234567890123456789,"neg":-0,"big":1e400,"dup":1,"dup":2,"f":1.50,"s":"a\\"b,{c}:\\u00e9","e":{},"l":[],"n":null,"t":true}';
+    const out = prettyJson(raw, false);
+    for (const kept of ["1234567890123456789", '"neg": -0', "1e400", '"dup": 1', '"dup": 2', "1.50", '"a\\"b,{c}:\\u00e9"', '"e": {}', '"l": []']) expect(out).toContain(kept);
+    // Dropping the whitespace gives the original back byte for byte.
+    expect(out.replace(/\n\s*|: /g, (m) => (m === ": " ? ":" : ""))).toBe(raw);
+    expect(out.split("\n")).toHaveLength(13);
+    const page = await fetchTool(webOf("application/json", raw), { url: "https://api.example.com/x", maxChars: 5_000 });
+    expect(page.text).toBe(out);
+  });
+
+  test("nested values are indented two spaces a level, and invalid or cut-off text is left alone", () => {
+    expect(prettyJson('[1,{"a":[2,3]}]', false)).toBe('[\n  1,\n  {\n    "a": [\n      2,\n      3\n    ]\n  }\n]');
+    expect(prettyJson('{"a": 1,}', false)).toBe('{"a": 1,}');
+    expect(prettyJson('{"a":1', true)).toBe('{"a":1');
+    expect(prettyJson("12345678901234567890", false)).toBe("12345678901234567890");
   });
 });
 
@@ -331,6 +376,59 @@ describe("R3 polish", () => {
       expect(hints({ state: "reconnecting", at: now - 2_000 }, { now })).toEqual([]);
       expect(hints({ state: "reconnecting", at: now - RECONNECT_GRACE_MS }, { now })).toHaveLength(1);
       expect(hints({ state: "reconnecting", at: now - 60_000 }, { now })).toHaveLength(1);
+    });
+
+    test("a driver repeating reconnecting every 5 s keeps the start of the streak and is reported once grace passes", async () => {
+      const r = repos();
+      const channels = new ChannelRegistry(silentLog);
+      const drivers = new ChannelDriverRegistry(channels, r.channels, {}, silentLog);
+      disposers.push(() => drivers.stopAll());
+      let report: (status: Record<string, unknown>) => void = () => {};
+      const caps = { richFormat: "plain", maxMessageLength: 1000, supportsThreads: false, supportsEdit: false, supportsDelete: false, supportsFiles: false, supportsTyping: false, supportsButtons: false, supportsModeration: false } as const;
+      const registration: DriverRegistration = {
+        pluginId: "wx-plugin",
+        hosts: [],
+        driver: {
+          platform: "wx", name: "WX", description: "test", capabilities: caps, instanceConfigSchema: z.object({}),
+          createInstance(ctx: ChannelInstanceContext) {
+            return { async start() {}, async stop() {}, port: { identity: { platform: "wx", id: `bot-${ctx.instanceId}`, name: ctx.instanceId }, async send() { return "1"; } } };
+          },
+        },
+        context(base) {
+          report = base.reportStatus;
+          return { instanceId: base.instance.id, platform: base.instance.platform, name: base.instance.name, config: base.config, proxyMode: base.instance.proxyMode, signal: base.signal, http: base.http, webhookPath: base.webhookPath, wsPath: base.wsPath, inbound: base.inbound, actions: base.actions, verification: base.verification, reportStatus: base.reportStatus } as unknown as ChannelInstanceContext;
+        },
+      };
+      const start = 5_000_000;
+      const hint = (at: number) => healthHints({ repos: r, now: () => at, channelRunning: (id) => drivers.isRunning(id) }).filter((h) => h.code === "channel_problem");
+      try {
+        setSystemTime(new Date(start));
+        await channels.startAll(() => undefined);
+        drivers.register(registration);
+        r.channels.create({ id: "wx1", pluginId: "wx-plugin", platform: "wx", name: "WX", enabled: true, config: {} });
+        await drivers.apply("wx1");
+        const seen: boolean[] = [];
+        for (let t = 0; t <= 30_000; t += 5_000) {
+          setSystemTime(new Date(start + t));
+          report({ state: "reconnecting", error: "poll failed" });
+          seen.push(hint(start + t).length > 0);
+        }
+        // Every report moved `at`; the streak began at the first one, so the hint appears once 10 s have passed.
+        expect(seen).toEqual([false, false, true, true, true, true, true]);
+        const status = r.channels.get("wx1")!.status;
+        expect(status.since).toBe(start);
+        expect(status.at).toBe(start + 30_000);
+        // A different state starts a new streak.
+        setSystemTime(new Date(start + 35_000));
+        report({ state: "running" });
+        expect(r.channels.get("wx1")!.status.since).toBe(start + 35_000);
+        setSystemTime(new Date(start + 40_000));
+        report({ state: "reconnecting" });
+        expect(r.channels.get("wx1")!.status.since).toBe(start + 40_000);
+        expect(hint(start + 41_000)).toEqual([]);
+      } finally {
+        setSystemTime();
+      }
     });
 
     test("a status without a time, and an error state, are reported as before", () => {

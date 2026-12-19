@@ -164,9 +164,11 @@ export function healthHints(deps: HealthDeps): HealthHint[] {
       hints.push({ code: "channel_problem", instanceId: instance.id, problem: problem.code, message: problem.message });
     }
     const state = instance.status?.state;
-    const reportedAt = typeof instance.status?.at === "number" ? instance.status.at : null;
+    // The start of the streak (`since`), not the last report (`at`): a driver reports again on every retry.
+    const sinceRaw = instance.status?.since ?? instance.status?.at;
+    const reportedAt = typeof sinceRaw === "number" ? sinceRaw : null;
     // `reconnecting` counts only while this process runs the driver and after it has lasted past the grace period;
-    // a stored status of an earlier run, or one a moment old, is not a problem. `error` always counts.
+    // a stored status of an earlier run, or one that began a moment ago, is not a problem. `error` always counts.
     const settled = state !== "reconnecting"
       || ((deps.channelRunning?.(instance.id) ?? true) && (reportedAt === null || now - reportedAt >= RECONNECT_GRACE_MS));
     if (problems.length === 0 && (state === "reconnecting" || state === "error") && settled) {

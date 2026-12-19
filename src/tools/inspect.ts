@@ -116,7 +116,9 @@ function runtimeOf(ctx: ToolContext, deps: ContextInspectDeps) {
   const model = chat?.modelOverride ?? (slot ? { providerId: slot.providerId, modelId: slot.modelId } : null);
   const status = search?.status?.();
   const sandbox = deps.sandbox(ctx);
+  // Plugins with a tool here, and plugins switched on for this conversation (a command-only or observer plugin has none).
   const enabledPlugins = new Set<string>();
+  for (const row of repos.pluginScopes?.all() ?? []) if (row.enabled && row.scopeKey === ctx.scope.key) enabledPlugins.add(row.pluginId);
   for (const spec of deps.executor.visibleSpecs(ctx)) {
     const group = toolGroupOf(spec);
     if (group.startsWith("plugin:")) enabledPlugins.add(group.slice("plugin:".length));
@@ -129,7 +131,12 @@ function runtimeOf(ctx: ToolContext, deps: ContextInspectDeps) {
       ? { available: status.provider !== null, mode: status.mode, ...(status.provider ? { provider: status.provider } : {}), ...(status.problem ? { problem: status.problem } : {}) }
       : { available: false, mode: "unknown" },
     // The optional model slots: whether each can serve now, and the code of why not.
-    mediaSlots: Object.fromEntries(MULTIMODAL_SLOTS.map((name) => [name, mediaSlotState(name, { providers: repos.providers, cooldowns: () => llm.cooldowns?.() ?? [] })])),
+    // Which model serves a slot, and that it is resting, is for the owner; everyone else learns only whether it works.
+    mediaSlots: Object.fromEntries(MULTIMODAL_SLOTS.map((name) => {
+      const state = mediaSlotState(name, { providers: repos.providers, cooldowns: () => llm.cooldowns?.() ?? [] });
+      if (ctx.caller.isOwner) return [name, state];
+      return [name, { available: state.available }];
+    })),
     enabledSkills: deps.skills.activeFor(ctx.scope.key).map((skill) => skill.id).sort(),
     enabledPlugins: [...enabledPlugins].sort(),
     sandbox: {
@@ -179,7 +186,10 @@ function systemOf(ctx: ToolContext) {
     channels: channelsOf(ctx),
     slots: repos.providers.listSlots().map((s) => ({ slot: s.slot, model: `${s.providerId}/${s.modelId}`, cooling: targets.has(`${s.providerId}/${s.modelId}`) })),
     activeCooldowns: resting.length,
-    healthHintCount: collectHealthHints({ repos, search, cooldowns: () => cooldownEntries(resting) }).hints.length,
+    healthHintCount: collectHealthHints({
+      repos, search, cooldowns: () => cooldownEntries(resting),
+      ...(runtimeInfo ? { channelRunning: (id: string) => runtimeInfo.channels().channels.some((c) => c.instanceId === id) } : {}),
+    }).hints.length,
   };
 }
 
