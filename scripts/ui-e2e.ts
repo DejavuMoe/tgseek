@@ -613,7 +613,7 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   const geminiCard = main.locator(".card").filter({ has: page.locator(".card-header .card-title").filter({ hasText: new RegExp("^" + MEDIA_PROVIDER + "$") }) });
   async function checkGemini(lang: Record<string, string>, label: string) {
     const rowOf = (id: string) => geminiCard.locator("tbody tr").filter({ hasText: id });
-    for (const id of [MUSIC_MODEL, VIDEO_MODEL, "gemini-4-live", "gemini-3.8-flash-tts", "omni-moderation-latest"]) {
+    for (const id of [MUSIC_MODEL, VIDEO_MODEL, "gemini-4-live", "omni-moderation-latest"]) {
       await rowOf(id).first().waitFor();
       assert.equal(await rowOf(id).getByRole("button", { name: say(lang, "probe.testNamed", { name: id }), exact: true }).count(), 0, id + " offers no Test button");
       assert.equal(await rowOf(id).getByRole("button", { name: lang["probe.test"], exact: true }).count(), 0, id + " offers no Test button");
@@ -621,7 +621,9 @@ async function verifyViewport(page: Page, width: number, height: number, browser
     const imageRow = rowOf("gemini-3-pro-image");
     await imageRow.getByRole("button", { name: say(lang, "probe.testNamed", { name: "gemini-3-pro-image" }), exact: true }).waitFor();
     for (const key of ["slots.vision", "mtag.multiTurnImage", "mtag.interactions"]) await imageRow.locator(".model-tags").getByText(lang[key]!, { exact: true }).waitFor();
-    await rowOf("gemini-3.8-flash-tts").locator(".model-tags").getByText(lang["mtag.notWired"]!, { exact: true }).waitFor();
+    // v0.6.29 wired Gemini speech: its row gets a live Test button and no "not wired" tag.
+    await rowOf("gemini-3.8-flash-tts").getByRole("button", { name: say(lang, "probe.testNamed", { name: "gemini-3.8-flash-tts" }), exact: true }).waitFor();
+    assert.equal(await rowOf("gemini-3.8-flash-tts").locator(".model-tags").count(), 0, "gemini-3.8-flash-tts carries no tag");
     const toggle = geminiCard.getByRole("button", { name: lang["ep.toggle"], exact: true });
     await toggle.click();
     const panel = geminiCard.getByRole("group", { name: say(lang, "ep.title", { id: MEDIA_PROVIDER }), exact: true });

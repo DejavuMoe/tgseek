@@ -27,6 +27,8 @@
   let now = $state(Date.now());
 
   const live = (task: BackgroundTask) => task.status === "queued" || task.status === "running";
+  /** Cancel is offered only while the service says it can stop the task (a media job without its live request cannot). */
+  const cancellable = (task: BackgroundTask) => live(task) && task.cancellable !== false;
   const liveCount = $derived(tasks.filter(live).length);
   // The drawer follows the polled list, so a running task's steps and result update while it is open.
   const detail = $derived(detailId ? tasks.find((task) => task.id === detailId) ?? null : null);
@@ -133,7 +135,7 @@
               <td class="cell-actions">
                 <div class="row-actions">
                   <button class="btn ghost" type="button" title={t("bg.detailsTip")} onclick={() => (detailId = task.id)}>{t("bg.details")}</button>
-                  {#if live(task)}
+                  {#if cancellable(task)}
                     <button class="btn ghost danger" type="button" disabled={cancelling[task.id]} onclick={() => cancel(task)}>{cancelling[task.id] ? t("bg.stopping") : t("bg.cancel")}</button>
                   {/if}
                 </div>
@@ -152,5 +154,5 @@
 
 {#if detail}
   <BackgroundTaskDrawer task={detail} tone={TONE[detail.status]} {statusLabel} elapsed={elapsed(detail)} chatTitle={chatTitle(detail.scopeKey)}
-    live={live(detail)} cancelling={cancelling[detail.id]} oncancel={() => detail && cancel(detail)} onclose={() => (detailId = null)} />
+    live={live(detail)} cancellable={cancellable(detail)} cancelling={cancelling[detail.id]} oncancel={() => detail && cancel(detail)} onclose={() => (detailId = null)} />
 {/if}

@@ -9,7 +9,7 @@ import { FLOAT_GAP, FLOAT_MARGIN, FLOAT_MAX_HEIGHT, placeFloating, type FloatBox
 import type { ModelKind } from "../web-admin/src/lib/types";
 import { POOL_COUNT, POOL_MAX, poolCount, poolFeedback, poolFilling, type PoolLibrary } from "../web-admin/src/views/agent/verify-pool";
 import {
-  applicableEndpoints, endpointSource, MODEL_TAGS, modelTags, modelTestMode, PANEL_ENDPOINTS, PROTOCOL_ENDPOINTS, protocolOverride, resetPinsPatch, speechNotWired,
+  applicableEndpoints, endpointSource, MODEL_TAGS, modelTags, modelTestMode, PANEL_ENDPOINTS, PROTOCOL_ENDPOINTS, protocolOverride, resetPinsPatch,
 } from "../web-admin/src/views/models/capabilities";
 
 // v0.6.27 Track 3: the console's own logic behind four fixes. A dropdown placed in the visible viewport, never inside
@@ -199,7 +199,7 @@ describe("which model rows get a Test button, and what they say", () => {
       decision: { openai: "live", "openai-responses": "live", anthropic: "none", gemini: "none" },
       embedding: { openai: "live", "openai-responses": "live", anthropic: "none", gemini: "live" },
       stt: { openai: "live", "openai-responses": "live", anthropic: "none", gemini: "live" },
-      tts: { openai: "live", "openai-responses": "live", anthropic: "none", gemini: "none" },
+      tts: { openai: "live", "openai-responses": "live", anthropic: "none", gemini: "live" },
       image: { openai: "live", "openai-responses": "live", anthropic: "none", gemini: "live" },
       music: { openai: "presence", "openai-responses": "presence", anthropic: "presence", gemini: "presence" },
       video: { openai: "presence", "openai-responses": "presence", anthropic: "presence", gemini: "presence" },
@@ -218,7 +218,7 @@ describe("which model rows get a Test button, and what they say", () => {
     expect(models).toContain('{#if modelTestMode(model) === "live"}');
   });
 
-  test("real model names: their tags, and the Gemini speech model that is not wired", () => {
+  test("real model names: their tags, and the Gemini speech model with a live test", () => {
     const tagsOf = (protocol: string, modelId: string) => {
       const effective = modelCapabilities({ id: "p", protocol }, modelId);
       return { tags: modelTags({ effectiveProtocol: protocol, effective }), test: modelTestMode({ effectiveProtocol: protocol, effective }) };
@@ -226,7 +226,7 @@ describe("which model rows get a Test button, and what they say", () => {
     expect(tagsOf("openai", "gpt-6-luna")).toEqual({ tags: ["vision"], test: "live" });
     expect(tagsOf("gemini", "gemini-3-pro-image")).toEqual({ tags: ["vision"], test: "live" });
     expect(tagsOf("gemini", "gemini-nano-banana-3").tags).toContain("vision");
-    expect(tagsOf("gemini", "gemini-3.8-flash-tts")).toEqual({ tags: ["notWired"], test: "none" });
+    expect(tagsOf("gemini", "gemini-3.8-flash-tts")).toEqual({ tags: [], test: "live" });
     expect(tagsOf("openai", "tts-1-hd")).toEqual({ tags: [], test: "live" });
     expect(tagsOf("gemini", "lyria-4").test).toBe("presence");
     expect(tagsOf("gemini", "gemini-omni-1.2").test).toBe("presence");
@@ -235,7 +235,6 @@ describe("which model rows get a Test button, and what they say", () => {
     expect(tagsOf("openai", "whisper-1").test).toBe("live");
     // A chat row says vision in its main line; audio and video in come as tags.
     expect(tagsOf("openai-responses", "gpt-6.3-astra").tags).toEqual(["audioIn", "videoIn"]);
-    expect(speechNotWired({ effectiveProtocol: "openai", effective: { kind: "tts" } })).toBe(false);
   });
 
   test("stated or worked-out abilities: multi-turn editing and Interactions", () => {
@@ -247,7 +246,7 @@ describe("which model rows get a Test button, and what they say", () => {
       expect(zh[tag.label]).toBeTruthy();
       expect(en[tag.label]).toBeTruthy();
     }
-    expect(en["mtag.notWired"]).toBe("Not wired");
+    expect(en["mtag.notWired"]).toBeUndefined();
   });
 
   test("a model's own protocol and address are told apart", () => {
@@ -263,7 +262,8 @@ describe("which model rows get a Test button, and what they say", () => {
     expect(drawer).toContain("servesDecisions(pickedProtocol)");
     expect(drawer).not.toContain("servesDecisions(picked.protocol)");
     expect(drawer).toContain("servesGeneration(pickedProtocol)");
-    expect(drawer).toContain('slot === "tts" && pickedModel && speechNotWired(pickedModel)');
+    // v0.6.29 wired Gemini speech: the drawer no longer warns that a Gemini speech model stays silent.
+    expect(drawer).not.toContain("speechNotWired");
   });
 });
 

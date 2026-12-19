@@ -126,7 +126,7 @@ export function lastProbe(model: { lastProbedAt?: number | null; lastProbeOk?: b
 /**
  * How a saved model can be tested from its row (the service's `testMode` when it sends one): `live` sends a real
  * request; `presence` only checks that the provider lists it (music and video: one test would generate a whole track
- * or clip); `none` has no test at all (a realtime or moderation model, a Gemini speech model tgseek does not wire, a
+ * or clip); `none` has no test at all (a realtime or moderation model, a
  * decision model off the OpenAI protocols). Only `live` gets a Test button: the others would answer with an error.
  */
 export type ModelTestMode = "live" | "presence" | "none";
@@ -139,12 +139,7 @@ export function modelTestMode(model: { testMode?: string | null; effectiveProtoc
   // The same rule as the service's `modelTestMode` (src/llm/model-catalog.ts), for an answer that does not carry it.
   const protocol = model.effectiveProtocol;
   if (kind === "chat" || protocol === "openai" || protocol === "openai-responses") return "live";
-  return protocol === "gemini" && kind !== "tts" && kind !== "decision" ? "live" : "none";
-}
-
-/** A Gemini text-to-speech model: listed by the provider, not wired in tgseek (no slot can make it speak). */
-export function speechNotWired(model: { effectiveProtocol: string; effective: Pick<EffectiveCapabilities, "kind"> }): boolean {
-  return model.effective.kind === "tts" && model.effectiveProtocol === "gemini";
+  return protocol === "gemini" && kind !== "decision" ? "live" : "none";
 }
 
 /** The short tags of a model row beside its kind, each with the dictionary key of its name. */
@@ -154,7 +149,6 @@ export const MODEL_TAGS = [
   { key: "videoIn", label: "mtag.videoIn" },
   { key: "multiTurnImage", label: "mtag.multiTurnImage" },
   { key: "interactions", label: "mtag.interactions" },
-  { key: "notWired", label: "mtag.notWired" },
 ] as const;
 export type ModelTag = (typeof MODEL_TAGS)[number]["key"];
 
@@ -175,8 +169,7 @@ function editsOverTurns(model: TaggedModel): boolean {
 
 /**
  * What a row shows besides its kind: reading images on a model that is not a chat model (a chat row says it in its
- * main line), taking audio or video as it is, editing an image over several turns, the Interactions endpoint, and
- * that a Gemini speech model is not wired. What the service works out (`effective`) wins over what was stated.
+ * main line), taking audio or video as it is, editing an image over several turns and the Interactions endpoint. What the service works out (`effective`) wins over what was stated.
  */
 export function modelTags(model: TaggedModel): ModelTag[] {
   const { effective } = model;
@@ -187,7 +180,6 @@ export function modelTags(model: TaggedModel): ModelTag[] {
     videoIn: effective.videoIn === true,
     multiTurnImage: stated("multiTurnImage"),
     interactions: stated("interactions"),
-    notWired: speechNotWired(model),
   };
   return MODEL_TAGS.map((tag) => tag.key).filter((key) => on[key]);
 }

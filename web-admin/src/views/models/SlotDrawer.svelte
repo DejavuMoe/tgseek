@@ -13,7 +13,6 @@
   import type { ModelRef, Provider, ReasoningEffort, Slot, SlotName } from "../../lib/types";
   import { confirmAction, toast } from "../../lib/ui.svelte";
   import { list } from "../../lib/format";
-  import { speechNotWired } from "./capabilities";
   import {
     firstFitting, fitsSlot, isEndpointSlot, isGenerationSlot, isMultimodalSlot, kindUncertain, modelKindLabel, OPTIONAL_TEXT_SLOTS, protocolLabel, servesDecisions,
     servesGeneration, SLOT_FORM_DEFAULTS, SLOT_STAND_INS, slotLabel, slotModelKind,
@@ -243,9 +242,6 @@
       {#if picked && !servesGeneration(pickedProtocol)}
         <Notice tone="warn">{t("sdrawer.generationProtocol", { id: picked.id })}</Notice>
       {/if}
-    {/if}
-    {#if slot === "tts" && pickedModel && speechNotWired(pickedModel)}
-      <Notice tone="warn">{t("sdrawer.ttsGemini", { model: modelId })}</Notice>
     {/if}
     {#if wrongKind}
       <Notice tone="warn">{t("sdrawer.wrongKind", { model: modelId, kind: modelKindLabel(wrongKind), wanted: modelKindLabel(wanted) })}</Notice>

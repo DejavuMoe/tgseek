@@ -154,7 +154,7 @@ export function modelTestMode(kind: ModelKind, protocol: Protocol): "live" | "pr
   if (kind === "music" || kind === "video") return "presence";
   if (kind === "realtime" || kind === "moderation") return "none";
   if (kind === "chat" || protocol === "openai" || protocol === "openai-responses") return "live";
-  return protocol === "gemini" && kind !== "tts" && kind !== "decision" ? "live" : "none";
+  return protocol === "gemini" && kind !== "decision" ? "live" : "none";
 }
 
 /** The kind of model a slot takes: the text slots take chat models, each optional slot its own kind. */
