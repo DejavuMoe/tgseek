@@ -49,6 +49,133 @@ export interface ToolAvailability {
 /** Names kept per reason in a tool record; the rest are counted. */
 const EXCLUDED_NAMES_MAX = 60;
 
+// i18n-exempt-begin: patterns matching what models write about their own tools, in each language
+const NEG = "(?:cannot|can't|can not|am unable to|'m unable to|am not able to|'m not able to|unable to|don't|do not|didn't|did not|have no|lack|there(?: is|'s) no|without)";
+const ZH_NEG = "(?:无法|不能|没法|没办法|没有办法|不具备|不支持|没有权限|无权|没有|无)";
+/** A sentence that says something is missing or cannot be done, whether or not `looksLikeToolDenial` knows its wording. */
+const NEGATIVE_SENTENCE = new RegExp(`\\b${NEG}\\b|${ZH_NEG}`, "iu");
+const NOT_A_DENIAL = /\b(?:found|returned|nothing|no (?:results?|matches))\b|找到|搜到|搜索到|检索到|查到|结果/i;
+
+/**
+ * What a reply says when it claims one kind of core tool is missing (DU-113). The core group is never deferred, so these
+ * tools are in front of the model: a reply that denies them is wrong whenever the caller is offered one of them and the
+ * turn has not used one. Each pattern wants the claim about the capability itself ("I can't search the web"), not a
+ * statement about a result ("I searched and found nothing"). Only a trigger: it names tools the caller already has.
+ */
+const CORE_DENIALS: ReadonlyArray<{
+  tools: readonly string[];
+  related: readonly string[];
+  /** The deferred group holding this kind's other tools: a tool of the kind that ran also silences that group's correction. */
+  group?: string;
+  claims: readonly RegExp[];
+}> = [
+  {
+    tools: ["web_search"],
+    related: ["web_fetch_clean", "web_inspect_images"],
+    claims: [
+      new RegExp(`\\b${NEG}\\b[^.?!\\n]{0,40}?\\b(?:web[- ]?search|search(?:ing)? (?:the )?(?:web|internet|online)|browse (?:the )?(?:web|internet)|browsing|internet access|access (?:to )?(?:the )?internet|(?:real[- ]time|live) (?:web )?(?:access|search))\\b`, "i"),
+      new RegExp(`${ZH_NEG}[^，。！？!?\\n]{0,8}?(?:联网|上网|网络搜索|网页搜索|搜索网络|搜索互联网|搜索网页|在线搜索|网上搜索|实时(?:搜索|联网)|搜索功能|搜索工具)`, "u"),
+    ],
+  },
+  {
+    tools: ["memory_search", "memory_save"],
+    related: ["memory_profile", "memory_list", "memory_update", "memory_delete", "session_forget", "session_search"],
+    group: "memory",
+    claims: [
+      new RegExp(`\\b${NEG}\\b[^.?!\\n]{0,20}?\\bmemory (?:tools?|features?|systems?|functions?|capabilit(?:y|ies)|access)\\b`, "i"),
+      new RegExp(`\\b${NEG}\\b(?: have| use)?(?: any| a| the)?(?: persistent| long-term)? memory\\b(?! (?:of|about|for|on|regarding)\\b)`, "i"),
+      new RegExp(`\\b(?:cannot|can't|can not|am unable to|'m unable to|am not able to|'m not able to|unable to|don't|do not) (?:remember|retain|recall|save|store) (?:anything|things|information|facts|details|across|between|previous|past|earlier|prior|from (?:previous|past|earlier|prior)|for (?:later|next time|future))\\b`, "i"),
+      new RegExp(`${ZH_NEG}[^，。！？!?\\n]{0,6}?(?:记忆(?:工具|功能|系统|能力)|长期记忆|持久记忆|记住(?:任何|东西|信息|内容|这些|你|对话|跨)|保存(?:记忆|信息|内容))`, "u"),
+    ],
+  },
+  {
+    tools: ["kb_search"],
+    related: ["kb_list", "kb_read", "kb_write", "kb_import", "kb_share"],
+    group: "knowledge",
+    claims: [
+      new RegExp(`\\b${NEG}\\b[^.?!\\n]{0,30}?\\b(?:access|search|query|read|look (?:in|through|up)|use)\\b[^.?!\\n]{0,12}?\\bknowledge[- ]base\\b`, "i"),
+      new RegExp(`\\b(?:no|without|lack) (?:a |any |the )?knowledge[- ]base (?:tool|access|search)`, "i"),
+      new RegExp(`${ZH_NEG}[^，。！？!?\\n]{0,6}?(?:搜索|检索|查询|访问|查阅|使用|读取)[^，。！？!?\\n]{0,4}?知识库`, "u"),
+    ],
+  },
+  {
+    tools: ["chat_history_search", "chat_history_query"],
+    related: ["session_search", "chat_lookup", "chat_history_export"],
+    group: "history",
+    claims: [
+      new RegExp(`\\b${NEG}\\b[^.?!\\n]{0,30}?\\b(?:access|search|read|see|view|look (?:at|through|up)|retrieve|query)\\b[^.?!\\n]{0,20}?\\b(?:(?:chat|message|conversation) (?:history|logs?|records?)|(?:earlier|previous|past|older) (?:messages|conversations?))\\b`, "i"),
+      new RegExp(`${ZH_NEG}[^，。！？!?\\n]{0,6}?(?:查看|搜索|检索|访问|读取|查询|翻阅|回看)[^，。！？!?\\n]{0,6}?(?:聊天记录|历史消息|历史记录|消息记录|群聊记录|聊天历史|之前的(?:消息|对话)|以前的(?:消息|对话))`, "u"),
+    ],
+  },
+  {
+    tools: ["context_inspect"],
+    related: [],
+    claims: [
+      new RegExp(`\\b${NEG}\\b[^.?!\\n]{0,30}?\\b(?:check|inspect|see|view|list|know|tell|determine|verify|look (?:at|up))\\b[^.?!\\n]{0,15}?(?:\\bmy (?:own |current )?|\\bown |\\bwhat (?:\\w+ ){0,2}|\\bwhich (?:\\w+ ){0,2})(?:capabilit(?:y|ies)|tools|abilities|permissions|settings|configuration|setup|runtime|features)\\b`, "i"),
+      new RegExp(`${ZH_NEG}[^，。！？!?\\n]{0,8}?(?:查看|检查|确认|知道|了解|获取)[^，。！？!?\\n]{0,4}?(?:自己的?|我的|我有哪些|我能用的?|我可用的?|当前可用的?)[^，。！？!?\\n]{0,6}?(?:能力|工具|权限|配置|功能|设置)`, "u"),
+      /不知道(?:我有哪些|自己有哪些|我能用什么|我可以用什么)(?:能力|工具|权限|功能)/u,
+    ],
+  },
+];
+// i18n-exempt-end
+
+/** Whether the turn already used a tool of this kind: the core tools, or any sibling in its deferred group. */
+const kindUsed = (kind: (typeof CORE_DENIALS)[number], called: ReadonlySet<string>) =>
+  [...kind.tools, ...kind.related].some((name) => called.has(name));
+
+/**
+ * The deferred groups a correction must leave alone because the turn used a tool of their kind (DU-113): a model that
+ * called `memory_search` knew it had memory tools, so neither the core check nor the `memory` group is corrected.
+ */
+function usedKindGroups(called: ReadonlySet<string>): ReadonlySet<string> {
+  return new Set(CORE_DENIALS.filter((kind) => kind.group && kindUsed(kind, called)).map((kind) => kind.group!));
+}
+
+/**
+ * Core tools (never deferred) whose absence the reply claims, although the caller is offered them here and the turn
+ * has used none of their kind (DU-113). Names only tools in `offered`: nothing is attached or granted.
+ */
+function coreDenialTools(reply: string, offered: ReadonlySet<string>, called: ReadonlySet<string>): string[] {
+  const out: string[] = [];
+  for (const kind of claimedCoreKinds(reply)) {
+    const names = kind.tools.filter((name) => offered.has(name));
+    if (!names.length) continue;
+    // A turn that already used a tool of that kind knew it had one.
+    if (kindUsed(kind, called)) continue;
+    out.push(...names);
+  }
+  return out;
+}
+
+/** The core kinds whose absence the reply claims, whatever the caller is offered or the turn has used. */
+function claimedCoreKinds(reply: string): Array<(typeof CORE_DENIALS)[number]> {
+  const sentences = replySentences(reply);
+  return CORE_DENIALS.filter((kind) => sentences.some((sentence) => kind.claims.some((pattern) => pattern.test(sentence))));
+}
+
+/** The sentences of a reply (its start and end when long), without those that only report a result. */
+function replySentences(reply: string): string[] {
+  const text = reply.replace(/[\u2018\u2019\u02bc]/g, "'").trim();
+  if (!text) return [];
+  const sample = text.length > 4_000 ? `${text.slice(0, 2_000)}\n${text.slice(-2_000)}` : text;
+  return sample.split(/(?<=[.!?\u3002\uff01\uff1f])\s*|\n+/).filter((sentence) => !NOT_A_DENIAL.test(sentence));
+}
+
+/**
+ * The groups a denial is about. What the reply itself names (its denial sentences, or a core kind it claims missing)
+ * decides alone: a word of the request ("settings" in "do you remember my memory settings?") never adds a group the
+ * reply did not deny, so it cannot revive a kind the turn already used. A generic denial ("I don't have a tool for
+ * that") names nothing, and the request says what it is about.
+ */
+function deniedGroups(reply: string, request: string, known: readonly string[]): string[] {
+  if (!looksLikeToolDenial(reply)) return [];
+  // The sentences the guard knows as denials, and any other sentence of the reply that says something is missing:
+  // "I don't have memory tools. I can't change settings." denies two things, though only the first is a known wording.
+  const denied = [denialSentences(reply), ...replySentences(reply).filter((sentence) => NEGATIVE_SENTENCE.test(sentence))].join("\n");
+  const named = groupsForTopic(denied, known);
+  return named.length || claimedCoreKinds(reply).length ? named : groupsForTopic(request, known);
+}
+
 /** A tool call that threw or whose arguments failed validation (self-learning traces). */
 export interface ToolFailure {
   tool: string;
@@ -378,17 +505,23 @@ export class ToolExecutor {
               })
             : this.runChecked(call, { ...ctx, limits }),
         correctDenial: (reply, request, called) => {
-          if (!looksLikeToolDenial(reply)) return null;
           const offered = this.visibleSpecs(ctx).filter((s) => !allow || allow.has(s.name));
-          const matchedGroups = groupsForTopic(`${request}\n${denialSentences(reply)}`, [...new Set(offered.map((s) => toolGroupOf(s)))]);
+          const matchedGroups = deniedGroups(reply, request, [...new Set(offered.map((s) => toolGroupOf(s)))]);
           const groups: string[] = [];
           const tools: string[] = [];
+          const usedKinds = usedKindGroups(called);
           for (const group of matchedGroups) {
             const groupTools = offered.filter((s) => toolGroupOf(s) === group).map((s) => s.name);
-            // A turn that already used a tool of that group knew it had one: skip that group only.
-            if (!groupTools.length || groupTools.some((name) => called.has(name))) continue;
+            // A turn that already used a tool of that group, or of its core kind, knew it had one: skip that group only.
+            if (!groupTools.length || usedKinds.has(group) || groupTools.some((name) => called.has(name))) continue;
             groups.push(group);
             tools.push(...groupTools);
+          }
+          // The core group is never deferred: a reply that denies one of its tools is checked on its own words.
+          const core = coreDenialTools(reply, new Set(offered.map((s) => s.name)), called).filter((name) => !tools.includes(name));
+          if (core.length) {
+            groups.push(CORE_GROUP);
+            tools.push(...core);
           }
           if (!tools.length) return null;
           return { groups, tools, notice: denialCorrectionNotice(tools) };
@@ -415,22 +548,29 @@ export class ToolExecutor {
       },
       readOnly: (name) => this.lookup(name)?.readOnly === true,
       correctDenial: (reply, request, called) => {
-        if (!looksLikeToolDenial(reply)) return null;
         const { offered, deferred } = this.surface(ctx, lane, keep);
         const known = [...new Set([...offered.map((s) => toolGroupOf(s)), ...deferred.map((item) => item.group)])];
-        const matchedGroups = groupsForTopic(`${request}\n${denialSentences(reply)}`, known);
-        if (!matchedGroups.length) return null;
+        const matchedGroups = deniedGroups(reply, request, known);
+        // The core group is never deferred: a reply that denies one of its tools is checked on its own words.
+        const core = coreDenialTools(reply, new Set(offered.map((s) => s.name)), called);
+        if (!matchedGroups.length && !core.length) return null;
         const groups: string[] = [];
         const tools: string[] = [];
+        const usedKinds = usedKindGroups(called);
         for (const group of matchedGroups) {
           const groupTools = [
             ...offered.filter((s) => toolGroupOf(s) === group).map((s) => s.name),
             ...deferred.filter((item) => item.group === group).flatMap((item) => item.tools),
           ];
-          // A turn that already used a tool of that group knew it had one: skip that group only.
-          if (!groupTools.length || groupTools.some((name) => called.has(name))) continue;
+          // A turn that already used a tool of that group, or of its core kind, knew it had one: skip that group only.
+          if (!groupTools.length || usedKinds.has(group) || groupTools.some((name) => called.has(name))) continue;
           groups.push(group);
           tools.push(...groupTools);
+        }
+        const coreNew = core.filter((name) => !tools.includes(name));
+        if (coreNew.length) {
+          groups.push(CORE_GROUP);
+          tools.push(...coreNew);
         }
         if (!tools.length) return null;
         for (const item of deferred) if (groups.includes(item.group)) this.attach(lane, item.group);
