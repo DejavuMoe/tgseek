@@ -117,11 +117,11 @@ const goalManage = defineTool({
       .describe("Daily window (HH:MM, the service's time zone, may wrap midnight) in which the goal wakes on its own; outside it a timed wakeup waits for the window and events do not wake it. null removes the window"),
     state_md: z.string().max(MAX_GOAL_STATE_BYTES).optional().describe("The complete progress notes to write with update_state"),
   }),
-  anyOf: ["chat", "task", "system"],
+  anyOf: ["task", "system"],
   scopes: ["dm", "chat"],
   phase: 1,
   maxResultChars: 32_000,
-  visible: (ctx) => !!ctx.services.goals && (ctx.caller.isOwner || ctx.caller.caps.has("task") || ctx.caller.caps.has("system") || Boolean(ctx.goalId)),
+  visible: (ctx) => !!ctx.services.goals,
   async execute(args, ctx) {
     const hasTaskPrivilege = ctx.caller.isOwner || ctx.caller.caps.has("task") || ctx.caller.caps.has("system");
     if (!hasTaskPrivilege) {
