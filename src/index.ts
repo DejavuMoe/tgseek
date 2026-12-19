@@ -452,6 +452,7 @@ async function main(): Promise<void> {
     verifyPool: pool,
     auth,
     jobs: scheduler,
+    skills,
     digest,
     web,
     search,
@@ -487,7 +488,7 @@ async function main(): Promise<void> {
   // The approval gate (V22-2): MCP tools on `askTools` and members' requests to the moderators (AD-6) run only once
   // someone who may decide presses Approve; the buttons are persisted tokens and survive a restart.
   const { approvals } = createApprovals({
-    actions, port, settings: repos.settings, auth, mcp, services: () => services, log,
+    actions, db: repos.db, port, settings: repos.settings, auth, mcp, services: () => services, log,
     scrub: (text) => redactOutbound(redact(text)),
   });
   services.approvals = approvals;
