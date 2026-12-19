@@ -3,17 +3,21 @@
  * reads the host's active plugins, a plugin media backend needs a trusted conversation, and a failed background task
  * never reports back an empty message.
  */
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { z } from "zod";
 import { BackgroundTaskManager } from "../src/agent/background";
+import { InboundPipeline } from "../src/agent/inbound";
+import { createSnapshotFor } from "../src/agent/wiring";
+import { AuthService, OwnerDirectory } from "../src/auth";
 import { setDefaultLocale } from "../src/i18n";
 import { LlmRegistry } from "../src/llm/registry";
 import { MultimodalClient } from "../src/llm/multimodal";
-import type { PluginMediaBackend } from "../src/llm/plugin-media";
+import { PluginMediaProviders } from "../src/llm/plugin-media";
 import type { LlmClient } from "../src/llm/types";
 import { PrivacyGuard } from "../src/privacy";
 import { SLOT_DEFAULTS } from "../src/config";
 import { scopeFromKey, type Capability } from "../src/scope";
+import { RuntimeSettings } from "../src/settings";
 import { createToolExecutor } from "../src/tools";
 import { ToolExecutor } from "../src/tools/executor";
 import { JOB_FINISH_TOOL } from "../src/tools/job-finish";
@@ -21,7 +25,8 @@ import { createContextInspectTool } from "../src/tools/inspect";
 import { mediaGenerateSpeech } from "../src/tools/media";
 import { defineTool, ToolError, type ToolContext, type ToolServices } from "../src/tools/types";
 import { runAgentLoop, type ToolRunner } from "../src/llm/agent-loop";
-import { FakeLlm, freshRepos, GROUP_ID, GROUP_SCOPE, groupScope, makePort, makeServices, OWNER_ID, silentLog, toolCtx } from "./helpers";
+import { TaskTracker } from "../src/util/tasks";
+import { FakeLlm, freshRepos, GROUP_ID, GROUP_SCOPE, groupScope, inbound, makePort, makeServices, OWNER_ID, silentLog, toolCtx } from "./helpers";
 
 const cleanup: Array<() => unknown> = [];
 afterEach(async () => {
@@ -376,22 +381,24 @@ const ON = GROUP_SCOPE;
 const OFF = groupScope("-100777");
 const MP3 = Uint8Array.from([0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 0, 0]);
 
-function mediaWorld() {
+function mediaWorld(withStt = false) {
   const repos = freshRepos();
   cleanup.push(() => repos.db.close());
   let calls = 0;
-  const backend: PluginMediaBackend<"tts"> = {
-    id: "edge", name: "Voice box",
-    enabledIn: (scopeKey) => scopeKey === ON,
+  const plugins = new PluginMediaProviders();
+  const backend = { id: "edge", name: "Voice box", enabledIn: (scopeKey: string) => scopeKey === ON };
+  if (withStt) plugins.register("stt", "voice-box", { ...backend, call: async () => ({ text: "hello" }) });
+  plugins.register("tts", "voice-box", {
+    ...backend,
     call: async () => {
       calls++;
       return { bytes: MP3, mime: "audio/mpeg", format: "mp3" };
     },
-  };
+  });
   const llm = new LlmRegistry(repos, silentLog);
   const multimodal = new MultimodalClient(llm, repos, undefined, {
-    plugins: { get: (kind, id) => (kind === "tts" && id === "voice-box" ? (backend as never) : undefined), list: () => [] },
-    pluginFor: (kind) => (kind === "tts" ? "voice-box" : null),
+    plugins,
+    pluginFor: (kind) => (kind === "tts" || (withStt && kind === "stt") ? "voice-box" : null),
   });
   return { repos, multimodal, calls: () => calls };
 }
@@ -428,6 +435,57 @@ describe("MultimodalClient plugin backends", () => {
     expect(w.multimodal.configured("tts")).toBe(true);
     expect(w.multimodal.configured("tts", ON)).toBe(true);
     expect(w.multimodal.configured("tts", OFF)).toBe(false);
+  });
+
+  test("the runtime snapshot lists speech only where the selected plugin is on", () => {
+    const { repos, multimodal } = mediaWorld();
+    const snapshot = createSnapshotFor({
+      settings: new RuntimeSettings(repos.settings), multimodal, sandbox: { canUse: () => false },
+      vault: { configured: false }, playbooks: { list: () => [] }, goals: { store: repos.goals },
+      background: { list: () => [] }, kb: { list: () => [] }, activePlugins: () => 1,
+      kbIndex: { readableFor: (scopeKey) => ({ scopeKey, globalPaths: [] }), mayRead: () => false },
+    });
+    const caller = { id: OWNER_ID, isOwner: true, caps: new Set<Capability>() };
+    const render = (key: string) => snapshot({ scope: scopeFromKey(key), caller, isOwnerDm: false });
+    expect(render(ON)).toContain("Multimodal slots: tts");
+    expect(render(OFF)).toContain("Multimodal slots: none configured");
+  });
+
+  test("a disabled voice plugin cannot wake a turn, load audio or start a voice reply", async () => {
+    const { repos, multimodal } = mediaWorld(true);
+    const { port, fake, channels } = makePort(repos);
+    fake.port.sendMedia = async () => "900";
+    const executor = createToolExecutor(silentLog);
+    const services = makeServices(repos, port, { channels, multimodal, tools: executor });
+    const { admins, timeZone } = services;
+    const auth = new AuthService(repos.acl, admins, new OwnerDirectory(repos.owners));
+    const tasks = new TaskTracker();
+    const llm = new FakeLlm(() => ({ text: "Hello!" }));
+    const noop = async () => {};
+    const pipeline = new InboundPipeline({
+      repos, port, llm, auth, admins, executor, services, tasks, timeZone, log: silentLog,
+      shutdown: new AbortController().signal, compactor: null,
+      verification: { startMemberVerification: noop, startJoinRequestVerification: noop, cancelOnLeave: noop, handleAnswer: noop },
+    });
+    const load = mock(async () => MP3);
+    const speak = spyOn(multimodal, "synthesize");
+    const send = async (key: string, text: string) => {
+      const message = inbound({ chatId: scopeFromKey(key).chatId, text, mentionsSelf: true, kind: "media",
+        attachments: [{ kind: "voice", mime: "audio/mpeg", load }] });
+      repos.settings.ensureChat({ ...message, title: message.chatTitle });
+      repos.settings.updateChatConfig(key, { voiceReply: "always" });
+      await pipeline.handle({ type: "message", message });
+      expect(await tasks.idle(5_000)).toBe(true);
+    };
+    await send(OFF, "");
+    expect(llm.calls).toHaveLength(0);
+    await send(OFF, "Hello");
+    expect(llm.calls).toHaveLength(1);
+    expect(load).not.toHaveBeenCalled();
+    expect(speak).not.toHaveBeenCalled();
+    await send(ON, "");
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(speak).toHaveBeenCalledTimes(1);
   });
 
   test("a running chosen plugin overrides the slot's model: configured, the tool and the call agree where it is off", async () => {

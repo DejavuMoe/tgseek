@@ -975,7 +975,7 @@ export class InboundPipeline {
       const event = { scopeKey: scope.key, text: msg.text, senderId: uid, senderName: sender.name };
       this.background(async () => goals.onInboundMessage(event), "goal event trigger");
     }
-    if (!hasText && !(this.deps.services.multimodal?.configured("stt")
+    if (!hasText && !(this.deps.services.multimodal?.configured("stt", scope.key)
       && (msg.attachments?.some(isAudio) || msg.replyTo?.attachments?.some(isAudio)))) return;
     if (!me) return;
 
@@ -1198,7 +1198,7 @@ export class InboundPipeline {
       );
     }
     const multimodal = deps.services.multimodal;
-    if (multimodal?.configured("stt")) {
+    if (multimodal?.configured("stt", scope.key)) {
       const signal = AbortSignal.any([deps.shutdown, AbortSignal.timeout(TRANSCRIPTION_TIMEOUT_MS)]);
       const audio = [...new Set(attachments.filter(isAudio))];
       for (const attachment of audio.slice(0, MAX_AUDIO_PER_TURN)) {
@@ -1621,7 +1621,7 @@ export class InboundPipeline {
     const { deps } = this;
     const { msg, scope } = t;
     const multimodal = deps.services.multimodal;
-    if (mode === "off" || !ASKED_WAKES.has(t.wake) || !multimodal?.configured("tts")) return;
+    if (mode === "off" || !ASKED_WAKES.has(t.wake) || !multimodal?.configured("tts", scope.key)) return;
     if (mode === "voice" && !msg.attachments?.some(isAudio)) return;
     if (!deps.port.supports(scope.key, "sendMedia", "voice")) return;
     this.background(async () => {

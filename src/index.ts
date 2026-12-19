@@ -419,6 +419,12 @@ async function main(): Promise<void> {
     route: () => proxyRouter.route("webAndPlugins"),
     scrub: redactOutbound,
   });
+  const enabledPluginsFor = (scopeKey: string) => {
+    if (!pluginsRef || !pluginScopesRef) return [];
+    return pluginsRef.status()
+      .filter((p) => p.active && p.source === "installed" && p.category !== "channel" && pluginScopesRef!.isEnabled(p.id, scopeKey))
+      .map((p) => p.id);
+  };
   const snapshotFor = createSnapshotFor({
     settings,
     sandbox,
@@ -431,14 +437,10 @@ async function main(): Promise<void> {
     kbIndex,
     search,
     activePlugins: () => pluginsRef?.status().filter((p) => p.active).length,
-    enabledPluginsFor: (scopeKey) => {
-      if (!pluginsRef || !pluginScopesRef) return [];
-      return pluginsRef.status()
-        .filter((p) => p.active && p.source === "installed" && p.category !== "channel" && pluginScopesRef!.isEnabled(p.id, scopeKey))
-        .map((p) => p.id);
-    },
+    enabledPluginsFor,
   });
   const services: ToolServices = {
+    enabledPluginsFor,
     runtimeInfo: { startedAt, channels: () => channels.health() },
     repos,
     port,
