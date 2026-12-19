@@ -213,15 +213,23 @@ export class LearningEventsRepo {
   /** Newest first. */
   *all(q: LearningEventQuery): Generator<LearningEvent> {
     let beforeId = q.beforeId;
+    let resolvedAt: number | null | undefined;
     for (;;) {
-      const page = this.list({ ...q, beforeId, limit: 200 });
+      const page = this.page({ ...q, beforeId, limit: 200 }, resolvedAt);
       yield* page;
       if (page.length < 200) return;
-      beforeId = page.at(-1)!.id;
+      const last = page.at(-1)!;
+      beforeId = last.id;
+      if (q.byResolution) resolvedAt = last.resolvedAt;
     }
   }
 
   list(q: LearningEventQuery = {}): LearningEvent[] {
+    return this.page(q);
+  }
+
+  private page(q: LearningEventQuery, resolvedAt?: number | null): LearningEvent[] {
+    if (q.byResolution && resolvedAt === undefined && q.beforeId !== undefined) resolvedAt = this.get(q.beforeId)?.resolvedAt;
     const where: string[] = [];
     const params: Record<string, string | number> = { n: Math.max(1, Math.min(q.limit ?? 50, MAX_LIST)) };
     const add = (clause: string, key: string, value: string | number | undefined) => {
@@ -237,7 +245,14 @@ export class LearningEventsRepo {
     const time = q.byResolution ? "resolved_at" : "created_at";
     add(`${time} >= $since`, "since", q.since);
     add(`${time} < $until`, "until", q.until);
-    add("id < $before", "before", q.beforeId);
+    if (resolvedAt === undefined) {
+      add("id < $before", "before", q.beforeId);
+    } else if (resolvedAt === null) {
+      add("resolved_at IS NULL AND id < $before", "before", q.beforeId);
+    } else {
+      params.resolved = resolvedAt;
+      add("(resolved_at IS NULL OR (resolved_at, id) < ($resolved, $before))", "before", q.beforeId);
+    }
     return this.db
       .query<Row, Record<string, string | number>>(
         `SELECT * FROM learning_events ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY ${q.byResolution ? "resolved_at DESC, " : ""}id DESC LIMIT $n`,

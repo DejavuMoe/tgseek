@@ -199,7 +199,7 @@ describe("heartbeat wakeups", () => {
     const third = await f.engine.runGoal(flaky.id, "followup");
     expect(third?.summary).toContain("目标已暂停");
     expect(third?.summary).not.toContain(secret);
-    expect(f.repos.goals.get(flaky.id)).toMatchObject({ status: "paused", nextWakeAt: null });
+    expect(f.repos.goals.get(flaky.id)).toMatchObject({ status: "paused", nextWakeAt: f.clock.now + 5 * MIN });
 
     // Resuming starts the count over: one more failure is a first failure, not the fourth.
     f.engine.update(flaky.id, { status: "active", nextWakeAt: 1 });
