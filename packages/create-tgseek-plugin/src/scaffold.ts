@@ -6,6 +6,7 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isValidPluginId } from "../../../src/sdk/contract/manifest";
 
 export class ScaffoldError extends Error {
   override name = "ScaffoldError";
@@ -14,8 +15,6 @@ export class ScaffoldError extends Error {
 /** The templates live next to `dist/` in the published package and next to `src/` in the repository. */
 export const TEMPLATES_DIR = resolve(dirname(fileURLToPath(import.meta.url)), "..", "templates");
 
-/** Same rule as the host (`PLUGIN_ID_RE`, reserved ids aside). */
-const PLUGIN_ID_RE = /^[a-z][a-z0-9-]{1,31}$/;
 /** Characters that would break a line of source or Markdown, or hide in it: refused in a display name. */
 const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/;
 const TEXT_FILE_RE = /\.(ts|json|md)$|^gitignore$/;
@@ -89,8 +88,8 @@ export function scaffold(options: ScaffoldOptions): ScaffoldResult {
   if (!info) throw new ScaffoldError(`Unknown template "${options.template}". Templates: ${listTemplates(templatesDir).map((entry) => entry.template).join(", ")}.`);
   const dir = resolve(options.dir);
   const id = options.id ?? basename(dir);
-  if (!PLUGIN_ID_RE.test(id)) {
-    throw new ScaffoldError(`"${id}" cannot be a plugin id: use 2 to 32 lower-case letters, digits and dashes, starting with a letter (pass --id to choose one).`);
+  if (!isValidPluginId(id)) {
+    throw new ScaffoldError(`"${id}" cannot be a plugin id: pass --id with a non-reserved name of 2 to 32 lower-case letters, digits and dashes, starting with a letter.`);
   }
   const name = (options.name ?? titleCase(id)).trim();
   if (!name || name.length > 80) throw new ScaffoldError("The display name is 1 to 80 characters.");

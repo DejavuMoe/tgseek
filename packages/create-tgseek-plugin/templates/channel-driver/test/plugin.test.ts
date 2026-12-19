@@ -63,3 +63,14 @@ test("an instance without its secret does not start", async () => {
   const host = await createTestHost(plugin);
   await expect(host.channel({ config })).rejects.toThrow(PluginPermissionError);
 });
+
+test("FP-18 bridge rejects invalid IDs before dispatch", async () => {
+  const channel = await instance();
+  const send = async (id: string, chatId = "42") => channel.adapter.handleWebhook!(post(channel, {
+    chatId, messageId: "1", text: "hi", sender: { id, name: "Ada" },
+  }));
+  expect((await send("Ada Lee")).status).toBe(400);
+  expect((await send("Ada", "a:b")).status).toBe(400);
+  expect(channel.events).toHaveLength(0);
+  expect((await send("Ada@Lee", "a+b!")).status).toBe(200);
+});

@@ -23,6 +23,7 @@ import {
   PLUGIN_ALLOWED_BUILTINS,
   PLUGIN_BUNDLE_EXTERNALS,
   PLUGIN_MAX_BUNDLE_BYTES,
+  PLUGIN_MAX_MANIFEST_BYTES,
   PLUGIN_SCHEMA_VERSION,
   pluginManifestSchema,
   SDK_API_VERSION,
@@ -216,10 +217,13 @@ export async function buildPlugin(options: BuildPluginOptions = {}): Promise<Bui
       throw new PluginBuildError(`definePlugin does not describe an installable plugin: ${issues}`);
     }
     const manifest = parsed.data;
+    const manifestText = `${JSON.stringify(manifest, null, 2)}\n`;
+    if (Buffer.byteLength(manifestText) > PLUGIN_MAX_MANIFEST_BYTES) {
+      throw new PluginBuildError(`The host accepts a manifest of at most ${PLUGIN_MAX_MANIFEST_BYTES} bytes.`);
+    }
     const bundleFile = join(outdir, `${manifest.id}.mjs`);
     rmSync(bundleFile, { force: true });
     renameSync(staging, bundleFile);
-    const manifestText = `${JSON.stringify(manifest, null, 2)}\n`;
     const manifestFile = join(outdir, "plugin.json");
     writeFileSync(manifestFile, manifestText);
     const result: BuildPluginResult = {
@@ -265,20 +269,32 @@ export async function uploadPlugin(build: Pick<BuildPluginResult, "manifestFile"
   const base = URL.parse(options.url);
   if (!base || (base.protocol !== "http:" && base.protocol !== "https:")) throw new PluginBuildError(`Not a console address: ${options.url}`);
   const form = new FormData();
-  form.set("manifest", readFileSync(build.manifestFile, "utf8"));
-  form.set("bundle", new Blob([readFileSync(build.bundleFile)], { type: "text/javascript" }), "plugin.mjs");
+  const manifest = readFileSync(build.manifestFile, "utf8");
+  const bundle = readFileSync(build.bundleFile);
+  form.set("manifest", manifest);
+  form.set("bundle", new Blob([bundle], { type: "text/javascript" }), "plugin.mjs");
   const response = await fetch(new URL("/api/dev/plugins/upload", base), {
     method: "POST",
     headers: { authorization: `Bearer ${options.token}` },
     body: form,
     ...(options.signal ? { signal: options.signal } : {}),
   });
-  const body = (await response.json().catch(() => null)) as { plugin?: UploadResult["plugin"]; error?: string; code?: string } | null;
-  return {
-    ok: response.ok,
-    status: response.status,
-    ...(body?.plugin ? { plugin: body.plugin } : {}),
-    ...(body?.error ? { error: body.error } : {}),
-    ...(body?.code ? { code: body.code } : {}),
-  };
+  const body: unknown = await response.json().catch(() => null);
+  const status = response.status;
+  if (!response.ok) {
+    const failure = z.object({ error: z.string().optional(), code: z.string().optional() }).safeParse(body);
+    return { ok: false, status, ...failure.data };
+  }
+  const receipt = z.object({
+    plugin: z.object({
+      id: z.string(), version: z.string().nullable(), enabled: z.boolean(), active: z.boolean(),
+      sha256: z.string().nullish().default(null), error: z.string().optional(),
+    }),
+  }).safeParse(body);
+  if (!receipt.success) return { ok: false, status, error: "Invalid upload response. Check the console URL." };
+  const { plugin } = receipt.data;
+  if (plugin.id !== JSON.parse(manifest).id || (plugin.sha256 !== null && plugin.sha256 !== sha256(bundle))) {
+    return { ok: false, status, error: "The uploaded plugin ID or bundle SHA-256 does not match the build." };
+  }
+  return { ok: true, status, plugin };
 }

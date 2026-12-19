@@ -974,6 +974,12 @@ describe("web admin management API", () => {
     expect(runs).toEqual([job.id]);
     expect(await (await browser.call(url + "/state")).json()).toMatchObject({ state: { state: { count: 4 } } });
     expect(await (await browser.call(url + "/runs")).json()).toMatchObject({ runs: [{ coverageGaps: [{ area: "测试" }] }] });
+    deps.jobs.isRunning = id => id === job.id;
+    const busy = await browser.call(url + "/state", "DELETE");
+    expect(busy.status).toBe(409);
+    expect(await busy.json()).toMatchObject({ code: "RUN_BUSY" });
+    expect(repos.taskStates.getState(job.id)).not.toBeNull();
+    deps.jobs.isRunning = () => false;
     expect(await (await browser.call(url + "/state", "DELETE")).json()).toEqual({ deleted: true });
     expect(repos.taskStates.getState(job.id)).toBeNull();
     expect((await browser.call(url + "/toggle", "POST", { enabled: false })).status).toBe(200);

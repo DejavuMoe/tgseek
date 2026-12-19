@@ -28,13 +28,14 @@ const instanceConfigSchema = z.object({
   botName: z.string().trim().min(1).max(64).default("Assistant").describe("The name the bot is addressed by"),
 });
 
+const rawId = z.string().regex(/^[A-Za-z0-9_.@!+=-]{1,128}$/);
 const inboundSchema = z.object({
-  chatId: z.string().min(1).max(64).regex(/^[\w.-]+$/),
+  chatId: rawId,
   chatTitle: z.string().max(200).optional(),
   group: z.boolean().default(false),
-  messageId: z.string().min(1).max(64),
+  messageId: rawId,
   text: z.string().max(8000),
-  sender: z.object({ id: z.string().min(1).max(64), name: z.string().min(1).max(100) }),
+  sender: z.object({ id: rawId, name: z.string().min(1).max(100) }),
 });
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
