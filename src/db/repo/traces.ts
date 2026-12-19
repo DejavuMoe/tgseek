@@ -174,6 +174,16 @@ export class TracesRepo {
     return row ? toTrace(row) : null;
   }
 
+  /** The traces with these ids (at most 100), oldest first; ids that no longer exist are skipped. */
+  byIds(ids: readonly number[]): AgentTrace[] {
+    const wanted = [...new Set(ids.filter((id) => Number.isSafeInteger(id) && id > 0))].slice(0, 100);
+    if (wanted.length === 0) return [];
+    return this.db
+      .query<TraceRow, number[]>(`SELECT * FROM agent_traces WHERE id IN (${wanted.map(() => "?").join(",")}) ORDER BY id ASC`)
+      .all(...wanted)
+      .map(toTrace);
+  }
+
   /** Newest first. */
   recent(q: TraceQuery = {}): AgentTrace[] {
     const where: string[] = [];

@@ -34,6 +34,10 @@ export interface LearningEvidence {
   episodes?: number[];
   /** Free text: why the change was proposed. */
   reason?: string;
+  /** A lesson proposal: the live lessons of the same reach it contradicts (ids); approving or applying it retires them as `superseded`. */
+  conflictsWith?: number[];
+  /** Nightly care: the fingerprint of the environment (`environmentFingerprint`) the change was decided under. */
+  environment?: string;
 }
 
 export interface LearningEvent {
