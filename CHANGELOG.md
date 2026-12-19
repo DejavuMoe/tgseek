@@ -6,9 +6,45 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.6.22] - 2026-12-19
+
+Five batches, each with an independent review and regression tests: the optional first-post spam review (schema `v15`), stdio MCP servers confined in the Linux sandbox launcher (DU-82), the approval gate with MCP `askTools` and member requests to moderators (AD-6), tool truth for the core group (DU-113) and the console workbench. `@tgseek/sdk` and `create-tgseek-plugin` stay at `2.6.0`.
+
 ### Added
 
-- Optional per-group spam review of the first three posts per member. Includes a log-only mode and separate delete and permanent ban options. Schema `v15` keeps the message IDs across restarts and deletions.
+- **First-post spam review** (schema `v15`, `spam_review_messages`). Each group can review the first three posts of every member without a wake word: **Off** (default), **Log only**, **Delete** or **Delete and ban**, set in **Agent → Permissions** next to the group's access. Existing history counts, and deleting a reviewed post or restarting does not reset the count. The `guard` model (the `chat` model when unset) reviews under the normal budgets, without tools; only clear advertising at a confidence of 0.95 or more is acted on. A review whose pictures the model could not see, a post that was edited or whose group settings changed meanwhile, and a sender the platform does not confirm as an ordinary member (never an owner, an admin or a bot) are skipped; automatic actions need a driver with public profile lookup, and a ban follows only a successful deletion. Fixed group rules still run first.
+- **Approval gate** (`ApprovalService`, the first part of the `v0.7` approvals). An action that waits for a person is posted as a card with **Approve** and **Decline** buttons: paired, persisted action tokens that last 15 minutes and survive a restart. Pressing either revokes both, a request being decided never runs twice, and the approver's live capabilities are checked again before anything runs. Where the platform has no buttons there is no card and nothing runs. Once decided, the card says who decided and the redacted outcome.
+- **MCP `askTools`**: a server's tools on this list are offered, but every call posts an approval card and runs once only after an operator approves it (an owner; a group's moderators too for a server that grants `mod` in that group; never an ordinary member). Scheduled jobs, goals and background tasks get an unattended refusal. Set through `POST|PATCH /api/mcp/servers` (`askTools`); no migration.
+- **Members can ask the moderators** (AD-6, `mod_request`). In a group where a moderator switched on `allowModRequests` (`mod_config_chat`, off by default), a member who may talk to the bot can ask to pin or unpin a message, delete up to five messages, or mute a member for 1 to 60 minutes; three requests per member every 10 minutes. The target is checked when asked and when approved (never an owner, admin or the bot). The action runs as the approving moderator within their own live limits and is recorded in `moderation_actions` with approver and requester; a delete that removed none or only some messages is recorded as failed with the count. Switching the option off closes pending cards.
+- **Console workbench** (V22-3):
+  - **Agent → Permissions** has four views (access, verification, group rules, effective permissions). **Effective permissions** shows what one person may do in a conversation and which rule each capability comes from (`GET /api/chats/<scopeKey>/effective-permissions`).
+  - **Memory & chats**: **Why didn't the bot reply?** (`GET /api/chats/<scopeKey>/diagnose`: channel, membership, access, wake mode, model and cooldown, budget, group rules, last inbound message) and a recall test per conversation and for the global scope (`GET /api/chats/<scopeKey>/recall`, redacted, use counts untouched). Left conversations without memories are hidden behind a counted toggle.
+  - **Models**: the plugin that serves the `tts`, `stt` or `image` slot is chosen in the slot's row (`GET /api/providers` lists `pluginMediaProviders`; saved as `mediaPlugins`).
+  - **Skills** show use counts, last use and a badge for a waiting draft; a **Learning** ledger entry shows its origin, tools, error classes, conflicts, signals and confidence; **Persona** shows a live preview of the assembled prompt with character and token estimates and keeps its save bar in view.
+  - Plugins show runtime figures and a badge for a newer version, a channel-only driver has no conversation switches, channel settings fields have names in both languages, **Sandbox** follows `?part=` links, the log terminal has three heights and folding filters, and tables and tab rows behave better on narrow screens.
+
+### Changed
+
+- **Stdio MCP servers run in the Linux sandbox launcher** (DU-82). On Linux with a launcher that confirms Landlock, a stdio server runs through `exec-linux --exec` (its argv without a shell, standard input kept), may write only in `<DATA_DIR>/mcp-work/<id>`, reads and runs the toolbox without writing it and cannot reach the key file, the database, plugins or sandbox workspaces; the seccomp filter, no core dumps, the subreaper and supervisor apply, with 128 processes, 1 GiB of memory, no CPU-time limit and nice 10. Its network follows the server's proxy mode: direct, a loopback forwarder to the proxy (also `socks5h://`; the child never sees the proxy or its credentials), or offline when a required proxy is missing or broken. Only a confined server may start `python3` or `uvx` from the toolbox. The launcher is located and probed in one place (`src/sandbox/launcher.ts`) for the sandbox and MCP. Without the launcher or Landlock a server runs unconfined, as before.
+- **Corrections of a reply that claims a core tool is missing** (DU-113). A reply that says `web_search`, memory, `kb_search`, chat history or `context_inspect` is missing while the caller is offered it is sent back once with a line naming only those tools; nothing is granted or attached. A tool of that kind, or of its deferred sibling group, that already ran in the turn silences both checks, and the groups a denial names come from the reply's own denial sentences, not from words of the request.
+
+### Fixed
+
+- **Sandbox shell commands always read `/dev/null`** (DU-82 review): a shell command gets end of input even when the launcher was started with a pipe.
+- **`context_inspect` lists the plugins actually switched on** in the conversation (the live `enabledPluginsFor`, not only the scope table).
+- **Media slots served by a plugin follow the conversation**: a plugin media call needs a trusted conversation (the operator's probe aside), and whether a slot is configured (`MultimodalClient.configured(slot, scopeKey)`) ignores a plugin switched off there, in the tools, the runtime snapshot and inbound voice alike.
+- **A failed background task never reports an empty message.**
+
+### Configuration Changes
+
+- `compose.yaml` has no changes. `@tgseek/sdk` and `create-tgseek-plugin` stay at `2.6.0`, and the `plugins/` revision stays at `d772740`.
+- **Schema `v14` → `v15`** (`spam_review_messages`), an additive migration run at start. Back up `./data` (at least `tgseek.sqlite` and `.secret_key`) before upgrading: `v0.6.21` cannot open a `v15` database.
+- `.env.example` pins the new image. For pinned deployments update `TGSEEK_VERSION` in `.env` before pulling the image and recreating the container.
+
+```diff
+-TGSEEK_VERSION=v0.6.21
++TGSEEK_VERSION=v0.6.22
+```
 
 ## [v0.6.21] - 2026-12-19
 

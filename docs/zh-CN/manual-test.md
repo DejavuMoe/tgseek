@@ -42,8 +42,8 @@
 | 1.1 | `docker compose up -d`，然后 `docker compose logs tgseek` | `tgseek starting`、`generated master key file`、一条 `ADMIN_AUTH_TOKEN: <token>` 横幅、`database ready`（`schemaTo: 15`）、`web admin listening`、带 `"channels":0` 和 `"providers":0` 的 `tgseek ready`。没有任何 JSON 行包含令牌。 |
 | 1.2 ⚠️ | `docker compose exec tgseek id`；`docker inspect -f '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}}' tgseek` | `uid=10001(tgseek) gid=10001(tgseek)`；`true [ALL] [no-new-privileges:true]`。 |
 | 1.3 ⚠️ | `ls -l ./data` | `tgseek.sqlite` 和 `.secret_key`（`-rw-------`，64 个十六进制字符），属主 `10001`。 |
-| 1.4 | `curl -s http://127.0.0.1:8787/api/healthz`；`docker inspect -f '{{.State.Health.Status}}' tgseek` | `{"ok":true,"version":"v0.6.21","setupRequired":true}`；启动宽限期后为 `healthy`。 |
-| 1.5 | `docker compose exec tgseek bun run /app/dist/index.js --version` | `v0.6.21 (<commit>)`。 |
+| 1.4 | `curl -s http://127.0.0.1:8787/api/healthz`；`docker inspect -f '{{.State.Health.Status}}' tgseek` | `{"ok":true,"version":"v0.6.22","setupRequired":true}`；启动宽限期后为 `healthy`。 |
+| 1.5 | `docker compose exec tgseek bun run /app/dist/index.js --version` | `v0.6.22 (<commit>)`。 |
 
 ---
 
@@ -146,6 +146,8 @@
 | 8.7 | 版主问机器人：*“今天群规则处理了什么？”*；再让它关掉链接限制 | 它只列出本群的记录（`mod_rule_log`）；它说明规则要在控制台修改，什么都不改。 |
 | 8.8 | Telegram（`channel-telegram` `2.7.0`）：删除入群和置顶两类服务消息；以频道身份发的消息：删除；取消置顶频道帖子。有人入群；置顶一条消息；小号以自己的频道身份发言；关联频道发帖 | 入群和置顶通知被删除；小号以频道身份发的消息被删除；关联频道的帖子留在群里但被取消置顶。 |
 | 8.9 | 在测试群用返回 `{"kind":"direct","confidence":0.97}` 的模拟守卫模型，四档各用一个新普通账号连续发四条不同消息，不提及机器人。 | 关闭时不调用模型。只记录时前三条有记录，删除档删前三条，封禁档删成功后封禁。未封禁账号的第四条不审。换管理员测试，消息都保留。 |
+| 8.10 ⚠️ | 在支持按钮的平台的测试群里，管理员说*“这里允许管理请求”*。Alt（能对话，没有 `mod`）回复一条消息：*“请让管理员删掉这条，是广告”*；然后连续再请求三次 | 出现带**批准** / **拒绝**的卡片，消息还没被删。Alt 自己按**批准**被拒绝。管理员按**批准**后消息只删一次；再按一次没有作用；卡片写明批准者和结果，`mod_rule_log` 里有批准者和请求者。10 分钟内的第四次请求被拒绝。 |
+| 8.11 ⚠️ | Alt 请求禁言所有者或管理员；然后管理员关闭管理请求，并在一张待处理的卡片上按**批准** | 请求时就被拒绝（没有卡片）。待处理的卡片关闭，不会执行。 |
 
 ---
 
@@ -325,6 +327,8 @@
 | 10.4 ⚠️ | 关闭某个工具，或不为写入工具打开写入开关，然后请求使用 | 该工具不会提供给模型。破坏性工具还需要破坏性开关、**系统与安全 → 通用**中的高危开关，以及仅限所有者私聊的服务器。 |
 | 10.5 | 添加一个 Streamable HTTP 服务器，凭据绑定到 `mcp:<id>` | 同步成功；凭据从不出现在日志或工具结果中。 |
 | 10.6 | stdio 服务器运行时执行 `docker compose stop tgseek` | 子进程随服务一起停止（先 `SIGTERM`，2 秒后 `SIGKILL`）。 |
+| 10.7 ⚠️ | Linux 主机：启动 10.1 的 stdio 服务器，然后在容器里执行 `cat /proc/<子进程 pid>/status`，并让一个工具在自己的文件夹之外写文件（或读取 `/data/.secret_key`）；把网页代理设为 `socks5h://…`，让工具抓取一个网页；再停掉代理并重启这个服务器 | 子进程在启动器下运行（`exec-linux --exec`，`NoNewPrivs: 1`）；在 `<DATA_DIR>/mcp-work/<id>` 之外写文件和读取密钥文件都会失败。抓取经代理完成（子进程只看到 `127.0.0.1`）；代理停掉后服务器离线运行，而不是直连。 |
+| 10.8 ⚠️ | `PATCH /api/mcp/servers/<id>`，内容为 `{"askTools":["echo"]}`；所有者在私聊里让机器人使用 `echo`；然后让一个定时任务调用它 | 出现卡片，工具尚未执行；按**批准**后只执行一次，卡片显示脱敏后的结果；按**拒绝**不执行任何操作。定时运行以无人值守拒绝失败。 |
 
 ---
 
@@ -432,6 +436,7 @@
 | 13.1f | 在某个错误反复出现时打开日志终端（例如密钥错误的服务商，连问三次）；点**折叠重复**；点**复制** | 这个错误只有一行，带 `×3` 和首次出现的时间；页脚写明折叠了多少条重复。关掉折叠后是三行。无论开关，复制出的文本都有三条。 |
 | 13.1e | 查看侧栏；依次从侧栏打开**记忆与会话**、**技能**、**MCP 服务** | 概览之后是三个带标题的分组（对话、助手、系统）。每个链接直接打开对应的标签页，且只有它高亮；地址仍是该标签页原来的地址（`#/agent/memory`、`#/agent/skills`、`#/extensions/mcp`）。 |
 | 13.1d | 把概览页向下滚动，从侧栏打开模型页，再按浏览器的后退 | 模型页从顶部打开；概览页回到原来的滚动位置，数据立即显示。 |
+| 13.1h | **Agent → 权限 → 实际权限**：在一个群里输入一位成员的 id；**记忆与会话**：为一个会话打开**为什么机器人没有回复？**和召回测试；**模型**：为 `tts` 槽位选择一个插件 | 每项能力都写明它来自哪条规则；诊断列出通道、访问、唤醒方式、模型、预算和规则，不含任何消息原文或密钥；召回能找到已保存的记忆且不增加它的使用次数；槽位的插件保存后，重新加载仍然显示。 |
 | 13.2 | `docker compose stop tgseek` | 几秒内出现 `shutdown complete`；退出码 `0`。 |
 | 13.3 | 服务运行时执行 `docker compose exec tgseek bun run /app/dist/index.js --reset-admin` | 打印一次新令牌；所有会话被注销；需要重新设置；通道、凭据和聊天数据不受影响。 |
 | 13.4 ⚠️ | 停止服务，把 `./data/.secret_key` 移走后启动 | 启动以密钥文件错误失败，且**不会**创建新密钥。放回文件后正常启动。 |
