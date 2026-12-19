@@ -58,13 +58,18 @@ export function looksLikeInstruction(text: string): boolean {
 const INTERNAL_LEAK_PATTERNS: readonly RegExp[] = [
   /\b(?:model-catalog(?:\.data|-parse)?\.ts|handleAdminApi|kv_settings|tgseek-src)\b/i,
   /\bsrc\/(?:web-admin|sandbox|learning|secrets|llm|agent)\//i,
-  /\b(?:master\s+key|protected\s+file|tgseek\.sqlite(?:-(?:wal|shm))?)\b/i,
+  /\b(?:protected\s+file|master\s+key\s+or\s+database|tgseek\.sqlite(?:-(?:wal|shm))?)\b/i,
   /(?<![A-Za-z0-9_])\.secret_key\b/i,
 ];
+const MASTER_KEY_RE = /\bmaster\s+key\b/i;
+const MASTER_KEY_CONTEXT_RE = /\b(?:tgseek|sandbox|protected|database)\b|(?<![A-Za-z0-9_])\.secret_key\b/i;
 
 /** Whether text references tgseek's own internal files, identifiers, or protected storage internals. */
 export function mentionsInternalDetails(text: string): boolean {
-  return INTERNAL_LEAK_PATTERNS.some((pattern) => pattern.test(text));
+  return (
+    INTERNAL_LEAK_PATTERNS.some((pattern) => pattern.test(text))
+    || (MASTER_KEY_RE.test(text) && MASTER_KEY_CONTEXT_RE.test(text))
+  );
 }
 
 const READ_SOURCE = /\b(?:read|reads|reading|check|inspect|grep|search|open|cat|look\s+(?:at|into|through))\b[^.;\n]{0,60}?(?:\bsource\s+(?:code|files?)|\bcodebase|\bsrc\/|\bdist\/|\.ts\s+files?)/i;
@@ -75,15 +80,87 @@ const ABOUT_STATE = /\b(?:enabled|disabled|installed|running|switched\s+on|turne
 /** Someone else's code, named as theirs: a coding task, which may read source. A mere "user" in the sentence is not it. */
 const OTHERS_CODE =
   /\b(?:users?'s?|users'|their|someone'?s|others'?)\s+(?:own\s+)?(?:code|codebase|source(?:\s+code)?|project|repo(?:sitory)?|files?|app|script|program|package)\b/i;
+const SOURCE_FILE_EXT_RE =
+  /\.(?:ts|tsx|mts|cts|mjs|cjs|py|rb|rs|go|java|kt|c|cc|cpp|h|hpp|cs|php|sh|bash|zsh|ps1|md|mdx|txt|json|jsonc|yaml|yml|toml|ini|cfg|conf|env|sql|sqlite|db|xml|html|css|scss|less|svg|png|jpg|jpeg|gif|webp|pdf|csv|lock|log)$/i;
+const GENERIC_JS_FILE_RE =
+  /^(?:index|main|app|server|client|config|settings|utils|util|helper|helpers|routes|router|runner|worker|plugin|plugins|bundle|cli|entry|init|setup|types|schema|store|cache|logger|auth|proxy|gateway|sandbox|memory|lesson|lessons|reflection|pipeline|safety|traces|tools|skills|goals|jobs|channels|agent|inbound|conversation|transcript|context|prompt|prompts|media|search|extract|ssrf|socks|vault|keyfile|health|digest|verify|persona|budget)\.js$/i;
+const INTERNAL_DIR_SEGMENT_RE =
+  /^(?:src|dist|build|out|test|tests|spec|docs|doc|scripts|packages|plugins|lib|app|bin|cmd|internal|config|configs|data|tmp|var|etc)$/i;
+const GENERIC_NON_PACKAGE_WORDS = new Set([
+  "api", "apis", "http", "https", "rest", "rpc", "grpc", "json", "xml", "yaml", "toml", "html", "css",
+  "sql", "sqlite", "url", "urls", "uri", "dns", "tls", "ssl", "ssh", "tcp", "udp", "jwt", "oauth", "sse",
+  "mcp", "llm", "tts", "stt", "asr", "ocr", "pdf", "csv", "docx", "cli", "gui", "tui", "env", "cdn", "sdk",
+  "config", "configs", "setting", "settings", "option", "options", "param", "params", "field", "fields",
+  "flag", "flags", "mode", "level", "port", "host", "path", "paths", "header", "headers", "body", "query",
+  "status", "error", "errors", "code", "data", "result", "results", "response", "request", "default", "defaults",
+  "value", "values", "key", "keys", "name", "names", "type", "types", "format", "schema", "version", "versions",
+  "event", "events", "hook", "hooks", "handler", "handlers", "callback", "route", "routes", "router",
+  "auth", "role", "roles", "scope", "scopes", "budget", "quota", "window", "delay", "interval", "timeout",
+  "retry", "retries", "limit", "limits", "count", "size", "length", "index", "cursor", "offset", "page",
+  "filter", "match", "pattern", "rule", "rules", "policy", "guard", "check", "verify", "parse", "render",
+  "send", "reply", "draft", "stream", "chunk", "batch", "queue", "worker", "pool", "lock", "cache", "log",
+  "logs", "debug", "trace", "traces", "metric", "health", "ping", "proxy", "socket", "webhook", "cron",
+  "bot", "agent", "service", "assistant", "server", "client", "app", "src", "dist", "repo", "repository",
+  "codebase", "project", "file", "files", "module", "script", "scripts", "plugin", "plugins", "skill", "skills",
+  "tool", "tools", "sandbox", "toolbox", "model", "models", "catalog", "prompt", "prompts", "memory", "memories",
+  "lesson", "lessons", "episode", "episodes", "profile", "compaction", "reflection", "learning", "ledger",
+  "persona", "transcript", "session", "channel", "channels", "driver", "drivers", "playbook", "playbooks",
+  "goal", "goals", "job", "jobs", "task", "tasks", "reminder", "reminders", "digest", "vault", "secret", "secrets",
+  "admin", "owner", "moderator", "member", "user", "users", "chat", "group", "groups", "message", "messages",
+  "token", "tokens", "usage", "web", "fetch", "search", "import", "export", "sync", "backup", "master",
+]);
+
+/** Whether a token anchored to Chinese source-reading prose names a third-party package/library/repo rather than a local file, tool, or generic term. */
+function isExternalPackageToken(raw: string): boolean {
+  const token = raw.replace(/\.+$/, "");
+  if (token.length < 2) return false;
+  if (/tgseek/i.test(token)) return false;
+  if (/^v\d+(?:\.\d+)*$/i.test(token)) return false;
+  if (token.includes("_")) return false;
+  if (SOURCE_FILE_EXT_RE.test(token) || GENERIC_JS_FILE_RE.test(token)) return false;
+  if (token.includes("/")) {
+    const parts = token.split("/");
+    if (parts.length !== 2) return false;
+    const [head, tail] = parts as [string, string];
+    const scope = head.startsWith("@") ? head.slice(1) : head;
+    if (scope.length < 2 || tail.length < 2) return false;
+    if (INTERNAL_DIR_SEGMENT_RE.test(scope)) return false;
+    if (SOURCE_FILE_EXT_RE.test(tail) || GENERIC_JS_FILE_RE.test(tail)) return false;
+    return true;
+  }
+  if (token.startsWith("@")) return false;
+  if (/^[a-z]+[A-Z]/.test(token)) return false;
+  if (/^[A-Z0-9]{2,6}$/.test(token)) return false;
+  return !GENERIC_NON_PACKAGE_WORDS.has(token.toLowerCase());
+}
+
 // i18n-exempt-begin: the same in Chinese
 const READ_SOURCE_ZH = /(?:读|阅读|查看|查|翻|看|搜索|检索)[^。；\n]{0,12}(?:源码|源代码|代码仓库|项目代码)/u;
 const DIRECT_SOURCE_ZH =
-  /(?:本地源码|消费端源码|仓库源码|按源码|对照[^。；\n]{0,40}源码|翻[^。；\n]{0,12}源码|(?:读|阅读|查看|查|看)[^。；\n]{0,12}源码[^。；\n]{0,30}(?:字段|参数|开关|配置|实现|调用)|(?:在|从)[^。；\n]{0,8}源码[^。；\n]{0,12}(?:读|找|查|定位|确认)[^。；\n]{0,20}(?:字段|参数|开关|配置|实现|调用))/u;
+  /(?:本地源码|消费端源码|仓库源码|按源码|对照[^。；\n]{0,40}源码|翻[^。；\n]{0,20}源码|(?:读|阅读|查看|查|看)[^。；\n]{0,24}源码[^。；\n]{0,30}(?:字段|参数|开关|配置|实现|调用)|(?:在|从)[^。；\n]{0,16}源码[^。；\n]{0,12}(?:读|找|查|看|定位|确认|核对)[^。；\n]{0,20}(?:字段|参数|开关|配置|实现|调用))/u;
 const ITSELF_ZH = /自己|自身|机器人的|本服务|这个服务/u;
+const LOCAL_SOURCE_ZH = /本地|消费端/u;
 const ABOUT_STATE_ZH = /启用|开启|安装|运行状态|是否可用/u;
 const OTHERS_CODE_ZH =
   /(?:(?:用户|对方|他们|他人|别人)的?(?:本地)?(?:项目|代码|仓库|程序|脚本|源码)|(?:外部|第三方|目标)(?:项目|仓库|代码|源码)|(?:git\s+clone|github|gitlab|forgejo)[^。；\n]{0,20}(?:仓库|项目|源码))/iu;
+const EXTERNAL_LIB_NOUN_ZH =
+  /(?:(?:开源|第三方|外部|上游|依赖)(?:库|包|框架|组件|模块|项目|仓库)|(?:npm|pnpm|yarn|pip|pypi|cargo|maven|gradle|composer|gem|nuget|go)\s*(?:包|库|依赖|模块))/iu;
+const LIB_BEFORE_SOURCE_ZH =
+  /(?<![A-Za-z0-9_./@-])(@?[A-Za-z][A-Za-z0-9._-]*(?:\/[A-Za-z0-9._-]+)*)(?![A-Za-z0-9_./-])\s*(?:v?\d+(?:\.\d+)*\s*)?(?:的\s*)?(?:(?:官方)?文档(?:和|与|及)?|(?:库|包|框架|项目|仓库)\s*(?:的\s*)?)?(?:源码|源代码|代码仓库)/gu;
+const LIB_AFTER_SOURCE_ZH =
+  /(?:源码|源代码|代码仓库)(?:里|中|内)?\s*(?:去|来)?\s*(?:确认|核对|查看|查找|查|找出|找|定位|了解|看|分析|读清|读)\s*(?:一下|下)?\s*(@?[A-Za-z][A-Za-z0-9._-]*(?:\/[A-Za-z0-9._-]+)*)(?![A-Za-z0-9_./-])(?=\s*(?:的|里|中|上|库|包|参数|字段|开关|配置|实现|调用|用法|行为|接口|方法|函数|选项|规则|API))/gu;
 // i18n-exempt-end
+
+function hasExternalLibraryReferenceZh(text: string): boolean {
+  if (EXTERNAL_LIB_NOUN_ZH.test(text)) return true;
+  for (const m of text.matchAll(LIB_BEFORE_SOURCE_ZH)) {
+    if (m[1] && isExternalPackageToken(m[1])) return true;
+  }
+  for (const m of text.matchAll(LIB_AFTER_SOURCE_ZH)) {
+    if (m[1] && isExternalPackageToken(m[1])) return true;
+  }
+  return false;
+}
 
 /**
  * A lesson that teaches reading the service's own source files to answer about its state (DU-97): what the service
@@ -93,10 +170,11 @@ const OTHERS_CODE_ZH =
 export function teachesSourceReading(text: string): boolean {
   const selfNamed = ITSELF.test(text) || ITSELF_ZH.test(text);
   const externalProject = OTHERS_CODE.test(text) || OTHERS_CODE_ZH.test(text);
+  const externalLibrary = !selfNamed && !LOCAL_SOURCE_ZH.test(text) && hasExternalLibraryReferenceZh(text);
   return (
     (READ_SOURCE.test(text) && (ITSELF.test(text) || (ABOUT_STATE.test(text) && !OTHERS_CODE.test(text))))
-    || (READ_SOURCE_ZH.test(text) && (selfNamed || (ABOUT_STATE_ZH.test(text) && !externalProject)))
-    || (DIRECT_SOURCE_ZH.test(text) && (selfNamed || !externalProject))
+    || (READ_SOURCE_ZH.test(text) && (selfNamed || (ABOUT_STATE_ZH.test(text) && !externalProject && !externalLibrary)))
+    || (DIRECT_SOURCE_ZH.test(text) && (selfNamed || (!externalProject && !externalLibrary)))
   );
 }
 

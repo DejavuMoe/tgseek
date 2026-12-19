@@ -151,9 +151,7 @@ export class TracesRepo {
           until: at,
         });
       const wanted = normalizeTraceSummary(summary);
-      const existing = recent.find(
-        (row) => (turn !== null && row.turn_id === turn) || normalizeTraceSummary(row.summary) === wanted,
-      );
+      const existing = recent.find((row) => normalizeTraceSummary(row.summary) === wanted);
       if (existing) return toTrace(existing);
     }
     const row = this.db
