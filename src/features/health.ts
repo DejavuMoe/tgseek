@@ -155,8 +155,26 @@ export function healthHints(deps: HealthDeps): HealthHint[] {
   if (search && search.provider === null) hints.push({ code: "search_off", ...(search.problem ? { problem: search.problem } : {}) });
   for (const instance of repos.channels.list()) {
     if (!instance.enabled) continue;
-    for (const problem of driverProblems(instance.status)) {
+    const problems = driverProblems(instance.status);
+    for (const problem of problems) {
       hints.push({ code: "channel_problem", instanceId: instance.id, problem: problem.code, message: problem.message });
+    }
+    const state = instance.status?.state;
+    if (problems.length === 0 && (state === "reconnecting" || state === "error")) {
+      const detail =
+        typeof instance.status?.error === "string" && instance.status.error.trim()
+          ? instance.status.error.trim()
+          : typeof instance.status?.lastError === "string" && instance.status.lastError.trim()
+            ? instance.status.lastError.trim()
+            : state === "reconnecting"
+              ? "Channel is reconnecting after repeated failures."
+              : "Channel reported an error state.";
+      hints.push({
+        code: "channel_problem",
+        instanceId: instance.id,
+        problem: state,
+        message: redact(detail).slice(0, MAX_PROBLEM_CHARS),
+      });
     }
   }
   if (repos.jobs && repos.taskStates) {
