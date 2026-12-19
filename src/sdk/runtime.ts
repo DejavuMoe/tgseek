@@ -208,6 +208,7 @@ const MediaSocket = WebSocket as unknown as ChannelWebSocketConstructor;
 const wsReadyState = Object.getOwnPropertyDescriptor(WebSocket.prototype, "readyState")?.get;
 const wsClose = WebSocket.prototype.close;
 const wsClosed = WebSocket.CLOSED;
+const eventIsTrusted = Object.getOwnPropertyDescriptor(Event.prototype, "isTrusted")?.get;
 const etAddEventListener = EventTarget.prototype.addEventListener;
 const etRemoveEventListener = EventTarget.prototype.removeEventListener;
 
@@ -246,28 +247,23 @@ function createMediaWebSocket(
         throw new PluginToolError("Could not open the media WebSocket.");
       }
       sockets.add(socket);
-      const native: boolean = socket instanceof MediaSocket;
-      const add = native ? etAddEventListener : socket.addEventListener;
-      const remove = native ? etRemoveEventListener : socket.removeEventListener;
+      // Only the captured constructor runs here. Mock sockets live in the separate test host.
       const stop = () => {
         try {
-          if (native) wsClose.call(socket);
-          else socket.close();
+          wsClose.call(socket);
         } catch { /* One failed close must not interrupt teardown of the other sockets. */ }
       };
       const release = (event: Event) => {
-        if (native) {
-          if (!event.isTrusted) return;
-          if (wsReadyState ? wsReadyState.call(socket) !== wsClosed : event.type !== "close") return;
-        } else if (socket.readyState !== wsClosed) return;
+        if (!(eventIsTrusted ? eventIsTrusted.call(event) : event.isTrusted)) return;
+        if (wsReadyState ? wsReadyState.call(socket) !== wsClosed : event.type !== "close") return;
         sockets.delete(socket);
         etRemoveEventListener.call(signal, "abort", stop);
-        remove.call(socket, "close", release);
-        remove.call(socket, "error", release);
+        etRemoveEventListener.call(socket, "close", release);
+        etRemoveEventListener.call(socket, "error", release);
       };
       etAddEventListener.call(signal, "abort", stop, { once: true });
-      add.call(socket, "close", release);
-      add.call(socket, "error", release);
+      etAddEventListener.call(socket, "close", release);
+      etAddEventListener.call(socket, "error", release);
       return socket;
     },
   };
