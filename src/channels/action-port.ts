@@ -37,6 +37,11 @@ export interface SendOptions {
    * title): the text is HTML only, and nothing in it is read as Markdown.
    */
   markdown?: boolean;
+  /**
+   * The id of the streamed preview (`sendDraft`) this message finalizes: passed to the port with the first chunk only,
+   * so a driver that turns its preview into the final message adopts exactly that draft (OP-49).
+   */
+  draftId?: number;
 }
 
 export interface RichMarkdownOptions extends SendOptions, TableOptions {
@@ -251,6 +256,7 @@ export class ActionPort {
         threadId: opts.threadId,
         silent: opts.silent,
         buttons: first ? opts.buttons : undefined,
+        draftId: first ? opts.draftId : undefined,
       };
       let id: string;
       try {
@@ -277,6 +283,7 @@ export class ActionPort {
         threadId: opts.threadId,
         silent: opts.silent,
         buttons: first ? opts.buttons : undefined,
+        draftId: first ? opts.draftId : undefined,
       });
       ids.push(id);
       if (opts.record !== false) this.recordOutgoing(target.port, scopeKey, id, chunk, first ? opts.replyTo : undefined, "text", opts.threadId);
@@ -336,7 +343,7 @@ export class ActionPort {
       return ids;
     }
     if (opts.record !== false) this.recordOutgoing(port, scopeKey, messageId, this.plainOf(format, first), opts.replyTo, "text", opts.threadId);
-    return this.sendChunks(target, rest, { ...opts, replyTo: undefined, buttons: undefined }, [messageId]);
+    return this.sendChunks(target, rest, { ...opts, replyTo: undefined, buttons: undefined, draftId: undefined }, [messageId]);
   }
 
   async deleteMessage(scopeKey: string, messageId: string): Promise<boolean> {

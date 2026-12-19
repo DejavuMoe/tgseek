@@ -97,12 +97,14 @@ export {
   ConnectorTooLargeError,
   PluginBudgetError,
   PluginHttpError,
+  PluginLlmError,
   PluginPermissionError,
   PluginScopeError,
   PluginStorageError,
   PluginToolError,
   ReadOnlyViolationError,
 } from "./errors";
+export type { PluginLlmErrorClass, PluginLlmErrorOptions } from "./errors";
 
 // The manifest: what `plugin.json` holds and how permissions are compared.
 export {
@@ -125,6 +127,8 @@ export {
   pluginPermissionsSchema,
   RESERVED_COMMANDS,
   RESERVED_PLUGIN_IDS,
+  RESERVED_TOOL_PREFIXES,
+  isValidPluginToolName,
   SDK_API_VERSION,
   SDK_MIN_CORE_VERSION,
   SDK_VERSION,
@@ -199,6 +203,16 @@ export type {
   PluginSearchProvider,
   PluginSearchQuery,
   PluginSearchResult,
+  PluginAudioFormat,
+  PluginTtsRequest,
+  PluginTtsResult,
+  PluginTtsProvider,
+  PluginSttRequest,
+  PluginSttResult,
+  PluginSttProvider,
+  PluginImageRequest,
+  PluginImageResult,
+  PluginImageProvider,
   PluginSecrets,
   PluginSendOptions,
   PluginSkillSpec,

@@ -1197,6 +1197,7 @@ describe("web admin management API", () => {
       episodeMode: "summary", kbAutoRetrieve: true, kbMaxChunks: 50000, defaultLocale: "zh-CN",
       search: { mode: "off", backend: null, baseUrl: null, allowPrivateNetwork: false, secret: null, plugin: null, maxResults: 5, access: "all" },
       nativeSearchProviders: {},
+      mediaPlugins: { tts: null, stt: null, image: null },
       pluginDevMode: false,
     } });
     const proxy = "socks5h://relay:proxy-pass-123@10.0.0.2:1080";

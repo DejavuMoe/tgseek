@@ -22,7 +22,7 @@ import { runAgentLoop } from "../llm/agent-loop";
 import { redact } from "../logger";
 import type { PlaybookContext } from "../playbooks/types";
 import { HOOK_DROPPED, HOOK_SKIPPED, type CommandInvocation } from "../plugins/hooks";
-import { COMMAND_NAME_RE, PLATFORM_ID_RE, PLAYBOOK_ID_RE, PLUGIN_ID_RE, RESERVED_COMMANDS, TOOL_NAME_RE } from "../plugins/ids";
+import { COMMAND_NAME_RE, isValidPluginToolName, PLATFORM_ID_RE, PLAYBOOK_ID_RE, PLUGIN_ID_RE, PROVIDER_ID_RE, RESERVED_COMMANDS, RESERVED_TOOL_PREFIXES, TOOL_NAME_RE } from "../plugins/ids";
 import { effectiveRisk, hostAllowed, normalizePermissions, permits, type PermissionGrant, type PluginManifest } from "../plugins/permissions";
 import { parseScopeKey } from "../scope";
 import { channelConsumer, isSecretConsumerAllowed, pluginConsumer, SecretVaultError, type SecretsVault } from "../secrets/vault";
@@ -245,6 +245,52 @@ function createPluginApi(
   const missing = (what: string) => new Error(`plugin ${pluginId}: ${what} is not available in this runtime`);
   /** A kernel without the host (a minimal test kernel) has no per-conversation switch. */
   const enabledIn = (scopeKey: string): boolean => !lifetime.signal.aborted && (!host || host.scopes.isEnabled(pluginId, scopeKey));
+  /** A plugin tool may never take a name of a core tool family (`RESERVED_TOOL_PREFIXES`, SDK 2.6.0). */
+  const checkToolName = (name: unknown, what: string): void => {
+    if (typeof name !== "string" || !isValidPluginToolName(name)) {
+      const reserved = typeof name === "string" ? RESERVED_TOOL_PREFIXES.find((prefix) => name.startsWith(prefix)) : undefined;
+      throw new Error(`plugin ${pluginId}: ${what} ${String(name)}: ${reserved ? `the prefix ${reserved} is reserved for core tools` : "invalid name"}`);
+    }
+  };
+  /**
+   * A speech, transcription or image backend (DU-31), registered the way a search backend is: the permission
+   * `provider:<kind>`, the plugin's read-only HTTP as the operator's choice, its conversation switch, its lifetime.
+   * The core checks, meters and records each call (`MultimodalClient`); nothing it returns is trusted here.
+   */
+  const mediaProvider = (kind: "tts" | "stt" | "image", provider: unknown): void => {
+    requireOpen(lifetime.signal);
+    allow("automation", `provider:${kind}`);
+    if (!host?.media) throw missing(`the ${kind} provider registry`);
+    const method = kind === "tts" ? "synthesize" : kind === "stt" ? "transcribe" : "generate";
+    const backend = provider as { id?: unknown; name?: unknown; voices?: unknown } & Record<string, unknown>;
+    if (typeof backend?.name !== "string" || !backend.name.trim() || typeof backend[method] !== "function") {
+      throw new Error(`plugin ${pluginId}: a ${kind} provider needs a name and a ${method} function`);
+    }
+    if (backend.id !== undefined && (typeof backend.id !== "string" || !PROVIDER_ID_RE.test(backend.id))) {
+      throw new Error(`plugin ${pluginId}: invalid ${kind} provider id ${String(backend.id)}`);
+    }
+    let voices: string[] | undefined;
+    if (kind === "tts" && backend.voices !== undefined) {
+      if (!Array.isArray(backend.voices) || backend.voices.length > 200 || backend.voices.some((voice) => typeof voice !== "string" || !voice.trim() || voice.length > 80)) {
+        throw new Error(`plugin ${pluginId}: a tts provider lists at most 200 voices of 1 to 80 characters`);
+      }
+      voices = [...new Set(backend.voices.map((voice: string) => voice.trim()))];
+    }
+    const run = backend[method] as (request: unknown, context: { http: PluginHttp; signal: AbortSignal }) => Promise<unknown>;
+    const media = host.media;
+    ctx.effect(() => media.register(kind, pluginId, {
+      id: typeof backend.id === "string" ? backend.id : "default",
+      name: oneLine(backend.name as string, 60),
+      ...(voices ? { voices } : {}),
+      enabledIn,
+      call: (request: unknown, signal: AbortSignal) => {
+        if (!lifetime.active()) throw new PluginToolError(`The ${kind} plugin is not active.`);
+        // The operator chose this plugin for the slot: it uses the credentials released to it, read-only.
+        return lifetime.track(() => run.call(provider, { ...(request as object) }, { http: httpFor(true), signal: AbortSignal.any([signal, lifetime.signal]) }));
+      },
+    }), `provider:${kind}`);
+    contributions.providers.push(kind);
+  };
   const conversation = (scopeKey: string) => {
     const scope = typeof scopeKey === "string" ? parseScopeKey(scopeKey) : null;
     if (!scope) throw new PluginToolError(`Invalid scopeKey: ${String(scopeKey)}`);
@@ -629,9 +675,21 @@ function createPluginApi(
           },
         }), `provider:kb-importer:${String(importer.id)}`);
         contributions.providers.push(`kb-importer:${String(importer.id)}`);
+      } else if (kind === "tts" || kind === "stt" || kind === "image") {
+        mediaProvider(kind, provider);
       } else {
         throw new Error(`plugin ${pluginId}: unknown provider kind ${String(kind)}`);
       }
+    },
+
+    ttsProvider(provider) {
+      mediaProvider("tts", provider);
+    },
+    sttProvider(provider) {
+      mediaProvider("stt", provider);
+    },
+    imageProvider(provider) {
+      mediaProvider("image", provider);
     },
 
     webhook(handler) {
@@ -652,6 +710,7 @@ function createPluginApi(
     tool(spec) {
       requireOpen(lifetime.signal);
       if (typeof spec?.name !== "string") throw new Error(`plugin ${pluginId}: a tool needs a name`);
+      checkToolName(spec.name, "tool");
       allow("tools", spec.name);
       const internal = wrapPluginTool(spec as PluginToolSpec, pluginId, { ...lifetime, enabledIn }, { storageFor: (scopeKey) => storageFor(scopeKey, "chat"), httpFor });
       ctx.tools.registerOn(ctx, internal);
@@ -749,6 +808,7 @@ function createPluginApi(
         context: (base) => createInstanceContext(ctx, pluginId, grant, base, lifetime),
         // A channel tool lives as long as both the plugin and its instance.
         wrapTool: (spec, base) => {
+          checkToolName(spec?.name, `channel ${driver.platform} tool`);
           const signal = combineSignals(lifetime.signal, base.signal);
           return wrapPluginTool(spec, pluginId, {
             signal, active: () => lifetime.active() && !signal.aborted, track: lifetime.track, enabledIn,

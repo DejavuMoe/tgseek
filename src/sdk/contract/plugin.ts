@@ -172,7 +172,10 @@ export interface PluginToolImages {
 }
 
 export interface PluginToolSpec<S extends z.ZodObject = z.ZodObject> {
-  /** `^[a-z][a-z0-9_]{2,47}$`, not `sys_*`, unique across core and plugins, listed in `permissions.tools`. */
+  /**
+   * `^[a-z][a-z0-9_]{2,47}$`, unique across core and plugins, listed in `permissions.tools`, and not starting with a
+   * prefix of `RESERVED_TOOL_PREFIXES` (`sys_`, `mod_`, `memory_`, … since SDK 2.6.0).
+   */
   name: string;
   description: string;
   /** Arguments the model must send; unknown keys are stripped. */
@@ -510,6 +513,94 @@ export interface PluginSearchProvider {
   search(query: PluginSearchQuery, ctx: { http: PluginHttp; signal: AbortSignal }): Promise<PluginSearchResult[]>;
 }
 
+// ---------------------------------------------------------------- media providers (SDK 2.6.0, DU-31)
+
+/** Audio formats a speech provider may answer with. */
+export type PluginAudioFormat = "mp3" | "opus" | "wav";
+
+/** What the core asks a speech provider for. The text has registered secrets masked. */
+export interface PluginTtsRequest {
+  text: string;
+  /** A voice the provider listed in `voices`, or the operator's voice; absent: the provider's default. */
+  voice?: string;
+  /** Default `mp3`. The provider may answer with another of the three formats and say so in `format`. */
+  format?: PluginAudioFormat;
+  /** Speaking rate, 1 being normal. */
+  speed?: number;
+}
+
+export interface PluginTtsResult {
+  /** The audio itself: at most 16 MiB, and the bytes must really be of `format`. */
+  bytes: Uint8Array;
+  /** `audio/mpeg`, `audio/ogg` or `audio/wav`. */
+  mime: string;
+  format: PluginAudioFormat;
+}
+
+/**
+ * A speech backend (`permissions.automation`: `provider:tts`): the operator may choose it for the `tts` slot. Like a
+ * search provider it has the plugin's read-only HTTP and no tools; the core meters each call and checks what comes back.
+ */
+export interface PluginTtsProvider {
+  /** `^[a-z][a-z0-9-]{0,31}$`, recorded as the model of the call; default `default`. */
+  id?: string;
+  /** Shown in the console where the operator picks the backend. */
+  name: string;
+  /** Voices the provider has; a request names one of them or none. */
+  voices?: readonly string[];
+  synthesize(request: PluginTtsRequest, ctx: { http: PluginHttp; signal: AbortSignal }): Promise<PluginTtsResult>;
+}
+
+/** What the core asks a transcription provider for: one voice message or audio file, at most 10 MiB. */
+export interface PluginSttRequest {
+  bytes: Uint8Array;
+  /** `audio/ogg`, `audio/mpeg`, … */
+  mime: string;
+  filename?: string;
+  /** The language of the audio when it is known (`en`, `zh`). */
+  language?: string;
+}
+
+export interface PluginSttResult {
+  /** The transcript; registered secrets are masked in it before anyone reads it. */
+  text: string;
+  /** The language the provider heard. */
+  language?: string;
+}
+
+/** A transcription backend (`permissions.automation`: `provider:stt`) the operator may choose for the `stt` slot. */
+export interface PluginSttProvider {
+  /** `^[a-z][a-z0-9-]{0,31}$`, recorded as the model of the call; default `default`. */
+  id?: string;
+  name: string;
+  transcribe(request: PluginSttRequest, ctx: { http: PluginHttp; signal: AbortSignal }): Promise<PluginSttResult>;
+}
+
+/** What the core asks an image provider for. The prompt has registered secrets masked. */
+export interface PluginImageRequest {
+  prompt: string;
+  /** `1024x1024`, when the caller named a size. */
+  size?: string;
+  /** `16:9`, when the caller named a shape. */
+  aspectRatio?: string;
+}
+
+export interface PluginImageResult {
+  /** A GIF, JPEG, PNG or WebP image of at most 16 MiB; `mime` must match its bytes. */
+  bytes: Uint8Array;
+  mime: string;
+  /** The prompt the provider actually used, when it rewrote it. */
+  revisedPrompt?: string;
+}
+
+/** An image backend (`permissions.automation`: `provider:image`) the operator may choose for the `image` slot. */
+export interface PluginImageProvider {
+  /** `^[a-z][a-z0-9-]{0,31}$`, recorded as the model of the call; default `default`. */
+  id?: string;
+  name: string;
+  generate(request: PluginImageRequest, ctx: { http: PluginHttp; signal: AbortSignal }): Promise<PluginImageResult>;
+}
+
 export interface PluginKbDocument {
   /** Path inside the source's folder: `guide/install.md`. Letters, digits, `._-/`; no `..`. */
   path: string;
@@ -811,6 +902,18 @@ export interface PluginApi<C = unknown> {
   provide(kind: "search", provider: PluginSearchProvider): void;
   /** Registers a source of knowledge-base documents (`permissions.automation`: `provider:kb-import`). */
   provide<S>(kind: "kb-importer", importer: PluginKbImporter<S>): void;
+  /** Same as `ttsProvider` (since SDK 2.6.0). */
+  provide(kind: "tts", provider: PluginTtsProvider): void;
+  /** Same as `sttProvider` (since SDK 2.6.0). */
+  provide(kind: "stt", provider: PluginSttProvider): void;
+  /** Same as `imageProvider` (since SDK 2.6.0). */
+  provide(kind: "image", provider: PluginImageProvider): void;
+  /** Registers a speech backend the operator may choose for the `tts` slot (`permissions.automation`: `provider:tts`). Since SDK 2.6.0. */
+  ttsProvider(provider: PluginTtsProvider): void;
+  /** Registers a transcription backend for the `stt` slot (`permissions.automation`: `provider:stt`). Since SDK 2.6.0. */
+  sttProvider(provider: PluginSttProvider): void;
+  /** Registers an image backend for the `image` slot (`permissions.automation`: `provider:image`). Since SDK 2.6.0. */
+  imageProvider(provider: PluginImageProvider): void;
   /** Runs `fn` every `ms` (≥ 60 000) without overlap; the signal aborts when the plugin stops. */
   every(ms: number, fn: (signal: AbortSignal) => unknown, options?: { immediate?: boolean }): void;
   /** Extra cleanup when the plugin is disabled, reloaded, upgraded or the process stops. */

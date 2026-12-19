@@ -44,6 +44,7 @@ import {
   PROVIDER_ID_RE,
   RESERVED_COMMANDS,
   RESERVED_PLUGIN_IDS,
+  RESERVED_TOOL_PREFIXES,
   SDK_MIN_CORE_VERSION,
   SDK_VERSION,
   STORAGE_SCOPES,
@@ -275,6 +276,9 @@ const AUTOMATION_DOCS: Record<(typeof AUTOMATION_ENTRIES)[number] | "playbook:<i
   llm: "`api.llm.generate`: the service's fast model without tools, metered against the plugin's daily token budget.",
   "provider:search": "`api.provide(\"search\", …)`: one more backend the operator can pick for `web_search`.",
   "provider:kb-import": "`api.provide(\"kb-importer\", …)`: a source of knowledge-base documents the core fetches on a schedule.",
+  "provider:tts": "`api.ttsProvider`: a speech backend the operator can pick for the `tts` slot; the core checks, meters and records each call.",
+  "provider:stt": "`api.sttProvider`: a transcription backend the operator can pick for the `stt` slot; the transcript is masked like any untrusted text.",
+  "provider:image": "`api.imageProvider`: an image backend the operator can pick for the `image` slot; the image is checked by its bytes.",
   skills: "`api.skill`: `SKILL.md` text shipped with the plugin, offered where the plugin is switched on.",
   "learning-signal": "`api.learning.signal`: an outcome report for a turn, kept as untrusted evidence.",
   "playbook:<id>": "`api.playbook`: a deterministic report job with that id.",
@@ -283,7 +287,7 @@ const AUTOMATION_DOCS: Record<(typeof AUTOMATION_ENTRIES)[number] | "playbook:<i
 
 const DOMAIN_DOCS: Record<Exclude<PermissionDomain, "storage" | "automation">, [string, string]> = {
   channel: ["<platform>", `\`api.channel\`: a channel driver for that platform id (${code(PLATFORM_ID_RE.source)}).`],
-  tools: ["<tool name>", `\`api.tool\` and a driver's native tools: each tool name is listed (${code(TOOL_NAME_RE.source)}, not starting with \`sys_\`).`],
+  tools: ["<tool name>", `\`api.tool\` and a driver's native tools: each tool name is listed (${code(TOOL_NAME_RE.source)}, not starting with a reserved prefix: ${RESERVED_TOOL_PREFIXES.map((prefix) => code(prefix)).join(", ")}).`],
   network: ["<host>, *.<domain>, *", "Hosts the plugin's HTTP may reach. A feature plugin has read-only HTTP (`GET`, `HEAD`, GraphQL queries); a channel instance may use any method towards these hosts."],
   secrets: ["<kind>, *", "Kinds of vault secrets the plugin may use. A feature plugin attaches a secret to a request and never reads it; only a channel instance reads a value released to it. `*` never covers a plugin by itself: the secret must also name `plugin:<id>` as a consumer."],
 };
