@@ -217,7 +217,8 @@ async function main(): Promise<void> {
   const sandbox = new SandboxRunner({
     dataDir: config.dataDir, settings: () => settings.values, privacy, egress: sandboxEgress, skillScripts: (scopeKey) => skills.scriptsFor(scopeKey),
   });
-  let pluginsRef: { status(): Array<{ active: boolean }> } | undefined;
+  let pluginsRef: { status(): Array<{ id: string; name: string; active: boolean; source: string; category?: string }> } | undefined;
+  let pluginScopesRef: PluginScopes | undefined;
   const background = new BackgroundTaskManager({
     llm,
     port,
@@ -400,18 +401,6 @@ async function main(): Promise<void> {
   });
   // Reminders members set for themselves (`self_remind`): the stored note is posted back, no model runs.
   const reminders = new ReminderService({ repos, port, log: log.child({ mod: "reminders" }) });
-  const snapshotFor = createSnapshotFor({
-    settings,
-    sandbox,
-    multimodal,
-    vault: secrets,
-    playbooks,
-    goals,
-    background,
-    kb,
-    kbIndex,
-    activePlugins: () => pluginsRef?.status().filter((p) => p.active).length,
-  });
   // Web search: a configured backend, or the chat model's own search; follows the web proxy policy.
   const search = new SearchService({
     settings: () => settings.values.search,
@@ -422,6 +411,25 @@ async function main(): Promise<void> {
     noteSearchDialect: (providerId, modelId, dialect) => rememberChatSearchDialect(repos.settings, providerId, modelId, dialect),
     route: () => proxyRouter.route("webAndPlugins"),
     scrub: redactOutbound,
+  });
+  const snapshotFor = createSnapshotFor({
+    settings,
+    sandbox,
+    multimodal,
+    vault: secrets,
+    playbooks,
+    goals,
+    background,
+    kb,
+    kbIndex,
+    search,
+    activePlugins: () => pluginsRef?.status().filter((p) => p.active).length,
+    enabledPluginsFor: (scopeKey) => {
+      if (!pluginsRef || !pluginScopesRef) return [];
+      return pluginsRef.status()
+        .filter((p) => p.active && p.source === "installed" && p.category !== "channel" && pluginScopesRef!.isEnabled(p.id, scopeKey))
+        .map((p) => p.id);
+    },
   });
   const services: ToolServices = {
     runtimeInfo: { startedAt, channels: () => channels.health() },
@@ -613,6 +621,7 @@ async function main(): Promise<void> {
   // What plugins hang on the conversation flow (SDK 2.2): where each is switched on, the readers of messages and
   // member events, slash commands, and the narrow services the plugin runtime reaches the core through.
   const pluginScopes = new PluginScopes(repos.pluginScopes);
+  pluginScopesRef = pluginScopes;
   const pluginHooks = new PluginHooks({ scopes: pluginScopes, log: log.child({ mod: "plugin-hooks" }) });
   const kbSync = new KbSyncService({ repos, importer: kbImport, files: kb, tasks, log: log.child({ mod: "kb-sync" }), signal: shutdown.signal });
   // The core's own source: the resources of an MCP server the operator switched them on for.
@@ -665,9 +674,9 @@ async function main(): Promise<void> {
     learning: learning.pipeline,
     goals,
     notes,
-    runtime: () => ({
+    runtime: (opts) => ({
       version: APP_VERSION,
-      model: llm.describeSlot("chat"),
+      model: llm.describeSlot("chat", opts?.modelOverride),
       vaultConfigured: secrets.configured,
       playbookCount: playbooks.list().length,
       webAdminEnabled: true,

@@ -143,7 +143,7 @@ describe("tool visibility and executor re-check", () => {
     for (const name of SANDBOX_TOOL_NAMES) expect(executor.visibleNames(owner)).not.toContain(name);
     const out = await executor.execute(call("sandbox_exec", { command: "echo hello" }), owner);
     expect(out.isError).toBe(true);
-    expect(out.content).toContain("may not use it");
+    expect(out.content).toContain("currently unavailable (sandbox_off)");
   });
 
   test("invisible and refused for non-owners and outside the owner's private chat", async () => {
@@ -157,7 +157,7 @@ describe("tool visibility and executor re-check", () => {
       expect(executor.visibleNames(ctx).filter((n) => n.startsWith("sandbox_"))).toEqual(ctx === groupOwner ? ["sandbox_history"] : []);
       const out = await executor.execute(call("sandbox_exec", { command: "echo hello" }), ctx);
       expect(out.isError).toBe(true);
-      expect(out.content).toContain("may not use it");
+      expect(out.content).toContain(ctx === groupOwner ? "currently unavailable (sandbox_owner_dm_only)" : "may not use it");
     }
   });
 

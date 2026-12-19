@@ -97,11 +97,12 @@ export class ToolExecutor {
     if (!this.failureListener || call.name === "access_report" || call.name === TOOL_LOAD) return;
     try {
       const { caller, scope } = ctx;
-      const origin = ctx.job || ctx.goalId || ctx.backgroundTaskId ? "autonomous"
+      const untrusted = ctx.untrustedInput === true;
+      const origin = untrusted || ctx.job || ctx.goalId || ctx.backgroundTaskId ? "autonomous"
         : caller.isOwner ? "owner"
           : caller.caps.has("mod") || (scope.type === "dm" && scope.chatId === caller.id) ? "moderator" : "member";
       this.failureListener({
-        tool: call.name, scopeKey: scope.key, callerIsOwner: caller.isOwner, reason,
+        tool: call.name, scopeKey: scope.key, callerIsOwner: untrusted ? false : caller.isOwner, reason,
         callerId: caller.id, turnId: ctx.turn?.turnId ?? null, origin,
       });
     } catch {
@@ -164,19 +165,72 @@ export class ToolExecutor {
       .map((s) => s.name);
   }
 
+  private kindOf(spec: AnyToolSpec): string {
+    if ((SELF_SERVICE_KINDS as readonly string[]).includes(spec.name)) return spec.name;
+    if (spec.name === "web_search") return "web_search";
+    // `sandbox_history` reads past SQLite records even while the sandbox itself is off: it must not hide an unavailable sandbox.
+    if (spec.name === "sandbox_history") return "history";
+    return toolGroupOf(spec);
+  }
+
   /**
-   * The kinds of action this caller is offered nothing of here: a tool group, or a self-service
-   * tool, that exists for this kind of conversation and of which the caller sees no tool. Read from the
-   * same pruning that builds the tool list, so the prompt can say what is missing without naming a tool.
+   * Separates missing kinds into permission denials (`withheld`) vs features that the caller would
+   * be allowed to use if configured or switched on here (`unavailable`).
+   */
+  private classifyMissingKinds(
+    ctx: ToolContext,
+    visible: readonly AnyToolSpec[],
+  ): { withheld: WithheldKind[]; unavailable: WithheldKind[] } {
+    const shown = new Set(visible.map((spec) => this.kindOf(spec)));
+    const denied = new Set<string>();
+    const unavailable = new Set<string>();
+    for (const spec of this.byName.values()) {
+      if (spec.ownerDmOnly || !spec.scopes.includes(ctx.scope.type)) continue;
+      const kind = this.kindOf(spec);
+      if (shown.has(kind)) continue;
+      if (!holdsTool(ctx.caller, spec.name, spec.anyOf)) {
+        denied.add(kind);
+        continue;
+      }
+      // `web_search` is configured globally, but restricted to owners -> permission denial for non-owners.
+      if (spec.name === "web_search" && !ctx.caller.isOwner && ctx.services.search?.status?.().provider != null && !spec.visible?.(ctx)) {
+        denied.add(kind);
+        continue;
+      }
+      const why = this.hiddenBecause(spec, ctx);
+      if (why && why.startsWith("unavailable")) {
+        unavailable.add(kind);
+      }
+    }
+    const withheldOut: WithheldKind[] = [];
+    const unavailableOut: WithheldKind[] = [];
+    for (const kind of WITHHELD_KINDS) {
+      if (shown.has(kind)) continue;
+      // For `sandbox`, if the caller holds `code` (so core sandbox tools are unavailable, not permission-denied),
+      // treat the kind as unavailable even though owner-only `sandbox_job_*` tools share the group.
+      if (unavailable.has(kind) && (kind === "sandbox" || !denied.has(kind))) {
+        unavailableOut.push(kind);
+      } else if (denied.has(kind)) {
+        withheldOut.push(kind);
+      }
+    }
+    return { withheld: withheldOut, unavailable: unavailableOut };
+  }
+
+  /**
+   * The kinds of action this caller is not permitted to use here (permission denials only): a tool
+   * group, or a feature kind, that exists for this kind of conversation and is hidden by permission.
    */
   withheld(ctx: ToolContext, visible = this.visibleSpecs(ctx)): WithheldKind[] {
-    const kindOf = (s: AnyToolSpec) => (SELF_SERVICE_KINDS as readonly string[]).includes(s.name) ? s.name : toolGroupOf(s);
-    const missing = new Set<string>();
-    for (const spec of this.byName.values()) {
-      if (!spec.ownerDmOnly && spec.scopes.includes(ctx.scope.type)) missing.add(kindOf(spec));
-    }
-    for (const spec of visible) missing.delete(kindOf(spec));
-    return WITHHELD_KINDS.filter((kind) => missing.has(kind));
+    return this.classifyMissingKinds(ctx, visible).withheld;
+  }
+
+  /**
+   * The kinds of action this caller would be permitted to use here, but that are currently disabled
+   * or unconfigured in this conversation (not a permission denial).
+   */
+  unavailableKinds(ctx: ToolContext, visible = this.visibleSpecs(ctx)): WithheldKind[] {
+    return this.classifyMissingKinds(ctx, visible).unavailable;
   }
 
   /** Whether the caller is offered any tool that could mute, remove or ban a member or delete messages. */
@@ -311,15 +365,28 @@ export class ToolExecutor {
         readOnly: (name) => this.byName.get(name)?.readOnly === true,
         run: (call, limits) =>
           allow && !allow.has(call.name)
-            ? Promise.resolve({ content: `Tool ${call.name} is not allowed in this task.`, isError: true, refused: "not_allowed" as const })
+            ? Promise.resolve({
+                content: `Tool ${call.name} is not allowed in this task.`,
+                isError: true,
+                refused: "not_allowed" as const,
+                errorCode: "not_allowed" as const,
+                retryable: false,
+              })
             : this.runChecked(call, { ...ctx, limits }),
         correctDenial: (reply, request, called) => {
           if (!looksLikeToolDenial(reply)) return null;
           const offered = this.visibleSpecs(ctx).filter((s) => !allow || allow.has(s.name));
-          const groups = groupsForTopic(`${request}\n${denialSentences(reply)}`, [...new Set(offered.map((s) => toolGroupOf(s)))]);
-          const tools = offered.filter((s) => groups.includes(toolGroupOf(s))).map((s) => s.name);
-          // A turn that already used a tool of that kind knew it had one: what it says about it stands.
-          if (!tools.length || tools.some((name) => called.has(name))) return null;
+          const matchedGroups = groupsForTopic(`${request}\n${denialSentences(reply)}`, [...new Set(offered.map((s) => toolGroupOf(s)))]);
+          const groups: string[] = [];
+          const tools: string[] = [];
+          for (const group of matchedGroups) {
+            const groupTools = offered.filter((s) => toolGroupOf(s) === group).map((s) => s.name);
+            // A turn that already used a tool of that group knew it had one: skip that group only.
+            if (!groupTools.length || groupTools.some((name) => called.has(name))) continue;
+            groups.push(group);
+            tools.push(...groupTools);
+          }
+          if (!tools.length) return null;
           return { groups, tools, notice: denialCorrectionNotice(tools) };
         },
       };
@@ -347,12 +414,21 @@ export class ToolExecutor {
         if (!looksLikeToolDenial(reply)) return null;
         const { offered, deferred } = this.surface(ctx, lane, keep);
         const known = [...new Set([...offered.map((s) => toolGroupOf(s)), ...deferred.map((item) => item.group)])];
-        const groups = groupsForTopic(`${request}\n${denialSentences(reply)}`, known);
-        if (!groups.length) return null;
-        const tools: string[] = offered.filter((s) => groups.includes(toolGroupOf(s))).map((s) => s.name);
-        for (const item of deferred) if (groups.includes(item.group)) tools.push(...item.tools);
-        // A turn that already used a tool of that kind knew it had one: what it says about it stands.
-        if (!tools.length || tools.some((name) => called.has(name))) return null;
+        const matchedGroups = groupsForTopic(`${request}\n${denialSentences(reply)}`, known);
+        if (!matchedGroups.length) return null;
+        const groups: string[] = [];
+        const tools: string[] = [];
+        for (const group of matchedGroups) {
+          const groupTools = [
+            ...offered.filter((s) => toolGroupOf(s) === group).map((s) => s.name),
+            ...deferred.filter((item) => item.group === group).flatMap((item) => item.tools),
+          ];
+          // A turn that already used a tool of that group knew it had one: skip that group only.
+          if (!groupTools.length || groupTools.some((name) => called.has(name))) continue;
+          groups.push(group);
+          tools.push(...groupTools);
+        }
+        if (!tools.length) return null;
         for (const item of deferred) if (groups.includes(item.group)) this.attach(lane, item.group);
         return { groups, tools, notice: denialCorrectionNotice(tools) };
       },
@@ -481,24 +557,53 @@ export class ToolExecutor {
       scope: ctx.scope.key,
     };
     const spec = this.lookup(call.name);
-    // Re-check visibility at execution time: a tool the caller cannot see is treated as nonexistent.
+    // Re-check visibility at execution time: a tool the caller cannot see is treated as nonexistent for
+    // regular users; for owners, give an accurate owner-DM / unavailable reason so owner tasks do not loop.
     // A tool with routes is parsed and run by the route of this conversation, with that route's own schema, once.
-    const route = spec && this.isVisible(spec, ctx) ? this.routeOf(spec, ctx) : null;
+    const hiddenReason = spec ? this.hiddenBecause(spec, ctx) : null;
+    const route = spec && hiddenReason === null ? this.routeOf(spec, ctx) : null;
     if (!spec || !route) {
       this.log.warn("blocked tool call outside caller's visible set", audit);
-      return { content: `Tool ${call.name} does not exist or the current user may not use it.`, isError: true, refused: "not_visible" };
+      if (spec && ctx.caller.isOwner && hiddenReason) {
+        if (hiddenReason === "owner_dm_only" || (spec.ownerDmOnly && !ctx.isOwnerDm)) {
+          return {
+            content: `Tool ${call.name} is only available in the owner's direct chat.`,
+            isError: true,
+            refused: "not_visible",
+            errorCode: "owner_dm_only",
+            retryable: false,
+          };
+        }
+        if (hiddenReason.startsWith("unavailable")) {
+          const code = hiddenReason.includes(":") ? hiddenReason.slice(hiddenReason.indexOf(":") + 1) : "unavailable";
+          return {
+            content: `Tool ${call.name} is currently unavailable (${code}).`,
+            isError: true,
+            refused: "not_visible",
+            errorCode: "unavailable",
+            retryable: false,
+          };
+        }
+      }
+      return {
+        content: `Tool ${call.name} does not exist or the current user may not use it.`,
+        isError: true,
+        refused: "not_visible",
+        errorCode: "not_visible",
+        retryable: false,
+      };
     }
     let rawArgs: unknown;
     try {
       rawArgs = call.argumentsJson.trim() ? JSON.parse(call.argumentsJson) : {};
     } catch {
-      return { content: "The arguments are not valid JSON. Fix them and try again.", isError: true };
+      return { content: "The arguments are not valid JSON. Fix them and try again.", isError: true, errorCode: "invalid_json", retryable: false };
     }
     const parsed = route.schema.safeParse(rawArgs);
     if (!parsed.success) {
       const content = `Argument validation failed: ${summarizeIssues(parsed.error)}`;
       this.reportFailure(call, ctx, content);
-      return { content, isError: true };
+      return { content, isError: true, errorCode: "invalid_arguments", retryable: false };
     }
     try {
       const result = await route.execute(parsed.data, ctx);
@@ -528,11 +633,13 @@ export class ToolExecutor {
         ms: Math.round(performance.now() - started),
         err,
       });
-      const e = err as { description?: string; message?: string };
+      const e = err as { description?: string; message?: string; code?: unknown; retryable?: unknown };
       const reason = e.description ?? e.message ?? String(err);
       const content = ctx.services.privacy.forModel(expected ? reason : `Execution failed: ${reason}`, ctx.isOwnerDm);
+      const errorCode = typeof e.code === "string" && e.code.trim() ? e.code.trim() : expected ? "tool_error" : "execution_failed";
+      const retryable = typeof e.retryable === "boolean" ? e.retryable : !expected;
       this.reportFailure(call, ctx, content);
-      return { content, isError: true };
+      return { content, isError: true, errorCode, retryable };
     }
   }
 

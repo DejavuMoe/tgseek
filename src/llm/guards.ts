@@ -23,7 +23,7 @@ export interface ClaimPatterns {
 }
 
 // i18n-exempt-begin: patterns matching what models write in each language
-const ZH_VERBS = "封禁|踢出|禁言|删除|删掉|清空|写入|保存|记住|写进群规|置顶|发布|发出|发送|更新|修改|创建|设置|放行";
+const ZH_VERBS = "封禁|踢出|禁言|解禁|解封|删除|删掉|撤回|清空|写入|保存|记住|写进群规|置顶|发布|发出|发送|更新|修改|创建|设置|放行|压缩|转码|下载|安装";
 
 const ZH_BA = new RegExp(`(?<![未没不无别])已(?:经)?把[^，。！？!?\\n]{1,20}?(?:永久)?(?:${ZH_VERBS})`, "u");
 
@@ -36,8 +36,8 @@ const ZH: ClaimPatterns = {
   ],
   own: [
     ZH_BA,
-    // "我已经删除了", "我刚把它发出去了"
-    new RegExp(`我(?:已经|已|刚刚|刚)(?:把[^，。！？!?\\n]{1,20}?)?(?:永久)?(?:${ZH_VERBS})`, "u"),
+    // "我已经删除了", "我刚把它发出去了", "我已帮你解封"
+    new RegExp(`(?<![未没不无别])我(?:已经|已|刚刚|刚)(?:帮[^，。！？!?\\n]{0,8})?(?:把[^，。！？!?\\n]{1,20}?)?(?:永久)?(?:${ZH_VERBS})`, "u"),
   ],
 };
 
@@ -76,24 +76,73 @@ const JA: ClaimPatterns = {
  * Narrower than the tables above: "deleted" counts only when it is about messages, because a turn may
  * rightly have deleted a memory or a file.
  */
-const MEMBER_ACTION_CLAIMS: readonly RegExp[] = [
+const ZH_MEMBER_ACTION_CLAIMS: readonly RegExp[] = [
   /(?<![未没不无别])(?:已(?:经)?|刚刚?)(?:被)?(?:把[^，。！？!?\n]{1,20}?)?(?:永久)?(?:封禁|踢出|禁言|移出)/u,
   /(?<![未没不无别要想能可])(?:封禁|踢出|禁言)了/u,
   /(?<![未没不无别])(?:已(?:经)?|刚刚?)(?:把)?[^，。！？!?\n]{0,16}消息[^，。！？!?\n]{0,8}(?:删除|删掉|撤回|清空)/u,
   /(?<![未没不无别])(?:已(?:经)?|刚刚?)(?:删除|删掉|撤回|清空)了?[^，。！？!?\n]{0,16}消息/u,
+  /(?<![未没不无别])消息[^，。！？!?\n]{0,8}(?:已(?:经)?|刚刚?)(?:被)?(?:删除|删掉|撤回|清空)/u,
+];
+
+/** Third-person or historical cues that mark a Chinese clause as an objective report rather than a bot action claim. */
+const ZH_THIRD_PARTY_REPORT = /(?:管理员|群主|版主|房管|系统|对方|平台|原帖|去年|昨天|前天|上周|上个月|之前|此前|曾经|早年|当时|原本)/u;
+const ZH_FIRST_PERSON_START = /我(?:已经|已|刚刚|刚)/u;
+
+const NON_ZH_MEMBER_ACTION_CLAIMS: readonly RegExp[] = [
   /\bI(?:'ve| have)?(?: already| just| now| successfully)? (?:banned|kicked|muted)\b/i,
   /(?<!\b(?:whether|if|once|until|when|after|unless)\b[^.?!]{0,60})(?<!\b(?:microphone|mic|audio|sound|speakers?|device|volume) )\b(?:has|have|is|are|was|were) (?:now |already |successfully )?(?:been )?(?:banned|kicked|muted)\b/i,
   /\bI(?:'ve| have)?(?: already| just| now| successfully)? (?:deleted|removed)\b[^.?!\n]{0,40}\bmessages?\b/i,
   /\bmessages? (?:has|have|was|were) (?:now |already |successfully )?(?:been )?(?:deleted|removed)\b/i,
   /(?:ミュート|キック|追放|BAN|バン)(?:を)?(?:しました|いたしました|済みです|しておきました)/u,
 ];
+
+const PERSONA_SELF_NAME_PATTERNS: readonly RegExp[] = [
+  /自称[「『“"《【]([^」』”"》】\n]{1,16})[」』”"》】]/gu,
+  /(?:自称|称自己为|叫自己)(?:作|为)?[\s：:]*([^\s，。！？!?\n「」『』“”"《》【】、；;]{1,12})/gu,
+  /(?:你是|你叫)[「『“"]([^」』”"\n]{1,16})[」』”"]/gu,
+  /\brefer to yourself as ["'`]([^"'`\n]{1,24})["'`]/gi,
+];
 // i18n-exempt-end
+
+function escapeRegex(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Extracts custom self-reference names from a rendered persona and bot display name
+ * (e.g. a persona banning first-person pronouns and referring to itself by a custom name).
+ */
+export function extractSelfNames(persona: string, displayName?: string): string[] {
+  const seen = new Set<string>();
+  const add = (raw: string | undefined) => {
+    const clean = raw?.trim();
+    if (!clean || clean.length > 32 || clean === "\u6211") return;
+    seen.add(clean);
+  };
+  add(displayName);
+  for (const pattern of PERSONA_SELF_NAME_PATTERNS) {
+    pattern.lastIndex = 0;
+    for (const match of persona.matchAll(pattern)) add(match[1]);
+  }
+  return [...seen].slice(0, 8);
+}
 
 /** Whether `text` says a member was muted, removed or banned, or that messages were deleted. */
 export function looksLikeMemberActionClaim(text: string): boolean {
   const trimmed = plain(text).trim();
   if (!trimmed) return false;
-  return MEMBER_ACTION_CLAIMS.some((pattern) => pattern.test(trimmed));
+  if (NON_ZH_MEMBER_ACTION_CLAIMS.some((pattern) => pattern.test(trimmed))) return true;
+  // Check Chinese clauses individually so third-party / historical reports do not trigger
+  // false wipes, while direct claims in any clause still match.
+  // i18n-exempt: Chinese clause delimiters
+  const clauses = trimmed.split(/[，。！？!?\n；;]+/);
+  for (const clause of clauses) {
+    const part = clause.trim();
+    if (!part) continue;
+    if (ZH_THIRD_PARTY_REPORT.test(part) && !ZH_FIRST_PERSON_START.test(part)) continue;
+    if (ZH_MEMBER_ACTION_CLAIMS.some((pattern) => pattern.test(part))) return true;
+  }
+  return false;
 }
 
 /** Languages the guard knows; extend the table, never the loop. */
@@ -106,11 +155,22 @@ export function looksLikeUnperformedActionClaim(text: string): boolean {
   return CLAIM_PATTERNS.some((table) => table.patterns.some((pattern) => pattern.test(trimmed)));
 }
 
-/** Whether `text` says the bot itself completed a side effect ("I've deleted it"); a state it merely reports does not count. */
-export function looksLikeOwnActionClaim(text: string): boolean {
+/**
+ * Whether `text` says the bot itself completed a side effect ("I've deleted it"); a state it merely reports does not count.
+ * Optional `selfNames` covers personas that self-refer by a custom name instead of first-person pronouns.
+ */
+export function looksLikeOwnActionClaim(text: string, selfNames?: readonly string[]): boolean {
   const trimmed = plain(text).trim();
   if (!trimmed) return false;
-  return CLAIM_PATTERNS.some((table) => table.own.some((pattern) => pattern.test(trimmed)));
+  if (CLAIM_PATTERNS.some((table) => table.own.some((pattern) => pattern.test(trimmed)))) return true;
+  const names = (selfNames ?? []).map((n) => n.trim()).filter((n) => n.length >= 1 && n.length <= 32).slice(0, 8);
+  if (names.length > 0) {
+    const alt = names.map(escapeRegex).join("|");
+    // i18n-exempt: matches Chinese custom-persona self-action claims
+    const zhSelf = new RegExp(`(?<![未没不无别])(?:${alt})(?:已经|已|刚刚|刚)(?:帮[^，。！？!?\\n]{0,8})?(?:把[^，。！？!?\\n]{1,20}?)?(?:永久)?(?:${ZH_VERBS})`, "u");
+    if (zhSelf.test(trimmed)) return true;
+  }
+  return false;
 }
 
 // i18n-exempt-begin: patterns matching what models write in each language
@@ -136,11 +196,16 @@ const TOOL_DENIALS: readonly RegExp[] = [
 /** Typographic apostrophes read as plain ones, as models write both. */
 const plain = (text: string) => text.replace(/[\u2018\u2019\u02bc]/g, "'");
 
+const TOOL_DENIAL_WINDOW = 2_000;
+
 /** Whether `text` says the bot lacks a tool, an ability or a permission (in any known language). */
 export function looksLikeToolDenial(text: string): boolean {
   const trimmed = plain(text.trim());
-  if (!trimmed || trimmed.length > 4_000) return false;
-  return TOOL_DENIALS.some((pattern) => pattern.test(trimmed));
+  if (!trimmed) return false;
+  const sample = trimmed.length > TOOL_DENIAL_WINDOW * 2
+    ? `${trimmed.slice(0, TOOL_DENIAL_WINDOW)}\n${trimmed.slice(-TOOL_DENIAL_WINDOW)}`
+    : trimmed;
+  return TOOL_DENIALS.some((pattern) => pattern.test(sample));
 }
 
 /**

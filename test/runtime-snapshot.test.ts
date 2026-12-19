@@ -359,9 +359,9 @@ describe("shared wiring of the service and the prompt evaluation (src/agent/wiri
         callerIsOwner: false,
         sandbox: { available: false, isOwner: false, networkAllowed: s.sandboxCodeAllowNetwork, timeoutMaxSec: s.sandboxCodeTimeoutSec, mountEnabled: false },
         canSpawnBackground: false,
-        activeGoals: [{ id: repos.goals.list({ status: "active" })[0]!.id, title: "补货监控" }],
+        activeGoals: [{ id: repos.goals.list({ status: "active" })[0]!.id, title: "补货监控", byOwner: true }],
         runningTasks: [{ id: "bg_1", title: "接口调研" }],
-        kbPaths: ["rules.md", "group.md"],
+        kbPaths: ["global/rules.md", "group.md"],
       }));
       const ownerDm = scopeFromKey(`${INSTANCE}:dm:${OWNER_ID}`);
       const owner = snapshotFor({ scope: ownerDm, caller: { id: OWNER_ID, isOwner: true, caps: new Set(["chat", "system"]) }, isOwnerDm: true });

@@ -23,6 +23,7 @@ import { createSecretManageTool } from "../tools/secrets";
 import { createSkillTools } from "../tools/skills";
 import type { BackgroundTaskManager } from "./background";
 import { buildRuntimeSnapshot, type RuntimeSandboxSnapshot } from "./runtime-snapshot";
+import type { SearchService } from "../web/search";
 
 export interface CoreToolDeps {
   vault: SecretsVault;
@@ -56,7 +57,9 @@ export type SnapshotActor = Pick<SandboxActor, "scope" | "caller" | "isOwnerDm">
 
 export interface SnapshotDeps {
   settings: Pick<RuntimeSettings, "values">;
-  sandbox: Pick<SandboxRunner, "canUse"> & Partial<Pick<SandboxRunner, "environment" | "toolboxSummary">>;
+  sandbox: Pick<SandboxRunner, "canUse">
+    & Partial<Pick<SandboxRunner, "environment" | "toolboxSummary">>
+    & { workspaceBusy?: boolean | ((actor: SnapshotActor) => boolean); snapshots?: { readonly workspaceBusy: boolean } };
   multimodal: Pick<MultimodalClient, "configured">;
   vault: Pick<SecretsVault, "configured">;
   playbooks: Pick<PlaybookRegistry, "list">;
@@ -64,8 +67,12 @@ export interface SnapshotDeps {
   background: Pick<BackgroundTaskManager, "list">;
   kb: Pick<KnowledgeBase, "list">;
   kbIndex: Pick<KbIndex, "readableFor" | "mayRead">;
+  /** Web search service, for reporting when search is not ready; optional. */
+  search?: Pick<SearchService, "status" | "available">;
   /** Plugins running now; undefined until the plugin manager exists. */
   activePlugins: () => number | undefined;
+  /** Feature plugins enabled in a specific conversation; optional. */
+  enabledPluginsFor?: (scopeKey: string) => string[];
 }
 
 /** The sandbox part of the runtime state; the kernel's caveats and the limits only where the sandbox is on. */
@@ -100,19 +107,42 @@ export function createSnapshotFor(deps: SnapshotDeps): (actor: SnapshotActor) =>
     const s = deps.settings.values;
     const isOwner = actor.caller.isOwner;
     const activeGoals = deps.goals.store.list({ scopeKey: actor.scope.key, status: "active" })
-      .map((g) => ({ id: g.id, title: g.title }));
+      .map((g) => ({ id: g.id, title: g.title, byOwner: g.byOwner }));
     const runningTasks = deps.background.list(actor.scope.key)
       .filter((t) => t.status === "queued" || t.status === "running")
       .map((t) => ({ id: t.id, title: t.title }));
     // Only what `kb_read` will actually open here: the conversation's own files and the shared ones bound to it.
     const readable = deps.kbIndex.readableFor(actor.scope.key, actor.isOwnerDm);
     const kbPaths = [
-      ...deps.kb.list(GLOBAL_SCOPE_KEY).map((e) => e.path).filter((path) => deps.kbIndex.mayRead(readable, GLOBAL_SCOPE_KEY, path)),
+      ...deps.kb.list(GLOBAL_SCOPE_KEY)
+        .map((e) => e.path)
+        .filter((path) => deps.kbIndex.mayRead(readable, GLOBAL_SCOPE_KEY, path))
+        .map((path) => (path.startsWith("global/") ? path : `global/${path}`)),
       ...deps.kb.list(actor.scope.key).map((e) => e.path),
     ];
+    const sandbox = sandboxSnapshot(deps, actor);
+    const rawBusy = deps.sandbox.workspaceBusy;
+    const sandboxBusy = sandbox.available
+      ? typeof rawBusy === "function"
+        ? rawBusy(actor)
+        : typeof rawBusy === "boolean"
+          ? rawBusy
+          : isOwner
+            ? (deps.sandbox.snapshots?.workspaceBusy ?? false)
+            : false
+      : false;
+    const searchState = deps.search?.status();
+    const searchStatus = searchState
+      ? searchState.provider !== null
+        ? { ready: true, mode: searchState.mode, problem: null }
+        : { ready: false, mode: searchState.mode, problem: searchState.problem ?? (searchState.mode === "off" ? "disabled" : null) }
+      : undefined;
+    const enabledPlugins = deps.enabledPluginsFor?.(actor.scope.key);
     return buildRuntimeSnapshot({
       callerIsOwner: isOwner,
-      sandbox: sandboxSnapshot(deps, actor),
+      sandbox,
+      ...(sandboxBusy ? { sandboxBusy: true } : {}),
+      ...(searchStatus ? { searchStatus } : {}),
       chatMaxIterations: s.chatMaxIterations,
       bgMaxIterations: s.bgMaxIterations,
       canSpawnBackground: isOwner || actor.caller.caps.has("task") || actor.caller.caps.has("code"),
@@ -120,6 +150,7 @@ export function createSnapshotFor(deps: SnapshotDeps): (actor: SnapshotActor) =>
       vaultConfigured: deps.vault.configured,
       playbookCount: deps.playbooks.list().length,
       activePlugins: deps.activePlugins(),
+      ...(enabledPlugins?.length ? { enabledPlugins } : {}),
       // The Web Admin Console is always on (it cannot be turned off).
       webAdminEnabled: true,
       activeGoals,
