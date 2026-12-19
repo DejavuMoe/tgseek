@@ -13,7 +13,7 @@
   import type { ModelRef, Provider, ReasoningEffort, Slot, SlotName } from "../../lib/types";
   import { confirmAction, toast } from "../../lib/ui.svelte";
   import { list } from "../../lib/format";
-  import { isMultimodalSlot, kindUncertain, modelKindLabel, OPTIONAL_TEXT_SLOTS, fitsSlot, protocolLabel, SLOT_STAND_INS, slotLabel, slotModelKind } from "../labels";
+  import { isEndpointSlot, isMultimodalSlot, kindUncertain, modelKindLabel, OPTIONAL_TEXT_SLOTS, fitsSlot, protocolLabel, servesDecisions, SLOT_STAND_INS, slotLabel, slotModelKind } from "../labels";
 
   let { slot, current, providers, onclose, onsaved, onchanged }: {
     slot: SlotName; current: Slot | null; providers: Provider[]; onclose: () => void; onsaved: () => void;
@@ -35,6 +35,7 @@
     planner: { temperature: 0.4, maxTokens: 16384, timeoutSec: 120 },
     fast: { temperature: 0.2, maxTokens: 8192, timeoutSec: 45 },
     agent: { temperature: 0.5, maxTokens: 16384, timeoutSec: 120 },
+    decision: { temperature: 0, maxTokens: 512, timeoutSec: 15 },
     stt: { temperature: 0, maxTokens: 4096, timeoutSec: 30 },
     tts: { temperature: 0, maxTokens: 4096, timeoutSec: 60 },
     image: { temperature: 0, maxTokens: 4096, timeoutSec: 120 },
@@ -42,6 +43,10 @@
   };
   const rec = $derived(slotDefaults[slot]);
   const multimodal = $derived(isMultimodalSlot(slot));
+  /** The decision slot: one model on the Decisions endpoint. It has no backups of its own: a failed request falls to a text slot. */
+  const decision = $derived(slot === "decision");
+  /** A speech, image, embedding or decision model answers on an endpoint of its own. */
+  const ownEndpoint = $derived(isEndpointSlot(slot));
 
   /** A number field's value: a cleared number input binds `null`, and blank means "use the default". */
   type NumberField = number | string | null | undefined;
@@ -117,7 +122,7 @@
   const modelId = $derived(choice === CUSTOM || catalog.length === 0 ? custom.trim() : choice);
   const picked = $derived(providers.find((p) => p.id === providerId));
   /** Only chat-style slots and speech-to-text take a temperature and an output limit. */
-  const generation = $derived(!multimodal || slot === "stt");
+  const generation = $derived(!ownEndpoint || slot === "stt");
 
   const tempValue = $derived(numberOf(temperature, rec.temperature));
   const maxTokensValue = $derived(numberOf(maxTokens, rec.maxTokens));
@@ -180,8 +185,8 @@
     const body = {
       providerId, modelId, timeoutMs: timeoutValue * 1000,
       ...(generation ? { temperature: tempValue, maxTokens: maxTokensValue } : {}),
-      ...(multimodal ? {} : { reasoningEffort: reasoning || null }),
-      fallbacks: backups,
+      ...(ownEndpoint ? {} : { reasoningEffort: reasoning || null }),
+      fallbacks: decision ? [] : backups,
     };
     // The voice is written only when the operator changed it (or the stored one could not be read and they typed one).
     const writeVoice = slot === "tts" && voiceEdited && voice.trim() !== voiceLoaded;
@@ -200,6 +205,7 @@
 
   /** What happens once the slot is empty: a feature stops, a stand-in answers, or join verification uses its built-in questions. */
   function clearBody(): string {
+    if (decision) return t("sdrawer.clearBodyDecision");
     if (multimodal) return t("sdrawer.clearBody");
     const standIns = SLOT_STAND_INS[slot] ?? [];
     if (standIns.length) return t("sdrawer.clearBodyStandIn", { slot: slotLabel(slot), list: list(standIns.map(slotLabel), "or") });
@@ -223,12 +229,15 @@
   }
 </script>
 
-<Drawer title={t("sdrawer.title", { slot: slotLabel(slot) })} subtitle={t(multimodal ? "sdrawer.multimodalSub" : OPTIONAL_TEXT_SLOTS.includes(slot) ? "sdrawer.optionalSub" : "sdrawer.sub")} {dirty} {busy} {onclose}>
+<Drawer title={t("sdrawer.title", { slot: slotLabel(slot) })} subtitle={t(decision ? "sdrawer.decisionSub" : multimodal ? "sdrawer.multimodalSub" : OPTIONAL_TEXT_SLOTS.includes(slot) ? "sdrawer.optionalSub" : "sdrawer.sub")} {dirty} {busy} {onclose}>
   <form id="slot-form" class="form" onsubmit={save} novalidate>
     {#if !providers.some((p) => p.enabled) && !current}
       <Notice tone="warn">{t("fbdrawer.noProvider")}</Notice>
     {:else if picked && !picked.enabled}
       <Notice tone="warn">{t("sdrawer.providerOff", { id: picked.id })}</Notice>
+    {/if}
+    {#if decision && picked && !servesDecisions(picked.protocol)}
+      <Notice tone="warn">{t("sdrawer.decisionProtocol", { id: picked.id })}</Notice>
     {/if}
     {#if wrongKind}
       <Notice tone="warn">{t("sdrawer.wrongKind", { model: modelId, kind: modelKindLabel(wrongKind), wanted: modelKindLabel(wanted) })}</Notice>
@@ -238,7 +247,7 @@
     <div class="form-grid">
       <Field label={t("sdrawer.provider")}>
         <Select label={t("sdrawer.provider")} value={providerId} onchange={changeProvider} placeholder={t("sdrawer.pickProvider")}
-          options={providers.map((p) => ({ value: p.id, label: p.id, hint: p.enabled ? protocolLabel(p.protocol, multimodal) : t("sdrawer.disabled"), disabled: !p.enabled && p.id !== current?.providerId }))} />
+          options={providers.map((p) => ({ value: p.id, label: p.id, hint: p.enabled ? protocolLabel(p.protocol, ownEndpoint) : t("sdrawer.disabled"), disabled: !p.enabled && p.id !== current?.providerId }))} />
       </Field>
       {#if catalog.length}
         <Field label={t("sdrawer.model")}>
@@ -279,57 +288,59 @@
         </div>
       {/if}
     {/if}
-    {#if !multimodal}
+    {#if !ownEndpoint}
       <Field label={t("sdrawer.effort")} hint={effortNote}>
         <Select label={t("sdrawer.effort")} bind:value={reasoning} options={efforts} />
       </Field>
     {/if}
-    <div class="form-section">
-      <h3 class="form-section-title">{t("sdrawer.backups")}</h3>
-      <p class="field-hint">{t("sdrawer.backupsHint", { max: MAX_BACKUPS })}</p>
-      {#if backups.length}
-        <ol class="model-chain chain-editor">
-          {#each backups as ref, index (refKey(ref))}
-            {@const name = refKey(ref)}
-            <li>
-              <span class="chain-index">{index + 1}</span>
-              <ModelName provider={ref.providerId} model={ref.modelId} />
-              <span class="grow"></span>
-              <span class="row-actions">
-                <button class="btn ghost icon sm" type="button" disabled={busy || index === 0} aria-label={t("fbdrawer.moveUp", { name })} title={t("fbdrawer.moveUp", { name })} onclick={() => moveBackup(index, -1)}><Icon name="chevron-up" size={14} /></button>
-                <button class="btn ghost icon sm" type="button" disabled={busy || index === backups.length - 1} aria-label={t("fbdrawer.moveDown", { name })} title={t("fbdrawer.moveDown", { name })} onclick={() => moveBackup(index, 1)}><Icon name="chevron-down" size={14} /></button>
-                <button class="btn ghost icon sm danger" type="button" disabled={busy} aria-label={t("fbdrawer.remove", { name })} title={t("fbdrawer.remove", { name })} onclick={() => (backups = backups.filter((_, i) => i !== index))}><Icon name="x" size={14} /></button>
-              </span>
-            </li>
-          {/each}
-        </ol>
-      {:else}
-        <p class="field-hint">{t("sdrawer.backupsEmpty")}</p>
-      {/if}
-      {#if usable.length && backups.length < MAX_BACKUPS}
-        <div class="form-grid">
-          <Field label={t("sdrawer.backupProvider")}>
-            <Select label={t("sdrawer.backupProvider")} value={backupProvider} onchange={changeBackupProvider} placeholder={t("sdrawer.pickProvider")}
-              options={usable.map((p) => ({ value: p.id, label: p.id, hint: protocolLabel(p.protocol, multimodal) }))} />
-          </Field>
-          {#if backupCatalog.length}
-            <Field label={t("sdrawer.backupModel")}>
-              <Select label={t("sdrawer.backupModel")} value={backupChoice} onchange={(value) => { backupChoice = value; backupError = ""; }} placeholder={t("sdrawer.pickModel")}
-                options={[...backupCatalog.map((m) => ({ value: m.modelId, label: m.displayName || m.modelId, hint: m.displayName ? m.modelId : undefined })), { value: CUSTOM, label: t("sdrawer.other") }]} />
+    {#if !decision}
+      <div class="form-section">
+        <h3 class="form-section-title">{t("sdrawer.backups")}</h3>
+        <p class="field-hint">{t("sdrawer.backupsHint", { max: MAX_BACKUPS })}</p>
+        {#if backups.length}
+          <ol class="model-chain chain-editor">
+            {#each backups as ref, index (refKey(ref))}
+              {@const name = refKey(ref)}
+              <li>
+                <span class="chain-index">{index + 1}</span>
+                <ModelName provider={ref.providerId} model={ref.modelId} />
+                <span class="grow"></span>
+                <span class="row-actions">
+                  <button class="btn ghost icon sm" type="button" disabled={busy || index === 0} aria-label={t("fbdrawer.moveUp", { name })} title={t("fbdrawer.moveUp", { name })} onclick={() => moveBackup(index, -1)}><Icon name="chevron-up" size={14} /></button>
+                  <button class="btn ghost icon sm" type="button" disabled={busy || index === backups.length - 1} aria-label={t("fbdrawer.moveDown", { name })} title={t("fbdrawer.moveDown", { name })} onclick={() => moveBackup(index, 1)}><Icon name="chevron-down" size={14} /></button>
+                  <button class="btn ghost icon sm danger" type="button" disabled={busy} aria-label={t("fbdrawer.remove", { name })} title={t("fbdrawer.remove", { name })} onclick={() => (backups = backups.filter((_, i) => i !== index))}><Icon name="x" size={14} /></button>
+                </span>
+              </li>
+            {/each}
+          </ol>
+        {:else}
+          <p class="field-hint">{t("sdrawer.backupsEmpty")}</p>
+        {/if}
+        {#if usable.length && backups.length < MAX_BACKUPS}
+          <div class="form-grid">
+            <Field label={t("sdrawer.backupProvider")}>
+              <Select label={t("sdrawer.backupProvider")} value={backupProvider} onchange={changeBackupProvider} placeholder={t("sdrawer.pickProvider")}
+                options={usable.map((p) => ({ value: p.id, label: p.id, hint: protocolLabel(p.protocol, ownEndpoint) }))} />
             </Field>
-            {#if backupChoice === CUSTOM}
-              <Field label={t("sdrawer.modelId")} span><input class="input mono" bind:value={backupCustom} oninput={() => (backupError = "")} /></Field>
+            {#if backupCatalog.length}
+              <Field label={t("sdrawer.backupModel")}>
+                <Select label={t("sdrawer.backupModel")} value={backupChoice} onchange={(value) => { backupChoice = value; backupError = ""; }} placeholder={t("sdrawer.pickModel")}
+                  options={[...backupCatalog.map((m) => ({ value: m.modelId, label: m.displayName || m.modelId, hint: m.displayName ? m.modelId : undefined })), { value: CUSTOM, label: t("sdrawer.other") }]} />
+              </Field>
+              {#if backupChoice === CUSTOM}
+                <Field label={t("sdrawer.modelId")} span><input class="input mono" bind:value={backupCustom} oninput={() => (backupError = "")} /></Field>
+              {/if}
+            {:else}
+              <Field label={t("sdrawer.backupModel")} hint={t("sdrawer.emptyCatalog")}><input class="input mono" bind:value={backupCustom} oninput={() => (backupError = "")} /></Field>
             {/if}
-          {:else}
-            <Field label={t("sdrawer.backupModel")} hint={t("sdrawer.emptyCatalog")}><input class="input mono" bind:value={backupCustom} oninput={() => (backupError = "")} /></Field>
-          {/if}
-        </div>
-        <div class="row">
-          <button class="btn sm" type="button" disabled={busy} onclick={addBackup}><Icon name="plus" size={14} />{t("sdrawer.backupAdd")}</button>
-          {#if backupError}<span class="field-error" role="alert">{backupError}</span>{/if}
-        </div>
-      {/if}
-    </div>
+          </div>
+          <div class="row">
+            <button class="btn sm" type="button" disabled={busy} onclick={addBackup}><Icon name="plus" size={14} />{t("sdrawer.backupAdd")}</button>
+            {#if backupError}<span class="field-error" role="alert">{backupError}</span>{/if}
+          </div>
+        {/if}
+      </div>
+    {/if}
     {#if shownError}<p class="form-error" role="alert">{shownError}</p>{/if}
   </form>
   {#snippet footer()}

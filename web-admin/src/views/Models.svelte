@@ -1,5 +1,6 @@
 <script lang="ts">
   import Badge from "../components/Badge.svelte";
+  import Checkbox from "../components/Checkbox.svelte";
   import Empty from "../components/Empty.svelte";
   import Icon from "../components/Icon.svelte";
   import IdText from "../components/IdText.svelte";
@@ -9,6 +10,7 @@
   import Section from "../components/Section.svelte";
   import Select from "../components/Select.svelte";
   import Switch from "../components/Switch.svelte";
+  import Tabs from "../components/Tabs.svelte";
   import { untrack } from "svelte";
   import { api, ApiError, enc, errorText, peek } from "../lib/api";
   import { compact, datetimeFull, list, ms, percent, relative, splitModelKey, tokensShort } from "../lib/format";
@@ -17,11 +19,14 @@
   import { createPoller } from "../lib/poller";
   import { latest } from "../lib/request-guard";
   import type {
-    CatalogStatus, ModelRef, Overview, PluginMediaKind, PluginMediaProviders, Preset, Protocol, Provider, ProviderModel, ProvidersResponse, ProxyRouting, Slot,
-    SlotName, TextSlotName,
+    BatchProbeResult, CatalogStatus, ModelBatchRemoval, ModelKind, ModelRef, Overview, PluginMediaKind, PluginMediaProviders, Preset, Protocol, Provider, ProviderModel,
+    ProvidersResponse, ProxyRouting, Slot, SlotName, TextSlotName,
   } from "../lib/types";
   import { confirmAction, toast } from "../lib/ui.svelte";
-  import { fitsSlot, isMultimodalSlot, kindUncertain, modelKindLabel, MULTIMODAL_SLOT_ORDER, OPTIONAL_TEXT_SLOTS, protocolLabel, proxyModeLabel, slotHint, slotLabel, slotModelKind, SLOT_ORDER, usageErrorClassLabel } from "./labels";
+  import {
+    BASE_MODEL_KINDS, fitsSlot, ISOLATED_MODEL_KINDS, isEndpointSlot, isMultimodalSlot, kindUncertain, MODEL_KINDS, modelKindBadge, modelKindLabel, OPTIONAL_TEXT_SLOTS,
+    protocolLabel, proxyModeLabel, servesDecisions, slotHint, slotLabel, slotModelKind, slotNameLabel, SLOT_ROWS, usageErrorClassLabel,
+  } from "./labels";
   import ModelDrawer from "./models/ModelDrawer.svelte";
   import ProviderDrawer from "./models/ProviderDrawer.svelte";
   import FallbackDrawer from "./models/FallbackDrawer.svelte";
@@ -33,6 +38,8 @@
   /** Which slot answers each text slot right now; missing when the service does not say. */
   let serving = $state<NonNullable<ProvidersResponse["serving"]>>({});
   let presets = $state<Preset[]>([]);
+  /** The kinds a model row can state on this service; an older one stores the first five. */
+  let modelKinds = $state<readonly ModelKind[]>(BASE_MODEL_KINDS);
   let goUrls = $state<Record<Protocol, string>>({} as Record<Protocol, string>);
   let routing = $state<ProxyRouting | null>(null);
   /** What the settings answer carries for this page: the proxy routes and the plugins chosen for the media slots. */
@@ -94,6 +101,7 @@
     if (p) {
       providers = p.data.providers; slots = p.data.slots; serving = p.data.serving ?? {};
       mediaProviders = p.data.pluginMediaProviders ?? NO_MEDIA_PLUGINS;
+      modelKinds = p.data.modelKinds ?? BASE_MODEL_KINDS;
       if (pre) { presets = pre.data.presets; goUrls = pre.data.opencodeGoBaseUrls; }
       if (s) { routing = s.data.settings.proxyRouting; mediaPlugins = s.data.settings.mediaPlugins ?? null; }
       if (o) overview = o.data;
@@ -155,6 +163,7 @@
       slots = p.value.slots;
       serving = p.value.serving ?? {};
       mediaProviders = p.value.pluginMediaProviders ?? NO_MEDIA_PLUGINS;
+      modelKinds = p.value.modelKinds ?? BASE_MODEL_KINDS;
       // Without presets the provider drawer still offers a custom provider; without settings it hides the route.
       if (pre.status === "fulfilled" && pre.value) { presets = pre.value.presets; goUrls = pre.value.opencodeGoBaseUrls; }
       if (s.status === "fulfilled") {
@@ -173,9 +182,14 @@
   void load();
   $effect(() => () => { poller.stop(); guard.cancel(); catalogGuard.cancel(); });
 
-  const slotRows = $derived([...SLOT_ORDER, ...MULTIMODAL_SLOT_ORDER].map((name) => ({ name, slot: slots.find((s) => s.slot === name) ?? null })));
+  const slotRows = $derived(SLOT_ROWS.map((name) => ({ name, slot: slots.find((s) => s.slot === name) ?? null })));
   /** A slot that may stay empty: the row says so with a marker instead of a prefix in its hint. */
-  const optionalSlot = (name: SlotName) => isMultimodalSlot(name) || OPTIONAL_TEXT_SLOTS.includes(name);
+  const optionalSlot = (name: SlotName) => isEndpointSlot(name) || OPTIONAL_TEXT_SLOTS.includes(name);
+  /** The decision slot holds a model of a provider without a Decisions endpoint: nothing asks it, the text slots keep deciding. */
+  const decisionIdle = (slot: Slot) => {
+    const protocol = providers.find((p) => p.id === slot.providerId)?.protocol;
+    return slot.slot === "decision" && protocol !== undefined && !servesDecisions(protocol);
+  };
   /**
    * The slot answering for `name` when that is another slot (a stand-in); null when it answers itself, nothing
    * answers, or the service did not say. `undefined` in `serving` means "not reported", `null` "nobody".
@@ -241,7 +255,7 @@
   const restingOf = (providerId: string) => restingKeys.find((c) => c.providerId === providerId) ?? null;
   const hasCooling = $derived(cooling.length > 0 || restingKeys.length > 0);
   const probing = $derived(Boolean(overview?.fallback?.refreshing));
-  const stepName = (name: string) => (name === "basic_inference" ? t("probe.step.basic_inference") : name === "tool_calling" ? t("probe.step.tool_calling") : isMultimodalSlot(name as SlotName) ? slotLabel(name as SlotName) : name);
+  const stepName = (name: string) => (name === "basic_inference" ? t("probe.step.basic_inference") : name === "tool_calling" ? t("probe.step.tool_calling") : isEndpointSlot(name as SlotName) ? slotLabel(name as SlotName) : name);
   const routeOf = (provider: Provider) => routing?.providers[provider.id] ?? "inherit";
   const slotsUsing = (providerId: string) => slots
     .filter((slot) => slot.providerId === providerId || (slot.fallbacks ?? []).some((f) => f.providerId === providerId))
@@ -265,7 +279,7 @@
     const free = (ref: ModelRef) => !coolingOf(ref.providerId, ref.modelId) && !providerOff(ref.providerId);
     const own = (slot.fallbacks ?? []).find(free);
     const shared = overview?.fallback;
-    if (own || isMultimodalSlot(slot.slot) || !shared || shared.mode === "off") return own ?? null;
+    if (own || isEndpointSlot(slot.slot) || !shared || shared.mode === "off") return own ?? null;
     const chain = [...(shared.providerId && shared.modelId ? [{ providerId: shared.providerId, modelId: shared.modelId }] : []), ...shared.backups];
     return chain.find(free) ?? null;
   };
@@ -374,6 +388,137 @@
     }
   }
 
+  // ---- A provider's saved models: search, kind filter, selection, batch removal and the batch health check ----
+  /** Above this many saved models a provider's card offers a search, a kind filter and a selection. */
+  const MANY_MODELS = 8;
+  type CatalogView = { query: string; kind: string; selected: string[] };
+  const NO_VIEW: CatalogView = { query: "", kind: "all", selected: [] };
+  let catalogViews = $state<Record<string, CatalogView>>({});
+  const viewOf = (providerId: string): CatalogView => catalogViews[providerId] ?? NO_VIEW;
+  const setView = (providerId: string, patch: Partial<CatalogView>) => { catalogViews[providerId] = { ...viewOf(providerId), ...patch }; };
+  const manyModels = (provider: Provider) => provider.models.length > MANY_MODELS;
+  /** What the search leaves; the kind filter counts and narrows these. A short catalog is never filtered. */
+  function searchedModels(provider: Provider): ProviderModel[] {
+    const needle = viewOf(provider.id).query.trim().toLowerCase();
+    if (!manyModels(provider) || !needle) return provider.models;
+    return provider.models.filter((m) => m.modelId.toLowerCase().includes(needle) || m.displayName.toLowerCase().includes(needle));
+  }
+  function shownModels(provider: Provider): ProviderModel[] {
+    const { kind } = viewOf(provider.id);
+    const found = searchedModels(provider);
+    return !manyModels(provider) || kind === "all" ? found : found.filter((m) => m.effective.kind === kind);
+  }
+  /** "All" and every kind the provider has a model of; the kind in use stays while a search empties it. */
+  function kindTabs(provider: Provider) {
+    const found = searchedModels(provider);
+    const counts = new Map<string, number>();
+    for (const m of found) counts.set(m.effective.kind, (counts.get(m.effective.kind) ?? 0) + 1);
+    const { kind } = viewOf(provider.id);
+    return [
+      { value: "all", label: t("upstream.kindAll"), count: found.length },
+      ...[...new Set<string>([...MODEL_KINDS, ...counts.keys()])]
+        .filter((value) => (counts.get(value) ?? 0) > 0 || value === kind)
+        .map((value) => ({ value, label: modelKindBadge(value), count: counts.get(value) ?? 0, title: modelKindLabel(value) })),
+    ];
+  }
+  /** The chosen models that are still saved. */
+  const chosen = (provider: Provider) => (manyModels(provider) ? viewOf(provider.id).selected.filter((id) => provider.models.some((m) => m.modelId === id)) : []);
+  function choose(provider: Provider, ids: string[], on: boolean) {
+    const rest = viewOf(provider.id).selected.filter((id) => !ids.includes(id));
+    setView(provider.id, { selected: on ? [...rest, ...ids] : rest });
+  }
+  const allShownChosen = (provider: Provider) => {
+    const shown = shownModels(provider);
+    return shown.length > 0 && shown.every((m) => viewOf(provider.id).selected.includes(m.modelId));
+  };
+  /** The provider whose chosen models are being removed. */
+  let removing = $state("");
+  /** Models one removal names (the service's limit). */
+  const REMOVE_BATCH = 200;
+  async function deleteChosen(provider: Provider) {
+    const ids = chosen(provider);
+    if (!ids.length || removing) return;
+    if (!(await confirmAction({ title: t("upstream.removeManyTitle", { n: ids.length }), body: t("catalog.removeBody"), confirmLabel: t("catalog.removeConfirm"), danger: true }))) return;
+    removing = provider.id;
+    try {
+      const kept: ModelBatchRemoval["skippedInUse"] = [];
+      let gone = 0;
+      for (let at = 0; at < ids.length; at += REMOVE_BATCH) {
+        const result = await api<ModelBatchRemoval>("providers/" + enc(provider.id) + "/models/batch", "DELETE", { modelIds: ids.slice(at, at + REMOVE_BATCH) });
+        gone += result.deleted.length;
+        kept.push(...result.skippedInUse);
+      }
+      // What a slot still holds stays chosen, so the operator sees which ones were kept.
+      setView(provider.id, { selected: kept.map((item) => item.modelId) });
+      if (gone) toast(t("upstream.removedMany", { n: gone }));
+      if (kept.length === 1) toast(t("upstream.inUse", { id: kept[0]!.modelId, slots: list(kept[0]!.slots.map(slotNameLabel)) }), "danger");
+      else if (kept.length) toast(t("upstream.inUseMany", { n: kept.length }), "danger");
+      void load();
+    } catch (err) {
+      toast(errorText(err), "danger");
+    } finally {
+      removing = "";
+    }
+  }
+
+  /**
+   * The batch health check of one provider (decision 2A): a text or embedding model gets a real request; a model
+   * whose test would generate or read media is only checked for presence unless the box is ticked.
+   */
+  type Health = { open: boolean; expensive: boolean; running: boolean; done: number; total: number; results: Record<string, BatchProbeResult>; error: string };
+  const NO_HEALTH: Health = { open: false, expensive: false, running: false, done: 0, total: 0, results: {}, error: "" };
+  let health = $state<Record<string, Health>>({});
+  const healthOf = (providerId: string): Health => health[providerId] ?? NO_HEALTH;
+  const setHealth = (providerId: string, patch: Partial<Health>) => { health[providerId] = { ...healthOf(providerId), ...patch }; };
+  /** What a check runs on: the chosen models, else every model the filters show. */
+  const healthTargets = (provider: Provider) => {
+    const ids = chosen(provider);
+    return ids.length ? ids : shownModels(provider).map((m) => m.modelId);
+  };
+  /** Models one check names (the service's limit). */
+  const PROBE_BATCH = 30;
+  async function runHealth(provider: Provider) {
+    const ids = healthTargets(provider);
+    if (!ids.length || healthOf(provider.id).running) return;
+    const includeExpensive = healthOf(provider.id).expensive;
+    setHealth(provider.id, { running: true, done: 0, total: ids.length, results: {}, error: "" });
+    try {
+      for (let at = 0; at < ids.length; at += PROBE_BATCH) {
+        const { results } = await api<{ results: BatchProbeResult[] }>("providers/" + enc(provider.id) + "/models/probe-batch", "POST", { modelIds: ids.slice(at, at + PROBE_BATCH), includeExpensive });
+        const before = healthOf(provider.id);
+        setHealth(provider.id, { done: before.done + results.length, results: { ...before.results, ...Object.fromEntries(results.map((result) => [result.modelId, result])) } });
+      }
+    } catch (err) {
+      setHealth(provider.id, { error: errorText(err) });
+    } finally {
+      setHealth(provider.id, { running: false });
+    }
+  }
+  function healthSummary(state: Health): string {
+    const all = Object.values(state.results);
+    if (!all.length || state.running) return "";
+    return t("mhealth.summary", {
+      ok: all.filter((r) => r.ok && r.mode === "live").length,
+      presence: all.filter((r) => r.ok && r.mode === "presence").length,
+      failed: all.filter((r) => !r.ok && r.mode !== "unsupported").length,
+    });
+  }
+  function healthReason(result: BatchProbeResult): string {
+    switch (result.reason) {
+      case "provider_disabled": return t("mhealth.reason.provider_disabled");
+      case "not_listed": return t("mhealth.reason.not_listed");
+      case "listing_failed": return t("mhealth.reason.listing_failed");
+      case "unverified": return t("mhealth.reason.unverified");
+      case "no_live_probe": return t("mhealth.reason.no_live_probe");
+      case "unsupported_kind": return t("mhealth.reason.unsupported_kind");
+      case "timeout": return t("mhealth.reason.timeout");
+      default: return "";
+    }
+  }
+  /** Why a check failed, or what a passed one did not verify: the service's reason, then the provider's own answer. */
+  const healthFacts = (result: BatchProbeResult) => [healthReason(result), result.detail ?? ""].filter(Boolean);
+  const healthText = (result: BatchProbeResult) => healthFacts(result).join("\n");
+
   /** Discovery probes models one by one: the request returns at once and the poll above runs until it ends. */
   async function refreshFallback() {
     try {
@@ -414,6 +559,25 @@
 {#snippet testError(key: string)}
   {@const r = probes[key]}
   {#if r?.s === "failed" && r.detail}<span class="cell-error clamp-3" title={r.detail}>{r.detail}</span>{/if}
+{/snippet}
+
+<!-- One model's answer in the batch health check: its latency, "listed, not tested", or why it failed. -->
+{#snippet healthResult(providerId: string, modelId: string)}
+  {@const r = healthOf(providerId).results[modelId]}
+  {#if r}
+    <span class="row wrap health-result">
+      {#if r.mode === "unsupported"}
+        <Badge title={healthText(r)}>{t("mhealth.unsupported")}</Badge>
+      {:else if !r.ok}
+        <Badge tone="danger" dot>{t("probe.fail")}</Badge>
+        {#each healthFacts(r) as fact (fact)}<span class="cell-error clamp-3" title={fact}>{fact}</span>{/each}
+      {:else if r.mode === "presence"}
+        <Badge tone="accent" dot title={[t("mhealth.presenceTip"), healthText(r)].filter(Boolean).join("\n")}>{t("mhealth.presence")}</Badge>
+      {:else}
+        <Badge tone="ok" dot><span class="tnum">{t("probe.pass", { ms: ms(r.latencyMs) })}</span></Badge>
+      {/if}
+    </span>
+  {/if}
 {/snippet}
 
 <PageHeader title={t("models.title")}>
@@ -462,7 +626,7 @@
         <tbody>
           {#each slotRows as row (row.name)}
             {@const s = row.slot}
-            {@const multimodal = isMultimodalSlot(row.name)}
+            {@const ownEndpoint = isEndpointSlot(row.name)}
             <tr>
               <td class="cell-nowrap"><div class="cell"><span class="cell-title">{slotLabel(row.name)}{#if optionalSlot(row.name)}<Badge outline>{t("common.optional")}</Badge>{/if}</span><span class="cell-sub">{slotHint(row.name)}</span></div></td>
               {#if s}
@@ -470,10 +634,11 @@
                   <div class="cell">
                     <ModelName provider={s.providerId} model={s.modelId} strong />
                     <span class="cell-sub">
-                      <span title={s.effectiveProtocol}>{s.effectiveProtocol ? protocolLabel(s.effectiveProtocol, multimodal) : "—"}</span>
-                      {#if !multimodal}<span>{s.supportsVision ? t("slots.vision") : t("slots.textOnly")}</span>{/if}
+                      <span title={s.effectiveProtocol}>{s.effectiveProtocol ? protocolLabel(s.effectiveProtocol, ownEndpoint) : "—"}</span>
+                      {#if !ownEndpoint}<span>{s.supportsVision ? t("slots.vision") : t("slots.textOnly")}</span>{/if}
                     </span>
                     {#if providerOff(s.providerId)}<span><Badge tone="warn" dot>{t("slots.providerOff")}</Badge></span>{/if}
+                    {#if decisionIdle(s)}<span><Badge tone="warn" dot title={t("sdrawer.decisionProtocol", { id: s.providerId })}>{t("slots.decisionIdle")}</Badge></span>{/if}
                     {#if slotKindProblem(row.name, s.providerId, s.modelId)}{@const kind = slotKindProblem(row.name, s.providerId, s.modelId)!}
                       <span><Badge tone="warn" dot title={t("slots.wrongKindTip", { wanted: modelKindLabel(slotModelKind(row.name)) })}>{t("slots.wrongKind", { kind: modelKindLabel(kind) })}</Badge></span>
                     {/if}
@@ -498,7 +663,7 @@
                 </td>
                 <td class="cell-nowrap">
                   <div class="cell">
-                    {#if !multimodal || row.name === "stt"}
+                    {#if !ownEndpoint || row.name === "stt"}
                       <span class="tnum">{t("slots.temp", { v: s.temperature })}</span>
                       <span class="cell-sub tnum">{t("slots.limits", { tokens: compact(s.maxTokens), timeout: ms(s.timeoutMs) })}</span>
                     {:else}
@@ -521,6 +686,8 @@
                       {@const model = slots.find((item) => item.slot === by)}
                       <span class="fg-2">{t("slots.servedBy", { slot: slotLabel(by) })}</span>
                       {#if model}<span class="cell-sub"><ModelName provider={model.providerId} model={model.modelId} /></span>{/if}
+                    {:else if row.name === "decision"}
+                      <span class="fg-2">{t("slots.decisionStandIn")}</span>
                     {:else if unserved(row.name)}
                       <span class="fg-2">{t("slots.notSet")}</span>
                     {:else}
@@ -703,23 +870,58 @@
         </div>
         <div class="card-band">
           <span>{t("catalog.title")} <span class="tnum">{provider.models.length}</span></span>
-          <div class="row-actions">
+          <div class="row-actions catalog-actions">
+            {#if provider.models.length}
+              <button class="btn ghost sm" type="button" aria-expanded={healthOf(provider.id).open} onclick={() => setHealth(provider.id, { open: !healthOf(provider.id).open })}><Icon name="activity" size={14} />{t("mhealth.check")}</button>
+            {/if}
             <button class="btn ghost sm" type="button" onclick={() => (overlay = openOverlay("upstream", { provider }))}><Icon name="download" size={14} />{t("catalog.fetch")}</button>
             <button class="btn ghost sm" type="button" onclick={() => (overlay = openOverlay("model", { provider, model: null }))}><Icon name="plus" size={14} />{t("catalog.custom")}</button>
           </div>
         </div>
+        {#if provider.models.length && healthOf(provider.id).open}
+          {@const state = healthOf(provider.id)}
+          <div class="catalog-tools health-bar">
+            <Checkbox checked={state.expensive} disabled={state.running} label={t("mhealth.expensive")} description={t("mhealth.expensiveHint")} onchange={(on) => setHealth(provider.id, { expensive: on })} />
+            <div class="row wrap">
+              <button class="btn sm" type="button" disabled={state.running || !healthTargets(provider).length} onclick={() => runHealth(provider)}>
+                {#if state.running}<span class="spin"><Icon name="loader" size={14} /></span><span class="tnum">{t("mhealth.running", { done: state.done, total: state.total })}</span>{:else}<Icon name="play" size={14} />{t("mhealth.run", { n: healthTargets(provider).length })}{/if}
+              </button>
+              {#if healthSummary(state)}<span class="fg-2 tnum" role="status">{healthSummary(state)}</span>{/if}
+              {#if state.error}<span class="field-error" role="alert">{state.error}</span>{/if}
+            </div>
+          </div>
+        {/if}
+        {#if manyModels(provider)}
+          {@const view = viewOf(provider.id)}
+          <div class="catalog-tools">
+            <div class="toolbar">
+              <div class="search grow"><Icon name="search" size={14} /><input class="input sm" type="search" placeholder={t("catalog.search")} aria-label={t("catalog.search")} value={view.query} oninput={(event) => setView(provider.id, { query: event.currentTarget.value })} /></div>
+              {#if chosen(provider).length}
+                <span class="fg-2 tnum nowrap">{t("upstream.selected", { n: chosen(provider).length })}</span>
+                <button class="btn sm danger" type="button" disabled={removing === provider.id} onclick={() => deleteChosen(provider)}><Icon name="trash" size={14} />{t("upstream.removeSelected", { n: chosen(provider).length })}</button>
+                <button class="btn ghost sm" type="button" onclick={() => setView(provider.id, { selected: [] })}>{t("upstream.clearSelection")}</button>
+              {/if}
+            </div>
+            <Tabs pills label={t("upstream.kindFilter")} options={kindTabs(provider)} value={view.kind} onchange={(value) => setView(provider.id, { kind: value })} />
+          </div>
+        {/if}
         {#if provider.models.length}
           <div class="table-scroll">
             <table class="table">
-              <thead><tr><th>{t("catalog.col.model")}</th><th class="cell-nowrap">{t("catalog.col.protocol")}</th><th class="cell-nowrap">{t("catalog.col.cap")}</th><th class="num">{t("catalog.col.cache")}</th><th class="cell-actions">{t("common.actions")}</th></tr></thead>
+              <thead><tr>
+                {#if manyModels(provider)}<th class="cell-check"><Checkbox hideLabel label={t("catalog.selectShown")} checked={allShownChosen(provider)} disabled={!shownModels(provider).length} onchange={(on) => choose(provider, shownModels(provider).map((m) => m.modelId), on)} /></th>{/if}
+                <th>{t("catalog.col.model")}</th><th class="cell-nowrap">{t("catalog.col.protocol")}</th><th class="cell-nowrap">{t("catalog.col.cap")}</th><th class="num">{t("catalog.col.cache")}</th><th class="cell-actions">{t("common.actions")}</th>
+              </tr></thead>
               <tbody>
-                {#each provider.models as model (model.modelId)}
+                {#each shownModels(provider) as model (model.modelId)}
                   {@const key = "m:" + provider.id + "/" + model.modelId}
                   <tr>
+                    {#if manyModels(provider)}<td class="cell-check"><Checkbox hideLabel label={t("upstream.selectNamed", { id: model.modelId })} checked={viewOf(provider.id).selected.includes(model.modelId)} onchange={(on) => choose(provider, [model.modelId], on)} /></td>{/if}
                     <td class="cell-primary">
                       <div class="cell">
                         <span class="cell-title"><IdText text={model.modelId} mono={false} /></span>
                         {#if model.displayName}<span class="cell-sub">{model.displayName}</span>{/if}
+                        {@render healthResult(provider.id, model.modelId)}
                         {#if coolingOf(provider.id, model.modelId)}{@const rest = coolingOf(provider.id, model.modelId)!}
                           <span><Badge tone="warn" dot title={datetimeFull(rest.until)}>{t("slots.cooling", { when: relative(rest.until, now) })}</Badge></span>
                         {/if}
@@ -736,6 +938,7 @@
                       <div class="cell">
                         <!-- A speech, image or embedding model says what it is for; vision and the window concern chat models. -->
                         <span>{model.effective.kind !== "chat" ? modelKindLabel(model.effective.kind) : model.effectiveVision ? t("slots.vision") : t("slots.textOnly")}</span>
+                        {#if ISOLATED_MODEL_KINDS.includes(model.effective.kind)}<span class="cell-sub">{t("catalog.isolated")}</span>{/if}
                         {#if model.effective.kind === "chat" || model.contextWindow !== null}
                           <span class="cell-sub"><span class="meta"><span>{model.contextWindow !== null ? t("catalog.window", { n: tokensShort(model.contextWindow) }) : t("catalog.windowDefault")}</span>{#if model.maxOutputTokens !== null && model.effective.kind === "chat"}<span>{t("catalog.maxOut", { n: tokensShort(model.maxOutputTokens) })}</span>{/if}</span></span>
                         {/if}
@@ -752,6 +955,12 @@
                       </div>
                     </td>
                   </tr>
+                {:else}
+                  <tr><td class="empty-cell" colspan="6">
+                    <Empty title={t("upstream.noMatch")} hint={t("upstream.tryOther")}>
+                      {#snippet action()}<button class="btn sm" type="button" onclick={() => setView(provider.id, { query: "", kind: "all" })}>{t("common.clearFilters")}</button>{/snippet}
+                    </Empty>
+                  </td></tr>
                 {/each}
               </tbody>
             </table>
@@ -782,7 +991,7 @@
 {:else if overlay.kind === "provider"}
   <ProviderDrawer provider={overlay.provider} existing={providers.map((p) => p.id)} {presets} {routing} onclose={closeOverlay} onsaved={closeAndReload} />
 {:else if overlay.kind === "model"}
-  <ModelDrawer provider={overlay.provider} model={overlay.model} {goUrls} onclose={closeOverlay} onsaved={closeAndReload} />
+  <ModelDrawer provider={overlay.provider} model={overlay.model} {goUrls} kinds={modelKinds} onclose={closeOverlay} onsaved={closeAndReload} />
 {:else if overlay.kind === "upstream"}
   <UpstreamPicker provider={overlay.provider} onclose={closeAndReload} />
 {/if}
@@ -794,6 +1003,20 @@
   .slot-plugin { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
   .slot-plugin :global(.slot-plugin-pick) { width: 200px; max-width: 100%; }
   .fb-candidates { border-top: var(--hairline) solid var(--border); padding-block: 12px; }
+  /* The tools above a provider's model table: the health check, then the search and the kind filter. */
+  .catalog-tools { display: grid; gap: 8px; min-width: 0; padding: 10px 20px; border-bottom: var(--hairline) solid var(--border); }
+  .catalog-tools .search { flex-basis: 200px; }
+  /* Three actions do not fit one line of a phone: they wrap inside the band instead of leaving the card. */
+  .card-band > .catalog-actions { flex-shrink: 1; flex-wrap: wrap; min-width: 0; }
+  .health-bar { background: var(--bg-subtle); }
+  .cell-check { width: 1%; padding-right: 0; }
+  @media (max-width: 860px) {
+    .catalog-tools { padding-inline: 16px; }
+  }
+  /* On a phone the actions take a line of their own and start under the caption (a ghost button's label is inset by its padding). */
+  @media (max-width: 560px) {
+    .card-band > .catalog-actions { justify-content: flex-start; width: 100%; margin-left: -10px; }
+  }
   .fb-candidate-list { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
   .fb-candidate-list li { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; min-width: 0; font-size: var(--text-sm); line-height: var(--lh-sm); }
 </style>

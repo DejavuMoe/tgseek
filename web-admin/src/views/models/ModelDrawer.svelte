@@ -1,16 +1,20 @@
 <script lang="ts">
+  import Badge from "../../components/Badge.svelte";
   import Drawer from "../../components/Drawer.svelte";
   import Field from "../../components/Field.svelte";
   import Select from "../../components/Select.svelte";
   import { api, enc, errorText } from "../../lib/api";
   import { t } from "../../lib/i18n.svelte";
-  import type { Protocol, Provider, ProviderModel } from "../../lib/types";
+  import type { ModelKind, Protocol, Provider, ProviderModel } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
-  import { MODEL_KINDS, modelKindLabel, PROTOCOL_OPTIONS, protocolLabel } from "../labels";
+  import { BASE_MODEL_KINDS, MODEL_KINDS, modelKindLabel, PROTOCOL_OPTIONS, protocolLabel } from "../labels";
   import { endpointProblem, endpointTail, kindFromName, withoutTail } from "./validate";
 
-  let { provider, model, goUrls, onclose, onsaved }: {
-    provider: Provider; model: ProviderModel | null; goUrls: Record<Protocol, string>; onclose: () => void; onsaved: () => void;
+  let { provider, model, goUrls, kinds = BASE_MODEL_KINDS, onclose, onsaved }: {
+    provider: Provider; model: ProviderModel | null; goUrls: Record<Protocol, string>;
+    /** The kinds this service stores on a model. */
+    kinds?: readonly ModelKind[];
+    onclose: () => void; onsaved: () => void;
   } = $props();
 
   const editing = model !== null;
@@ -88,8 +92,24 @@
   const kind = $derived(kindChoice === "auto" ? guessedKind : kindChoice);
   const kindOptions = $derived([
     { value: "auto", label: t("mdrawer.kindAuto", { kind: modelKindLabel(guessedKind) }) },
-    ...MODEL_KINDS.map((value) => ({ value: value as string, label: modelKindLabel(value) })),
+    ...MODEL_KINDS.filter((value) => kinds.includes(value) || value === model?.kind).map((value) => ({ value: value as string, label: modelKindLabel(value) })),
   ]);
+
+  /**
+   * Where a setting's value comes from: left to the service ("auto"), stated by the operator ("manual"), or stored
+   * when the model was imported from the provider's own listing or a preset and not changed since.
+   */
+  type Origin = "auto" | "manual" | "listed" | "preset";
+  function originOf(choice: string, stored: string): Origin {
+    if (choice === "auto") return "auto";
+    if (!model || model.metaSource === "manual" || choice !== stored) return "manual";
+    return model.metaSource === "preset" ? "preset" : "listed";
+  }
+  /** What "auto" would answer for a capability; only a saved model has an answer to name. */
+  function capWould(effKey: (typeof CAPS)[number]["eff"]): string {
+    const value = model?.defaults[effKey];
+    return value === null || value === undefined ? "" : yesNo(value);
+  }
 
   let busy = $state(false);
   let submitted = $state(false);
@@ -165,12 +185,14 @@
         <Select label={t("mdrawer.protocol")} bind:value={protocol}
           options={[{ value: "", label: t("mdrawer.followProvider", { protocol: protocolLabel(provider.protocol) }) }, ...PROTOCOL_OPTIONS.map((p) => ({ value: p as string, label: protocolLabel(p), hint: p }))]} />
       </Field>
-      <Field label={t("mdrawer.kind")} hint={t("mdrawer.kindHint")}>
+      <Field label={t("mdrawer.kind")}>
         <Select label={t("mdrawer.kind")} bind:value={kindChoice} options={kindOptions} />
+        {#snippet hintContent()}{@render origin(originOf(kindChoice, model?.kind ?? "auto"), modelKindLabel(guessedKind), t("mdrawer.kindHint"))}{/snippet}
       </Field>
       <Field label={t("mdrawer.vision")}>
         <Select label={t("mdrawer.vision")} bind:value={vision}
           options={[{ value: "auto", label: autoLabel }, { value: "yes", label: t("mdrawer.visionYes") }, { value: "no", label: t("mdrawer.visionNo") }]} />
+        {#snippet hintContent()}{@render origin(originOf(vision, triOf(model?.supportsVision)), model ? t(model.defaults.vision ? "mdrawer.visionYes" : "mdrawer.visionNo") : "", "")}{/snippet}
       </Field>
       <Field label={t("mdrawer.window")} optional hint={t("mdrawer.windowHint")} error={windowError}>
         <input class="input tnum" type="number" min="1000" step="1" inputmode="numeric" bind:value={windowText} placeholder="128000" aria-invalid={Boolean(windowError)} />
@@ -196,9 +218,10 @@
       <p class="field-hint">{t("mdrawer.capsDesc")}</p>
       <div class="form-grid">
         {#each CAPS as cap (cap.key)}
-          <Field label={t(cap.label)} hint={t(cap.hint)}>
+          <Field label={t(cap.label)}>
             <Select label={t(cap.label)} bind:value={caps[cap.key]}
               options={[{ value: "auto", label: capAuto(cap.eff) }, { value: "yes", label: t("mdrawer.yes") }, { value: "no", label: t("mdrawer.no") }]} />
+            {#snippet hintContent()}{@render origin(originOf(caps[cap.key], triOf(model?.[cap.key])), capWould(cap.eff), t(cap.hint))}{/snippet}
           </Field>
         {/each}
       </div>
@@ -229,3 +252,19 @@
     <button class="btn primary" type="submit" form="model-form" disabled={busy || priceProblem || Boolean(idError || baseUrlError || windowError || outputError)}>{busy ? t("common.saving") : editing ? t("common.save") : t("mdrawer.add")}</button>
   {/snippet}
 </Drawer>
+
+<!-- Who decides a setting now, what the service would decide on its own, then what the setting is for. -->
+{#snippet origin(from: Origin, would: string, hint: string)}
+  <span class="origin" data-origin={from}>
+    {#if from === "auto"}<Badge outline>{t("mdrawer.tag.auto")}</Badge>
+    {:else if from === "manual"}<Badge tone="warn">{t("mdrawer.tag.manual")}</Badge>
+    {:else if from === "preset"}<Badge tone="accent">{t("mdrawer.tag.preset")}</Badge>
+    {:else}<Badge tone="accent">{t("mdrawer.tag.listed")}</Badge>{/if}
+    {#if from !== "auto" && would}<span>{t("mdrawer.autoWouldBe", { v: would })}</span>{/if}
+    {#if hint}<span>{hint}</span>{/if}
+  </span>
+{/snippet}
+
+<style>
+  .origin { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+</style>
