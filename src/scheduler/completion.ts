@@ -40,15 +40,42 @@ export class JobRunFailure extends LocalizedError {
 }
 
 // i18n-exempt-begin: the protocol marker the job prompt asks for
+const FAIL_LABEL_PREFIX = "(?:[*_]{0,3}(?:result|status|output|outcome|error|结果|状态|输出|结论|错误)[*_]{0,3}\\s*[:：]\\s*)?";
+const FAIL_LINE_RE = new RegExp(
+  `^\\s*${FAIL_LABEL_PREFIX}[*_]{0,3}\\[(?:fail|failed|failure|失败)\\](?!\\()[\\s*_:：.\\-—]*`,
+  "i",
+);
+
 /**
- * `[FAIL] reason`: the model says the run could not do what the instruction asks. A model's word that it failed is
- * enough to stop a result from being posted; its word that it succeeded is never taken as proof. Returns the reason
- * (possibly empty), or null when the reply is not a failure report.
+ * `[FAIL] reason` (or `[FAILED]`, `[FAILURE]`, `[失败]`): the model says the run could not do what the instruction
+ * asks. Matches at the start of text or the start of any non-fenced line (allowing leading whitespace, markdown
+ * emphasis `*`/`_`, or a short label prefix such as `结果：` / `Result:`), while ignoring backtick-quoted mentions,
+ * code fences, and mid-sentence prose. A model's word that it failed is enough to stop a result from being posted;
+ * its word that it succeeded is never taken as proof. Returns the reason (possibly empty), or null when the reply is
+ * not a failure report.
  */
 export function parseFailMarker(text: string): string | null {
-  const match = /^[\s`*_"']*\[(?:fail|failed|failure)\][\s`*_"':：.\-—]*/i.exec(text);
-  if (!match) return null;
-  return text.slice(match[0].length).trim();
+  let fence: { char: string; len: number } | null = null;
+  const lines = text.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!;
+    const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (fenceMatch) {
+      const marker = fenceMatch[1]!;
+      if (!fence) fence = { char: marker[0]!, len: marker.length };
+      else if (marker[0] === fence.char && marker.length >= fence.len && /^\s*$/.test(line.slice(fenceMatch[0].length))) {
+        fence = null;
+      }
+      continue;
+    }
+    if (fence) continue;
+    const match = FAIL_LINE_RE.exec(line);
+    if (!match) continue;
+    const first = line.slice(match[0].length).trim();
+    const rest = lines.slice(i + 1).join("\n").trim();
+    return [first, rest].filter(Boolean).join("\n").trim();
+  }
+  return null;
 }
 // i18n-exempt-end
 

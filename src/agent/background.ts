@@ -10,6 +10,7 @@ import { redact, type Logger } from "../logger";
 import { mdText } from "../playbooks/util";
 import type { PrivacyGuard } from "../privacy";
 import type { Capability } from "../scope";
+import { parseFailMarker } from "../scheduler/completion";
 import { BG_MAX_ITERATIONS_DEFAULT } from "../settings";
 import type { ToolExecutor } from "../tools/executor";
 import { ToolError, type ToolContext } from "../tools/types";
@@ -26,7 +27,7 @@ const MAX_STEPS = 30;
 const DEFAULT_TIMEOUT_MS = 600_000;
 
 const BACKGROUND_TASK_RULES =
-  "## Background task\nYou are running a separate background task; nobody is waiting on the chat for it. When you finish, summarize in Markdown what was actually achieved and what is still open. Your reply is sent to the conversation that started the task: write it in the language of the task instruction.";
+  "## Background task\nYou are running a separate background task; nobody is waiting on the chat for it. When you finish, summarize in Markdown what was actually achieved and what is still open. If you cannot complete the task (for example, a needed tool or permission is unavailable), begin your reply with [FAIL] followed by the reason. Your reply is sent to the conversation that started the task: write it in the language of the task instruction.";
 
 export interface BackgroundTask {
   id: string;
@@ -36,7 +37,7 @@ export interface BackgroundTask {
   threadId?: string;
   title: string;
   prompt: string;
-  caller: { id: string | null; name: string; isOwner: boolean; caps: Capability[] };
+  caller: { id: string | null; name: string; isOwner: boolean; caps: Capability[]; tools?: { mod?: string[] } };
   /** `interrupted`: the service stopped while it ran (DT-1); it is never resumed, only run again on request. */
   status: "queued" | "running" | "done" | "failed" | "cancelled" | "interrupted";
   steps: string[];
@@ -44,6 +45,12 @@ export interface BackgroundTask {
   finishedAt: number | null;
   resultSummary: string | null;
   error: string | null;
+}
+
+function cloneCallerTools(tools?: { mod?: readonly string[] | ReadonlySet<string> }): { mod?: string[] } | undefined {
+  if (!tools?.mod) return undefined;
+  const mod = [...tools.mod];
+  return mod.length ? { mod } : undefined;
 }
 
 interface BackgroundTaskDeps {
@@ -71,6 +78,7 @@ interface BackgroundTaskDeps {
 
 /** A stored row as the console and `manage_background_task` read a task. */
 function fromStored(row: DurableTask): BackgroundTask {
+  const tools = cloneCallerTools(row.caller.tools);
   return {
     id: row.id,
     scopeKey: row.scopeKey,
@@ -79,7 +87,13 @@ function fromStored(row: DurableTask): BackgroundTask {
     ...(row.threadId ? { threadId: row.threadId } : {}),
     title: row.title,
     prompt: typeof row.payload.prompt === "string" ? row.payload.prompt : "",
-    caller: { id: row.caller.id, name: row.caller.name, isOwner: row.caller.isOwner, caps: row.caller.caps as Capability[] },
+    caller: {
+      id: row.caller.id,
+      name: row.caller.name,
+      isOwner: row.caller.isOwner,
+      caps: row.caller.caps as Capability[],
+      ...(tools ? { tools } : {}),
+    },
     status: row.status === "timeout" ? "failed" : row.status,
     steps: row.steps,
     startedAt: row.startedAt,
@@ -133,6 +147,7 @@ export class BackgroundTaskManager {
     do {
       id = `bg_${randomBytes(4).toString("hex")}`;
     } while (this.active.has(id) || this.finished.some((task) => task.id === id) || this.deps.store?.get(id));
+    const callerTools = cloneCallerTools(caller.tools);
     const task: BackgroundTask = {
       id,
       scopeKey: scope.key,
@@ -141,7 +156,13 @@ export class BackgroundTaskManager {
       threadId: ctx.turn?.threadId,
       title: this.scrub(input.title),
       prompt: this.scrub(input.instruction),
-      caller: { id: caller.id, name: this.scrub(caller.displayName), isOwner: caller.isOwner, caps: [...caller.caps] },
+      caller: {
+        id: caller.id,
+        name: this.scrub(caller.displayName),
+        isOwner: caller.isOwner,
+        caps: [...caller.caps],
+        ...(callerTools ? { tools: callerTools } : {}),
+      },
       status: "queued",
       steps: [],
       startedAt: null,
@@ -153,7 +174,11 @@ export class BackgroundTaskManager {
     const timeout = Math.min(1_800_000, Math.max(30_000, (input.timeoutSec ?? DEFAULT_TIMEOUT_MS / 1_000) * 1_000));
     const taskCtx: ToolContext = {
       ...ctx,
-      caller: { ...caller, caps: new Set(task.caller.caps) },
+      caller: {
+        ...caller,
+        caps: new Set(task.caller.caps),
+        tools: callerTools?.mod ? { mod: new Set(callerTools.mod) } : undefined,
+      },
       scope: { ...scope },
       turn: ctx.turn && { ...ctx.turn },
       limits: undefined,
@@ -257,11 +282,12 @@ export class BackgroundTaskManager {
   }
 
   private view(task: BackgroundTask): BackgroundTask {
+    const tools = cloneCallerTools(task.caller.tools);
     return {
       ...task,
       title: this.scrub(task.title),
       prompt: this.scrub(task.prompt),
-      caller: { ...task.caller, name: this.scrub(task.caller.name), caps: [...task.caller.caps] },
+      caller: { ...task.caller, name: this.scrub(task.caller.name), caps: [...task.caller.caps], ...(tools ? { tools } : {}) },
       steps: task.steps.map((step) => this.scrub(step)),
       resultSummary: task.resultSummary === null ? null : this.scrub(task.resultSummary),
       error: task.error === null ? null : this.scrub(task.error),
@@ -356,10 +382,22 @@ export class BackgroundTaskManager {
         },
       });
       signal.throwIfAborted();
-      body = this.scrub(result.text.trim()) || t(locale, "chat.background.noText");
-      transcript.assistant(body);
-      task.resultSummary = body.length > 2_000 ? `${body.slice(0, 2_000)}…` : body;
-      task.status = "done";
+      const raw = this.scrub(result.text.trim());
+      const failReason = parseFailMarker(raw);
+      if (failReason !== null) {
+        body = failReason || raw;
+        transcript.assistant(raw);
+        task.resultSummary = raw.length > 2_000 ? `${raw.slice(0, 2_000)}…` : raw;
+        task.error = (failReason || raw).slice(0, 500);
+        task.status = "failed";
+        settled = true;
+        ended("failed", "");
+      } else {
+        body = raw || t(locale, "chat.background.noText");
+        transcript.assistant(body);
+        task.resultSummary = body.length > 2_000 ? `${body.slice(0, 2_000)}…` : body;
+        task.status = "done";
+      }
     } catch (err) {
       if (cancelled.aborted) return;
       settled = true;
