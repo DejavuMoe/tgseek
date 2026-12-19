@@ -63,7 +63,7 @@ export default definePlugin({
       const text = textFor(ctx.storage.get<string>(KEY));
       if (text === OFF) return;
       // Names come from the platform: escape them before they go into Markdown.
-      await ctx.reply(text.replaceAll("{name}", mdText(event.user.name, 64)), {
+      await ctx.reply(text.replaceAll("{name}", () => mdText(event.user.name, 64)), {
         buttons: [[{ text: "👋 Wave", action: "wave", data: event.user.id }]],
       });
     });
@@ -71,7 +71,7 @@ export default definePlugin({
     api.on("action", async (event, ctx) => {
       if (event.action === "preview") {
         const text = textFor(ctx.storage.get<string>(KEY));
-        await ctx.reply(text === OFF ? "Nothing to preview: greetings are off." : text.replaceAll("{name}", mdText(event.user.name, 64)));
+        await ctx.reply(text === OFF ? "Nothing to preview: greetings are off." : text.replaceAll("{name}", () => mdText(event.user.name, 64)));
       } else if (event.action === "wave" && event.data !== event.user.id) {
         await ctx.reply(`${mdText(event.user.name, 64)} waves 👋`);
       }

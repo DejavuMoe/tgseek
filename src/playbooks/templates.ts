@@ -209,5 +209,6 @@ export function validateTemplateParams(
       }
     }
   }
-  return params;
+  // The runner parses the stored input on every run, including defaults and transforms.
+  return raw;
 }
