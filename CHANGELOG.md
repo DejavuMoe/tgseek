@@ -6,6 +6,38 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.6.23] - 2026-12-19
+
+Four batches, each with an independent review and regression tests: member network by destination (V23-1), named skills in scheduled jobs and goals with pending approvals in the console (V23-2), `@tgseek/sdk` `2.7.0` with guarded WebSockets for media providers (V23-3) and the console controls for all of it (V23-4). No migration: the schema stays `v15`.
+
+### Added
+
+- **Member network by destination** (`sandboxCodeAllowedHosts`, V23-1). While **Allow member commands to use the network** is off, members' sandbox commands may reach only the hosts you list, such as `pypi.org, *.pythonhosted.org` (at most 100; `*.` matches subdomains only; IP addresses and internal names are refused). A member command then goes through a forwarder of its own that checks every connection against the list before anything else happens; on a direct route it resolves the name itself, refuses a private address and connects to the address it checked. It needs Linux with Landlock ABI 4 or later to pin the command's connections to that forwarder: on an older kernel, with an empty list, or when a required proxy is missing or broken, member commands stay offline with a notice. Through a proxy, the proxy resolves names, so avoid wildcards such as `*.nip.io`. Set it under **System → Sandbox**, beside the member network switch.
+- **Named skills in scheduled jobs and goals** (DU-13, V23-2). An agent job (`job_manage` `skills`, stored in `params_json`) and a goal (`goal_manage` `skills`, stored in `settings_json`) may name up to five skills, which each run reads first with `skill_read`. They are checked where the work runs when it is saved and again before every run: a skill that is gone or disabled there fails the run before any model call (`missing_dependency` for a job). Only the job's creator or an owner may add `skill_read` to a job; a skill grants nothing.
+- **Pending approvals in the console** (V23-2, V23-4). `GET /api/approvals` lists the requests that wait for **Approve** in a chat (kind, conversation, requester, a redacted summary, time left; never a button token or the arguments), and `POST /api/approvals/<id>/cancel` closes one without running it and revokes both buttons. Open requests are rebuilt from their persisted buttons after a restart. **Automation → Approvals** shows them with **Cancel**, and the jobs tab says when something waits. The service hands its live approval gate to the console.
+- **Guarded WebSockets for media providers** (`@tgseek/sdk` `2.7.0`, V23-3). A `tts`, `stt` or `image` provider gets `ctx.ws.connect(url, { headers?, protocols? })` for streaming APIs: `wss:` only, to hosts in `permissions.network`, no internal names or private IP literals, routed by the live `webAndPlugins` policy (refused while a required proxy is missing or broken). A plugin holds at most four such sockets; they close when the request ends or the plugin stops, even if the provider tampers with its socket object. Every other feature-plugin egress stays read-only HTTP. `createTestHost` takes a `wsConnect` option to stub the socket. A plugin that uses `ctx.ws` sets `tgseek.minCoreVersion` to `0.6.23`.
+- **MCP confinement in the server view** (V23-3). `GET /api/mcp/servers` reports `confinement` (`{ confined, network }`) for a connected stdio server.
+- **Console controls** (V23-4):
+  - **Extensions → MCP**: an **Ask before running** switch per tool (`askTools`) with an **Asks first** badge, a note that unattended runs cannot call such a tool and a confirmation before a destructive tool is set to ask; stdio servers show **Landlock** or **Unconfined** with the network route (never the forwarder's port).
+  - **Member moderation requests** (`allowModRequests`) in the conversation drawer and on the group self-service card.
+
+### Changed
+
+- **Effective permissions** say "not granted" instead of "unbounded" for a limited moderator whose list leaves out `mod_restrict` or `mod_delete_batch`.
+- **System → Sandbox** writes a part chosen by hand to the address, so the same `?part=` link opens it again.
+- **Approval follow-ups** (V22-2 review): cancelling a request revokes both buttons in one transaction, and a member request whose delete removed nothing is reported as failed in the reader's language.
+
+### Configuration Changes
+
+- `compose.yaml` has no changes. The schema stays `v15` (no migration). `@tgseek/sdk` and `create-tgseek-plugin` advance `2.6.0` → `2.7.0`; the `plugins/` revision stays at `d772740`.
+- The new runtime setting `sandboxCodeAllowedHosts` (empty by default) is set in the console, not in an environment variable.
+- `.env.example` pins the new image. For pinned deployments update `TGSEEK_VERSION` in `.env` before pulling the image and recreating the container.
+
+```diff
+-TGSEEK_VERSION=v0.6.22
++TGSEEK_VERSION=v0.6.23
+```
+
 ## [v0.6.22] - 2026-12-19
 
 Five batches, each with an independent review and regression tests: the optional first-post spam review (schema `v15`), stdio MCP servers confined in the Linux sandbox launcher (DU-82), the approval gate with MCP `askTools` and member requests to moderators (AD-6), tool truth for the core group (DU-113) and the console workbench. `@tgseek/sdk` and `create-tgseek-plugin` stay at `2.6.0`.

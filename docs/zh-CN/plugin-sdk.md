@@ -2,7 +2,7 @@
 
 [English](../plugin-sdk.md) | 简体中文
 
-> **状态**：SDK `2.6.0`（npm 上的 `@tgseek/sdk`，API v2），插件清单 `schemaVersion: 2`，数据库 schema `v15`（插件相关的表 `installed_plugins`、`channel_instances`、`plugin_kv` 自 `v1` 起就有；`plugin_scopes` 和 `kb_sources` 自 `v9` 起）。默认最低核心版本为 `0.6.4`。声明了 `names` 或 `descriptions` 的插件需要 `0.6.9`。使用新增通道接口的驱动须在 `package.json` 中将 `tgseek.minCoreVersion` 设为 `0.6.13`。导入 `PluginHttpError`、`BUTTONS_PER_ROW` 或 `STORAGE_KEY_CHARS`（`2.5.0` 新增）的插件须将它设为 `0.6.14`。用到 `2.6.0` 新增内容（`PluginLlmError`、`RESERVED_TOOL_PREFIXES`、`isValidPluginToolName`、语音合成、语音转写或图片提供者、`OutboundOptions.draftId`）的插件须将它设为 `0.6.21`。
+> **状态**：SDK `2.7.0`（npm 上的 `@tgseek/sdk`，API v2），插件清单 `schemaVersion: 2`，数据库 schema `v15`（插件相关的表 `installed_plugins`、`channel_instances`、`plugin_kv` 自 `v1` 起就有；`plugin_scopes` 和 `kb_sources` 自 `v9` 起）。默认最低核心版本为 `0.6.4`。声明了 `names` 或 `descriptions` 的插件需要 `0.6.9`。使用新增通道接口的驱动须在 `package.json` 中将 `tgseek.minCoreVersion` 设为 `0.6.13`。导入 `PluginHttpError`、`BUTTONS_PER_ROW` 或 `STORAGE_KEY_CHARS`（`2.5.0` 新增）的插件须将它设为 `0.6.14`。用到 `2.6.0` 新增内容（`PluginLlmError`、`RESERVED_TOOL_PREFIXES`、`isValidPluginToolName`、语音合成、语音转写或图片提供者、`OutboundOptions.draftId`）的插件须将它设为 `0.6.21`。通过 `ctx.ws` 打开 WebSocket 的媒体提供者（`2.7.0` 新增）须将它设为 `0.6.23`。
 > **范围**：功能插件和通道驱动插件，以 ES 模块的形式在运行时安装。基于 MCP 的远程插件在[路线图](roadmap.md)上，尚未实现。
 > **参考**：[权限条目、上限和错误码](../reference/plugin-permissions.md)以及 [SDK 的全部声明](../reference/plugin-api.md)由代码生成。本页讲各部分如何配合。
 
@@ -488,7 +488,8 @@ api.skill({
 
 **语音合成、语音转写与图片**（SDK 2.6.0，核心 ≥ `0.6.21`）。`api.ttsProvider({ id?, name, voices?, synthesize(request, ctx) })`、`api.sttProvider({ id?, name, transcribe(request, ctx) })` 和 `api.imageProvider({ id?, name, generate(request, ctx) })`（也可用 `api.provide("tts" | "stt" | "image", provider)`）增加一个管理员可以为 `tts`、`stt` 或 `image` 槽位选择的后端（运行时设置 `mediaPlugins`，即 `{ tts, stt, image }`，每项是插件 id 或 `null`）。每种都需要各自的权限（`provider:tts`、`provider:stt`、`provider:image`，等级 `standard`），一个插件每种最多提供一个后端。
 
-- 与搜索后端一样，提供者拿到只读的 `ctx.http`（对 `permissions.network` 中的主机发 `GET`、`HEAD` 和 GraphQL 查询）和 `ctx.signal`，没有工具。只接受 `POST` 请求的服务，功能插件无法访问。
+- 与搜索后端一样，提供者拿到只读的 `ctx.http`（对 `permissions.network` 中的主机发 `GET`、`HEAD` 和 GraphQL 查询）和 `ctx.signal`，没有工具。只接受 `POST` 请求的服务无法通过 `ctx.http` 访问。
+- **通过 WebSocket 传输媒体**（SDK 2.7.0，核心 ≥ `0.6.23`）。媒体提供者还能拿到 `ctx.ws.connect(url, { headers?, protocols? })`，返回一个标准的 `WebSocket`。只接受不带凭据的 `wss:` 地址，主机须在 `permissions.network` 中；内部主机名和非公网 IP 字面量会被拒绝（打开连接时检查名称，不固定 DNS 解析结果）。连接、升级和 `sec-websocket-*` 等请求头会被丢弃，其余请求头必须是普通令牌。连接和 `ctx.http` 一样按实时的 `webAndPlugins` 路由走：经过已配置的代理；必需的代理缺失或损坏时拒绝；关闭直连访问时拒绝。一个插件同时最多持有四个媒体连接；请求结束、被中止或插件停止时，宿主用平台自己的 `WebSocket` 方法关闭它们，提供者在自己的连接对象上改写这些方法也无法占住名额或保持连接。`ctx.ws` 只出现在 `tts`、`stt` 和 `image` 提供者中：功能插件的其他出站访问仍然只有只读 HTTP。
 - `synthesize` 收到 `{ text, voice?, format?, speed? }`（音色是它在 `voices` 里列出的一个，或者在它列出时用管理员设置的音色），返回 `{ bytes, mime, format }`，`format` 为 `mp3`、`opus` 或 `wav`。`transcribe` 收到 `{ bytes, mime, filename?, language? }`（最多 10 MiB），返回 `{ text, language? }`。`generate` 收到 `{ prompt, size?, aspectRatio? }`，返回 `{ bytes, mime, revisedPrompt? }`。
 - 核心在插件看到文本和提示词之前先遮盖已登记的机密，并检查每个返回：最多 16 MiB；音频的开头字节必须是它声明的 `format`，MIME 类型与之相符；图片须是 GIF、JPEG、PNG 或 WebP，MIME 类型与字节相符；转写文本和改写后的提示词像任何不可信文本一样遮盖。一次调用最多 60 秒。插件抛出的内容永远不会到达调用者：调用者只会看到槽位自己的固定错误。
 - 每次调用都记入用量：提供方 `plugin:<id>`、模型为 `id`（默认 `default`）、用途 `media`，并计入服务的每日额度（语音合成按朗读的文本计）。关闭了该插件的会话不会向它发送任何内容。所选插件没有运行时，由槽位的模型（如有）提供服务。
@@ -717,7 +718,7 @@ tools: [
 4. **零信任提示**对插件的工具和命令与核心工具同样生效：裁剪工具列表、`ToolExecutor` 在执行时重新鉴权、注入可信上下文、`system` 只属于已配对的所有者。命令是否运行由通道事件决定，绝不由措辞决定。
 5. **作用域隔离。** 存储以可信的作用域键为键；处理函数无法访问其他会话的数据。会读取会话的插件只在管理员或该会话的版主打开了开关的地方运行。
 6. **读取不等于操控。** 观察者在事后拿到一份副本，不能拦截或修改消息。插件对一轮对话的报告是不可信的证据，不会教会任何东西；它保存的事实要经过核心的筛查，标记上插件的 id，并且可以撤销。插件永远读不到个人档案、所有者的规则或其他会话通道的工具调用。
-7. **出站。** 功能插件只能通过只读连接器访问它获批的主机。通道实例可以使用其他请求方法，但同样只能访问获批的主机。
+7. **出站。** 功能插件只能通过只读连接器访问它获批的主机。唯一的例外是语音合成、语音转写和图片提供者：在一次媒体请求期间，它还可以向获批的主机打开最多四个 `wss:` 连接（`ctx.ws`，SDK 2.7.0），路由与它的 HTTP 相同。通道实例可以使用其他请求方法，但同样只能访问获批的主机。
 8. **密钥。** 功能插件只能让保险箱把密钥附加到自己的请求上。只有通道实例能读取明文，而且只限管理员授权给该实例的密钥。密钥使用方列表里的 `*` 永远不包含插件。插件读到的消息和它的模型调用里，已登记的密钥都会被遮盖。
 9. **计量的模型使用。** 插件的模型调用不带工具，计入它自己的每日额度，并记在它自己的用量用途下。
 10. **默认停用。** 新插件在管理员打开开关之前什么都不做。
@@ -748,6 +749,7 @@ test("a note is saved for the conversation of the call", async () => {
 | 投递一个事件 | `host.message(…)`、`host.member(…)`、`host.reaction(…)`、`host.press(message, button)` |
 | 在某处打开或关闭插件 | `enabledIn` 选项、`host.enable(scopeKey)`、`host.disable(scopeKey)` |
 | 应答插件的 HTTP 和模型调用 | `http` 和 `llm` 选项；`host.llmCalls`、`host.llmUsed`、`llmBudget` |
+| 应答媒体提供者的 WebSocket | `wsConnect(url, options)` 选项（SDK 2.7.0）：经过同样的 `wss:` 和 `permissions.network` 检查后，为 `ctx.ws.connect` 返回假连接；不设置时每次连接都失败 |
 | 准备历史和记忆 | `host.seedHistory(…)`、`host.seedMemory(…)`、`host.memories(scopeKey)`、`memoryMode` |
 | 运行一个提供者 | `host.search(query)`、`host.fetchKb(importerId, source, previous?)`、`host.synthesize(text)`、`host.transcribe(request)`、`host.generateImage(prompt)` |
 | 发送 Webhook、运行定时任务 | `host.webhook(request)`、`host.tick()` |
