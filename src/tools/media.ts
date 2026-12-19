@@ -5,8 +5,9 @@
  * validation, history recording).
  */
 import { z } from "zod";
+import { mediaJobsFor } from "../agent/media-jobs";
 import { ChannelUnsupportedError, OutboundValidationError, POLL_LIMITS } from "../channels/action-port";
-import { defineTool, idArg, toolBudget, ToolError } from "./types";
+import { ANONYMOUS_ADMIN_ACTOR, defineTool, idArg, toolBudget, ToolError } from "./types";
 
 /** Expected delivery problems become messages the model can act on. */
 async function delivered<T>(work: () => Promise<T>): Promise<T> {
@@ -92,27 +93,47 @@ export const chatSendPoll = defineTool({
 export const mediaGenerateImage = defineTool({
   name: "media_generate_image",
   activity: "media",
-  description: "Generate an image from a description and send it to the current conversation, optionally with a caption.",
+  description: "Generate an image here or edit a replied-to image using its session_id. Use send_original for an uncompressed file. Never retry automatically.",
   schema: z.object({
     prompt: z.string().trim().min(1).max(8_000),
     caption: z.string().trim().max(1_000).optional(),
+    session_id: idArg("session_id").optional(),
+    resolution: z.enum(["1K", "2K", "4K"]).optional(),
+    aspect_ratio: z.string().regex(/^[1-9]\d{0,2}:[1-9]\d{0,2}$/).optional(),
+    send_original: z.boolean().optional(),
   }),
   anyOf: ["chat"],
   scopes: ["chat", "dm"],
   phase: 1,
-  visible: (ctx) => ctx.services.multimodal?.configured("image", ctx.scope.key) === true && ctx.services.port.supports(ctx.scope.key, "sendMedia", "photo"),
+  visible: (ctx) => ctx.services.multimodal?.configured("image", ctx.scope.key) === true
+    && (ctx.services.port.supports(ctx.scope.key, "sendMedia", "photo") || ctx.services.port.supports(ctx.scope.key, "sendMedia", "document")),
   async execute(args, ctx) {
     const { multimodal, privacy, port } = ctx.services;
     if (!multimodal) throw new ToolError("Configure the image slot in the model settings first.");
-    const signal = ctx.limits?.signal;
-    const { bytes, mime } = await multimodal.generateImage(privacy.forModel(args.prompt, false), { signal, subject: toolBudget(ctx) });
-    signal?.throwIfAborted();
-    const extension = mime === "image/jpeg" ? "jpg" : mime.split("/")[1];
-    const messageId = await delivered(() => port.sendMedia(
-      ctx.scope.key, { kind: "photo", bytes, mime, filename: `image.${extension}`, caption: args.caption },
-      { threadId: ctx.turn?.threadId, replyTo: ctx.turn?.triggerMessageId },
-    ));
-    return { ok: true, messageId };
+    const scopeKey = ctx.scope.key;
+    const kind = args.send_original || !port.supports(scopeKey, "sendMedia", "photo") ? "document" : "photo";
+    if (!port.supports(scopeKey, "sendMedia", kind)) throw new ToolError("This channel cannot deliver the requested image format.");
+    const referenceImages = (ctx.turn as { images?: readonly { mimeType: string; base64: string }[] } | undefined)?.images;
+    const { repos } = ctx.services;
+    return mediaJobsFor(repos).run(ctx, "image", (signal) => multimodal.generateImage(privacy.forModel(args.prompt, false), {
+      signal, subject: toolBudget(ctx), scopeKey, sessionId: args.session_id, referenceImages,
+      resolution: args.resolution, aspectRatio: args.aspect_ratio,
+    }), async ({ bytes, mime, providerId, modelId, transport, interactionId, thoughtSignature }) => {
+      const extension = mime === "image/jpeg" ? "jpg" : mime.split("/")[1];
+      const messageId = await port.sendMedia(scopeKey, { kind, bytes, mime, filename: `image.${extension}`, caption: args.caption },
+        { threadId: ctx.turn?.threadId, replyTo: ctx.turn?.triggerMessageId });
+      try {
+        const session = repos.mediaSessions.create({
+          scopeKey, ownerUserId: ctx.caller.id ?? ANONYMOUS_ADMIN_ACTOR, messageId, mediaKind: "image",
+          providerId, modelId, transport, interactionId, thoughtSignature, parentId: args.session_id ?? null,
+          meta: { sizeBytes: bytes.length, mimeType: mime, resolution: args.resolution, aspectRatio: args.aspect_ratio },
+        });
+        return { ok: true, messageId, session_id: session.id };
+      } catch {
+        ctx.log.warn("delivered image session could not be saved");
+        return { ok: true, messageId };
+      }
+    });
   },
 });
 

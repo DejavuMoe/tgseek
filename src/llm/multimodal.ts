@@ -7,7 +7,8 @@ import type { MemoryEmbedder } from "../memory/search";
 import { ToolError } from "../tools/types";
 import { pinPublicDestination } from "../web/ssrf";
 import { baseHeaders, joinUrl, llmFetchOptions } from "./adapters/http";
-import { imageMime } from "./media";
+import { imageMime, MAX_IMAGE_BYTES } from "./media";
+import { fetchGeminiMedia, requestInteraction, type InteractionInput } from "./interactions";
 import { authHeaders, type LlmRegistry } from "./registry";
 import { type BudgetSubject, BudgetExhaustedError } from "./budget";
 import { estimateTokens } from "./tokens";
@@ -184,13 +185,15 @@ export interface EmbeddingStatus {
 }
 
 export class MultimodalClient {
+  /** A thought signature must accompany its image. Keep at most two originals in RAM for quick replies without attachments. */
+  private readonly recentImages = new Map<string, { bytes: Uint8Array; mime: string; timer: ReturnType<typeof setTimeout> }>();
   /** When each embedding model's failure was last logged: one line a minute says why, without flooding the log. */
   private readonly embedFailureLoggedAt = new Map<string, number>();
   private readonly batchUnsupported = new Set<string>();
 
   constructor(
     private readonly llm: LlmRegistry,
-    private readonly repos: Pick<Repos, "providers" | "usage">,
+    private readonly repos: Pick<Repos, "providers" | "usage" | "mediaSessions">,
     private readonly log?: Pick<Logger, "warn">,
     /**
      * The operator's own choices: the voice a speech request uses when it names none (`ttsVoice`), and the plugin
@@ -389,14 +392,17 @@ export class MultimodalClient {
   }
 
   /** Runs `operation` on the slot's model, then on each backup while it fails. A request the caller gave up on is not tried again. */
-  private async withBackups<T>(slot: MultimodalSlotName, primary: ResolvedTarget, signal: AbortSignal | undefined, operation: (target: ResolvedTarget) => Promise<T>, only = false): Promise<T> {
+  private async withBackups<T>(
+    slot: MultimodalSlotName, primary: ResolvedTarget, signal: AbortSignal | undefined,
+    operation: (target: ResolvedTarget) => Promise<T>, only = false, accepted?: () => boolean,
+  ): Promise<T> {
     try {
       return await operation(primary);
     } catch (err) {
       let last = err;
       // A model that was named (a connection test) is the only one asked.
       for (const target of only ? [] : this.backups(slot)) {
-        if (signal?.aborted || !(last instanceof ToolError)) break;
+        if (signal?.aborted || accepted?.() || !(last instanceof ToolError)) break;
         if (target.provider.id === primary.provider.id && target.modelId === primary.modelId) continue;
         try {
           return await operation(target);
@@ -458,7 +464,7 @@ export class MultimodalClient {
     }
   }
 
-  private post(target: ResolvedTarget, path: string, body: object, signal: AbortSignal): Promise<Response> {
+  private post(target: ResolvedTarget, path: string, body: object, signal: AbortSignal, geminiMedia = false): Promise<Response> {
     const multipart = body instanceof FormData;
     const payload = multipart ? body : JSON.stringify(body);
     return this.llm.withKeys(target, async ({ provider }) => {
@@ -467,9 +473,11 @@ export class MultimodalClient {
         ...(path === "audio/speech" ? { accept: "audio/*" } : {}),
       });
       if (multipart) delete headers["content-type"]; // Fetch supplies the multipart boundary.
-      const response = await fetch(joinUrl(provider.baseUrl, path), {
-        ...llmFetchOptions(provider.id), method: "POST", headers, signal, redirect: "error", body: payload,
-      });
+      const response = geminiMedia && typeof payload === "string"
+        ? await fetchGeminiMedia(provider, path, headers, payload, signal)
+        : await fetch(joinUrl(provider.baseUrl, path), {
+          ...llmFetchOptions(provider.id), method: "POST", headers, signal, redirect: "error", body: payload,
+        });
       if (response.status !== 401 && response.status !== 429) return response;
       await response.body?.cancel();
       throw new LlmError("media request refused", response.status, undefined, { retryAfterMs: retryAfterHeadersMs(response.headers, Date.now()) });
@@ -481,20 +489,24 @@ export class MultimodalClient {
 
   private async json<T>(
     target: ResolvedTarget, path: string, body: object, signal: AbortSignal, usage: Partial<LlmUsage>, limit = 1024 * 1024,
+    image?: { accepted: boolean; geminiMedia?: boolean },
   ): Promise<T> {
-    const response = await this.post(target, path, body, signal);
+    const response = await this.post(target, path, body, signal, image?.geminiMedia);
     if (!response.ok) {
       // The body of a refusal may quote the request; the status says enough.
       await response.body?.cancel();
       throw waiting(new ToolError(msg("llm.media.httpFailed", { status: response.status })), retryAfterHeadersMs(response.headers, Date.now()));
     }
+    // Even a malformed success may have been billed. Never generate a second image on a backup.
+    if (image) image.accepted = true;
     const raw = JSON.parse(new TextDecoder().decode(await readBytes(response, limit))) as T & {
-      usage?: { prompt_tokens?: number; completion_tokens?: number; input_tokens?: number; output_tokens?: number };
+      usage?: { prompt_tokens?: number; completion_tokens?: number; input_tokens?: number; output_tokens?: number;
+        total_input_tokens?: number; total_output_tokens?: number; total_cached_tokens?: number };
       usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; cachedContentTokenCount?: number };
     };
-    const input = raw?.usage?.prompt_tokens ?? raw?.usage?.input_tokens ?? raw?.usageMetadata?.promptTokenCount;
-    const output = raw?.usage?.completion_tokens ?? raw?.usage?.output_tokens ?? raw?.usageMetadata?.candidatesTokenCount;
-    const cached = raw?.usageMetadata?.cachedContentTokenCount;
+    const input = raw?.usage?.prompt_tokens ?? raw?.usage?.input_tokens ?? raw?.usage?.total_input_tokens ?? raw?.usageMetadata?.promptTokenCount;
+    const output = raw?.usage?.completion_tokens ?? raw?.usage?.output_tokens ?? raw?.usage?.total_output_tokens ?? raw?.usageMetadata?.candidatesTokenCount;
+    const cached = raw?.usage?.total_cached_tokens ?? raw?.usageMetadata?.cachedContentTokenCount;
     if (typeof input === "number" && Number.isSafeInteger(input) && input >= 0) usage.inputTokens = input;
     if (typeof output === "number" && Number.isSafeInteger(output) && output >= 0) usage.outputTokens = output;
     if (typeof cached === "number" && Number.isSafeInteger(cached) && cached >= 0) usage.cachedTokens = cached;
@@ -606,35 +618,107 @@ export class MultimodalClient {
     }, !!opts.target);
   }
 
+  private rememberImage(key: string, bytes: Uint8Array, mime: string) {
+    const drop = (id: string) => {
+      clearTimeout(this.recentImages.get(id)?.timer);
+      this.recentImages.delete(id);
+    };
+    drop(key);
+    if (this.recentImages.size >= 2) drop(this.recentImages.keys().next().value!);
+    const timer = setTimeout(() => this.recentImages.delete(key), 10 * 60_000);
+    timer.unref();
+    this.recentImages.set(key, { bytes, mime, timer });
+  }
+
   async generateImage(prompt: string, opts: {
     subject?: BudgetSubject; size?: string; quality?: string; aspectRatio?: string; signal?: AbortSignal; target?: ResolvedTarget;
+    sessionId?: string; scopeKey?: string; resolution?: "1K" | "2K" | "4K";
+    referenceImages?: readonly { mimeType: string; base64: string }[];
     /** A plugin's image backend to use instead of the slot (its plugin id). */
     plugin?: string;
     [OPERATOR_TEST]?: true;
-  } = {}): Promise<{ bytes: Uint8Array; mime: string; revisedPrompt?: string }> {
-    const plugin = opts.target ? undefined : this.chosenPlugin("image", opts.plugin);
-    if (plugin) return this.generateImageWithPlugin(plugin, prompt, opts);
-    return this.withBackups("image", opts.target ?? this.require("image"), opts.signal, async (target) => {
+  } = {}): Promise<{
+    bytes: Uint8Array; mime: string; revisedPrompt?: string; interactionId?: string; thoughtSignature?: string;
+    transport: string; providerId: string; modelId: string;
+  }> {
+    const scopeKey = opts.subject?.scopeKey ?? opts.scopeKey;
+    const session = opts.sessionId && scopeKey ? this.repos.mediaSessions.getById(opts.sessionId, scopeKey) : null;
+    let pinned = opts.target;
+    if (opts.sessionId !== undefined) {
+      if (!session || session.mediaKind !== "image" || (opts.scopeKey && opts.scopeKey !== scopeKey)) {
+        throw new ToolError("This image session is missing or expired in this conversation. Generate a fresh image.");
+      }
+      const original = this.resolveRef("image", session);
+      // Operators can assign an unlisted model directly to the slot without a provider_models row.
+      const slot = this.repos.providers.getSlot("image");
+      const assigned = slot && [slot, ...slot.fallbacks].some((ref) =>
+        ref.providerId === session.providerId && ref.modelId === session.modelId);
+      if (!original || this.wrongKind("image", original)
+        || (!assigned && !this.repos.providers.getModel(session.providerId, session.modelId))) {
+        throw new ToolError("The original provider or image model is disabled or unavailable. Generate a fresh image.");
+      }
+      if (original.provider.protocol !== "gemini" || !["interactions", "generateContent"].includes(session.transport)) {
+        throw new ToolError("This image provider does not support editing. Generate a fresh image.");
+      }
+      pinned = original;
+    }
+    const refs = opts.referenceImages ?? [];
+    if (refs.length > 4) throw new ToolError("Use at most four reference images.");
+    const images = refs.map(({ base64, mimeType }): InteractionInput => {
+      if (typeof base64 !== "string" || base64.length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4) throw new ToolError(msg("llm.media.tooLarge"));
+      const bytes = Buffer.from(base64, "base64");
+      if (bytes.length > MAX_IMAGE_BYTES || !mimeType || imageMime(bytes) !== mimeType) throw new ToolError(msg("llm.media.noImage"));
+      return { type: "image", mime_type: mimeType, data: base64 };
+    });
+    const plugin = pinned ? undefined : this.chosenPlugin("image", opts.plugin);
+    if (plugin) {
+      const result = await this.generateImageWithPlugin(plugin, prompt, opts);
+      return { ...result, transport: "plugin", providerId: `plugin:${plugin.pluginId}`, modelId: plugin.backend.id };
+    }
+    const request = { accepted: false, geminiMedia: false };
+    return this.withBackups("image", pinned ?? this.require("image"), opts.signal, async (target) => {
+      const imageKey = (id?: string | null, signature?: string | null) =>
+        JSON.stringify([scopeKey, target.provider.id, target.modelId, id, signature]);
       const { value } = await this.run("image", target, opts, async (signal, usage) => {
         let data: string | undefined;
         let revisedPrompt: string | undefined;
         let bytes: Uint8Array | undefined;
-        const limit = Math.ceil(MAX_GENERATED_BYTES * 4 / 3) + 8192;
-        if (target.provider.protocol === "gemini") {
-          const imagen = /^imagen-/i.test(target.modelId.replace(/^models\//, ""));
-          const raw = await this.json<GeminiResult>(target, geminiEndpoint(target, imagen ? "predict" : "generateContent"), imagen
-            ? { instances: [{ prompt }], parameters: { sampleCount: 1 } }
-            : { contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { responseModalities: ["TEXT", "IMAGE"] } },
-          signal, usage, limit);
-          data = raw.predictions?.[0]?.bytesBase64Encoded
-            ?? raw.candidates?.[0]?.content?.parts?.find((part) => !part.thought && part.inlineData?.data)?.inlineData?.data;
+        const limit = Math.ceil(MAX_GENERATED_BYTES * 4 / 3) + 128 * 1024;
+        let transport = "images/generations";
+        let interactionId: string | undefined;
+        let thoughtSignature: string | undefined;
+        const gemini = target.provider.protocol === "gemini";
+        request.geminiMedia = gemini && !/^imagen-/i.test(target.modelId.replace(/^models\//, ""));
+        if (request.geminiMedia) {
+          // Inbound appends the replied-to image after the user's new references.
+          let previous = images.at(-1);
+          if (session && !previous) {
+            const cached = this.recentImages.get(imageKey(session.interactionId, session.thoughtSignature));
+            if (cached) previous = { type: "image", mime_type: cached.mime, data: Buffer.from(cached.bytes).toString("base64") };
+          }
+          if (session && !session.interactionId && !previous) {
+            throw new ToolError("Attach the original image to continue editing on this provider.");
+          }
+          const result = await requestInteraction(this.repos, target, {
+            input: [{ type: "text", text: prompt }, ...images],
+            response_modalities: ["text", "image"],
+            previous_interaction_id: session?.interactionId ?? undefined,
+            imageConfig: opts.resolution || opts.aspectRatio ? { image_size: opts.resolution, aspect_ratio: opts.aspectRatio } : undefined,
+          }, (path, body) => this.json(target, path, body, signal, usage, limit, request),
+          session && previous ? { image: previous, thoughtSignature: session.thoughtSignature ?? undefined } : undefined);
+          ({ bytes, revisedPrompt, transport, interactionId, thoughtSignature } = result);
+        } else if (gemini) {
+          transport = "predict";
+          const raw = await this.json<GeminiResult>(target, geminiEndpoint(target, transport),
+            { instances: [{ prompt }], parameters: { sampleCount: 1 } }, signal, usage, limit, request);
+          data = raw.predictions?.[0]?.bytesBase64Encoded;
         } else {
           const raw = await this.json<{ data?: { b64_json?: string; url?: string; revised_prompt?: string }[] }>(target,
             "images/generations", {
               model: target.modelId, prompt, size: opts.size, quality: opts.quality,
               // GPT Image always returns base64 and rejects this legacy parameter.
               ...(!/^(?:gpt-image-|chatgpt-image-)/i.test(target.modelId) ? { response_format: "b64_json" } : {}),
-            }, signal, usage, limit);
+            }, signal, usage, limit, request);
           const image = raw.data?.[0];
           data = image?.b64_json;
           revisedPrompt = typeof image?.revised_prompt === "string" ? redact(image.revised_prompt) : undefined;
@@ -643,10 +727,13 @@ export class MultimodalClient {
         if (!bytes && typeof data === "string") bytes = Buffer.from(data, "base64");
         const mime = bytes && bytes.length <= MAX_GENERATED_BYTES ? imageMime(bytes) : undefined;
         if (!bytes || !mime) throw new ToolError(msg("llm.media.noImage"));
-        return { bytes, mime, ...(revisedPrompt === undefined ? {} : { revisedPrompt }) };
+        return { bytes, mime, revisedPrompt, transport, interactionId, thoughtSignature, providerId: target.provider.id, modelId: target.modelId };
       });
+      if (scopeKey && (value.interactionId || value.thoughtSignature)) {
+        this.rememberImage(imageKey(value.interactionId, value.thoughtSignature), value.bytes, value.mime);
+      }
       return value;
-    }, !!opts.target);
+    }, !!pinned, () => request.accepted);
   }
 
   /** Speech from a plugin's backend: the voice is one it lists (else the operator's, else none), the audio is checked by its bytes. */

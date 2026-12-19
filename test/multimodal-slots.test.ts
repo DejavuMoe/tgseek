@@ -130,18 +130,21 @@ test("OpenAI-compatible slots use provider auth and the multipart, speech, image
 });
 
 test("Gemini sends inline audio, parses generated images, and uses embedContent", async () => {
-  const { assign, multimodal, seen } = fixture();
+  const { assign, multimodal, seen, mock } = fixture();
+  setLlmEgress(() => ({ proxy: { url: mock.url.href, respectNoProxy: false } }));
+  cleanups.push(() => setLlmEgress(null));
   assign("stt", "models/asr", "google");
   assign("image", "visual", "google");
   assign("embedding", "vectors", "google");
   expect(await multimodal.transcribe(AUDIO, { filename: "recording.wav" })).toMatchObject({ text: "录音内容" });
-  expect((await multimodal.generateImage("A circle")).bytes).toEqual(Buffer.from(PNG));
+  expect(await multimodal.generateImage("A circle")).toMatchObject({ bytes: Buffer.from(PNG), transport: "generateContent" });
   expect(await multimodal.embed("vector input")).toEqual(new Float32Array([0, 0.25, 1]));
   expect(seen[0]!.body).toMatchObject({
     contents: [{ parts: [expect.any(Object), { inlineData: { mimeType: "audio/wav", data: Buffer.from(AUDIO).toString("base64") } }] }],
   });
-  expect(seen[1]!.body).toMatchObject({ generationConfig: { responseModalities: ["TEXT", "IMAGE"] } });
-  expect(seen[2]!.body).toEqual({ content: { parts: [{ text: "vector input" }] } });
+  expect(seen[1]!.path).toBe("/v1beta/interactions");
+  expect(seen[2]!.body).toMatchObject({ generationConfig: { responseModalities: ["TEXT", "IMAGE"] } });
+  expect(seen[3]!.body).toEqual({ content: { parts: [{ text: "vector input" }] } });
   expect(seen.every(({ headers }) => headers.get("x-goog-api-key") === API_KEY && !headers.has("authorization"))).toBe(true);
   assign("image", "imagen-test", "google");
   expect((await multimodal.generateImage("A circle")).mime).toBe("image/png");
