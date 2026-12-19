@@ -11,6 +11,24 @@ import { dependencyGap, requirementLabel } from "./completion";
 /** Tools an agent job may never use, whatever its creator holds. */
 export const NEVER_IN_JOBS = /^(job_manage|acl_|sys_|chat_lookup$)/;
 
+/** Optional multimodal tools whose unconfigured slot should not spam `tools_hidden` warnings unless required. */
+const OPTIONAL_MULTIMODAL_TOOLS: ReadonlySet<string> = new Set(["media_generate_image", "media_generate_speech"]);
+const OPTIONAL_MULTIMODAL_REASONS: ReadonlySet<string> = new Set(["unavailable:no_image", "unavailable:no_tts", "unavailable:no_stt"]);
+
+function rawExclusionReason(tool: string, availability: ToolAvailability): string | null {
+  for (const [reason, names] of Object.entries(availability.excluded)) {
+    if (names.includes(tool)) return reason;
+  }
+  return null;
+}
+
+function isOptionalMultimodalUnavailable(tool: string, availability: ToolAvailability): boolean {
+  const reason = rawExclusionReason(tool, availability);
+  if (!reason) return false;
+  if (OPTIONAL_MULTIMODAL_REASONS.has(reason)) return true;
+  return OPTIONAL_MULTIMODAL_TOOLS.has(tool) && (reason === "unavailable" || reason.startsWith("unavailable:"));
+}
+
 /** Requirements a review suggests from an instruction's wording at most. */
 const MAX_SUGGESTIONS = 4;
 
@@ -247,7 +265,13 @@ export class JobReviewer {
       findings.push({ code: "missing_dependency", severity: "error", tools: gaps.map(requirementLabel), reasons: reasonsFor(names, availability) });
     }
     if (availability.missing.length) findings.push({ code: "tools_unregistered", severity: "warning", tools: availability.missing });
-    const hidden = job.allowedTools.filter((name) => !availability.offered.includes(name) && !availability.missing.includes(name));
+    const requiredTools = new Set(job.requires.map((req) => req.tool));
+    const hidden = job.allowedTools.filter(
+      (name) =>
+        !availability.offered.includes(name) &&
+        !availability.missing.includes(name) &&
+        (requiredTools.has(name) || !isOptionalMultimodalUnavailable(name, availability)),
+    );
     if (hidden.length) findings.push({ code: "tools_hidden", severity: "warning", tools: hidden, reasons: reasonsFor(hidden, availability) });
 
     // From here on, hints from the instruction's wording: shown as inferred, applied only by a person.
