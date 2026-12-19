@@ -1263,7 +1263,7 @@ export class MultimodalClient {
       const embedder = this.memoryEmbedder(signal);
       if (!embedder || tried.has(embedder.model) || signal?.aborted) return null;
       tried.add(embedder.model);
-      const value = await embedder.embed(text);
+      const value = await embedder.embed(text, undefined, signal);
       if (value) return value;
     }
   }
@@ -1283,7 +1283,10 @@ export class MultimodalClient {
     if (!resolved) return undefined;
     return {
       model: embedderModel(resolved),
-      embed: async (text, subject) => (await this.embedWith(resolved, [text], signal, subject))?.[0] ?? null,
+      embed: async (text, subject, callSignal) => {
+        const combined = signal && callSignal ? AbortSignal.any([signal, callSignal]) : callSignal ?? signal;
+        return (await this.embedWith(resolved, [text], combined, subject))?.[0] ?? null;
+      },
       embedBatch: (texts, subject) => this.batchWith(resolved, texts, signal, subject),
     };
   }

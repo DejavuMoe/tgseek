@@ -167,10 +167,13 @@ export function lockedKind(msg: InboundMessage, rules: GroupRules, ownUsername: 
 
 const FLOOD_TRACKED = 5_000;
 const RAID_TRACKED = 1_000;
+const CALL_ADMINS_TRACKED = 1_000;
 const CALL_ADMINS_COOLDOWN_MS = 5 * 60_000;
 const MAX_ADMINS_CALLED = 20;
 /** A deletion whose channel is away is tried again this much later. */
 const DELETION_RETRY_MS = 60_000;
+const DELETION_RETRY_MEDIUM_MS = 5 * 60_000;
+const DELETION_RETRY_SLOW_MS = 30 * 60_000;
 /** A deletion asked for longer ago than this (a day of delay at most, plus a day) is given up. */
 export const DELETION_GIVE_UP_MS = 2 * 86_400_000;
 /** How long a message waits for the platform to say whether its sender administers the group. */
@@ -486,9 +489,13 @@ export class GroupRuleEngine {
   }
 
   private async callAdmins(chat: ChatTarget, msg: InboundMessage, rules: GroupRules): Promise<void> {
+    const now = this.now();
+    for (const [scopeKey, at] of this.calledAdmins) if (now - at >= CALL_ADMINS_COOLDOWN_MS) this.calledAdmins.delete(scopeKey);
+    while (this.calledAdmins.size > CALL_ADMINS_TRACKED) this.calledAdmins.delete(this.calledAdmins.keys().next().value!);
     const last = this.calledAdmins.get(chat.scopeKey) ?? 0;
-    if (this.now() - last < CALL_ADMINS_COOLDOWN_MS) return;
-    this.calledAdmins.set(chat.scopeKey, this.now());
+    if (now - last < CALL_ADMINS_COOLDOWN_MS) return;
+    this.calledAdmins.set(chat.scopeKey, now);
+    while (this.calledAdmins.size > CALL_ADMINS_TRACKED) this.calledAdmins.delete(this.calledAdmins.keys().next().value!);
     let names: string[] | null = null;
     try {
       const list = await this.deps.port.directory(chat.instanceId)?.listAdministrators?.(chat.chatId);
@@ -554,8 +561,15 @@ export class GroupRuleEngine {
         moderation.postponeDeletion(item.id, now + DELETION_RETRY_MS);
         continue;
       }
-      if (await this.deps.port.deleteMessage(item.scopeKey, item.messageId).catch(() => false)) done += 1;
-      moderation.dropDeletion(item.id);
+      const deleted = await this.deps.port.deleteMessage(item.scopeKey, item.messageId).catch(() => false);
+      if (deleted) {
+        done += 1;
+        moderation.dropDeletion(item.id);
+      } else {
+        const age = Math.max(0, now - item.dueAt);
+        const retry = age < 5 * 60_000 ? DELETION_RETRY_MS : age < 60 * 60_000 ? DELETION_RETRY_MEDIUM_MS : DELETION_RETRY_SLOW_MS;
+        moderation.postponeDeletion(item.id, now + retry);
+      }
     }
     return done;
   }
@@ -578,6 +592,8 @@ export class GroupRuleEngine {
     const rules = this.rules(chat.scopeKey);
     if (!rules.raid.enabled) return null;
     const now = this.now();
+    for (const [scopeKey, until] of this.raids) if (until <= now) this.raids.delete(scopeKey);
+    while (this.raids.size > RAID_TRACKED) this.raids.delete(this.raids.keys().next().value!);
     const until = this.raids.get(chat.scopeKey) ?? 0;
     if (until > now) return { until, earlier: [] };
     const since = now - rules.raid.seconds * 1000;
@@ -591,6 +607,7 @@ export class GroupRuleEngine {
     }
     const end = now + rules.raid.muteMin * 60_000;
     this.raids.set(chat.scopeKey, end);
+    while (this.raids.size > RAID_TRACKED) this.raids.delete(this.raids.keys().next().value!);
     this.deps.log.info("raid switch on", { scopeKey: chat.scopeKey, joins: recent.length });
     this.record({ scopeKey: chat.scopeKey, rule: "raid", action: "notice", detail: `${recent.length} joins in ${rules.raid.seconds} s` });
     void this.notice(chat, rules, "rules.notice.raid", { minutes: String(rules.raid.muteMin) });
@@ -599,13 +616,19 @@ export class GroupRuleEngine {
 
   /** Whether a raid holds in the group now (a welcome waits it out). */
   raidActive(scopeKey: string): boolean {
-    return (this.raids.get(scopeKey) ?? 0) > this.now();
+    const now = this.now();
+    for (const [key, until] of this.raids) if (until <= now) this.raids.delete(key);
+    while (this.raids.size > RAID_TRACKED) this.raids.delete(this.raids.keys().next().value!);
+    return (this.raids.get(scopeKey) ?? 0) > now;
   }
 
   /** When the raid holding in the group now ends; null when none holds. */
   raidUntil(scopeKey: string): number | null {
+    const now = this.now();
+    for (const [key, until] of this.raids) if (until <= now) this.raids.delete(key);
+    while (this.raids.size > RAID_TRACKED) this.raids.delete(this.raids.keys().next().value!);
     const until = this.raids.get(scopeKey) ?? 0;
-    return until > this.now() ? until : null;
+    return until > now ? until : null;
   }
 
   /** Mutes a newcomer until the raid ends (never an administrator). */

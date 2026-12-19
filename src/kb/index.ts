@@ -461,11 +461,15 @@ export class KbIndex {
   }
 
   private async embedQuery(embedder: MemoryEmbedder, query: string, budgetMs?: number, subject?: BudgetSubject): Promise<Float32Array | null> {
-    const request = embedder.embed(this.deps.scrub(query), subject).catch(() => null);
-    if (!budgetMs) return request;
+    if (!budgetMs) return embedder.embed(this.deps.scrub(query), subject).catch(() => null);
+    const controller = new AbortController();
+    const request = embedder.embed(this.deps.scrub(query), subject, controller.signal).catch(() => null);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<null>((resolve) => {
-      timer = setTimeout(() => resolve(null), budgetMs);
+      timer = setTimeout(() => {
+        controller.abort();
+        resolve(null);
+      }, budgetMs);
     });
     try {
       return await Promise.race([request, timeout]);

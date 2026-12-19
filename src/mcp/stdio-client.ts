@@ -324,8 +324,14 @@ export class StdioTransport implements McpTransport {
     if (this.failure) throw this.failure;
     const child = this.child ?? await this.start();
     if (this.failure) throw this.failure;
-    child.stdin.write(`${JSON.stringify(message)}\n`);
-    void child.stdin.flush();
+    try {
+      child.stdin.write(`${JSON.stringify(message)}\n`);
+      await Promise.resolve(child.stdin.flush());
+    } catch (error) {
+      const failure = error instanceof Error ? error : new Error(String(error));
+      this.stop(failure);
+      throw failure;
+    }
   }
 
   /** Starts the child once; concurrent first requests wait for the same start, in order. */
@@ -507,8 +513,12 @@ export class StdioTransport implements McpTransport {
         : { jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "Method not supported by this client" } };
       try {
         this.child?.stdin.write(`${JSON.stringify(reply)}\n`);
-        void this.child?.stdin.flush();
-      } catch { /* closing */ }
+        void Promise.resolve(this.child?.stdin.flush()).catch((error) => {
+          this.stop(error instanceof Error ? error : new Error(String(error)));
+        });
+      } catch (error) {
+        this.stop(error instanceof Error ? error : new Error(String(error)));
+      }
       return;
     }
     const parsed = rpcResponse.safeParse(payload);
