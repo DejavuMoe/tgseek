@@ -37,8 +37,11 @@
   let stopping = $state<Record<string, boolean>>({});
 
   const running = $derived(jobs.filter((job) => job.status === "running"));
-  const kindOptions = $derived([{ value: "" as const, label: t("sact.all") }, ...KINDS.map((k) => ({ value: k, label: t(`sact.kind.${k}`) }))]);
-  const statusOptions = $derived([{ value: "" as const, label: t("sact.all") }, ...STATUSES.map((s) => ({ value: s, label: t(`sact.status.${s}`) }))]);
+  // Two filters side by side: each default names what it filters, so neither reads as a bare "All".
+  const kindOptions = $derived([{ value: "" as const, label: t("sact.allKinds") }, ...KINDS.map((k) => ({ value: k, label: t(`sact.kind.${k}`) }))]);
+  const statusOptions = $derived([{ value: "" as const, label: t("sact.allStatuses") }, ...STATUSES.map((s) => ({ value: s, label: t(`sact.status.${s}`) }))]);
+  /** A command that two lines cannot show whole (UI-02): the cell keeps two lines and the rest opens on request. */
+  const longCommand = (command: string) => command.length > 140 || command.includes("\n");
 
   function query(before?: number, limit = PAGE): string {
     const params = new URLSearchParams({ limit: String(limit) });
@@ -142,7 +145,7 @@
                   <td class="cell-title">{job.title}<span class="muted mono"> {job.id}</span></td>
                   <td>{where(job)}</td>
                   <td class="cell-nowrap tnum">{job.startedAt ? relative(job.startedAt) : "—"}</td>
-                  <td class="mono">{job.command}</td>
+                  <td><span class="mono clamp-2 break-anywhere">{job.command}</span></td>
                   <td class="cell-nowrap"><button class="btn danger" type="button" disabled={stopping[job.id]} onclick={() => stop(job)}>{t("sact.stop")}</button></td>
                 </tr>
               {/each}
@@ -153,17 +156,17 @@
     </div>
     <div class="card-body">
       <div class="row wrap">
-        <Select label={t("sact.filter.kind")} size="sm" options={kindOptions} bind:value={kind} />
-        <Select label={t("sact.filter.status")} size="sm" options={statusOptions} bind:value={status} />
+        <Select class="w-category" label={t("sact.filter.kind")} size="sm" options={kindOptions} bind:value={kind} />
+        <Select class="w-status" label={t("sact.filter.status")} size="sm" options={statusOptions} bind:value={status} />
         <span class="grow"></span>
-        <button class="btn" type="button" disabled={fetching} onclick={() => void poller.poke()}>{t("sact.refresh")}</button>
+        <button class="btn sm" type="button" disabled={fetching} onclick={() => void poller.poke()}>{t("sact.refresh")}</button>
       </div>
     </div>
     {#if loaded && runs.length === 0}
       <Empty title={t("sact.empty")} hint={t("sact.emptyHint")} />
     {:else if runs.length}
       <div class="table-scroll">
-        <table class="table">
+        <table class="table sact-table">
           <thead>
             <tr>
               <th>{t("sact.col.time")}</th>
@@ -190,11 +193,17 @@
                   {#if run.limitExceeded}<span class="fg-2"> {run.limitExceeded}</span>{/if}
                 </td>
                 <td class="num tnum cell-nowrap">{run.durationMs ? ms(run.durationMs) : "—"}</td>
-                <td>
+                <td class="sact-command">
                   {#if run.artifactPath}
-                    <span class="mono">{t("sact.file", { path: run.artifactPath, size: size(run.artifactBytes ?? 0) })}</span>
+                    <span class="mono break-anywhere">{t("sact.file", { path: run.artifactPath, size: size(run.artifactBytes ?? 0) })}</span>
                   {:else}
-                    <span class="mono">{run.command}</span>
+                    <span class="mono clamp-2 break-anywhere">{run.command}</span>
+                    {#if longCommand(run.command)}
+                      <details class="manual">
+                        <summary>{t("sact.fullCommand")}</summary>
+                        <div class="manual-body"><pre class="pre">{run.command}</pre></div>
+                      </details>
+                    {/if}
                   {/if}
                   {#if hasOutput(run)}
                     <details class="manual">
@@ -236,3 +245,11 @@
     {/if}
   </div>
 </Section>
+
+<style>
+  /* Rows of unequal height: a short cell stays level with the first line of a long command, not with its middle. */
+  .sact-table td { vertical-align: top; }
+  /* The cell holds the row's height on its own: a badge or a time beside it sits on the first line. */
+  .sact-table td:not(.sact-command) { padding-top: 14px; }
+  .sact-command { min-width: 260px; }
+</style>

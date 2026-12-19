@@ -27,7 +27,7 @@ import type { RuntimeSettingsValues } from "../settings";
 import { requestLocale } from "./auth";
 
 export interface LearningApiDeps {
-  repos: Pick<Repos, "acl" | "channels" | "settings" | "usage"> & Partial<Pick<Repos, "learningEvents" | "lessons" | "outcomes">>;
+  repos: Pick<Repos, "acl" | "channels" | "settings" | "usage"> & Partial<Pick<Repos, "learningEvents" | "lessons" | "outcomes" | "owners">>;
   learning?: Pick<Learning, "ledger" | "lessons" | "budget">;
   settings?: () => RuntimeSettingsValues;
 }
@@ -42,6 +42,9 @@ class LearningRouteError extends LocalizedError {
 const json = Response.json;
 const WEEK_MS = 7 * 86_400_000;
 const WEEKS = 8;
+/** Counting the lessons of a scope reads them in pages of this size (the listing's own maximum), at most this many pages. */
+const COUNT_PAGE = 500;
+const COUNT_PAGES = 40;
 const anyScope = z.string().refine((key) => isValidScopeKey(key));
 const conversationScope = z.string().refine((key) => isValidScopeKey(key) && key !== GLOBAL_SCOPE_KEY);
 const positiveId = z.coerce.number().int().positive();
@@ -103,14 +106,36 @@ async function dispatch(req: Request, url: URL, deps: LearningApiDeps): Promise<
 
   // Names for the people entries come from, so the console need not show bare ids.
   const names = new Map<string, string | null>();
+  const known = (platform: string, userId: string): string | null => {
+    const user = repos.acl.getUser(platform, userId);
+    return user?.displayName || (user?.username ? `@${user.username}` : null);
+  };
+  /**
+   * A `global` entry names a person without a channel instance (DEF-08): an owner is looked up by id across the
+   * instances, then anyone known under that id on a platform in use. One id that carries two different names says
+   * nothing about who it is, so the bare id stays.
+   */
+  const nameAnywhere = (userId: string): string | null => {
+    const found = new Set<string>();
+    for (const owner of repos.owners?.list() ?? []) {
+      if (owner.platformUserId === userId && owner.displayName) found.add(owner.displayName);
+    }
+    if (found.size === 0) {
+      for (const platform of new Set(repos.channels.list().map((instance) => instance.platform))) {
+        const name = known(platform, userId);
+        if (name) found.add(name);
+      }
+    }
+    return found.size === 1 ? [...found][0]! : null;
+  };
   const nameOf = (scopeKey: string, userId: string | null): string | null => {
     if (!userId) return null;
     const instanceId = parseScopeKey(scopeKey)?.instanceId;
-    const key = `${instanceId ?? ""}\n${userId}`;
+    // `global` is no instance id, so a name looked up everywhere never shares an entry with a scope that names no instance.
+    const key = `${scopeKey === GLOBAL_SCOPE_KEY ? "global" : instanceId ?? ""}\n${userId}`;
     if (!names.has(key)) {
       const platform = instanceId ? repos.channels.platformOf(instanceId) : null;
-      const user = platform ? repos.acl.getUser(platform, userId) : null;
-      names.set(key, user?.displayName || (user?.username ? `@${user.username}` : null));
+      names.set(key, platform ? known(platform, userId) : scopeKey === GLOBAL_SCOPE_KEY ? nameAnywhere(userId) : null);
     }
     return names.get(key) ?? null;
   };
@@ -196,10 +221,26 @@ async function dispatch(req: Request, url: URL, deps: LearningApiDeps): Promise<
       const limit = validate(z.coerce.number().int().min(1).max(200), query("limit") ?? "100", "limit");
       const beforeId = query("before") === null ? undefined : validate(positiveId, query("before"), "before");
       const rows = lessons.list({ scopeKey, kind, retired, limit, beforeId });
+      // How many lessons of each reach this scope and view hold in all (DEF-03): a page shows the newest `limit`, and
+      // its groups would otherwise pass for the whole. A first page that holds everything is counted as it stands.
+      const kindCounts = Object.fromEntries(LESSON_KINDS.map((k) => [k, 0])) as Record<(typeof LESSON_KINDS)[number], number>;
+      if (beforeId === undefined && kind === undefined && rows.length < limit) {
+        for (const lesson of rows) kindCounts[lesson.kind]++;
+      } else {
+        let cursor: number | undefined;
+        for (let pages = 0; pages < COUNT_PAGES; pages++) {
+          const page = lessons.list({ scopeKey, retired, limit: COUNT_PAGE, beforeId: cursor });
+          // An empty page ends the count, whatever page size the repository grants.
+          if (page.length === 0) break;
+          for (const lesson of page) kindCounts[lesson.kind]++;
+          cursor = page[page.length - 1]!.id;
+        }
+      }
       return json({
         lessons: rows.map((lesson) => ({ ...lessonView(lesson), subjectName: lesson.kind === "member" ? nameOf(lesson.scopeKey, lesson.subject) : null })),
         scopes: lessons.scopes(),
         caps: LESSON_CAPS,
+        kindCounts,
         nextBefore: rows.length === limit ? rows[rows.length - 1]!.id : null,
       });
     }

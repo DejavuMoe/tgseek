@@ -13,7 +13,7 @@
   import Stats, { type StatItem } from "../components/Stats.svelte";
   import { api, ApiError, enc, errorText, peek } from "../lib/api";
   import { type AsyncState, dataOf, errorOf, fail, idle, loading, settle } from "../lib/async-state";
-  import { compact, dayLabel, money, datetime, datetimeFull, duration, joinList, list, ms, percent, relative, usageHours } from "../lib/format";
+  import { codeList, compact, dayLabel, money, datetime, datetimeFull, duration, joinList, list, ms, percent, relative, usageHours } from "../lib/format";
   import { t } from "../lib/i18n.svelte";
   import { createPoller, type PollTicket } from "../lib/poller";
   import type {
@@ -374,7 +374,7 @@
       { label: t("dash.cost.cache"), value: cacheRate7d, sub: t("dash.cost.cacheSub", { c: compact(overview.usage7d.cachedTokens), i: compact(overview.usage7d.inputTokens) }) },
       {
         label: t("dash.cost.resting"), value: String(restingCount), dot: restingCount ? "warn" : "ok",
-        sub: restingCount ? t("dash.cost.restingSub", { providers: list(restingKeys.map((c) => c.providerId)) }) : t("dash.cost.restingNone"),
+        sub: restingCount ? t("dash.cost.restingSub", { providers: codeList(restingKeys.map((c) => c.providerId)) }) : t("dash.cost.restingNone"),
       },
     ];
   });

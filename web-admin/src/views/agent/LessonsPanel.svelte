@@ -33,6 +33,8 @@
   let lessons = $state<Lesson[]>([]);
   let scopes = $state<LessonScope[]>([]);
   let caps = $state<Partial<Record<LessonKind, number>>>({});
+  /** How many lessons of each kind this scope and view hold, however many are loaded; absent from an older service. */
+  let kindCounts = $state<Partial<Record<LessonKind, number>>>({});
   let nextBefore = $state<number | null>(null);
   let loaded = $state(false);
   let loading = $state(false);
@@ -57,6 +59,7 @@
       }
       scopes = data.scopes;
       caps = data.caps;
+      kindCounts = data.kindCounts ?? {};
       nextBefore = data.nextBefore;
       error = "";
     } catch (err) {
@@ -109,6 +112,11 @@
   const current = $derived(countsOf(scope));
   const isGlobal = $derived(scope === "global");
   const groups = $derived(LESSON_KINDS.map((kind) => ({ kind, items: lessons.filter((l) => l.kind === kind) })).filter((g) => g.items.length > 0));
+  /** "12", or "12 / 61" while more of that kind wait on a later page. */
+  const groupCount = (kind: LessonKind, shown: number) => {
+    const total = kindCounts[kind] ?? shown;
+    return total > shown ? t("lsn.loadedOf", { loaded: count(shown), total: count(total) }) : count(shown);
+  };
 
   /** Retiring is reversible on the service, so it happens at once and the toast offers Undo (a restore). */
   async function retire(lesson: Lesson) {
@@ -216,7 +224,7 @@
     {#each groups as group (group.kind)}
       <div class="card">
         <div class="card-band">
-          <span class="band-title">{lessonKindLabel(group.kind)}<span class="fg-2 tnum">{count(group.items.length)}</span></span>
+          <span class="band-title">{lessonKindLabel(group.kind)}<span class="fg-2 tnum" title={(kindCounts[group.kind] ?? 0) > group.items.length ? t("lsn.loadedOfTip") : undefined}>{groupCount(group.kind, group.items.length)}</span></span>
           <span class="lsn-band-hint">{lessonKindHint(group.kind, isGlobal)}</span>
         </div>
         <div class="list">

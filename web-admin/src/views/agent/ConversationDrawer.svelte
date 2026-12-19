@@ -5,6 +5,7 @@
   import Select from "../../components/Select.svelte";
   import SelfServiceSettings from "./SelfServiceSettings.svelte";
   import { api, enc, errorText } from "../../lib/api";
+  import { sentences } from "../../lib/format";
   import { LANGS, t } from "../../lib/i18n.svelte";
   import type { BusyMode, ConversationView, Engagement, Locale, ModelRef, ProvidersResponse, ReasoningEffort, StreamingMode, VoiceReplyMode } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
@@ -15,7 +16,8 @@
    * whether answers show while they are written, and whether members of a group may ask to be muted themselves.
    * Only the fields that changed are sent.
    */
-  let { scopeKey, onclose, onsaved }: { scopeKey: string; onclose: () => void; onsaved: () => void } = $props();
+  /** `scopeLabel`: the conversation as the operator knows it, named under the title (DEF-13). */
+  let { scopeKey, scopeLabel = "", onclose, onsaved }: { scopeKey: string; scopeLabel?: string; onclose: () => void; onsaved: () => void } = $props();
 
   /** Same bounds as `FOLLOWUP_WINDOW_MIN_SEC` / `FOLLOWUP_WINDOW_MAX_SEC` in src/db/repo/settings.ts. */
   const WINDOW = { min: 30, max: 900 } as const;
@@ -134,7 +136,7 @@
   }
 </script>
 
-<Drawer title={t("conv.title")} subtitle={t("conv.sub")} {dirty} {busy} {onclose}>
+<Drawer title={t("conv.title")} subtitle={sentences(scopeLabel ? t("chat.subject", { name: scopeLabel }) : "", t("conv.sub"))} {dirty} {busy} {onclose}>
   <form id="conv-form" class="form" onsubmit={save} novalidate>
     {#if loadError}
       <Notice tone="danger">

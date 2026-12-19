@@ -299,7 +299,7 @@
       </div>
       <div class="card-footer">
         {#if providerOverrides}
-          <button class="btn ghost sm" type="button" onclick={() => void navigateSafely("models")}>{t("net.perProvider", { n: providerOverrides })}</button>
+          <button class="btn ghost sm" type="button" onclick={() => void navigateSafely("models")}>{t("net.perProvider", { n: providerOverrides })}<Icon name="arrow-right" size={14} /></button>
         {:else if !proxy.trim()}
           <span class="fg-2">{t("net.noProxy")}</span>
         {/if}

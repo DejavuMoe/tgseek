@@ -6,7 +6,7 @@
   import Empty from "../../components/Empty.svelte";
   import Notice from "../../components/Notice.svelte";
   import { api, enc, errorText } from "../../lib/api";
-  import { datetime, stopwatch } from "../../lib/format";
+  import { datetime, plainSummary, stopwatch } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import type { BackgroundTask, BackgroundTaskStatus, Chat } from "../../lib/types";
   import { confirmAction, toast } from "../../lib/ui.svelte";
@@ -122,7 +122,7 @@
               <td>
                 <div class="cell-text">
                   {#if task.error}<span class="danger-fg clamp-2">{task.error}</span>
-                  {:else if task.resultSummary}<span class="clamp-2">{task.resultSummary}</span>
+                  {:else if task.resultSummary}<span class="clamp-2">{plainSummary(task.resultSummary)}</span>
                   {:else if latest}<span class="fg-2 clamp-2">{latest}</span>
                   {:else}<span class="fg-2">—</span>{/if}
                 </div>

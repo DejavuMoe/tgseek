@@ -8,7 +8,7 @@
   import { untrack } from "svelte";
   import { api, errorText } from "../../lib/api";
   import { dataOf, errorOf, fail, idle, loading as loadingState, settle, type AsyncState } from "../../lib/async-state";
-  import { joinList, list } from "../../lib/format";
+  import { codeList, joinList } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import { closeIf, none, type Overlay } from "../../lib/overlay";
   import type { MarketplaceItem, MarketplaceResponse, MarketplaceSkillItem, PluginView } from "../../lib/types";
@@ -146,8 +146,8 @@
           {/if}
           {#if item.kind !== "skill" && (item.permissions.network.length || item.permissions.secrets.length)}
             <span class="store-card-meta">
-              {#if item.permissions.network.length}<span class="store-card-perm"><Icon name="globe" size={12} />{t("market.outbound")}{list(item.permissions.network)}</span>{/if}
-              {#if item.permissions.secrets.length}<span class="store-card-perm"><Icon name="key" size={12} />{t("market.secretKinds")}{list(item.permissions.secrets)}</span>{/if}
+              {#if item.permissions.network.length}<span class="store-card-perm"><Icon name="globe" size={12} />{t("market.outbound")}{codeList(item.permissions.network)}</span>{/if}
+              {#if item.permissions.secrets.length}<span class="store-card-perm"><Icon name="key" size={12} />{t("market.secretKinds")}{codeList(item.permissions.secrets)}</span>{/if}
             </span>
           {/if}
           <footer class="store-card-foot">
@@ -167,7 +167,7 @@
             {:else if item.updateAvailable}
               <button class="btn sm primary" type="button" onclick={() => (overlay = { kind: "install", item })} title={t("market.upgradeTip", { v: item.installedVersion ?? "" })}><Icon name="download" size={14} />{t("market.upgradeTo", { v: item.version })}</button>
             {:else}
-              <button class="btn sm primary" type="button" onclick={() => (overlay = { kind: "install", item })}><Icon name="download" size={14} />{t("common.install")}</button>
+              <button class="btn sm" class:primary={!item.deprecated} type="button" onclick={() => (overlay = { kind: "install", item })}><Icon name="download" size={14} />{t("common.install")}</button>
             {/if}
           </footer>
         </article>

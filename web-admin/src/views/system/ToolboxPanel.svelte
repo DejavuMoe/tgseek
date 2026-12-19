@@ -1,12 +1,13 @@
 <script lang="ts">
   import { untrack } from "svelte";
   import Badge from "../../components/Badge.svelte";
+  import Checkbox from "../../components/Checkbox.svelte";
   import Empty from "../../components/Empty.svelte";
   import Icon from "../../components/Icon.svelte";
   import Notice from "../../components/Notice.svelte";
   import Section from "../../components/Section.svelte";
   import { ApiError, api, errorText } from "../../lib/api";
-  import { relative, size } from "../../lib/format";
+  import { count, relative, size } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import { latest } from "../../lib/request-guard";
   import type { ToolboxSnapshot, ToolboxTool } from "../../lib/types";
@@ -27,6 +28,30 @@
 
   const percent = $derived(toolbox && toolbox.maxBytes > 0 ? Math.min(100, Math.round((toolbox.totalBytes / toolbox.maxBytes) * 100)) : 0);
   const tools = $derived([...(toolbox?.tools ?? [])].sort((a, b) => b.sizeBytes - a.sizeBytes));
+
+  /**
+   * IA-01: one browser or ffmpeg brings a few hundred Debian packages with it. The list is searched, leaves the
+   * packages that were installed only as dependencies out until asked, and shows a page at a time.
+   */
+  const PAGE = 30;
+  let query = $state("");
+  let hideAuto = $state(true);
+  let shown = $state(PAGE);
+  const found = $derived.by(() => {
+    const needle = query.trim().toLowerCase();
+    if (!needle) return tools;
+    return tools.filter((tool) => [tool.name, tool.version, tool.installCmd, kindLabel(tool.kind)].some((text) => text?.toLowerCase().includes(needle)));
+  });
+  /** Dependencies the box keeps out of the list, among what the search found. */
+  const hidden = $derived(hideAuto ? found.filter((tool) => tool.auto).length : 0);
+  const listed = $derived(hideAuto ? found.filter((tool) => !tool.auto) : found);
+  const page = $derived(listed.slice(0, shown));
+  // A new search or filter starts at its first page.
+  $effect(() => {
+    void query;
+    void hideAuto;
+    shown = PAGE;
+  });
 
   async function load() {
     reloadPending = false;
@@ -118,6 +143,15 @@
       {#if tools.length === 0}
         <Empty title={t("tbx.empty")} hint={t("tbx.emptyHint")} />
       {:else}
+        <div class="card-body tbx-filter">
+          <div class="search"><Icon name="search" size={14} /><input class="input sm" type="search" placeholder={t("tbx.search")} aria-label={t("tbx.search")} bind:value={query} /></div>
+          <Checkbox bind:checked={hideAuto} label={t("tbx.hideAuto")} title={t("tbx.autoHint")} />
+          {#if hidden > 0}<Badge title={t("tbx.autoHint")}>{t("tbx.hiddenAuto", { n: hidden })}</Badge>{/if}
+        </div>
+      {/if}
+      {#if tools.length > 0 && listed.length === 0}
+        <Empty icon="search" title={t("tbx.noMatch")} hint={hidden > 0 ? t("tbx.noMatchHidden", { n: hidden }) : undefined} />
+      {:else if tools.length > 0}
         <div class="table-scroll">
           <table class="table">
             <thead>
@@ -131,7 +165,7 @@
               </tr>
             </thead>
             <tbody>
-              {#each tools as tool (tool.id)}
+              {#each page as tool (tool.id)}
                 <tr>
                   <td class="cell-title">
                     {tool.name}{#if tool.version}<span class="muted mono"> {tool.version}</span>{/if}
@@ -147,6 +181,12 @@
             </tbody>
           </table>
         </div>
+        {#if listed.length > page.length}
+          <div class="card-body tbx-more">
+            <button class="btn sm" type="button" onclick={() => (shown += PAGE)}>{t("tbx.more")}</button>
+            <span class="fg-2 tnum">{t("tbx.showing", { shown: count(page.length), total: count(listed.length) })}</span>
+          </div>
+        {/if}
       {/if}
       {#if toolbox.history.length}
         <div class="card-body">
@@ -158,3 +198,9 @@
     <div class="card card-body"><span class="muted">{t("common.loading")}</span></div>
   {/if}
 </Section>
+
+<style>
+  .tbx-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; border-top: var(--hairline) solid var(--border); }
+  .tbx-filter > .search { flex: 1 1 220px; max-width: 360px; }
+  .tbx-more { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+</style>

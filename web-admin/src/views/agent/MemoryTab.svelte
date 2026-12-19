@@ -49,7 +49,8 @@
    * SM-49: one drawer at a time, bound to the conversation it was opened for (never to whatever is selected later,
    * so a drawer never reopens for another chat).
    */
-  type Drawers = { purge: { chat: Chat }; conversation: { scopeKey: string }; budget: { scopeKey: string }; learning: { scopeKey: string }; override: { scopeKey: string } };
+  type ChatDrawer = { scopeKey: string; scopeLabel: string };
+  type Drawers = { purge: { chat: Chat }; conversation: ChatDrawer; budget: ChatDrawer; learning: ChatDrawer; override: { scopeKey: string } };
   let drawer = $state<Overlay<Drawers>>(none);
   const closeDrawer = () => (drawer = none);
   /** Bumped after a purge so the open panels reload what is left. */
@@ -141,8 +142,16 @@
     tab = "memory";
     if (kbTab === "sharing" || kbTab === "answer") kbTab = "docs";
     if (next === "people") void loadPeopleCount();
-    // Stacked layout (≤ 860px): the workspace sits below the list, so bring it into view.
-    if (window.matchMedia("(max-width: 860px)").matches) workspace?.scrollIntoView({ block: "start" });
+    reveal();
+  }
+
+  /**
+   * After a switch the new content starts at its top. Stacked (≤ 860px) the workspace sits below the list, so it is
+   * brought into view; side by side the page scrolls (DEF-04), so it only moves when its top was scrolled away.
+   */
+  function reveal() {
+    if (!workspace) return;
+    if (window.matchMedia("(max-width: 860px)").matches || workspace.getBoundingClientRect().top < 0) workspace.scrollIntoView({ block: "start" });
   }
 
   async function switchMode(next: Mode) {
@@ -170,7 +179,7 @@
 
   function pickRecordScope(next: string) {
     recordScope = next;
-    if (window.matchMedia("(max-width: 860px)").matches) workspace?.scrollIntoView({ block: "start" });
+    reveal();
   }
 
   async function purged(result: PurgeResult) {
@@ -296,9 +305,9 @@
       {:else if chat}
         <div class="workspace-header">
           {@render chatHeader(chat)}
-          <button class="btn sm" type="button" onclick={() => (drawer = open<Drawers, "conversation">("conversation", { scopeKey: chat.scopeKey }))}><Icon name="message" size={14} />{t("conv.button")}</button>
-          <button class="btn sm" type="button" onclick={() => (drawer = open<Drawers, "budget">("budget", { scopeKey: chat.scopeKey }))}><Icon name="settings" size={14} />{t("ctxb.button")}</button>
-          <button class="btn sm" type="button" onclick={() => (drawer = open<Drawers, "learning">("learning", { scopeKey: chat.scopeKey }))}><Icon name="sparkles" size={14} />{t("lchat.button")}</button>
+          <button class="btn sm" type="button" onclick={() => (drawer = open<Drawers, "conversation">("conversation", { scopeKey: chat.scopeKey, scopeLabel: chatName(chat) }))}><Icon name="message" size={14} />{t("conv.button")}</button>
+          <button class="btn sm" type="button" onclick={() => (drawer = open<Drawers, "budget">("budget", { scopeKey: chat.scopeKey, scopeLabel: chatName(chat) }))}><Icon name="settings" size={14} />{t("ctxb.button")}</button>
+          <button class="btn sm" type="button" onclick={() => (drawer = open<Drawers, "learning">("learning", { scopeKey: chat.scopeKey, scopeLabel: chatName(chat) }))}><Icon name="sparkles" size={14} />{t("lchat.button")}</button>
           <button class="btn sm" type="button" onclick={() => (drawer = open<Drawers, "override">("override", { scopeKey: chat.scopeKey }))}><Icon name="bot" size={14} />{t("mem.tab.persona")}</button>
         </div>
         {#if !chat.isMember}
@@ -325,19 +334,24 @@
 {#if drawer.kind === "purge"}
   {@const target = drawer.chat}
   <PurgeChatDrawer chat={target} rules={acl.filter((rule) => rule.scopeKey === target.scopeKey)} onclose={closeDrawer} onpurged={purged} />
-{:else if drawer.kind === "conversation"}<ConversationDrawer scopeKey={drawer.scopeKey} onclose={closeDrawer} onsaved={closeDrawer} />
-{:else if drawer.kind === "budget"}<ContextBudgetDrawer scopeKey={drawer.scopeKey} onclose={closeDrawer} onsaved={closeDrawer} />
-{:else if drawer.kind === "learning"}<LearningChatDrawer scopeKey={drawer.scopeKey} onclose={closeDrawer} onsaved={closeDrawer} />
+{:else if drawer.kind === "conversation"}<ConversationDrawer scopeKey={drawer.scopeKey} scopeLabel={drawer.scopeLabel} onclose={closeDrawer} onsaved={closeDrawer} />
+{:else if drawer.kind === "budget"}<ContextBudgetDrawer scopeKey={drawer.scopeKey} scopeLabel={drawer.scopeLabel} onclose={closeDrawer} onsaved={closeDrawer} />
+{:else if drawer.kind === "learning"}<LearningChatDrawer scopeKey={drawer.scopeKey} scopeLabel={drawer.scopeLabel} onclose={closeDrawer} onsaved={closeDrawer} />
 {:else if drawer.kind === "override"}<OverrideDrawer scopeKey={drawer.scopeKey} {chats} onclose={closeDrawer} onsaved={closeDrawer} />{/if}
 
 <style>
   .memory-tab { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 20px; }
   /*
-   * Above 860px the split fills the window: shell margins and the collapsed log dock (~64px), the container's
-   * top and bottom padding (56px), the page header (~90px), the tab strip (40px) and this tab's top gap (20px).
-   * Below that the shared rules stack it and let the page scroll.
+   * DEF-04: above 860px the split is at least as tall as the window leaves it (shell margins and the collapsed log
+   * dock ~64px, the container's padding 56px, the page header ~90px, the tab strip 40px and this tab's top gap 20px)
+   * and grows with its content, so the page scrolls and a long list is never a short box of its own. The chat list
+   * stays in view while it does (`clip` keeps the rounded corners without making the split a scroll container).
+   * Below that the shared rules stack it.
    */
   @media (min-width: 861px) {
-    .memory-tab .split { height: calc(100dvh - 270px); }
+    .memory-tab .split { height: auto; min-height: calc(100dvh - 270px); overflow: clip; }
+    .memory-tab .rail { position: sticky; top: 0; align-self: start; max-height: calc(100dvh - 120px); border-inline-end: 0; }
+    .memory-tab .workspace { border-inline-start: var(--hairline) solid var(--border); }
+    .memory-tab .workspace-body { flex: none; overflow: visible; }
   }
 </style>
