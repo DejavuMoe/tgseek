@@ -39,7 +39,7 @@ import { renderStretch } from "../memory/episodes";
 import { MAX_SKILL_BYTES } from "../skills/manager";
 import type { LearnMode } from "../settings";
 import type { TaskTracker } from "../util/tasks";
-import type { LessonCandidate, LessonStore, ProposeResult } from "./lessons";
+import { fitShownLessons, type LessonCandidate, type LessonStore, type ProposeResult } from "./lessons";
 import { budgeted, LearningBudgetExceeded, type LearningBudget } from "./safety";
 import type { SkillLifecycle } from "./skills";
 import { isRephrase, relevance, termsOf } from "./text";
@@ -513,12 +513,12 @@ export class LearningPipeline {
     const trusted = [...all.filter((e) => e.kind === "user" && e.callerId === turn.callerId).map((e) => e.content), turn.userText, correction ?? ""];
 
     const queryTerms = termsOf(`${turn.userText} ${correction ?? ""}`);
-    const known = lessonsRepo
+    const known = fitShownLessons(lessonsRepo
       .candidates({ scopeKey: turn.scopeKey, callerId: turn.callerId, includeGlobal: turn.callerIsOwner })
       .map((lesson) => ({ lesson, score: relevance(queryTerms, lesson.text) }))
       .sort((a, b) => b.score - a.score || b.lesson.confidence - a.lesson.confidence)
       .slice(0, SHOWN_LESSONS)
-      .map(({ lesson }) => lesson);
+      .map(({ lesson }) => lesson));
     // Skills are global text: only an owner's corrected or failed turn may propose a change to one.
     const skillIds = turn.callerIsOwner ? [...new Set([...(corrected?.skills ?? []), ...(recovered ? turn.skillIds : [])])].slice(0, 2) : [];
     const skillTexts = skillIds.flatMap((id) => {

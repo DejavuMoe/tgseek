@@ -40,7 +40,7 @@ import { redact, type Logger } from "../logger";
 import type { LearnMode } from "../settings";
 import type { TaskTracker } from "../util/tasks";
 import { MAX_LESSON_CHARS } from "../db/repo/lessons";
-import type { LessonCandidate, LessonStore, ProposeResult } from "./lessons";
+import { fitShownLessons, type LessonCandidate, type LessonStore, type ProposeResult } from "./lessons";
 import { LEARN_MIN_TOOLS, LearningPassSchema, MAX_LESSONS_PER_PASS, recoveredInTurn, type LearningPassPlan } from "./pipeline";
 import { budgeted, LearningBudgetExceeded, verifyAutonomousAuthor, type CreatorCheck, type LearningBudget } from "./safety";
 import type { SkillLifecycle } from "./skills";
@@ -245,12 +245,12 @@ export class AutonomousLearning {
     const { lessons: lessonsRepo, skills: skillsRepo, sessionEvents } = this.deps.repos;
     const ownerRun = author.origin === "owner";
     const queryTerms = termsOf(`${run.title} ${run.objective}`);
-    const known = lessonsRepo
+    const known = fitShownLessons(lessonsRepo
       .candidates({ scopeKey: run.scopeKey, callerId: author.userId, includeGlobal: ownerRun })
       .map((lesson) => ({ lesson, score: relevance(queryTerms, lesson.text) }))
       .sort((a, b) => b.score - a.score || b.lesson.confidence - a.lesson.confidence)
       .slice(0, SHOWN_LESSONS)
-      .map(({ lesson }) => lesson);
+      .map(({ lesson }) => lesson));
     // Skills are global text: only an owner's run may propose a change to one, and only to one it read.
     const skillIds = ownerRun && (toolErrors > 0 || run.status !== "ok") ? [...new Set(run.skillIds)].slice(0, SKILLS_SHOWN) : [];
     const skillTexts = skillIds.flatMap((id) => {

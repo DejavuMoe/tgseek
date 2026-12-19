@@ -14,11 +14,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Changed
 
 - **Member command rate.** The default is now 12 commands a minute per member (it was six); set `sandboxCodeExecPerMin` to 6 to keep the old value.
+- **Lessons notice a changed environment** (W2-3): nightly care retires a general or tool lesson that says a capability is missing ("web search is not available", "the sandbox is off", "`kb_import` is not available") once the service reports it (a search backend that can answer, the sandbox switched on, the tool registered), as `env-changed`, with undo; the operator's own lessons are never touched, and a lesson put back by a person is not judged again.
+- **A lesson that says the opposite of a live one** (W2-3): a correction or request supersedes the lesson of the same reach it contradicts ("always use X" against "never use X"), recorded in one ledger entry whose undo restores the old lesson and retires the new one; in `confirm` mode the pending entry names the lessons it contradicts (`conflictsWith`) and retires them when approved. Lessons learned from how the work went supersede only a lesson they are at least as confident as. The operator's lessons are never superseded.
+- **Evidence in the learning ledger** (W2-3): `GET /api/learning/events` adds `origin`, `toolNames`, `errorClasses`, `conflictsWith`, `signalCount` and `confidence` to each entry's `evidence`, taken from the entry and its linked traces, tool records and turn outcome: names, statuses and counts only, never a member's words.
 
 ### Fixed
 
 - **No core dumps from sandbox commands.** The Linux launcher sets the core file size to 0 (soft and hard) for every command, owners' and members', so a crashing runtime can no longer leave multi-GiB `core` files in `<DATA_DIR>/sandbox`.
 - **A file sent into the sandbox cannot be led out of the workspace.** Saving an upload to `.inbox/` and writing a workspace file now open each directory without following a link and create the file through that directory's descriptor (checked through `/proc/self/fd` on Linux), so a command that swaps `.inbox` or a parent directory for a link at the same moment makes the save fail instead of writing outside the workspace.
+- **Review polish** (W2-3): lessons shown to a model stay under 12,000 characters in all (reviews, learning passes, turns); the vector sweep keeps its backoff across periodic ticks during a provider outage; a compaction summary cut off by the output limit at the smallest input is refused with a `compaction_truncated_at_floor` warning instead of being folded in; reading the source of one of the service's own modules (`gateway`, `model-catalog`, `executor` and the like) is no longer taken for reading a third-party library.
 
 ## [v0.6.20] - 2026-12-19
 

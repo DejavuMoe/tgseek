@@ -464,7 +464,7 @@ export function lessonSourceLabel(source: string): string {
   }
 }
 
-const LESSON_RETIRE_CODES = ["low-confidence", "merged", "replaced", "evicted", "removed", "undone", "forgotten", "unused", "corrected", "tool-changed", "contradicts", "source-reading"];
+const LESSON_RETIRE_CODES = ["low-confidence", "merged", "replaced", "evicted", "removed", "undone", "forgotten", "unused", "corrected", "tool-changed", "contradicts", "source-reading", "env-changed", "superseded"];
 /**
  * DEF-06: why a learned change happened. The service stores a few fixed English codes there (the memory flush before
  * a compaction, a lesson's retirement, the run that taught it); anything else is prose and is shown as it is.
@@ -495,6 +495,8 @@ export function lessonRetireLabel(reason: string | null | undefined): string {
     case "tool-changed": return t("lsn.reason.tool-changed");
     case "contradicts": return t("lsn.reason.contradicts");
     case "source-reading": return t("lsn.reason.source-reading");
+    case "env-changed": return t("lsn.reason.env-changed");
+    case "superseded": return t("lsn.reason.superseded");
     default: return reason ?? "";
   }
 }

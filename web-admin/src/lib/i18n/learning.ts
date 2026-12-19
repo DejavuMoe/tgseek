@@ -135,6 +135,8 @@ export const learning = messages({
   "lsn.reason.tool-changed": "工具已变更或移除",
   "lsn.reason.contradicts": "与规则或人设相反",
   "lsn.reason.source-reading": "教读自身源码",
+  "lsn.reason.env-changed": "所述能力现已可用",
+  "lsn.reason.superseded": "被相反的新经验取代",
 
   "lsn.scope": "范围",
   "lsn.scope.all": "全部范围",
@@ -331,6 +333,8 @@ export const learning = messages({
   "lsn.reason.tool-changed": "Tool changed or gone",
   "lsn.reason.contradicts": "Contradicts a rule or the persona",
   "lsn.reason.source-reading": "Taught reading its own source",
+  "lsn.reason.env-changed": "The missing capability it names is available now",
+  "lsn.reason.superseded": "Replaced by a newer lesson that says the opposite",
 
   "lsn.scope": "Scope",
   "lsn.scope.all": "All scopes",

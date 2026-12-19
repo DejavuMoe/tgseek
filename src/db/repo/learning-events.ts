@@ -34,6 +34,10 @@ export interface LearningEvidence {
   episodes?: number[];
   /** Free text: why the change was proposed. */
   reason?: string;
+  /** A lesson proposal: the live lessons of the same reach it contradicts (ids); approving or applying it retires them as `superseded`. */
+  conflictsWith?: number[];
+  /** Nightly care: the fingerprint of the environment (`environmentFingerprint`) the change was decided under. */
+  environment?: string;
 }
 
 export interface LearningEvent {
@@ -179,6 +183,22 @@ export class LearningEventsRepo {
       });
     if (!row) throw new Error("learning event insert returned no row");
     return toEvent(row);
+  }
+
+  /**
+   * Adds lesson ids to the `conflictsWith` of a pending entry (a repeated proposal that found more of them); false when
+   * the entry is not pending or has nothing new to add. At most `max` ids are kept, the earlier ones first.
+   */
+  mergeConflicts(id: number, ids: readonly number[], max: number): boolean {
+    return this.db.transaction(() => {
+      const event = this.get(id);
+      if (!event || event.status !== "pending") return false;
+      const have = Array.isArray(event.evidence.conflictsWith) ? event.evidence.conflictsWith : [];
+      const merged = [...new Set([...have, ...ids])].slice(0, max);
+      if (merged.length === have.length) return false;
+      const evidence = { ...event.evidence, conflictsWith: merged };
+      return this.db.query("UPDATE learning_events SET evidence_json = ? WHERE id = ? AND status = 'pending'").run(JSON.stringify(evidence), id).changes > 0;
+    }).immediate();
   }
 
   get(id: number): LearningEvent | null {

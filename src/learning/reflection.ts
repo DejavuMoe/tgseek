@@ -52,7 +52,7 @@ import { MAX_SKILL_BYTES, SkillError, type SkillManager } from "../skills/manage
 import type { TaskTracker } from "../util/tasks";
 import { localDate } from "../util/time";
 import { collectEvidence, NO_EVIDENCE, type GroupEvidence } from "./evidence";
-import type { LessonCandidate, LessonStore } from "./lessons";
+import { fitShownLessons, type LessonCandidate, type LessonStore } from "./lessons";
 import type { PreferenceLearner } from "./preferences";
 import { budgeted, LearningBudgetExceeded, verifyAutonomousAuthor, type CreatorCheck, type LearningBudget, type LessonAuthor } from "./safety";
 import type { SkillLifecycle } from "./skills";
@@ -457,11 +457,12 @@ export class ReflectionService {
     return { ...group, traces, fresh, signals };
   }
 
+  /** The lessons a review sees: up to `SHOWN_LESSONS` of them, and no more than `SHOWN_LESSONS_MAX_CHARS` of text in all. */
   private shownLessons(group: EvidenceGroup): Lesson[] {
     const { lessons } = this.deps.repos;
-    if (group.kind === "owner" || group.kind === "owner-autonomous") return lessons.list({ scopeKey: GLOBAL_SCOPE_KEY, retired: false, limit: SHOWN_LESSONS });
-    if (group.kind === "member") return lessons.list({ scopeKey: group.scopeKey, kind: "member", subject: group.callerId ?? "", retired: false, limit: SHOWN_LESSONS });
-    return lessons.list({ scopeKey: group.scopeKey, retired: false, limit: SHOWN_LESSONS * 2 }).filter((l) => l.kind !== "member").slice(0, SHOWN_LESSONS);
+    if (group.kind === "owner" || group.kind === "owner-autonomous") return fitShownLessons(lessons.list({ scopeKey: GLOBAL_SCOPE_KEY, retired: false, limit: SHOWN_LESSONS }));
+    if (group.kind === "member") return fitShownLessons(lessons.list({ scopeKey: group.scopeKey, kind: "member", subject: group.callerId ?? "", retired: false, limit: SHOWN_LESSONS }));
+    return fitShownLessons(lessons.list({ scopeKey: group.scopeKey, retired: false, limit: SHOWN_LESSONS * 2 }).filter((l) => l.kind !== "member").slice(0, SHOWN_LESSONS));
   }
 
   /** What happened around the group's records, when the episodes and the transcript are available. */
