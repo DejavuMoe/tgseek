@@ -25,7 +25,7 @@ import { BRIDGE_ERROR_HEADER } from "../web/socks";
 import { isIP } from "node:net";
 import { isPublicIp, pinPublicDestination, privateDestination, type LookupFn } from "../web/ssrf";
 import { mcpToolSchema, type McpServerConfig } from "./types";
-import type { StdioSandboxOptions } from "./stdio-client";
+import type { StdioSandboxOptions, StdioTransport } from "./stdio-client";
 
 export const MCP_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] as const;
 /** Largest single JSON-RPC message accepted from a server. */
@@ -499,7 +499,7 @@ const isObject = (value: unknown): value is Record<string, unknown> => Boolean(v
 
 /** An MCP session: `initialize`, tool discovery with pagination, tool calls, and read-only resources. */
 export class McpClient {
-  private readonly transport: McpTransport & { secrets?: readonly string[] };
+  private readonly transport: McpTransport & { secrets?: readonly string[] } & Partial<Pick<StdioTransport, "confined" | "network">>;
   private advertised: McpServerFeatures = { toolsListChanged: false, resources: false };
 
   /**
@@ -517,6 +517,11 @@ export class McpClient {
   /** What the server advertised at `initialize` (nothing before it). */
   get features(): McpServerFeatures {
     return { ...this.advertised };
+  }
+
+  get confinement(): { confined: boolean; network: string | null } | null {
+    const { confined, network } = this.transport;
+    return this.config.transport === "stdio" && confined !== undefined ? { confined, network: network ?? null } : null;
   }
 
   close(): void {

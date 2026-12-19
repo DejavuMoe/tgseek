@@ -470,13 +470,12 @@ describe("DU-31 plugin media providers", () => {
 
 // ---------------------------------------------------------------- 5. the version
 
-test("the SDK is 2.6.0 and the packages and templates agree", () => {
-  expect(SDK_VERSION).toBe("2.6.0");
+test("the packages and templates agree with the SDK version", () => {
   for (const pkg of ["sdk", "create-tgseek-plugin"]) {
-    expect(JSON.parse(readFileSync(join(ROOT, "packages", pkg, "package.json"), "utf8")).version).toBe("2.6.0");
+    expect(JSON.parse(readFileSync(join(ROOT, "packages", pkg, "package.json"), "utf8")).version).toBe(SDK_VERSION);
   }
   for (const template of ["channel-driver", "command-event", "kb-importer", "observer-llm", "tool", "tool-memory-skill"]) {
     const manifest = JSON.parse(readFileSync(join(ROOT, "packages", "create-tgseek-plugin", "templates", template, "package.json"), "utf8"));
-    expect({ ...manifest.dependencies, ...manifest.devDependencies }["@tgseek/sdk"]).toBe("^2.6.0");
+    expect({ ...manifest.dependencies, ...manifest.devDependencies }["@tgseek/sdk"]).toBe(`^${SDK_VERSION}`);
   }
 });

@@ -515,6 +515,20 @@ export interface PluginSearchProvider {
 
 // ---------------------------------------------------------------- media providers (SDK 2.6.0, DU-31)
 
+export interface PluginWebSocketOptions {
+  headers?: Record<string, string>;
+  protocols?: string | string[];
+}
+
+/**
+ * Guarded outbound WebSockets for media providers only (SDK 2.7.0). The host accepts only `wss:` to
+ * `permissions.network` hosts, rejects internal names and non-public IP literals, and follows the
+ * `webAndPlugins` proxy route. Up to four sockets per plugin, closed on request abort or plugin stop.
+ */
+export interface PluginWebSocket {
+  connect(url: string, options?: PluginWebSocketOptions): WebSocket;
+}
+
 /** Audio formats a speech provider may answer with. */
 export type PluginAudioFormat = "mp3" | "opus" | "wav";
 
@@ -548,7 +562,7 @@ export interface PluginTtsProvider {
   name: string;
   /** Voices the provider has; a request names one of them or none. */
   voices?: readonly string[];
-  synthesize(request: PluginTtsRequest, ctx: { http: PluginHttp; signal: AbortSignal }): Promise<PluginTtsResult>;
+  synthesize(request: PluginTtsRequest, ctx: { http: PluginHttp; ws: PluginWebSocket; signal: AbortSignal }): Promise<PluginTtsResult>;
 }
 
 /** What the core asks a transcription provider for: one voice message or audio file, at most 10 MiB. */
@@ -573,7 +587,7 @@ export interface PluginSttProvider {
   /** `^[a-z][a-z0-9-]{0,31}$`, recorded as the model of the call; default `default`. */
   id?: string;
   name: string;
-  transcribe(request: PluginSttRequest, ctx: { http: PluginHttp; signal: AbortSignal }): Promise<PluginSttResult>;
+  transcribe(request: PluginSttRequest, ctx: { http: PluginHttp; ws: PluginWebSocket; signal: AbortSignal }): Promise<PluginSttResult>;
 }
 
 /** What the core asks an image provider for. The prompt has registered secrets masked. */
@@ -598,7 +612,7 @@ export interface PluginImageProvider {
   /** `^[a-z][a-z0-9-]{0,31}$`, recorded as the model of the call; default `default`. */
   id?: string;
   name: string;
-  generate(request: PluginImageRequest, ctx: { http: PluginHttp; signal: AbortSignal }): Promise<PluginImageResult>;
+  generate(request: PluginImageRequest, ctx: { http: PluginHttp; ws: PluginWebSocket; signal: AbortSignal }): Promise<PluginImageResult>;
 }
 
 export interface PluginKbDocument {
