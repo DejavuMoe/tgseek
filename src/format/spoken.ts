@@ -40,5 +40,10 @@ export function spokenText(markdown: string): string {
   const document = parseMarkdown(markdown);
   // Only normalized pre elements remain here. Literal tags inside inline code are escaped.
   const { html } = renderRichHtml({ ...document, blocks: blocksSpoken(document.blocks) });
-  return htmlToPlain(html.replace(/<pre>[\s\S]*?<\/pre>/g, " ")).replace(/\n{3,}/g, "\n\n").trim();
+  const withoutPre = html.replace(/(?:[ \t]*<pre>[\s\S]*?<\/pre>)+[ \t]*/g, (match, offset: number, src: string) => {
+    const before = offset > 0 ? src[offset - 1] : "\n";
+    const after = src[offset + match.length] ?? "\n";
+    return before === "\n" || after === "\n" ? "" : " ";
+  });
+  return htmlToPlain(withoutPre).replace(/\n{3,}/g, "\n\n").trim();
 }
