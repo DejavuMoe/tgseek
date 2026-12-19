@@ -14,8 +14,9 @@
   import { cronText, datetime, relative, tokensShort } from "../lib/format";
   import { t } from "../lib/i18n.svelte";
   import { allReviews } from "../lib/job-review";
-  import type { Chat, Job, JobReview, JobReviewPage, JobStatus, Playbook } from "../lib/types";
+  import type { Chat, Job, JobReview, JobReviewPage, JobStatus, PendingApproval, Playbook } from "../lib/types";
   import { confirmAction, navigateSafely, route, toast } from "../lib/ui.svelte";
+  import ApprovalsTab from "./automation/ApprovalsTab.svelte";
   import BackgroundTasksTab from "./automation/BackgroundTasksTab.svelte";
   import GoalsTab from "./automation/GoalsTab.svelte";
   import HistoryDrawer from "./automation/HistoryDrawer.svelte";
@@ -23,17 +24,17 @@
   import JobReviewDrawer from "./automation/JobReviewDrawer.svelte";
   import { runStatusLabel, runStatusTone, scopeLabel } from "./automation/jobLabels";
   import { spendCost } from "./automation/spend";
-  import { onDestroy } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import { dataOf, fail, idle, loading, settle, type AsyncState } from "../lib/async-state";
   import { none, type Overlay } from "../lib/overlay";
-  import { latest } from "../lib/request-guard";
-  import { tick } from "./automation/refresh";
+  import { latest, type RequestTicket } from "../lib/request-guard";
+  import { pollList, tick } from "./automation/refresh";
   import PreviewDrawer from "./automation/PreviewDrawer.svelte";
   import TemplateDrawer from "./automation/TemplateDrawer.svelte";
   import { jobKindLabel, jobStatusLabel } from "./labels";
 
-  type Section = "jobs" | "goals" | "tasks";
-  const SECTIONS: Section[] = ["jobs", "goals", "tasks"];
+  type Section = "jobs" | "goals" | "tasks" | "approvals";
+  const SECTIONS: Section[] = ["jobs", "goals", "tasks", "approvals"];
   const section = $derived<Section>((SECTIONS as string[]).includes(route.sub) ? (route.sub as Section) : "jobs");
 
   type Filter = "all" | Exclude<JobStatus, "ended"> | "ended" | "archived";
@@ -99,6 +100,33 @@
     loaded = true;
   }
   void load();
+
+  // What waits for a button in a chat (V23-4). Read on every section: its tab carries the count, and the jobs list
+  // says so above itself. Faster while something waits or the list is open.
+  let approvals = $state<PendingApproval[]>([]);
+  let approvalsLoaded = $state(false);
+  let approvalsError = $state("");
+  async function loadApprovals(ticket: RequestTicket) {
+    try {
+      const data = await api<{ items: PendingApproval[] }>("approvals", "GET", undefined, ticket.signal);
+      if (!ticket.current()) return;
+      approvals = data.items;
+      approvalsError = "";
+    } catch (err) {
+      if (ticket.current()) approvalsError = errorText(err);
+    } finally {
+      if (ticket.current()) approvalsLoaded = true;
+    }
+  }
+  const refreshApprovals = pollList(loadApprovals, () => approvals.length > 0 || section === "approvals", 5000);
+  // Opening the list reads it again: nobody looks at an answer that is half a minute old.
+  let seenSection = untrack(() => section);
+  $effect(() => {
+    const next = section;
+    if (next === seenSection) return;
+    seenSection = next;
+    if (next === "approvals") void refreshApprovals();
+  });
 
   const chatOf = (scopeKey: string) => chats.find((c) => c.scopeKey === scopeKey);
   const templateOf = (job: Job) => (job.playbookId ? templates.find((tpl) => tpl.id === job.playbookId) : undefined);
@@ -201,13 +229,25 @@
   { value: "jobs", label: t("auto.section.jobs"), count: loaded ? counts.all : undefined },
   { value: "goals", label: t("auto.section.goals") },
   { value: "tasks", label: t("auto.section.tasks") },
+  { value: "approvals", label: t("auto.section.approvals"), count: approvals.length > 0 ? approvals.length : undefined },
 ]} />
 
 {#if section === "goals"}
   <GoalsTab />
 {:else if section === "tasks"}
   <BackgroundTasksTab />
+{:else if section === "approvals"}
+  <ApprovalsTab items={approvals} loaded={approvalsLoaded} error={approvalsError} {chats} refresh={refreshApprovals} />
 {:else}
+{#if approvals.length}
+  <Notice>
+    <div class="notice-row">
+      <span class="grow">{t("appr.notice", { n: approvals.length })}</span>
+      <button class="btn sm" type="button" onclick={() => navigateSafely("automation", "approvals")}>{t("appr.view")}</button>
+    </div>
+  </Notice>
+{/if}
+
 {#if error}
   <Notice tone="danger">
     <span>{t("common.loadFailedWith", { error })}</span>

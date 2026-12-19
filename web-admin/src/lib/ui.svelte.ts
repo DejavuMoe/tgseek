@@ -410,6 +410,16 @@ export function navigate(to: Route, sub = ""): void {
   navigateHash(hashOf(to, sub));
 }
 
+/**
+ * Gives the screen shown another `?query` without leaving it (`part=files` for the view of a page that has several):
+ * the address names what is on screen, so a link to a view opens it again after the operator switched away by hand.
+ */
+export function replaceQuery(query: string): void {
+  if (route.query === query) return;
+  hashGuard.rewrite(hashOf(route.current, route.sub) + (query ? "?" + query : ""));
+  route.query = query;
+}
+
 /** `navigate`, but asks before unsaved edits on the current screen are dropped. */
 export async function navigateSafely(to: Route, sub = ""): Promise<void> {
   if (await confirmDiscard()) navigate(to, sub);

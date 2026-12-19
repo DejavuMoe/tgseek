@@ -10,7 +10,7 @@
   let { scopeKey, locked = $bindable(false) }: { scopeKey: string; locked: boolean } = $props();
   // Mounted anew for each group (`{#key scopeKey}` in RbacTab), so the path never changes.
   const path = "chats/" + enc(untrack(() => scopeKey)) + "/conversation";
-  const keys = ["selfMuteMaxSec", "selfKick", "selfDeleteMaxMin", "selfRemind"] as const;
+  const keys = ["selfMuteMaxSec", "selfKick", "selfDeleteMaxMin", "selfRemind", "allowModRequests"] as const;
   let view = $state<ConversationView>();
   let draft = $state<ConversationView>();
   let error = $state("");
@@ -49,7 +49,7 @@
   {#if view && draft}
     <div class="card-body">
       <SelfServiceSettings {view} {busy} bind:selfMuteMaxSec={draft.selfMuteMaxSec} bind:selfKick={draft.selfKick}
-        bind:selfDeleteMaxMin={draft.selfDeleteMaxMin} bind:selfRemind={draft.selfRemind} />
+        bind:selfDeleteMaxMin={draft.selfDeleteMaxMin} bind:selfRemind={draft.selfRemind} bind:allowModRequests={draft.allowModRequests} />
     </div>
     <div class="card-footer">
       <span class="grow"></span>
