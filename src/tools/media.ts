@@ -120,7 +120,7 @@ function canGenerate(ctx: ToolContext, kind: "music" | "video") {
 export const mediaGenerateMusic = defineTool({
   name: "media_generate_music",
   activity: "media",
-  description: "Generate music here or refine your own track with session_id. Use only instrumental audio references (MP3/WAV, 3–300 seconds). Never name or imitate real recording artists. Never retry automatically.",
+  description: "Generate music here (~30–300 seconds, depending on model). For shorter requests explain the 30-second minimum and ask before local synthesis. Only Lyria 4 supports editing your track with session_id or using instrumental audio references (MP3/WAV, 3–300 seconds). Never name or imitate real recording artists. Never retry automatically.",
   schema: z.object({
     prompt: z.string().trim().min(1).max(4000),
     title: z.string().trim().max(120).optional(),
@@ -165,17 +165,18 @@ export const mediaGenerateMusic = defineTool({
 export const mediaGenerateVideo = defineTool({
   name: "media_generate_video",
   activity: "media",
-  description: "Generate a video with up to six attached images or edit or extend your own video with session_id. Frame indices start at zero. Never retry automatically.",
+  description: "Generate a video with up to six attached images or edit or extend your own video with session_id. Frame indices start at zero. Choose 3–15 seconds, or 3–10 with both first and last frames. Never retry automatically.",
   schema: z.object({
     prompt: z.string().trim().min(1).max(4000),
     duration_sec: z.number().int().min(3).max(15).optional(),
-    resolution: z.enum(["360p", "720p", "1080p", "4K"]).optional(),
-    aspect_ratio: z.enum(["16:9", "9:16", "1:1"]).optional(),
+    resolution: z.enum(["360p", "720p", "1080p", "4k", "4K"]).optional(),
+    aspect_ratio: z.enum(["16:9", "9:16"]).optional(),
     first_frame_index: z.number().int().min(0).max(5).optional(),
     last_frame_index: z.number().int().min(0).max(5).optional(),
     session_id: idArg("session_id").optional(),
     caption: z.string().trim().max(1000).optional(),
-  }),
+  }).refine((a) => a.first_frame_index === undefined || a.last_frame_index === undefined || (a.duration_sec ?? 0) <= 10,
+    { path: ["duration_sec"], message: "Choose 3 to 10 seconds when using both first and last frames." }),
   anyOf: ["chat"],
   scopes: ["chat", "dm"],
   phase: 3,
@@ -195,7 +196,7 @@ export const mediaGenerateVideo = defineTool({
         kind: "video", bytes, mime, filename: `video.${extension}`, caption: args.caption, durationSec: args.duration_sec,
       }, { threadId: ctx.turn?.threadId, replyTo: ctx.turn?.triggerMessageId });
       return saveSession(ctx, "video", messageId, args.session_id, media, {
-        sizeBytes: bytes.length, mimeType: mime, resolution: args.resolution, aspectRatio: args.aspect_ratio,
+        sizeBytes: bytes.length, mimeType: mime, resolution: args.resolution?.toLowerCase(), aspectRatio: args.aspect_ratio,
       });
     }, "upload_video");
   },

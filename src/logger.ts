@@ -149,10 +149,24 @@ export function prefixOverlap(text: string, value: string): number {
   return 0;
 }
 
+// Keep whitespace as a token boundary so a complete line can advance a streaming cursor.
+const INVISIBLE_CONTROLS = /(?:\p{Cf}|(?!\s)\p{Cc})+/gu;
+
 /** The longest end of `text` that may be the beginning of a registered secret (see `prefixOverlap`). */
 export function unfinishedSecretTail(text: string): number {
   let longest = 0;
   for (const s of secrets) longest = Math.max(longest, prefixOverlap(text, s));
+  const plain = text.replace(INVISIBLE_CONTROLS, "");
+  if (plain !== text) {
+    const tail = unfinishedSecretTail(plain);
+    if (tail) {
+      let start = plain.length - tail;
+      for (const m of text.matchAll(INVISIBLE_CONTROLS)) {
+        if (m.index <= start) start += m[0].length;
+      }
+      longest = Math.max(longest, text.length - start);
+    }
+  }
   return longest;
 }
 
@@ -197,13 +211,38 @@ export function unfinishedSecretHead(text: string, values: Iterable<string> = se
   return longest;
 }
 
+/** Ignore controls inside credentials only. Joiners in emoji and ordinary text stay intact. */
+function joinSplitCredentials(text: string, registeredOnly = false): string {
+  // Preserve word boundaries for credential patterns. Only an exact secret may span lines.
+  const controls = registeredOnly ? /[\p{Cc}\p{Cf}]+/gu : INVISIBLE_CONTROLS;
+  const plain = text.replace(controls, "");
+  if (plain === text) return text;
+  // Mark the gaps between matching UTF-16 units, using the same offsets as indexOf and replace.
+  const inside = new Uint8Array(plain.length);
+  for (const secret of secrets) {
+    for (let i = plain.indexOf(secret); i >= 0; i = plain.indexOf(secret, i + secret.length)) {
+      inside.fill(1, i + 1, i + secret.length);
+    }
+  }
+  for (const [pattern] of registeredOnly ? [] : CREDENTIAL_PATTERNS) {
+    for (const m of plain.matchAll(pattern)) inside.fill(1, m.index + 1, m.index + m[0].length);
+  }
+  let skipped = 0;
+  return text.replace(controls, (gapText, offset: number) => {
+    const gap = offset - skipped;
+    skipped += gapText.length;
+    return inside[gap] ? "" : gapText;
+  });
+}
+
 /**
  * Masks registered secrets and credential-shaped strings. Log lines use
  * `<redacted…>` markers; pass `mask` for text bound for chats (it must be
  * HTML-safe and contain no `$`).
  */
 export function redact(text: string, mask?: string): string {
-  let out = text;
+  let out = joinSplitCredentials(text);
+  if (/[\t-\r]/.test(out)) out = joinSplitCredentials(out, true);
   for (const s of secrets) {
     if (out.includes(s)) out = out.split(s).join(mask ?? "<redacted>");
   }
@@ -228,6 +267,8 @@ function serializeError(err: unknown): unknown {
 }
 
 function replacer(_key: string, value: unknown): unknown {
+  // JSON would escape these controls before the line redactor can see them.
+  if (typeof value === "string" && /\p{Cc}/u.test(value)) return redact(value);
   if (value instanceof Error) return serializeError(value);
   if (typeof value === "bigint") return value.toString();
   return value;
@@ -265,7 +306,7 @@ export class Logger {
     try {
       line = JSON.stringify({ ts: new Date().toISOString(), level, msg, ...this.bindings, ...fields }, replacer);
     } catch {
-      line = JSON.stringify({ ts: new Date().toISOString(), level, msg, note: "unserializable fields" });
+      line = JSON.stringify({ ts: new Date().toISOString(), level, msg, note: "unserializable fields" }, replacer);
     }
     const redacted = redact(line);
     sink(redacted);

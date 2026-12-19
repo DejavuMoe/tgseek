@@ -7,6 +7,7 @@ import type { MemoryEmbedder } from "../memory/search";
 import { ToolError } from "../tools/types";
 import { pinPublicDestination } from "../web/ssrf";
 import { baseHeaders, joinUrl, llmFetchOptions } from "./adapters/http";
+import { boundedJson } from "./endpoint-caps";
 import { audioMime, imageMime, MAX_AUDIO_BYTES, MAX_IMAGE_BYTES, videoMime } from "./media";
 import { fetchGeminiMedia, requestInteraction, type InteractionInput, type InteractionRequest } from "./interactions";
 import { authHeaders, type LlmRegistry } from "./registry";
@@ -184,10 +185,59 @@ interface GeminiResult {
   predictions?: { bytesBase64Encoded?: string }[];
 }
 
+const rejectionMessages = {
+  unsupported_format: "llm.media.unsupportedFormat",
+  content_blocked: "llm.media.contentBlocked",
+  invalid_parameter: "llm.media.invalidParameter",
+  model_unavailable: "llm.media.modelUnavailable",
+  session_expired: "llm.media.sessionExpired",
+} as const;
+
+/** Read only known error fields. Never interpolate a provider's text, even in diagnostics. */
+function rejection(error: unknown): { reason: keyof typeof rejectionMessages; incompatible?: 1 } | undefined {
+  if (!error || typeof error !== "object") return;
+  const { code, status, type, param, message, details } = error as Record<string, unknown>;
+  const codes = [code, status, type].filter((v) => typeof v === "string").map((v) => v.toLowerCase());
+  const fields: unknown[] = [...codes, param, message];
+  if (Array.isArray(details)) for (const detail of details) {
+    fields.push(detail?.reason, detail?.field, detail?.type, detail?.code, detail?.param, detail?.message);
+    if (Array.isArray(detail?.fieldViolations)) for (const violation of detail.fieldViolations) {
+      fields.push(violation?.field, violation?.description);
+    }
+  }
+  const text = fields.filter((v) => typeof v === "string").join("\n").toLowerCase();
+  if (/\b(?:content[_ -](?:blocked|filter(?:ed)?|policy_violation)|safety(?:_violation)?|recitation|prohibited[_ -]content|blocklist|blocked[_ -]content)\b/.test(text)) return { reason: "content_blocked" };
+  if (/\b(?:(?:invalid_)?previous_interaction_id|(?:invalid|expired)[_ -]session|session[_ -](?:invalid|expired|not_found))\b/.test(text) || param === "session") return { reason: "session_expired" };
+  if (/\b(?:invalid[_ -])?(?:duration(?:_sec|_seconds)?|resolution|aspect[_ ]?ratio|invalid_parameter)\b/.test(text)) return { reason: "invalid_parameter" };
+  if (/\b(?:invalid[_ -]model(?:_id)?|model[_ -](?:not[_ -]found|unavailable|invalid|not supported))\b/.test(text) || param === "model") return { reason: "model_unavailable" };
+  // Only a rejection of the route or its wire fields permits a second transport.
+  const routeRejected = codes.some((v) => ["unsupported_endpoint", "unsupported_protocol", "interactions_not_supported"].includes(v));
+  const fieldRejected = codes.some((v) => ["unknown_field", "unsupported_field", "unsupported_parameter"].includes(v))
+    && (param === "response_format" || param === "response_modalities");
+  const unknownField = typeof message === "string" && /^(?:invalid json payload received\. )?(?:unknown (?:field|name)|unsupported (?:field|parameter))[: ]+["']?response_(?:format|modalities)["']?(?:: cannot find field)?\.?$/i.test(message);
+  if (routeRejected || fieldRejected || unknownField) {
+    return { reason: "unsupported_format", incompatible: 1 };
+  }
+  if (/\b(?:(?:invalid_|unsupported_)?response_format|response_modalities|unsupported[_ -](?:format|field|parameter)|unknown[_ -]field)\b/.test(text)) return { reason: "unsupported_format" };
+}
+
+async function mediaHttpError(response: Response, signal: AbortSignal) {
+  const { status } = response;
+  const retryAfter = retryAfterHeadersMs(response.headers, Date.now());
+  let diagnostic;
+  if (status === 400 || status === 422) {
+    const body = await boundedJson(response, signal, 8192);
+    diagnostic = rejection(body?.error);
+  } else void response.body?.cancel().catch(() => {});
+  return waiting(new ToolError(msg("llm.media.httpFailed", {
+    status, ...diagnostic, detail: diagnostic ? msg(rejectionMessages[diagnostic.reason]) : "",
+  })), retryAfter);
+}
+
 async function readBytes(response: Response, limit: number): Promise<Uint8Array<ArrayBuffer>> {
   if (!response.ok || Number(response.headers.get("content-length")) > limit) {
     await response.body?.cancel();
-    throw new ToolError(response.ok ? msg("llm.media.tooLarge") : msg("llm.media.httpFailed", { status: response.status }));
+    throw new ToolError(response.ok ? msg("llm.media.tooLarge") : msg("llm.media.httpFailed", { status: response.status, detail: "" }));
   }
   if (!response.body) throw new ToolError(msg("llm.media.noData"));
   const reader = response.body.getReader();
@@ -505,6 +555,10 @@ export class MultimodalClient {
       // A model that was named (a connection test) is the only one asked.
       for (const target of only ? [] : this.backups(slot)) {
         if (signal?.aborted || accepted?.() || !(last instanceof ToolError)) break;
+        const reason = last.msg?.params?.reason;
+        if (reason === "content_blocked" || reason === "invalid_parameter" || reason === "session_expired") break;
+        if ((slot === "music" || slot === "video" || slot === "image")
+          && (last.msg?.key === "llm.media.timeout" || [400, 422].includes(Number(last.msg?.params?.status)))) break;
         if (target.provider.id === primary.provider.id && target.modelId === primary.modelId) continue;
         try {
           return await operation(target);
@@ -542,6 +596,10 @@ export class MultimodalClient {
       ok = true;
       return { value, latencyMs: Math.round(performance.now() - started) };
     } catch (err) {
+      if (err instanceof ToolError && err.msg?.key === "llm.media.httpFailed" && !signal?.aborted) {
+        failure = mediaFailureClass(err);
+        throw err;
+      }
       failure = signal?.aborted ? "cancelled" : timeout.aborted ? "timeout" : mediaFailureClass(err);
       if (deadline.aborted) throw classed(new ToolError(msg("llm.media.timeout")), failure);
       if (err instanceof ToolError) throw err;
@@ -584,7 +642,7 @@ export class MultimodalClient {
       await response.body?.cancel();
       throw new LlmError("media request refused", response.status, undefined, { retryAfterMs: retryAfterHeadersMs(response.headers, Date.now()) });
     }, () => signal.aborted).catch((err) => {
-      if (err instanceof LlmError && err.status) throw waiting(new ToolError(msg("llm.media.httpFailed", { status: err.status })), err.retryAfterMs);
+      if (err instanceof LlmError && err.status) throw waiting(new ToolError(msg("llm.media.httpFailed", { status: err.status, detail: "" })), err.retryAfterMs);
       throw err;
     });
   }
@@ -594,11 +652,7 @@ export class MultimodalClient {
     request?: { accepted: boolean; geminiMedia?: boolean },
   ): Promise<T> {
     const response = await this.post(target, path, body, signal, request?.geminiMedia);
-    if (!response.ok) {
-      // The body of a refusal may quote the request; the status says enough.
-      await response.body?.cancel();
-      throw waiting(new ToolError(msg("llm.media.httpFailed", { status: response.status })), retryAfterHeadersMs(response.headers, Date.now()));
-    }
+    if (!response.ok) throw await mediaHttpError(response, signal);
     // Even a malformed success may have been billed. Never generate twice on a backup.
     if (request) request.accepted = true;
     const raw = JSON.parse(new TextDecoder().decode(await readBytes(response, limit))) as T & {
@@ -699,6 +753,7 @@ export class MultimodalClient {
               const response = await this.post(target, "audio/speech", {
                 model: target.modelId, input: text, voice, response_format: format, ...(speed !== undefined ? { speed } : {}),
               }, signal);
+              if (!response.ok) throw await mediaHttpError(response, signal);
               const bytes = await readBytes(response, MAX_GENERATED_BYTES);
               if (!bytes.length) throw new ToolError(msg("llm.media.noAudio"));
               // A speech endpoint reports no usage: the text spoken is counted as input, so speech adds to the daily budgets,
@@ -711,6 +766,7 @@ export class MultimodalClient {
             return { bytes, mime: AUDIO_FORMATS[format], extension: AUDIO_EXTENSIONS[format] };
           } catch (err) {
             const status = err instanceof ToolError && err.msg?.key === "llm.media.httpFailed" ? Number(err.msg.params?.status) : 0;
+            if (err instanceof ToolError && err.msg?.params?.reason) throw err;
             if (!REFUSED_REQUEST.has(status) || opts.signal?.aborted) throw err;
             refused = waiting(new ToolError(msg("llm.media.speechRefused", { status, voice })), namedWaits.get(err as ToolError));
           }
@@ -791,12 +847,17 @@ export class MultimodalClient {
   }
 
   async generateVideo(prompt: string, opts: GenerationOptions & {
-    resolution?: "360p" | "720p" | "1080p" | "4K"; aspectRatio?: "16:9" | "9:16" | "1:1";
+    resolution?: "360p" | "720p" | "1080p" | "4k" | "4K"; aspectRatio?: "16:9" | "9:16";
     referenceImages?: readonly { mimeType: string; base64: string }[]; firstFrameIndex?: number; lastFrameIndex?: number;
   } = {}) {
     const refs = opts.referenceImages ?? [];
     if (refs.length > 6) throw new ToolError("Use at most six reference images.");
     const { firstFrameIndex: first, lastFrameIndex: last } = opts;
+    if (opts.aspectRatio !== undefined && !["16:9", "9:16"].includes(opts.aspectRatio)) throw new ToolError("Choose 16:9 or 9:16 for video.");
+    if (opts.resolution !== undefined && !["360p", "720p", "1080p", "4k", "4K"].includes(opts.resolution)) throw new ToolError("Choose 360p, 720p, 1080p or 4k.");
+    if (first !== undefined && last !== undefined && opts.durationSec !== undefined && opts.durationSec > 10) {
+      throw new ToolError("Choose 3 to 10 seconds when using both first and last frames.");
+    }
     for (const index of [first, last]) {
       if (index !== undefined && (!Number.isInteger(index) || index < 0 || index >= refs.length)) {
         throw new ToolError("Frame index is outside the supplied reference images (counting from zero).");
@@ -831,9 +892,13 @@ export class MultimodalClient {
     const maxBytes = music ? MAX_GENERATED_MUSIC_BYTES : MAX_GENERATED_VIDEO_BYTES;
     const limit = Math.ceil(maxBytes / 3) * 4 + 256 * 1024;
     const state = { accepted: false, geminiMedia: true };
-    return this.withBackups(kind, pinned ?? this.require(kind), opts.signal, async (target) => {
+    const primary = pinned ?? this.require(kind);
+    const needsLyria4 = music && (!!session || request.input.some((item) => item.type === "audio"));
+    const singleTurn = (target: ResolvedTarget) => needsLyria4 && /(?:^|\/)lyria-(?!4(?:\.\d+)?(?:$|[-:@]))/i.test(target.modelId);
+    return this.withBackups(kind, primary, opts.signal, async (target) => {
       const providerId = target.provider.id;
       const modelId = target.modelId;
+      if (singleTurn(target)) throw new ToolError("Audio references and track edits require Lyria 4. Generate a new track from text with this model.");
       const key = (signature: string) => JSON.stringify([kind, scopeKey, opts.callerId, providerId, modelId, signature]);
       const { value } = await this.run(kind, target, opts, async (signal, usage) => {
         const cached = music && session?.thoughtSignature && this.recentMedia.get(key(session.thoughtSignature));
@@ -856,7 +921,7 @@ export class MultimodalClient {
       });
       if (music && scopeKey && value.thoughtSignature) this.rememberMedia(key(value.thoughtSignature), value.bytes, value.mime);
       return value;
-    }, !!pinned, () => state.accepted);
+    }, !!pinned || singleTurn(primary), () => state.accepted);
   }
 
   async generateImage(prompt: string, opts: {

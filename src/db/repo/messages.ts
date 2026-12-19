@@ -1,4 +1,5 @@
 import type { Db } from "../client";
+import { parseScopeKey } from "../../scope";
 import { escapeLike } from "./acl";
 import { cjkBigramsOf } from "./memories";
 import type { MessageKind, StoredAttachment } from "../../sdk/contract/channel";
@@ -84,6 +85,11 @@ export function truncateContent(text: string): string {
 /** Thread ids are opaque non-empty strings; anything else is the main conversation. */
 export function normalizeThreadId(threadId?: string | null): string {
   return typeof threadId === "string" && threadId !== "" ? threadId : MAIN_THREAD;
+}
+
+/** A main DM has its own history. The main view of a group still covers all topics. */
+function contextThread(scopeKey: string, threadId?: string | null): string | null {
+  return threadId || (parseScopeKey(scopeKey)?.type === "dm" ? MAIN_THREAD : null);
 }
 
 export interface MessageTextQuery {
@@ -220,10 +226,17 @@ export class MessagesRepo {
    * histories; otherwise the whole conversation is used.
    */
   recent(scopeKey: string, limit = 20, threadId?: string | null): StoredMessage[] {
-    const thread = normalizeThreadId(threadId);
-    const topic = thread !== MAIN_THREAD ? "AND thread_id = $thread_id" : "";
+    return this.readRecent(scopeKey, limit, threadId || null);
+  }
+
+  recentForContext(scopeKey: string, limit: number, threadId?: string | null): StoredMessage[] {
+    return this.readRecent(scopeKey, limit, contextThread(scopeKey, threadId));
+  }
+
+  private readRecent(scopeKey: string, limit: number, thread: string | null): StoredMessage[] {
+    const topic = thread !== null ? "AND thread_id = $thread_id" : "";
     const params: Record<string, string | number> = { scope_key: scopeKey, limit };
-    if (thread !== MAIN_THREAD) params.thread_id = thread;
+    if (thread !== null) params.thread_id = thread;
     return this.db
       .query<MessageRow, Record<string, string | number>>(
         `SELECT * FROM (
@@ -400,10 +413,10 @@ export class MessagesRepo {
     limit = 500,
     fallbackSinceMs = 0,
   ): StoredMessage[] {
-    const thread = normalizeThreadId(threadId);
-    const topic = thread !== MAIN_THREAD ? "AND thread_id = $thread_id" : "";
+    const thread = contextThread(scopeKey, threadId);
+    const topic = thread !== null ? "AND thread_id = $thread_id" : "";
     const params: Record<string, string | number> = { scope_key: scopeKey, limit };
-    if (thread !== MAIN_THREAD) params.thread_id = thread;
+    if (thread !== null) params.thread_id = thread;
     const anchor = afterMessageId
       ? this.db
           .query<{ created_at: number; seq: number }, { scope_key: string; message_id: string }>(

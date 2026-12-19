@@ -6,6 +6,7 @@ import { ActionTokenStore } from "../src/format/action-tokens";
 import { t } from "../src/i18n";
 import { setLlmEgress } from "../src/llm/adapters/http";
 import { BudgetExhaustedError, BudgetService } from "../src/llm/budget";
+import { detectedEndpointCaps } from "../src/llm/endpoint-caps";
 import { geminiBetaUrl, requestInteraction } from "../src/llm/interactions";
 import { MultimodalClient } from "../src/llm/multimodal";
 import { LlmRegistry } from "../src/llm/registry";
@@ -113,7 +114,8 @@ for (const status of [404, 405, 501]) {
     await mediaGenerateImage.execute({ prompt: "draw" }, ctx);
     const session = repos.mediaSessions.getByMessage(GROUP_SCOPE, "701")!;
     expect(session).toMatchObject({ transport: "generateContent", thoughtSignature: "signed" });
-    expect(repos.providers.get("google")?.endpointCaps.interactions).toBe(false);
+    expect(repos.providers.get("google")?.endpointCaps.interactions).toBeUndefined();
+    expect(detectedEndpointCaps(repos.providers.get("google")!).interactions).toBe(false);
     const extra = { mimeType: "image/jpeg", base64: "/9j/" } as const;
     const references = status === 405 ? [] : status === 404 ? [extra] : [image, extra];
     ctx.turn = { triggerMessageId: "9", images: references.map((ref) => ({ type: "image", ...ref })) };

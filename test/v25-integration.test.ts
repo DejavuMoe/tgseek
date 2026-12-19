@@ -87,7 +87,8 @@ test("a Files 404 persists across fresh registries and suppresses the next video
     await llm.generate({ slot: "chat", purpose: "chat", sessionKey: "av", messages: [{ role: "user", content: [
       { type: "video", mimeType: "video/mp4", base64: Buffer.from("0000ftypisom").toString("base64") },
     ] }] });
-    expect(repos.providers.get("av")?.endpointCaps.files).toBeFalse();
+    expect(repos.providers.get("av")?.endpointCaps.files).toBeUndefined();
+    expect(effectiveEndpointCaps(repos.providers.get("av")!).files).toBeFalse();
   }
   expect(paths).toEqual(["/v1/files", "/v1/responses", "/v1/responses"]);
 });
@@ -229,23 +230,23 @@ test("admin probes persist confirmed endpoint and live model results, including 
   expect((await call("providers", "POST", { id: "p", baseUrl: "http://provider.invalid/v1", apiKey: key,
     protocol: "openai", endpointCaps: { interactions: true, responses: false } })).status).toBe(200);
   expect((await call("providers", "PUT", { id: "p", endpointCaps: { responses: null } })).status).toBe(200);
-  expect(repos.providers.get("p")?.endpointCaps).toEqual({ interactions: true, responses: null });
+  expect(repos.providers.get("p")?.endpointCaps).toEqual({});
   for (const endpointCaps of [{ files: 1 }, { unknown: true }]) {
     expect((await call("providers/p", "PUT", { endpointCaps })).status).toBe(400);
   }
   const report = await (await call(probe, "POST")).json();
-  expect(report).toMatchObject({ caps: { files: false, responses: true, interactions: true }, effective: { files: false },
-    errors: { interactions: expect.stringContaining("403") } });
+  expect(report).toMatchObject({ caps: {}, probed: { files: false }, effective: { files: false, interactions: false },
+    errors: { responses: expect.stringContaining("400") } });
   expect(JSON.stringify(report)).not.toContain(key);
   const views = await (await call("providers")).json();
-  expect(views).toMatchObject({ providers: [{ endpointCaps: { files: false }, effectiveEndpointCaps: { responses: true } }] });
+  expect(views).toMatchObject({ providers: [{ endpointCaps: {}, detectedEndpointCaps: { files: false }, effectiveEndpointCaps: { responses: null } }] });
   expect(JSON.stringify(views)).not.toContain(key);
   expect((await call("providers/p", "PUT", { protocol: "anthropic", endpointCaps: { files: null } })).status).toBe(200);
   expect((await call(models, "POST", { modelId: "judge", kind: "decision", baseUrl: "http://provider.invalid/override",
     protocol: "openai", capabilities: { audioIn: true } })).status).toBe(200);
   expect((await call(models, "PUT", { modelId: "judge", capabilities: { videoIn: false } })).status).toBe(200);
   expect((await call(models, "POST", { modelId: "judge", capabilities: { audioIn: 1 } })).status).toBe(400);
-  expect((await call(models, "POST", { modelId: "picture", kind: "image" })).status).toBe(200);
+  expect((await call(models, "POST", { modelId: "picture", kind: "image", protocol: "openai" })).status).toBe(200);
   expect(await (await call("providers/p/test", "POST", { modelId: "judge" })).json()).toMatchObject({ ok: true });
   expect(repos.providers.getModel("p", "judge")).toMatchObject({ lastProbeOk: true, lastProbedAt: expect.any(Number) });
   refused = true;
@@ -259,7 +260,7 @@ test("admin probes persist confirmed endpoint and live model results, including 
   expect((await call(models, "PUT", { modelId: "judge", capabilities: { audioIn: null } })).status).toBe(200);
   expect(repos.providers.getModel("p", "judge")?.capabilities).toEqual({ videoIn: false });
   expect((await call("providers/p", "PUT", { enabled: false })).status).toBe(200);
-  expect(repos.providers.get("p")?.endpointCaps.files).toBeNull();
+  expect(repos.providers.get("p")?.endpointCaps.files).toBeUndefined();
   expect((await call("providers/p", "PUT", { protocol: "openai" })).status).toBe(200);
   expect(repos.providers.get("p")?.endpointCaps).toEqual({});
   repos.providers.updateEndpointCaps("p", { files: false });

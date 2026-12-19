@@ -5,6 +5,7 @@ import { inspectUserProfile } from "../src/features/profile-inspect";
 import { SpamReview } from "../src/features/spam-review";
 import { setLlmEgress } from "../src/llm/adapters/http";
 import { BudgetExhaustedError } from "../src/llm/budget";
+import { endpointKey } from "../src/llm/endpoint-caps";
 import { DecisionClient, type DecisionClientOptions, type DecisionRequest, type DecisionPort } from "../src/llm/decisions";
 import { LlmRegistry } from "../src/llm/registry";
 import { AutoExtractService, WRITE_DECISION_PROMPT } from "../src/memory/auto-extract";
@@ -192,14 +193,15 @@ describe("DecisionClient", () => {
     expect(client.hasNative()).toBe(true);
     expect(cache.size).toBe(0);
     await client.decide(request);
-    expect([...cache.keys()]).toEqual(["relay"]);
+    const key = (id: string) => endpointKey({ ...active.provider, id }, "decisions");
+    expect([...cache.keys()]).toEqual([key("relay")]);
     for (let i = 0; i < 200; i++) {
       active.provider.id = `relay-${i}`;
       await client.decide(request);
     }
     expect(cache.size).toBe(200);
-    expect(cache.has("relay")).toBe(false);
-    expect(cache.has("relay-0")).toBe(true);
+    expect(cache.has(key("relay"))).toBe(false);
+    expect(cache.has(key("relay-0"))).toBe(true);
     expect(client.hasNative()).toBe(false);
   });
 
