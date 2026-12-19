@@ -129,6 +129,10 @@ function sandboxSnapshot(deps: Pick<SnapshotDeps, "settings" | "sandbox">, actor
   const toolbox = available ? deps.sandbox.toolboxSummary?.() ?? undefined : undefined;
   if (toolbox) snapshot.toolbox = toolbox;
   const env = available ? deps.sandbox.environment?.() : undefined;
+  if (available && !isOwner && actor.caller.caps.has("code") && !s.sandboxCodeAllowNetwork && s.sandboxCodeAllowedHosts.length) {
+    snapshot.allowedHosts = s.sandboxCodeAllowedHosts;
+    snapshot.networkAllowed = !!env?.available && env.landlockAbi >= 4 && env.proxyKernelEnforced && env.network !== "blocked";
+  }
   if (!env) return snapshot;
   return {
     ...snapshot,
