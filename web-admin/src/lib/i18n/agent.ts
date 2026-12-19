@@ -607,6 +607,8 @@ export const agent = messages({
   "conv.selfDelete.custom": "{min} 分钟内的消息",
   "conv.selfRemind": "给自己设提醒",
   "conv.selfRemindHint": "成员可以请机器人以后提醒自己某件事。提醒会回复在本群，群内其他人也能看到。",
+  "conv.modRequests": "允许成员发起群管申请",
+  "conv.modRequestsHint": "打开后，成员可以请机器人向群管理员申请置顶或取消置顶消息、删除消息、禁言某人。申请以带“批准 / 拒绝”按钮的卡片发在群里，只有管理员点“批准”后才执行，并且按批准者自己的权限执行；成员不会因此获得任何管理权限。需要平台支持按钮。",
 }, {
   "agent.title": "Agent & RBAC",
   "agent.tab.persona": "Persona",
@@ -1213,4 +1215,6 @@ export const agent = messages({
   "conv.selfDelete.custom": "Messages up to {min} minutes old",
   "conv.selfRemind": "Reminders for themselves",
   "conv.selfRemindHint": "A member may ask the bot to remind them of something later. The reminder is posted in this group where others can see it.",
+  "conv.modRequests": "Member moderation requests",
+  "conv.modRequestsHint": "When on, a member may have the bot ask the group's moderators to pin or unpin a message, delete messages or mute someone. The request is posted in the group as a card with Approve and Decline buttons and runs only once a moderator approves it, within that moderator's own limits; the member gains no moderation rights. Needs a platform that shows buttons.",
 });

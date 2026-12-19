@@ -658,7 +658,9 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   // Members muting themselves follows the same alternation: a 10 minute limit with streaming off, not allowed with it on.
   await conversationDrawer.getByRole("combobox", { name: zh["conv.selfMute"], exact: true }).click();
   await page.getByRole("option", { name: new RegExp("^" + zh[streamingOff ? "conv.selfMute.off" : "conv.selfMute.10m"]) }).click();
-  for (const key of ["conv.selfKick", "conv.selfRemind"] as const) await conversationDrawer.getByRole("switch", { name: zh[key] }).click();
+  // V23-4 (AD-6): members' requests to the moderators sit with the self-service switches and alternate with them.
+  await conversationDrawer.getByText(zh["conv.modRequestsHint"], { exact: true }).waitFor();
+  for (const key of ["conv.selfKick", "conv.selfRemind", "conv.modRequests"] as const) await conversationDrawer.getByRole("switch", { name: zh[key] }).click();
   await conversationDrawer.getByRole("combobox", { name: zh["conv.selfDelete"], exact: true }).click();
   await page.getByRole("option", { name: new RegExp("^" + zh[streamingOff ? "conv.selfDelete.off" : "conv.selfDelete.1h"]) }).click();
   const [conversationSaved] = await Promise.all([
@@ -666,12 +668,13 @@ async function verifyViewport(page: Page, width: number, height: number, browser
     conversationDrawer.getByRole("button", { name: zh["common.save"], exact: true }).click(),
   ]);
   assert.equal(conversationSaved.status(), 200, "Conversation settings save failed: " + await conversationSaved.text());
-  const conversationNow = await conversationSaved.json() as { streaming: string; selfMuteMaxSec: number; selfKick: boolean; selfDeleteMaxMin: number; selfRemind: boolean };
+  const conversationNow = await conversationSaved.json() as { streaming: string; selfMuteMaxSec: number; selfKick: boolean; selfDeleteMaxMin: number; selfRemind: boolean; allowModRequests: boolean };
   assert.equal(conversationNow.streaming, streamingOff ? "auto" : "off", "Streaming saved");
   assert.equal(conversationNow.selfMuteMaxSec, streamingOff ? 0 : 600, "Self-mute limit saved");
   assert.equal(conversationNow.selfKick, !streamingOff);
   assert.equal(conversationNow.selfDeleteMaxMin, streamingOff ? 0 : 60);
   assert.equal(conversationNow.selfRemind, !streamingOff);
+  assert.equal(conversationNow.allowModRequests, !streamingOff, "Members' moderation requests saved");
   await conversationDrawer.waitFor({ state: "detached" });
   await closeToasts();
   await openRetired(5, RETIRED_FACT, "Agent / Retired group memories");
@@ -829,7 +832,16 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await main.getByRole("combobox", { name: zh["rbac.scope"], exact: true }).click();
   await page.getByRole("option", { name: new RegExp(GROUP_TITLE) }).click();
   await main.getByRole("switch", { name: zh["conv.selfKick"] }).waitFor();
+  const modRequests = main.getByRole("switch", { name: zh["conv.modRequests"] });
+  assert.equal(await modRequests.getAttribute("aria-checked"), String(!streamingOff), "The group's switch for members' moderation requests shows what the drawer saved");
+  await modRequests.scrollIntoViewIfNeeded();
   await check("Group self-service next to the access matrix", 1);
+  // Flipped here it counts as an edit of the card, and Revert puts the saved value back: nothing is sent.
+  await modRequests.click();
+  assert.equal(await modRequests.getAttribute("aria-checked"), String(streamingOff));
+  const selfServiceCard = main.locator(".card").filter({ has: page.getByRole("switch", { name: zh["conv.modRequests"] }) }).last();
+  await selfServiceCard.getByRole("button", { name: zh["common.revert"], exact: true }).click();
+  assert.equal(await modRequests.getAttribute("aria-checked"), String(!streamingOff), "Revert restores the saved switch");
   const review = main.getByRole("combobox", { name: zh["ver.spam"], exact: true });
   if (width === 1440) {
     await review.click();
@@ -855,6 +867,11 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   const inspector = main.locator(".eff-result");
   await inspector.getByText(zh["eff.mod.limited"], { exact: true }).waitFor();
   await inspector.getByText("mod_restrict", { exact: true }).waitFor();
+  // V23-4: the grant names mod_restrict alone. Its mute bound is shown; deleting is not within reach at all, which
+  // reads "not granted" and never "no limit".
+  await inspector.getByText(zh["eff.mod.mute"].replace("{limit}", zh["common.everyMinutes"].replace("{n}", "2")), { exact: true }).waitFor();
+  await inspector.getByText(zh["eff.mod.delete"].replace("{limit}", zh["eff.notGranted"]), { exact: true }).waitFor();
+  assert.equal(await inspector.locator(".list-meta").getByText(zh["eff.unbounded"]).count(), 0, "A tool outside a limited grant is never shown as unlimited");
   await inspector.scrollIntoViewIfNeeded();
   await check("Agent / Effective permissions");
   // DU-92: the group's rules and their log have a view of their own.
@@ -997,6 +1014,109 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await devBanner.getByText(zh["pdev.banner"], { exact: true }).waitFor();
   await check("Extensions / MCP");
 
+  // V23-4: tools that ask before running, and how a stdio server is confined. The fixture runs no MCP server, so the
+  // list is given two here and the save of a server's ask list is answered from them, as the service would.
+  const mcpTool = (server: string, remoteName: string, over: Record<string, unknown> = {}) => ({
+    name: "mcp_" + server + "_" + remoteName, remoteName, description: "浏览器验证工具：" + remoteName + "。" + "这是一段很长的工具说明".repeat(6),
+    readOnly: false, destructive: false, enabled: true, writeAllowed: false, destructiveAllowed: true, askRequired: false, registered: false, ...over,
+  });
+  const mcpServer = (id: string, name: string, over: Record<string, unknown>) => ({
+    id, name, transport: "stdio", url: null, command: "npx", args: ["-y", "@modelcontextprotocol/server-" + id], env: {}, envSecrets: {}, headers: {},
+    enabled: true, allowPrivateNetwork: false, secretName: null, headerName: "Authorization", headerScheme: "Bearer",
+    capabilities: ["system"], scopes: ["dm"], ownerDmOnly: true, trusted: false,
+    allowedReadTools: [] as string[], allowedWriteTools: [] as string[], allowedDestructiveTools: [] as string[], disabledTools: [] as string[], askTools: [] as string[],
+    resources: false, proxyMode: "inherit", timeoutMs: 20_000, status: "connected", lastSyncAt: Date.now() - 60_000, lastError: null,
+    tools: [] as Array<ReturnType<typeof mcpTool>>, ...over,
+  });
+  const mcpServers = [
+    mcpServer("files", "浏览器验证文件服务", {
+      confinement: { confined: true, network: "proxy" },
+      tools: [mcpTool("files", "read_file", { readOnly: true }), mcpTool("files", "write_file"), mcpTool("files", "delete_file", { destructive: true, destructiveAllowed: false })],
+    }),
+    mcpServer("notes", "浏览器验证笔记服务", { confinement: { confined: false, network: null }, tools: [mcpTool("notes", "append_note")] }),
+  ];
+  const askPatches: unknown[] = [];
+  const mcpMatches = (url: URL) => /^\/api\/mcp\/servers(?:\/[a-z-]+)?$/.test(url.pathname);
+  const mcpHandler = async (route: Route) => {
+    const request = route.request();
+    const id = new URL(request.url()).pathname.split("/")[4];
+    if (request.method() === "GET" && !id) return route.fulfill({ json: { servers: mcpServers } });
+    const server = mcpServers.find((item) => item.id === id);
+    if (request.method() !== "PATCH" || !server) return route.continue();
+    const patch = request.postDataJSON() as { askTools?: string[] };
+    askPatches.push(patch);
+    server.askTools = patch.askTools ?? server.askTools;
+    // As `McpManager.policyOf`: a tool that asks is offered, whatever its plain allowance says.
+    for (const tool of server.tools) {
+      tool.askRequired = server.askTools.includes(tool.remoteName);
+      tool.writeAllowed = tool.askRequired || server.allowedWriteTools.includes(tool.remoteName);
+      tool.registered = tool.writeAllowed && tool.destructiveAllowed;
+    }
+    return route.fulfill({ json: { server } });
+  };
+  await page.route(mcpMatches, mcpHandler);
+  await tab(zh["ext.tabs"], zh["ext.tab.installed"]);
+  await tab(zh["ext.tabs"], zh["ext.tab.mcp"]);
+  const filesCard = main.locator(".mcp-card").filter({ hasText: "浏览器验证文件服务" });
+  const notesCard = main.locator(".mcp-card").filter({ hasText: "浏览器验证笔记服务" });
+  // A confined process says so and how it reaches the network; an unconfined one is marked and keeps the general remark.
+  await filesCard.getByText(zh["mcp.confinedNet"].replace("{network}", zh["mcp.net.proxy"]), { exact: true }).waitFor();
+  assert.equal(await filesCard.getByText(zh["mcp.ownNetwork"], { exact: true }).count(), 0, "A confined server's network is routed: no 'own network' remark");
+  await notesCard.getByText(zh["mcp.unconfined"], { exact: true }).waitFor();
+  await notesCard.getByText(zh["mcp.ownNetwork"], { exact: true }).waitFor();
+  assert.ok((await notesCard.locator(".badge.warn").filter({ hasText: zh["mcp.unconfined"] }).count()) === 1, "An unconfined server is marked in the warning tone");
+  await check("Extensions / MCP servers with confinement");
+  await filesCard.locator(".mcp-toggle").click();
+  await filesCard.getByText(zh["mcp.tool.askNote"], { exact: true }).waitFor();
+  const writeRow = filesCard.locator(".setting.nested").filter({ hasText: "mcp_files_write_file" });
+  const askWrite = writeRow.getByRole("switch", { name: zh["mcp.tool.ask"] + " mcp_files_write_file", exact: true });
+  const allowWrite = writeRow.getByRole("switch", { name: zh["mcp.tool.write.allow"] + " mcp_files_write_file", exact: true });
+  assert.equal(await askWrite.getAttribute("aria-checked"), "false");
+  assert.equal(await writeRow.getByText(zh["mcp.tool.askBadge"], { exact: true }).count(), 0);
+  await check("Extensions / MCP tools");
+  const [askSaved] = await Promise.all([
+    page.waitForResponse((response) => new URL(response.url()).pathname === "/api/mcp/servers/files" && response.request().method() === "PATCH"),
+    askWrite.click(),
+  ]);
+  assert.equal(askSaved.status(), 200);
+  assert.deepEqual(askPatches, [{ askTools: ["write_file"] }], "Only the ask list is sent");
+  await writeRow.getByText(zh["mcp.tool.askBadge"], { exact: true }).waitFor();
+  assert.equal(await askWrite.getAttribute("aria-checked"), "true");
+  // Asking first already offers the tool: its plain allowance waits while that is on.
+  assert.equal(await allowWrite.isDisabled(), true, "The plain allowance is not editable while the tool asks first");
+  await filesCard.locator(".mcp-toggle").getByText(new RegExp(zh["mcp.toolsAsk"].replace("{n}", "1") + "$")).waitFor();
+  await closeToasts();
+  // A destructive tool asks the operator before it is offered at all; declined, nothing is sent.
+  const deleteRow = filesCard.locator(".setting.nested").filter({ hasText: "mcp_files_delete_file" });
+  await deleteRow.getByRole("switch", { name: zh["mcp.tool.ask"] + " mcp_files_delete_file", exact: true }).click();
+  const askConfirm = page.getByRole("alertdialog");
+  await askConfirm.getByText(zh["mcp.tool.ask.destructiveBody"], { exact: true }).waitFor();
+  await check("Extensions / MCP ask before running a destructive tool");
+  await askConfirm.getByRole("button", { name: zh["common.cancel"], exact: true }).click();
+  await askConfirm.waitFor({ state: "detached" });
+  assert.equal(askPatches.length, 1, "A declined confirmation sends nothing");
+  await writeRow.scrollIntoViewIfNeeded();
+  await check("Extensions / MCP tool that asks before running");
+  // The English labels are longer: the row of switches still fits.
+  await setLanguage("en");
+  await writeRow.getByText(en["mcp.tool.askBadge"], { exact: true }).waitFor();
+  await writeRow.getByRole("switch", { name: en["mcp.tool.ask"] + " mcp_files_write_file", exact: true }).waitFor();
+  await filesCard.getByText(en["mcp.confinedNet"].replace("{network}", en["mcp.net.proxy"]), { exact: true }).waitFor();
+  await notesCard.getByText(en["mcp.unconfined"], { exact: true }).waitFor();
+  await writeRow.scrollIntoViewIfNeeded();
+  await check("Extensions / MCP tool that asks before running (en)");
+  await setLanguage("zh-CN");
+  // Switched off again, the badge goes and the allowance is editable.
+  await Promise.all([
+    page.waitForResponse((response) => new URL(response.url()).pathname === "/api/mcp/servers/files" && response.request().method() === "PATCH"),
+    askWrite.click(),
+  ]);
+  assert.deepEqual(askPatches[1], { askTools: [] });
+  await writeRow.getByText(zh["mcp.tool.askBadge"], { exact: true }).waitFor({ state: "detached" });
+  assert.equal(await allowWrite.isDisabled(), false);
+  await closeToasts();
+  await page.unroute(mcpMatches, mcpHandler);
+
   // Revoke the token and switch the mode off again: the banner goes.
   await devBanner.getByRole("button", { name: zh["pdev.bannerLink"], exact: true }).click();
   const [revoked] = await Promise.all([
@@ -1102,6 +1222,84 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   assert.equal(await taskDrawer.locator(".timeline-item").count(), 30, "30 task steps rendered");
   await check("Background task drawer", 1);
   await taskDrawer.locator(".drawer-header").getByRole("button", { name: zh["common.close"], exact: true }).click();
+  await taskDrawer.waitFor({ state: "detached" });
+
+  // V23-4: what waits for a button in a chat. This service's approval gate holds nothing, so the list is given two
+  // requests here and a cancel is answered from them: the first closes, the second is being decided right now.
+  const approvalsTab = main.getByRole("tablist", { name: zh["auto.sections"], exact: true }).getByRole("tab", { name: new RegExp("^" + zh["auto.section.approvals"]) });
+  await tab(zh["auto.sections"], new RegExp("^" + zh["auto.section.approvals"]));
+  await visibleText(zh["appr.emptyTitle"]).waitFor();
+  assert.equal((await approvalsTab.textContent())?.trim(), zh["auto.section.approvals"], "No count while nothing waits");
+  await check("Automation / No pending approvals");
+  const approvalIds = ["e2eApprovalMcp0001", "e2eApprovalMod0002"] as const;
+  const approvalSummary = "运行 mcp_files_write_file\n参数：path=notes/很长的文件名" + "很长".repeat(40) + ".md";
+  let pendingApprovals = [
+    { approvalId: approvalIds[0], kind: "mcp_tool", scopeKey: "alpha:chat:7001", requesterId: MEMBER_ID, requesterName: "浏览器验证成员", summary: approvalSummary, createdAt: Date.now() - 60_000, expiresAt: Date.now() + 14 * 60_000 },
+    { approvalId: approvalIds[1], kind: "mod_action", scopeKey: "alpha:chat:7001", requesterId: MEMBER_ID, requesterName: PERSON_NAME, summary: "禁言某位成员 10 分钟\n原因：刷屏", createdAt: Date.now() - 5_000, expiresAt: Date.now() + 15 * 60_000 - 5_000 },
+  ];
+  const cancelCalls: string[] = [];
+  const approvalMatches = (url: URL) => url.pathname === "/api/approvals" || url.pathname.startsWith("/api/approvals/");
+  const approvalHandler = async (route: Route) => {
+    const request = route.request();
+    const [, , , id, action] = new URL(request.url()).pathname.split("/");
+    if (request.method() === "GET" && !id) return route.fulfill({ json: { items: pendingApprovals } });
+    if (request.method() !== "POST" || action !== "cancel") return route.continue();
+    assert.ok(request.headers()["x-csrf-token"], "A cancel carries the CSRF token");
+    cancelCalls.push(id!);
+    if (id === approvalIds[1]) return route.fulfill({ status: 409, json: { error: "busy", code: "APPROVAL_BUSY" } });
+    pendingApprovals = pendingApprovals.filter((item) => item.approvalId !== id);
+    return route.fulfill({ json: { cancelled: true } });
+  };
+  await page.route(approvalMatches, approvalHandler);
+  await main.getByRole("button", { name: zh["common.refresh"], exact: true }).click();
+  const mcpApproval = tableRows.filter({ hasText: zh["appr.kind.mcp_tool"] });
+  const modApproval = tableRows.filter({ hasText: zh["appr.kind.mod_action"] });
+  await mcpApproval.waitFor();
+  await modApproval.getByText(/禁言某位成员 10 分钟/).waitFor();
+  // The kind, the conversation by its title, who asked, what is asked and the time left, counting down.
+  await mcpApproval.getByText(GROUP_TITLE, { exact: true }).waitFor();
+  await mcpApproval.getByText("浏览器验证成员", { exact: true }).waitFor();
+  await mcpApproval.getByText(MEMBER_ID, { exact: true }).waitFor();
+  assert.match((await mcpApproval.locator("td").nth(3).textContent())?.trim() ?? "", /^1[0-4]:[0-5]\d$/, "The time left counts down as minutes and seconds");
+  await approvalsTab.getByText("2", { exact: true }).waitFor();
+  await main.getByText(zh["appr.waiting"].replace("{n}", "2"), { exact: true }).waitFor();
+  await check("Automation / Pending approvals", 1);
+  await setLanguage("en");
+  await tableRows.filter({ hasText: en["appr.kind.mcp_tool"] }).getByRole("button", { name: en["appr.cancel"], exact: true }).waitFor();
+  await check("Automation / Pending approvals (en)", 1);
+  await setLanguage("zh-CN");
+  // Cancel asks first; confirmed, the row says so in place and stays until the page is left.
+  await mcpApproval.getByRole("button", { name: zh["appr.cancel"], exact: true }).click();
+  await confirmDialog.getByText(zh["appr.cancelBody"], { exact: true }).waitFor();
+  await check("Automation / Cancel an approval request", 1);
+  const [cancelSent] = await Promise.all([
+    page.waitForResponse((response) => new URL(response.url()).pathname === "/api/approvals/" + approvalIds[0] + "/cancel" && response.request().method() === "POST"),
+    confirmDialog.getByRole("button", { name: zh["appr.cancel"], exact: true }).click(),
+  ]);
+  assert.equal(cancelSent.status(), 200);
+  await mcpApproval.getByText(zh["appr.cancelled"], { exact: true }).waitFor();
+  assert.equal(await mcpApproval.getByRole("button", { name: zh["appr.cancel"], exact: true }).count(), 0, "A cancelled request offers no second cancel");
+  await approvalsTab.getByText("1", { exact: true }).waitFor();
+  // One being decided in the chat right now stays, and its row says why.
+  await modApproval.getByRole("button", { name: zh["appr.cancel"], exact: true }).click();
+  await confirmDialog.getByRole("button", { name: zh["appr.cancel"], exact: true }).click();
+  await modApproval.getByText(zh["appr.busy"], { exact: true }).waitFor();
+  await modApproval.getByRole("button", { name: zh["appr.cancel"], exact: true }).waitFor();
+  assert.deepEqual(cancelCalls, [...approvalIds]);
+  // The browser reports the refused request on its console: that 409 is the answer the row just worded, not a fault.
+  for (let round = 0; round < 50 && !browserErrors.some((problem) => /409/.test(problem)); round++) await Bun.sleep(20);
+  browserErrors.splice(0, browserErrors.length, ...browserErrors.filter((problem) => !/409/.test(problem)));
+  await check("Automation / Approval cancelled and one busy", 1);
+  // The jobs list says that something waits and leads back here.
+  await tab(zh["auto.sections"], new RegExp("^" + zh["auto.section.jobs"]));
+  const waitingNotice = main.locator(".notice").filter({ hasText: zh["appr.notice"].replace("{n}", "1") });
+  await waitingNotice.waitFor();
+  await check("Automation / Jobs with a request waiting", 1);
+  await waitingNotice.getByRole("button", { name: zh["appr.view"], exact: true }).click();
+  await modApproval.waitFor();
+  assert.equal(await approvalsTab.getAttribute("aria-selected"), "true", "The notice opens the approvals");
+  assert.equal(await tableRows.count(), 1, "A request closed earlier is gone once the page was left");
+  await page.unroute(approvalMatches, approvalHandler);
 
   await visit(zh["sys.tab.general"]);
   await visibleText(zh["gen.limits"]).waitFor();
@@ -1213,6 +1411,16 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await heading(zh["tbx.title"]).waitFor();
   await page.evaluate(() => { location.hash = "#/system/sandbox?part=snapshots"; });
   await sandboxViews.getByRole("tab", { name: zh["sbw.part.snapshots"], exact: true, selected: true }).waitFor();
+  // V23-4: a view picked by hand is written to the address in place (no history entry), so the link that was
+  // followed before opens its view again.
+  const historyBefore = await page.evaluate(() => history.length);
+  await sandboxViews.getByRole("tab", { name: zh["sbw.part.toolbox"], exact: true }).click();
+  await sandboxViews.getByRole("tab", { name: zh["sbw.part.toolbox"], exact: true, selected: true }).waitFor();
+  assert.equal(await page.evaluate(() => location.hash), "#/system/sandbox?part=toolbox", "The address names the view on screen");
+  assert.equal(await page.evaluate(() => history.length), historyBefore, "Switching views adds no history entry");
+  await page.evaluate(() => { location.hash = "#/system/sandbox?part=snapshots"; });
+  await sandboxViews.getByRole("tab", { name: zh["sbw.part.snapshots"], exact: true, selected: true }).waitFor();
+  await visibleText(zh["snap.empty"]).waitFor();
   // A tab row wider than the screen fades on the side that has more tabs, and only there.
   if (width < 500) {
     const fade = await main.locator(".tabs").first().evaluate((row) => {

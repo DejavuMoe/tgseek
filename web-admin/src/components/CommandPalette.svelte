@@ -37,7 +37,7 @@
       ["persona", "agent.tab.persona"], ["skills", "agent.tab.skills"], ["memory", "agent.tab.memory"], ["learning", "agent.tab.learning"], ["rbac", "agent.tab.rbac"],
     ] },
     { route: "extensions", label: "nav.extensions", icon: "puzzle", tabs: [["market", "ext.tab.market"], ["installed", "ext.tab.installed"], ["mcp", "ext.tab.mcp"]] },
-    { route: "automation", label: "nav.automation", icon: "clock", tabs: [["jobs", "auto.section.jobs"], ["goals", "auto.section.goals"], ["tasks", "auto.section.tasks"]] },
+    { route: "automation", label: "nav.automation", icon: "clock", tabs: [["jobs", "auto.section.jobs"], ["goals", "auto.section.goals"], ["tasks", "auto.section.tasks"], ["approvals", "auto.section.approvals"]] },
     { route: "system", label: "nav.system", icon: "shield", tabs: [
       ["general", "sys.tab.general"], ["sandbox", "sys.tab.sandbox"], ["account", "sys.tab.account"], ["vault", "sys.tab.vault"], ["network", "sys.tab.network"], ["search", "sys.tab.search"],
     ] },

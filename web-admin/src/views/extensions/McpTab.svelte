@@ -10,7 +10,7 @@
   import { api, ApiError, enc, errorText } from "../../lib/api";
   import { dataOf, errorOf, fail, idle, loading as loadingState, settle, type AsyncState } from "../../lib/async-state";
   import { joinList, relative } from "../../lib/format";
-  import { t } from "../../lib/i18n.svelte";
+  import { t, type Key } from "../../lib/i18n.svelte";
   import { closeIf, none, type Overlay } from "../../lib/overlay";
   import type { McpServerStatus, McpServerView, McpToolView } from "../../lib/types";
   import { confirmAction, toast } from "../../lib/ui.svelte";
@@ -128,13 +128,45 @@
     }
   }
 
+  /** A tool on the server's `askTools`: offered, but every call waits for an operator's Approve button. */
+  const asks = (server: McpServerView, tool: McpToolView) => tool.askRequired ?? (server.askTools ?? []).includes(tool.remoteName);
+  const askCount = (server: McpServerView) => server.tools.filter((tool) => asks(server, tool)).length;
+
+  /** The whole `askTools` list is saved: the service validates the configuration again, as for any other edit. */
+  async function setAsk(server: McpServerView, tool: McpToolView, on: boolean) {
+    // Asking first also offers the tool: for a destructive one that is said before it is switched on.
+    if (on && tool.destructive && !(await confirmAction({
+      title: t("mcp.tool.ask.destructiveTitle", { name: tool.name }),
+      body: t("mcp.tool.ask.destructiveBody"),
+      confirmLabel: t("mcp.tool.ask"),
+      danger: true,
+    }))) return;
+    const key = server.id + "/" + tool.name;
+    busy[key] = true;
+    try {
+      const listed = server.askTools ?? [];
+      const askTools = on ? [...new Set([...listed, tool.remoteName])] : listed.filter((name) => name !== tool.remoteName);
+      replace((await api<{ server: McpServerView }>("mcp/servers/" + enc(server.id), "PATCH", { askTools })).server);
+      toast(t(on ? "mcp.tool.ask.onToast" : "mcp.tool.ask.offToast", { name: tool.name }));
+    } catch (err) {
+      toast(errorText(err), "danger");
+    } finally {
+      busy[key] = false;
+    }
+  }
+
+  /** How a confined stdio server reaches the network, in words; a value this console does not know is shown as it is. */
+  const NETWORK: Record<string, Key> = { proxy: "mcp.net.proxy", direct: "mcp.net.direct", offline: "mcp.net.offline" };
+  const networkLabel = (network: string) => (Object.hasOwn(NETWORK, network) ? t(NETWORK[network]!) : network);
+
   const transportLabel = (transport: string) => t(transport === "stdio" ? "mcpd.transport.stdio" : transport === "sse" ? "mcpd.transport.sse" : "mcpd.transport.streamable-http");
   const writable = (server: McpServerView) => server.tools.filter((tool) => !tool.readOnly).length;
   // The destructive switch shows what the operator allowed, not the effective result: such a tool also needs the
   // dangerous-tool switch and owner-DM-only. Allowing it covers writing too, so it gets no separate write switch.
   const destructiveListed = (server: McpServerView, tool: McpToolView) => server.allowedDestructiveTools.includes(tool.remoteName);
   /** Allowed by the operator but still held back by the dangerous-tool switch or owner-DM-only. */
-  const heldBack = (server: McpServerView, tool: McpToolView) => tool.enabled && tool.destructive && destructiveListed(server, tool) && !tool.destructiveAllowed;
+  const heldBack = (server: McpServerView, tool: McpToolView) =>
+    tool.enabled && tool.destructive && (destructiveListed(server, tool) || asks(server, tool)) && !tool.destructiveAllowed;
   /** A read-only tool waits for the operator unless the server is trusted (the server's hint alone enables nothing). */
   const awaitingApproval = (server: McpServerView, tool: McpToolView) => tool.enabled && tool.readOnly && !tool.destructive && !server.trusted && !tool.writeAllowed;
   const endpoint = (server: McpServerView) => (server.transport === "stdio" ? [server.command, ...server.args].filter(Boolean).join(" ") : (server.url ?? ""));
@@ -183,7 +215,14 @@
                   {@const envSecrets = Object.values(server.envSecrets)}
                   <!-- A child process gets its credentials as environment variables and makes its own connections. -->
                   <Badge outline title={envSecrets.length ? envSecrets.join(", ") : undefined}>{envSecrets.length ? t("mcp.envSecrets", { n: envSecrets.length }) : t("mcp.noSecret")}</Badge>
-                  <Badge outline title={t("mcp.ownNetworkTip")}>{t("mcp.ownNetwork")}</Badge>
+                  <!-- Where the service says how the process is confined (Linux, Landlock), that replaces the general remark. -->
+                  {#if server.confinement?.confined}
+                    {@const network = server.confinement.network}
+                    <Badge tone="ok" outline title={t("mcp.confinedTip")}><Icon name="shield" size={12} />{network ? t("mcp.confinedNet", { network: networkLabel(network) }) : t("mcp.confined")}</Badge>
+                  {:else}
+                    {#if server.confinement}<Badge tone="warn" title={t("mcp.unconfinedTip")}><Icon name="alert" size={12} />{t("mcp.unconfined")}</Badge>{/if}
+                    <Badge outline title={t("mcp.ownNetworkTip")}>{t("mcp.ownNetwork")}</Badge>
+                  {/if}
                 {:else}
                   <Badge outline>{server.secretName ? t("mcp.secret", { name: server.secretName }) : t("mcp.noSecret")}</Badge>
                   <Badge outline title={t("mcpd.proxy")}>{proxyModeLabel(server.proxyMode)}</Badge>
@@ -206,18 +245,21 @@
           </div>
           <button class="mcp-toggle" type="button" aria-expanded={open[server.id] ?? false} onclick={() => (open[server.id] = !(open[server.id] ?? false))}>
             <span class="term-chev" class:flip={open[server.id]}><Icon name="chevron-down" size={14} /></span>
-            {t("mcp.toolsToggle", { n: server.tools.length })}{writable(server) ? t("mcp.toolsWritable", { n: writable(server) }) : ""}
+            {t("mcp.toolsToggle", { n: server.tools.length })}{writable(server) ? t("mcp.toolsWritable", { n: writable(server) }) : ""}{askCount(server) ? t("mcp.toolsAsk", { n: askCount(server) }) : ""}
           </button>
           {#if open[server.id]}
             <div class="settings mcp-tools">
+              {#if server.tools.length}<div class="setting nested mcp-note"><span class="setting-desc">{t("mcp.tool.askNote")}</span></div>{/if}
               {#each server.tools as tool (tool.name)}
                 {@const key = server.id + "/" + tool.name}
+                {@const ask = asks(server, tool)}
                 <div class="setting nested">
                   <div class="setting-text">
                     <span class="setting-title">
                       <IdText text={tool.name} />
                       <Badge tone={tool.readOnly ? "ok" : "warn"}>{tool.readOnly ? t("mcp.tool.readonly") : t("mcp.tool.write")}</Badge>
                       {#if tool.destructive}<Badge tone="danger" title={t("mcp.tool.destructiveTip")}>{t("mcp.tool.destructive")}</Badge>{/if}
+                      {#if ask}<Badge tone="accent" title={t("mcp.tool.askTip")}>{t("mcp.tool.askBadge")}</Badge>{/if}
                       {#if heldBack(server, tool)}<Badge tone="warn" outline title={t("mcp.tool.heldBackTip")}>{t("mcp.tool.heldBack")}</Badge>
                       {:else if awaitingApproval(server, tool)}<Badge tone="warn" outline title={t("mcp.tool.pendingTip")}>{t("mcp.tool.pending")}</Badge>
                       {:else if tool.enabled && !tool.registered}<Badge outline title={t("mcp.tool.unregisteredTip")}>{t("mcp.tool.unregistered")}</Badge>{/if}
@@ -227,17 +269,19 @@
                   <div class="setting-control mcp-tool-controls">
                     <!-- A trusted server's read-only hints need no approval, so its read-only tools get no switch. -->
                     {#if tool.readOnly && !tool.destructive && !server.trusted}
-                      <label class="inline-switch"><span>{t("mcp.tool.read.allow")}</span>
-                        <Switch checked={tool.writeAllowed} disabled={busy[key] || !tool.enabled} label={t("mcp.tool.read.allow") + " " + tool.name} onchange={(v) => setTool(server, tool, { read: v })} /></label>
+                      <label class="inline-switch" title={ask ? t("mcp.tool.askCovers") : undefined}><span>{t("mcp.tool.read.allow")}</span>
+                        <Switch checked={tool.writeAllowed} disabled={busy[key] || !tool.enabled || ask} label={t("mcp.tool.read.allow") + " " + tool.name} onchange={(v) => setTool(server, tool, { read: v })} /></label>
                     {/if}
                     {#if !tool.readOnly && !tool.destructive}
-                      <label class="inline-switch"><span>{t("mcp.tool.write.allow")}</span>
-                        <Switch checked={tool.writeAllowed} disabled={busy[key] || !tool.enabled} label={t("mcp.tool.write.allow") + " " + tool.name} onchange={(v) => setTool(server, tool, { write: v })} /></label>
+                      <label class="inline-switch" title={ask ? t("mcp.tool.askCovers") : undefined}><span>{t("mcp.tool.write.allow")}</span>
+                        <Switch checked={tool.writeAllowed} disabled={busy[key] || !tool.enabled || ask} label={t("mcp.tool.write.allow") + " " + tool.name} onchange={(v) => setTool(server, tool, { write: v })} /></label>
                     {/if}
                     {#if tool.destructive}
                       <label class="inline-switch"><span>{t("mcp.tool.destructive.allow")}</span>
                         <Switch checked={destructiveListed(server, tool)} disabled={busy[key] || !tool.enabled} label={t("mcp.tool.destructive.allow") + " " + tool.name} onchange={(v) => setTool(server, tool, { destructive: v })} /></label>
                     {/if}
+                    <label class="inline-switch" title={t("mcp.tool.askTip")}><span>{t("mcp.tool.ask")}</span>
+                      <Switch checked={ask} disabled={busy[key] || !tool.enabled} label={t("mcp.tool.ask") + " " + tool.name} onchange={(v) => setAsk(server, tool, v)} /></label>
                     <label class="inline-switch"><span>{t("mcp.tool.on")}</span>
                       <Switch checked={tool.enabled} disabled={busy[key]} label={t("mcp.tool.on") + " " + tool.name} onchange={(v) => setTool(server, tool, { enabled: v })} /></label>
                   </div>
@@ -255,3 +299,8 @@
 
 {#if overlay.kind === "add"}<McpServerDrawer existingIds={(servers ?? []).map((s) => s.id)} onclose={closeAdd} onsaved={(server) => { overlay = closeIf<OverMap>(overlay, "add"); change((current) => [...current.filter((s) => s.id !== server.id), server]); }} />{/if}
 {#if overlay.kind === "edit"}<McpServerDrawer server={overlay.server} onclose={() => (overlay = closeIf<OverMap>(overlay, "edit"))} onsaved={(server) => { overlay = closeIf<OverMap>(overlay, "edit"); replace(server); }} />{/if}
+
+<style>
+  /* One line above a server's tools, in line with their names: what "ask before running" means for all of them. */
+  .setting.nested.mcp-note { min-height: 0; padding-block: 10px; }
+</style>
