@@ -396,6 +396,8 @@ export interface RuntimeSettingsValues {
   sandboxMaxProcs?: number; sandboxMaxCpuSec?: number; sandboxMaxMemMiB?: number;
   /** Size cap of the shared toolbox in GiB (v0.6.6). */
   sandboxToolboxMaxGiB?: number;
+  /** Days files stay in the owner workspace's managed tmp/; 0 turns the clean-up off (v0.6.28). */
+  sandboxTmpRetentionDays?: number;
   /** The same limits for member commands (v0.6.6). */
   sandboxCodeMaxProcs?: number; sandboxCodeMaxCpuSec?: number; sandboxCodeMaxMemMiB?: number;
   /** Member workspace quotas (v0.6.21): disk in MiB, and commands per member within any 60 seconds. */

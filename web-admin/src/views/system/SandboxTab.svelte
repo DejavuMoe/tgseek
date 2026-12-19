@@ -62,6 +62,8 @@
     mode: SandboxMode; timeoutSec: number; mountEnabled: boolean;
     /** Size cap of the shared toolbox in GiB; a cleared number input binds null. */
     toolboxMaxGiB: number | null;
+    /** Days a file stays in the managed tmp/ (0: never cleaned up); a cleared number input binds null. */
+    tmpRetentionDays: number | null;
     codeTimeoutSec: number; codeOutputKib: number; codeAllowNetwork: boolean;
     /** Per-command limits; a cleared number input binds null (the field then shows its error). */
     maxProcs: number | null; maxCpuSec: number | null; maxMemMiB: number | null;
@@ -87,6 +89,8 @@
   type SandboxLimitKey = keyof typeof SBX_LIMITS;
   /** Same bounds and default as `sandboxToolboxMaxGiB` in src/settings.ts. */
   const TOOLBOX_GIB = { min: 0.5, max: 500, default: 10 } as const;
+  /** Same bounds and default as `sandboxTmpRetentionDays` in src/settings.ts. */
+  const TMP_DAYS = { min: 0, max: 365, default: 7 } as const;
   const OWNER_LIMITS = [
     { key: "maxProcs", label: "sbx.maxProcs" }, { key: "maxCpuSec", label: "sbx.maxCpu" }, { key: "maxMemMiB", label: "sbx.maxMem" },
   ] as const;
@@ -124,6 +128,7 @@
     return {
       mode: values.sandboxMode, timeoutSec: values.sandboxTimeoutSec, mountEnabled: values.sandboxMountEnabled,
       toolboxMaxGiB: values.sandboxToolboxMaxGiB ?? TOOLBOX_GIB.default,
+      tmpRetentionDays: values.sandboxTmpRetentionDays ?? TMP_DAYS.default,
       codeTimeoutSec: values.sandboxCodeTimeoutSec, codeOutputKib: Math.round(values.sandboxCodeMaxOutputBytes / 1024),
       codeAllowNetwork: values.sandboxCodeAllowNetwork,
       maxProcs: values.sandboxMaxProcs ?? SBX_LIMITS.maxProcs.default,
@@ -180,6 +185,7 @@
     return {
       sandboxMode: form.mode, sandboxTimeoutSec: form.timeoutSec, sandboxMountEnabled: form.mountEnabled,
       sandboxToolboxMaxGiB: form.toolboxMaxGiB ?? undefined,
+      sandboxTmpRetentionDays: form.tmpRetentionDays ?? undefined,
       sandboxCodeTimeoutSec: form.codeTimeoutSec, sandboxCodeMaxOutputBytes: Math.round(form.codeOutputKib * 1024),
       sandboxCodeAllowNetwork: form.codeAllowNetwork,
       sandboxMaxProcs: form.maxProcs ?? undefined, sandboxMaxCpuSec: form.maxCpuSec ?? undefined, sandboxMaxMemMiB: form.maxMemMiB ?? undefined,
@@ -202,6 +208,11 @@
     return typeof value === "number" && Number.isFinite(value) && value >= TOOLBOX_GIB.min && value <= TOOLBOX_GIB.max ? "" : t("sbx.toolboxCapInvalid");
   });
 
+  const tmpDaysError = $derived.by(() => {
+    const value = sandbox?.tmpRetentionDays;
+    return typeof value === "number" && Number.isInteger(value) && value >= TMP_DAYS.min && value <= TMP_DAYS.max ? "" : t("sbx.limitInvalid", { min: TMP_DAYS.min, max: TMP_DAYS.max });
+  });
+
   /**
    * Only the fields the operator changed. A save then never writes back values that changed elsewhere in the
    * meantime (another tab, or System → General).
@@ -222,7 +233,7 @@
   const hostsListed = $derived(sandbox ? parseHosts(sandbox.codeHosts).hosts.length > 0 : false);
   // A line that cannot be read is in no patch, yet it is an edit: it can be reverted and is asked about before leaving.
   const touched = $derived(dirty || (!!saved && !!sandbox && (sandbox.env !== sandboxOf(saved).env || sandbox.codeHosts !== sandboxOf(saved).codeHosts)));
-  const invalid = $derived(Boolean(envError) || Boolean(hostsError) || Boolean(toolboxCapError) || (Object.keys(SBX_LIMITS) as SandboxLimitKey[]).some((key) => limitError(key)));
+  const invalid = $derived(Boolean(envError) || Boolean(hostsError) || Boolean(toolboxCapError) || Boolean(tmpDaysError) || (Object.keys(SBX_LIMITS) as SandboxLimitKey[]).some((key) => limitError(key)));
 
   // The draft lives here, not in the settings view: it survives a look at the records or the files.
   $effect(() => {
@@ -436,6 +447,10 @@
             <Field label={t("sbx.toolboxCap")} hint={t("sbx.toolboxCapHint")} error={toolboxCapError}>
               <input class="input tnum" type="number" min={TOOLBOX_GIB.min} max={TOOLBOX_GIB.max} step="0.5" inputmode="decimal"
                 bind:value={sandbox.toolboxMaxGiB} aria-invalid={Boolean(toolboxCapError)} required />
+            </Field>
+            <Field label={t("sbx.tmpRetention")} hint={t("sbx.tmpRetentionHint")} error={tmpDaysError}>
+              <input class="input tnum" type="number" min={TMP_DAYS.min} max={TMP_DAYS.max} step="1" inputmode="numeric"
+                bind:value={sandbox.tmpRetentionDays} aria-invalid={Boolean(tmpDaysError)} required />
             </Field>
           </div>
           <Field label={t("sbx.env")} optional hint={t("sbx.envHint")} error={envError}>
