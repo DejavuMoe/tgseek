@@ -32,6 +32,7 @@ import type { ChatConfig } from "../db/repo/settings";
 import type { TaskRunDetail } from "../db/repo/task-states";
 import { ToolAuditRecorder } from "../tools/audit";
 import type { ToolExecutor } from "../tools/executor";
+import { isJobFinishCall, RunCompletion, withJobFinish } from "../tools/job-finish";
 import { botMembership } from "../tools/resolve";
 import type { ToolContext, ToolServices } from "../tools/types";
 import {
@@ -113,6 +114,7 @@ function verdictBasis(facts: TaskRunDetail): string[] {
   for (const req of facts.requirements ?? []) basis.push(`required ${req.tool}: ${req.met ? "done" : req.attempted ? "failed" : "not called"}`);
   if (facts.sideEffects?.length) basis.push(`side effects: ${facts.sideEffects.join(", ")}`);
   if (facts.delivery) basis.push(`delivery: ${facts.delivery}`);
+  if (facts.finish) basis.push(`job_finish: ${facts.finish}`);
   return basis;
 }
 
@@ -682,7 +684,9 @@ export class JobRunner {
       },
     };
     const allow = new Set(job.allowedTools);
-    const tools = this.deps.executor.runner(ctx, allow);
+    // `job_finish` belongs to this run alone: its signal is recorded here and weighed below, never by the executor.
+    const completion = new RunCompletion();
+    const tools = withJobFinish(this.deps.executor.runner(ctx, allow), completion);
     const privacy = this.deps.services.privacy;
     // Session transcript: every run of an agent job is one turn of the lane `job:<id>`.
     const transcript = new TurnTranscript(
@@ -770,7 +774,8 @@ export class JobRunner {
         onToolRun: (call, outcome, ms) => {
           transcript.tool(call, outcome);
           audit.call(call, outcome, ms);
-          if (outcome.refused) return;
+          // The run's own end signal is not work: it never meets a requirement, counts as a call or changes anything.
+          if (outcome.refused || isJobFinishCall(call)) return;
           toolRuns.push({ name: call.name, isError: outcome.isError });
           calls.push({ name: call.name, argumentsJson: call.argumentsJson, ok: !outcome.isError });
           if (call.name === "sandbox_exec") {
@@ -813,9 +818,13 @@ export class JobRunner {
       sideEffects.add("sandbox_exec");
     }
     if (sandboxHadNonZeroExit) sideEffects.delete("sandbox_exec");
+    // What the run declared with `job_finish`, if it did: a fail always stands, a skip or a done is weighed like the
+    // markers below and never passes over a declared requirement (DU-109) or a send that may have arrived (DU-110).
+    const finish = completion.result;
     const runFacts: TaskRunDetail = {
       llmCalls: result.llmCalls, toolCalls: calls.length, toolErrors: calls.filter((call) => !call.ok).length,
       ...(sideEffects.size ? { sideEffects: [...sideEffects] } : {}),
+      ...(finish ? { finish: finish.status } : {}),
     };
     const reqFacts = requirements.length ? { requirements: requirements.map(({ tool, met, attempted }) => ({ tool, met, attempted })) } : {};
     const byTools = byToolsOf();
@@ -825,7 +834,7 @@ export class JobRunner {
       ended("failed", "");
       throw fail("model_unsuitable", msg("jobs.fail.modelUnsuitable", { model: modelOf(audit) }), { ...runFacts, ...reqFacts, delivery: byTools });
     }
-    const failReason = parseFailMarker(text);
+    const failReason = finish?.status === "fail" ? finish.reason ?? "" : parseFailMarker(text);
     if (failReason !== null) {
       ended("failed", "");
       const reason = clip(redact(failReason), 300);
@@ -840,11 +849,14 @@ export class JobRunner {
       throw fail(tried ? "required_step_failed" : "required_step_missing", msg(tried ? "jobs.fail.requiredStepFailed" : "jobs.fail.requiredStepMissing", { tools: labels }),
         { ...runFacts, ...reqFacts, delivery: byTools });
     }
+    // An explicit done without a final reply posts its summary; a skip posts nothing, whatever the reply says.
+    const reply = finish?.status === "done" && !text ? finish.summary ?? "" : text;
+    const declared = finish ? ` (job_finish: ${finish.status})` : "";
     const done = (status: JobOutcome["status"], outcome: RunDoneCode, detail: string, deliveryState: TaskRunDetail["delivery"]): JobOutcome => {
       const all = { ...facts, ...runFacts, ...reqFacts, delivery: deliveryState };
       audit.verdict({ status: status === "done" ? "success" : "skipped", outcome, basis: verdictBasis(all) });
       audit.save(repos.toolAudits, this.deps.log);
-      ended("ok", status === "done" ? text : "");
+      ended("ok", status === "done" ? reply : "");
       return { status, detail, outcome, turnId: transcript.turnId, facts: all };
     };
     // A tool's unconfirmed send may have arrived. Do not send the result again.
@@ -852,18 +864,18 @@ export class JobRunner {
       ended("failed", "");
       throw fail("delivery_uncertain", msg("jobs.fail.toolPostUncertain"), { ...runFacts, ...reqFacts, delivery: "uncertain" });
     }
-    if (!text || isSkipMarker(text)) {
+    if (finish?.status === "skip" || !reply || isSkipMarker(reply)) {
       // `[SKIP]` after the run's own tools posted or changed something: the work was done, nothing more is sent.
-      if (posts.sure.size || sideEffects.size) return done("done", "done_by_tools", `done by its tools (${calls.length} tool calls); nothing more to send`, byTools);
-      return done("skipped", "skipped", text ? "the model decided nothing needed sending" : "the model produced no output", "none");
+      if (posts.sure.size || sideEffects.size) return done("done", "done_by_tools", `done by its tools (${calls.length} tool calls); nothing more to send${declared}`, byTools);
+      return done("skipped", "skipped", finish ? `the run declared it had nothing to send${declared}` : text ? "the model decided nothing needed sending" : "the model produced no output", "none");
     }
     // A message one of the run's tools already posted where the result goes is the result: the reply is not posted a
     // second time. A picture, a file or a poll a tool posted there does not stand for it: then the reply is sent.
     if (posts.texts.has(delivery.scopeKey)) {
-      return done("done", "done_by_tools", `already posted by its tools (${calls.length} tool calls)`, "by_tool");
+      return done("done", "done_by_tools", `already posted by its tools (${calls.length} tool calls)${declared}`, "by_tool");
     }
     try {
-      await this.deps.port.sendHtml(delivery.scopeKey, text);
+      await this.deps.port.sendHtml(delivery.scopeKey, reply);
     } catch (err) {
       // What nobody received is not a success, and what may have arrived is not sent again.
       ended("failed", "");
@@ -872,7 +884,7 @@ export class JobRunner {
         msg(state === "uncertain" ? "jobs.fail.deliveryUncertain" : "jobs.fail.deliveryFailed", { error: errorParam(err) }),
         { ...runFacts, ...reqFacts, delivery: state }, null, err);
     }
-    return done("done", "done", `sent (${calls.length} tool calls)`, "sent");
+    return done("done", "done", `sent (${calls.length} tool calls)${declared}`, "sent");
   }
 
   // ---- playbook ---------------------------------------------------------------

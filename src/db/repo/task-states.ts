@@ -35,6 +35,8 @@ export interface TaskRunDetail {
   toolErrors?: number;
   /** What the model gave as the reason when it reported the failure itself (masked, bounded): the console and the creator's private notice only. */
   modelSaid?: string;
+  /** What the run declared with `job_finish`, when it called it (the outcome is still decided by the run's own checks). */
+  finish?: "done" | "skip" | "fail";
 }
 
 export interface TaskRunRecord {
