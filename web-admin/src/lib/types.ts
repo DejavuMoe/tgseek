@@ -604,11 +604,11 @@ export type HealthHint = { id: string } & (
   | { code: "plugin_hooks_degraded"; pluginId: string; dropped: number; timedOut: number; failed: number }
   | { code: "vault_consumers_issue"; count: number }
   /** v0.6.32: the owner workspace has a `tmp/` folder the sandbox does not manage (no clean-up after the retention period). */
-  | { code: "sandbox_tmp_unmanaged"; fileCount?: number; totalBytes?: number }
-  /** v0.6.32: a slot is assigned a model whose provider is switched off. */
-  | { code: "slot_provider_disabled"; slot: string; providerId: string; modelId?: string }
-  /** v0.6.32: a media slot's recent calls fail. `message`, when sent, is the service's own text, shown as it is. */
-  | { code: "media_slot_failing"; slot: string; providerId?: string; modelId?: string; failures?: number; message?: string }
+  | { code: "sandbox_tmp_unmanaged" }
+  /** v0.6.32: model slots assigned a model whose provider is switched off. */
+  | { code: "slot_provider_disabled"; slots: SlotName[] }
+  /** v0.6.32: media slots whose recent calls fail, each with the model it uses. */
+  | { code: "media_slot_failing"; slots: Array<{ slot: MultimodalSlotName; providerId: string; modelId: string }> }
 );
 export interface OnboardingView {
   access: OnboardingGroup[];

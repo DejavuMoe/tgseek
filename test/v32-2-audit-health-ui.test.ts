@@ -112,7 +112,7 @@ const AUDIT_KEYS = [
 const HINT_KEYS = [
   "dash.hint.sandbox_tmp_unmanaged", "dash.hint.sandbox_tmp_unmanagedCta",
   "dash.hint.slot_provider_disabled", "dash.hint.slot_provider_disabledCta",
-  "dash.hint.media_slot_failing", "dash.hint.media_slot_failingAny", "dash.hint.media_slot_failingCta",
+  "dash.hint.media_slot_failing", "dash.hint.media_slot_failingCta",
 ];
 
 describe("wording", () => {
@@ -157,6 +157,27 @@ describe("panel and dashboard source", () => {
     expect(PANEL).toContain('<Icon name="chevron-down"');
     expect(PANEL).toContain("aria-expanded={auditOpen}");
     expect(PANEL).not.toContain("pathHashes");
+  });
+
+  test("the hint types match the service's shapes exactly", () => {
+    const types = read("web-admin/src/lib/types.ts");
+    expect(types).toContain('| { code: "sandbox_tmp_unmanaged" }');
+    expect(types).toContain('| { code: "slot_provider_disabled"; slots: SlotName[] }');
+    expect(types).toContain('| { code: "media_slot_failing"; slots: Array<{ slot: MultimodalSlotName; providerId: string; modelId: string }> }');
+  });
+
+  test("slot lists are joined with the language's list separator", () => {
+    expect(DASHBOARD).toContain('hint.slots.map(slotNameLabel).join(t("common.listSep"))');
+    expect(DASHBOARD).toContain('hint.slots.map((s) => `${slotNameLabel(s.slot)} (${s.providerId}/${s.modelId})`).join(t("common.listSep"))');
+    const zh = ZH as Record<string, string>;
+    const en = EN as Record<string, string>;
+    expect(zh["common.listSep"]).toBe("、");
+    expect(en["common.listSep"]).toBe(", ");
+    for (const key of ["dash.hint.slot_provider_disabled", "dash.hint.media_slot_failing"]) {
+      expect(zh[key]).toContain("{slots}");
+      expect(en[key]).toContain("{slots}");
+      expect(en[key]).not.toContain("|");
+    }
   });
 
   test("the three hints link where they are fixed", () => {

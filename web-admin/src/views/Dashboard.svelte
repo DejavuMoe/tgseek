@@ -321,17 +321,16 @@
         };
       case "slot_provider_disabled":
         return {
-          text: t("dash.hint.slot_provider_disabled", { slot: slotNameLabel(hint.slot), provider: hint.providerId }),
+          text: t("dash.hint.slot_provider_disabled", { slots: hint.slots.map(slotNameLabel).join(t("common.listSep")) }),
           cta: t("dash.hint.slot_provider_disabledCta"), go: () => navigate("models"),
         };
-      case "media_slot_failing": {
-        const model = hint.providerId && hint.modelId ? hint.providerId + "/" + hint.modelId : "";
-        const base = model && hint.failures
-          ? t("dash.hint.media_slot_failing", { slot: slotNameLabel(hint.slot), model, n: hint.failures })
-          : t("dash.hint.media_slot_failingAny", { slot: slotNameLabel(hint.slot) });
-        // Like a channel problem, the service's own text (if any) follows as it is.
-        return { text: hint.message ? base + " " + hint.message : base, cta: t("dash.hint.media_slot_failingCta"), go: () => navigate("models") };
-      }
+      case "media_slot_failing":
+        return {
+          text: t("dash.hint.media_slot_failing", {
+            slots: hint.slots.map((s) => `${slotNameLabel(s.slot)} (${s.providerId}/${s.modelId})`).join(t("common.listSep")),
+          }),
+          cta: t("dash.hint.media_slot_failingCta"), go: () => navigate("models"),
+        };
       default: {
         // A hint from a newer service: its code is shown rather than nothing.
         const unknown = hint as { code?: unknown; message?: unknown };
