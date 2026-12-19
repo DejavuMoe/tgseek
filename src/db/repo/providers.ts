@@ -11,7 +11,7 @@ export type Protocol = (typeof PROTOCOLS)[number];
  * not assigned (`SLOT_FALLBACKS` in `src/llm/registry.ts`).
  */
 export const TEXT_MODEL_SLOTS = ["chat", "guard", "digest", "planner", "fast", "agent"] as const;
-export const MULTIMODAL_SLOTS = ["stt", "tts", "image", "embedding"] as const;
+export const MULTIMODAL_SLOTS = ["stt", "tts", "image", "music", "video", "embedding"] as const;
 // Decisions use a dedicated endpoint, outside the text playground and media clients.
 export const MODEL_SLOTS = [...TEXT_MODEL_SLOTS, "decision", ...MULTIMODAL_SLOTS] as const;
 export type ModelSlotName = (typeof MODEL_SLOTS)[number];

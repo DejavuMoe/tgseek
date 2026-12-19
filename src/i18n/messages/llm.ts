@@ -34,7 +34,8 @@ export const llm = messages(
     "llm.fallback.notice.none": "⚠️ 没有找到可用的免费保底模型：{note}。",
     "llm.fallback.notice.candidate": "• <code>{model}</code>：{reason}",
     "llm.fallback.notice.noneFooter": "主模型额度用尽或故障时，机器人将无法回复。可以私聊我指定一个保底模型。",
-    // Optional multimodal slots (stt, tts, image, embedding).
+    // Optional multimodal slots.
+    "llm.media.noProbe": "暂不支持对 {slot} 模型进行实时测试。",
     "llm.media.tooLarge": "模型返回的数据超过大小限制。",
     "llm.media.httpFailed": "模型请求失败（HTTP {status}）。",
     "llm.media.speechRefused": "语音服务拒绝了请求（HTTP {status}），很可能是不认识音色 {voice}。请在语音合成槽位里填这个服务自己的音色名。",
@@ -90,6 +91,7 @@ export const llm = messages(
     "llm.fallback.notice.candidate": "• <code>{model}</code>: {reason}",
     "llm.fallback.notice.noneFooter":
       "When the primary model runs out of quota or fails, the bot cannot reply. You can name a fallback model to me in a private chat.",
+    "llm.media.noProbe": "Live testing is unavailable for {slot} models.",
     "llm.media.tooLarge": "The model returned more data than the size limit allows.",
     "llm.media.httpFailed": "The model request failed (HTTP {status}).",
     "llm.media.speechRefused": "The speech service refused the request (HTTP {status}), most likely because it has no voice called {voice}. Enter one of the service's own voices in the speech slot.",

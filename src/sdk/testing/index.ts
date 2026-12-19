@@ -31,11 +31,12 @@ import {
 import { ConnectorTooLargeError, PluginBudgetError, PluginHttpError, PluginPermissionError, PluginScopeError, PluginStorageError, PluginToolError, ReadOnlyViolationError } from "../contract/errors";
 import { BUTTONS_PER_ROW, STORAGE_KEY_CHARS } from "../contract/plugin";
 import type { CoverageGap } from "../contract/connectors";
-import type { InboundEvent } from "../contract/channel";
+import type { ChannelIdentity, ChatAction, InboundEvent, OutboundMedia, OutboundMessage, OutboundOptions } from "../contract/channel";
 import type {
   AnyChannelDriver,
   ChannelAdapter,
   ChannelInstanceContext,
+  ChannelMessagePort,
   ChannelProxyMode,
   AnyKbImporter,
   AnyPlugin,
@@ -184,6 +185,29 @@ export interface TestChannelOptions {
   proxyMode?: ChannelProxyMode;
   /** Default true: `adapter.start()` is called before the instance is returned. */
   start?: boolean;
+}
+
+/** An in-memory driver port that records what the core hands to a channel (SDK 2.8.0). */
+export function createTestChannelPort(identity: ChannelIdentity = { platform: "test", id: "1", name: "Test" }) {
+  const messages: Array<{ chatId: string; message: OutboundMessage; opts?: OutboundOptions }> = [];
+  const media: Array<{ chatId: string; media: OutboundMedia; opts?: OutboundOptions }> = [];
+  const chatActions: Array<{ chatId: string; action: ChatAction; threadId?: string }> = [];
+  let id = 0;
+  const port = {
+    identity,
+    async send(chatId, message, opts?: OutboundOptions) {
+      messages.push({ chatId, message, opts });
+      return String(++id);
+    },
+    async sendMedia(chatId, mediaMessage, opts?: OutboundOptions) {
+      media.push({ chatId, media: mediaMessage, opts });
+      return String(++id);
+    },
+    async sendChatAction(chatId, action, threadId?: string) {
+      chatActions.push({ chatId, action, threadId });
+    },
+  } satisfies ChannelMessagePort;
+  return { port, messages, media, chatActions };
 }
 
 /** One instance of a channel driver, running against the mock host. */

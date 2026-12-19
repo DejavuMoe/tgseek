@@ -126,6 +126,10 @@ export interface OutboundOptions {
   draftId?: number;
 }
 
+/** Best-effort activity indicators (SDK 2.8.0). */
+export const CHAT_ACTIONS = ["typing", "upload_photo", "upload_audio", "upload_video", "record_voice", "upload_document"] as const;
+export type ChatAction = (typeof CHAT_ACTIONS)[number];
+
 /** Kinds of media a channel can upload (`OutboundMedia.kind`). */
 export const OUTBOUND_MEDIA_KINDS = ["photo", "audio", "voice", "video", "animation", "document", "sticker"] as const;
 export type OutboundMediaKind = (typeof OUTBOUND_MEDIA_KINDS)[number];
@@ -143,6 +147,12 @@ export interface OutboundMedia {
   mime?: string;
   /** Plain text shown under the media (already scrubbed). */
   caption?: string;
+  /** Track or video title, already scrubbed (SDK 2.8.0). */
+  title?: string;
+  /** Audio artist or performer, already scrubbed (SDK 2.8.0). */
+  performer?: string;
+  /** JPEG or PNG cover, at most 200 KiB (SDK 2.8.0). */
+  thumbnail?: Uint8Array;
   durationSec?: number;
   width?: number;
   height?: number;
@@ -267,6 +277,8 @@ export interface ChannelPort {
   sendDocument?(chatId: string, file: { name: string; bytes: Uint8Array }, caption?: string, opts?: OutboundOptions): Promise<string>;
   /** Best-effort "typing…" indicator; never throws. */
   sendTyping?(chatId: string, threadId?: string): Promise<void>;
+  /** Best-effort activity indicator, never throws. The core falls back to sendTyping when absent (SDK 2.8.0). */
+  sendChatAction?(chatId: string, action: ChatAction, threadId?: string): Promise<void>;
   /**
    * Shows or updates an ephemeral streaming preview. Resolves false when the
    * conversation does not support previews (the core then shows "typing…"),

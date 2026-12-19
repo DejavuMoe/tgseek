@@ -1,6 +1,6 @@
 {
   "name": "@tgseek/sdk",
-  "version": "2.7.0",
+  "version": "2.8.0",
   "description": "Plugin SDK of tgseek: type declarations, the define* helpers, a mock host for tests and the tgseek-plugin build tool.",
   "type": "module",
   "license": "Apache-2.0",
