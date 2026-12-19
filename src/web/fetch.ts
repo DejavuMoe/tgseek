@@ -33,6 +33,66 @@ function isJsonMime(mime: string): boolean {
   return mime === "application/json" || mime.endsWith("+json");
 }
 
+/**
+ * A JSON page as indented text, so it pages and reads line by line. Only the whitespace changes: every string,
+ * number and literal is copied exactly as received, so a 64-bit id, `-0`, `1e400` and repeated keys survive
+ * (`JSON.parse` and back would round, drop or merge them). Text that is cut off by the byte cap or is not
+ * valid JSON stays exactly as received. Formatting stops once the output passes what a caller can page through.
+ */
+export function prettyJson(body: string, truncated: boolean): string {
+  if (truncated) return body;
+  try {
+    JSON.parse(body);
+  } catch {
+    return body;
+  }
+  const limit = ARTICLE_FULL_MAX_CHARS + 1;
+  const space = /[ \t\n\r]/;
+  const stop = /[ \t\n\r,:[\]{}"]/;
+  const pad = (depth: number) => "\n" + "  ".repeat(depth);
+  let out = "";
+  let depth = 0;
+  let i = 0;
+  while (i < body.length && out.length <= limit) {
+    const c = body[i]!;
+    if (space.test(c)) {
+      i++;
+    } else if (c === '"') {
+      let j = i + 1;
+      while (body[j] !== '"') j += body[j] === "\\" ? 2 : 1;
+      out += body.slice(i, j + 1);
+      i = j + 1;
+    } else if (c === "{" || c === "[") {
+      let j = i + 1;
+      while (space.test(body[j]!)) j++;
+      if (body[j] === (c === "{" ? "}" : "]")) {
+        out += c + body[j];
+        i = j + 1;
+      } else {
+        depth++;
+        out += c + pad(depth);
+        i++;
+      }
+    } else if (c === "}" || c === "]") {
+      depth--;
+      out += pad(depth) + c;
+      i++;
+    } else if (c === ",") {
+      out += "," + pad(depth);
+      i++;
+    } else if (c === ":") {
+      out += ": ";
+      i++;
+    } else {
+      let j = i;
+      while (j < body.length && !stop.test(body[j]!)) j++;
+      out += body.slice(i, j);
+      i = j;
+    }
+  }
+  return out;
+}
+
 export class FetchError extends LocalizedError {
   override name = "FetchError";
   constructor(message?: string | Msg, options?: ErrorOptions) {
@@ -366,9 +426,10 @@ export class WebFetcher {
     const doc = await this.fetchText(rawUrl, signal, req, "page");
     if (isJsonMime(doc.contentType.split(";")[0]?.trim() ?? "")) {
       if (mode === "rss") throw new FetchError(msg("net.fetch.notFeed"));
+      const text = prettyJson(doc.body, doc.truncated);
       return {
-        url: doc.url, kind: "article", title: "", description: "", text: doc.body.slice(0, maxChars),
-        items: [], images: [], truncated: doc.truncated || doc.body.length > maxChars,
+        url: doc.url, kind: "article", title: "", description: "", text: text.slice(0, maxChars),
+        items: [], images: [], truncated: doc.truncated || text.length > maxChars,
       };
     }
     if (mode !== "article") {

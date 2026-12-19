@@ -80,6 +80,8 @@ export interface HealthDeps {
   cooldowns?: () => ReadonlyArray<CooldownEntry>;
   hookStats?: () => ReadonlyArray<PluginHookStatEntry>;
   vaultIssues?: () => number;
+  /** Whether this process runs the instance's driver; a status left over from an earlier run says nothing then. */
+  channelRunning?: (instanceId: string) => boolean;
   now?: () => number;
 }
 
@@ -92,6 +94,8 @@ export const MAX_STALE_OVERRIDE_HINTS = 5;
 export const HOOK_DEGRADED_MIN_TIMED_OUT = 3;
 export const HOOK_DEGRADED_MIN_FAILED = 5;
 export const PAUSED_JOB_MIN_FAILURES = 3;
+/** A driver that has only just reported `reconnecting` is doing what a driver does after a blip: not a problem yet. */
+export const RECONNECT_GRACE_MS = 10_000;
 const MULTIMODAL_SLOT_SET: ReadonlySet<string> = new Set(MULTIMODAL_SLOTS);
 
 /** The low prompt-cache hint (DU-35): the slots it watches, and what counts as busy and as near zero. */
@@ -160,7 +164,14 @@ export function healthHints(deps: HealthDeps): HealthHint[] {
       hints.push({ code: "channel_problem", instanceId: instance.id, problem: problem.code, message: problem.message });
     }
     const state = instance.status?.state;
-    if (problems.length === 0 && (state === "reconnecting" || state === "error")) {
+    // The start of the streak (`since`), not the last report (`at`): a driver reports again on every retry.
+    const sinceRaw = instance.status?.since ?? instance.status?.at;
+    const reportedAt = typeof sinceRaw === "number" ? sinceRaw : null;
+    // `reconnecting` counts only while this process runs the driver and after it has lasted past the grace period;
+    // a stored status of an earlier run, or one that began a moment ago, is not a problem. `error` always counts.
+    const settled = state !== "reconnecting"
+      || ((deps.channelRunning?.(instance.id) ?? true) && (reportedAt === null || now - reportedAt >= RECONNECT_GRACE_MS));
+    if (problems.length === 0 && (state === "reconnecting" || state === "error") && settled) {
       const detail =
         typeof instance.status?.error === "string" && instance.status.error.trim()
           ? instance.status.error.trim()

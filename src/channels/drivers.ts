@@ -436,7 +436,14 @@ export class ChannelDriverRegistry {
       // A driver's status is shown in the console and may quote a platform error (an address with a token in it).
       const json = JSON.stringify(status, (_key, value: unknown) => (typeof value === "string" ? redact(value) : value));
       if (Buffer.byteLength(json) > MAX_STATUS_BYTES) return false;
-      this.repo.update(instanceId, { status: { ...(JSON.parse(json) as Record<string, unknown>), at: Date.now() } });
+      const next = JSON.parse(json) as Record<string, unknown>;
+      const now = Date.now();
+      // `since` is when the instance entered this state: a driver repeating `reconnecting` on every retry keeps
+      // the start of the streak (`at` moves with each report), so health can tell a blip from a channel that stays broken.
+      const previous = this.repo.get(instanceId)?.status;
+      const sameState = typeof next.state === "string" && previous?.state === next.state;
+      const carried = sameState ? [previous?.since, previous?.at].find((value): value is number => typeof value === "number") : undefined;
+      this.repo.update(instanceId, { status: { ...next, at: now, since: carried ?? now } });
       return true;
     } catch (err) {
       this.log?.warn("channel status was not saved", { instanceId, err });
