@@ -5,7 +5,7 @@ import { GoalEngine } from "./goals/engine";
 import { CommandRouter } from "./agent/commands";
 import { startFreshContext } from "./agent/fresh-context";
 import { InboundPipeline } from "./agent/inbound";
-import { createSnapshotFor, registerCoreTools } from "./agent/wiring";
+import { createApprovals, createSnapshotFor, registerCoreTools } from "./agent/wiring";
 import { AdminCache, AuthService, OwnerDirectory } from "./auth";
 import { OwnerPairing } from "./auth/pairing";
 import { announceFirstBoot, healthcheckUrl, loadMasterKeys, openStorage, probeHealth, runResetAdmin } from "./bootstrap";
@@ -482,12 +482,20 @@ async function main(): Promise<void> {
     // The engine is made further down; a notice is only ever sent once the service runs.
     removeNoticeLater: (scopeKey, ids) => groupRules.removeNoticeLater(scopeKey, ids) });
   accessGuide.register();
+  // The approval gate (V22-2): MCP tools on `askTools` and members' requests to the moderators (AD-6) run only once
+  // someone who may decide presses Approve; the buttons are persisted tokens and survive a restart.
+  const { approvals } = createApprovals({
+    actions, port, settings: repos.settings, auth, mcp, services: () => services, log,
+    scrub: (text) => redactOutbound(redact(text)),
+  });
+  services.approvals = approvals;
   // Self-learning (v0.6.2): the ledger, lessons, the fact write path, the skill lifecycle, the post-turn pipeline and
   // the reflection. "Available" means a request can be served, by the slot's own model or by its stand-in (`SLOT_FALLBACKS`).
   const learning = createLearning({
     repos,
     llm,
     slotAvailable: (slot) => llm.usable(slot),
+    searchAvailable: () => search.status().provider !== null,
     settings,
     port,
     actions,

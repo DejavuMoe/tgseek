@@ -57,6 +57,12 @@ const fields = z.strictObject({
   /** Remote tools switched off by the operator, whatever their hints. */
   disabledTools: z.array(toolName).max(500),
   /**
+   * Remote tools that are offered, but whose every call waits for an operator's approval by button
+   * (`ApprovalService`): the call runs only once approved, never in an unattended run. A destructive tool here still
+   * needs the dangerous-plugin switch and `ownerDmOnly`.
+   */
+  askTools: z.array(toolName).max(500),
+  /**
    * The server's resources may be read (read-only) by the knowledge-base source "MCP resources". Off by default;
    * resources never reach a tool or a prompt any other way.
    */
@@ -93,6 +99,7 @@ export const mcpServerConfigSchema = fields.extend({
   allowedWriteTools: fields.shape.allowedWriteTools.default([]),
   allowedDestructiveTools: fields.shape.allowedDestructiveTools.default([]),
   disabledTools: fields.shape.disabledTools.default([]),
+  askTools: fields.shape.askTools.default([]),
   resources: fields.shape.resources.default(false),
   proxyMode: fields.shape.proxyMode.default("inherit"),
   timeoutMs: fields.shape.timeoutMs.default(20_000),

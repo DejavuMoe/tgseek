@@ -54,6 +54,8 @@ const BY_NAME: Readonly<Record<string, CoreToolGroup>> = {
   schedule_followup: "core",
   chat_react: "core",
   user_resolve: "core",
+  // A member asking the moderators (AD-6): one call away, and offered only where a group switched it on.
+  mod_request: "core",
   [TOOL_LOAD]: "core",
   memory_list: "memory",
   memory_update: "memory",

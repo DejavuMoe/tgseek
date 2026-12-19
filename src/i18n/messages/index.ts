@@ -5,6 +5,7 @@
  */
 import { access } from "./access";
 import { api } from "./api";
+import { approval } from "./approval";
 import { channels } from "./channels";
 import { chat } from "./chat";
 import { connectors } from "./connectors";
@@ -23,11 +24,12 @@ import { stream } from "./stream";
 import { tools } from "./tools";
 import { verify } from "./verify";
 
-const AREAS = [access, api, channels, chat, connectors, digest, goals, jobs, learning, llm, misc, net, plugins, rules, search, skills, stream, tools, verify] as const;
+const AREAS = [access, api, approval, channels, chat, connectors, digest, goals, jobs, learning, llm, misc, net, plugins, rules, search, skills, stream, tools, verify] as const;
 
 export const ZH = {
   ...access.zh,
   ...api.zh,
+  ...approval.zh,
   ...channels.zh,
   ...chat.zh,
   ...connectors.zh,
@@ -50,6 +52,7 @@ export const ZH = {
 export const EN: Record<Key, string> = {
   ...access.en,
   ...api.en,
+  ...approval.en,
   ...channels.en,
   ...chat.en,
   ...connectors.en,
