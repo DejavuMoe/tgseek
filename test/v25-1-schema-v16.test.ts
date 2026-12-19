@@ -9,9 +9,8 @@ import { Runner } from "../src/scheduler/runner";
 import * as ssrf from "../src/web/ssrf";
 import { freshRepos, GROUP_SCOPE, OWNER_DM, silentLog } from "./helpers";
 
-// Public literal to exercise destination validation without DNS. Every request uses a stub transport.
 const provider: Provider = {
-  id: "p", protocol: "openai", baseUrl: "https://1.1.1.1/v1", apiKey: "never-print-this-key",
+  id: "p", protocol: "openai", baseUrl: "https://provider.invalid/v1", apiKey: "never-print-this-key",
   apiKeys: [], extraHeaders: {}, enabled: true, updatedAt: 0,
 };
 
@@ -43,6 +42,8 @@ test("model capabilities and probe history survive unrelated updates and stay on
   expect(providers.upsertModel(model)).toMatchObject({
     capabilities: { videoIn: true, resolutions: ["1K", "2K"], audioIn: false }, lastProbedAt: 2, lastProbeOk: false,
   });
+  providers.upsertModel({ ...model, capabilities: { videoIn: null, audioIn: null } });
+  expect(db.query("SELECT capabilities_json FROM provider_models").get()).toEqual({ capabilities_json: '{"resolutions":["1K","2K"]}' });
   providers.recordModelProbe("p", "m", true, 3);
   expect(providers.getModel("p", "m")).toMatchObject({ lastProbedAt: 3, lastProbeOk: true });
   expect(providers.upsertModel({ ...model, modelId: "n" })).toMatchObject({ capabilities: {}, lastProbedAt: null, lastProbeOk: null });
@@ -152,7 +153,7 @@ test("proxy routing and refusal both precede any local destination lookup", asyn
     expect((await probeProviderEndpoints(relay, send)).errors).toEqual({});
     expect(requests).toEqual(["models", "responses", "decisions", "files", "interactions"].map((key) => relay.baseUrl + "/" + key));
     requests.length = 0;
-    for (const baseUrl of ["file:///tmp", "https://user@relay.example", "https://relay.example?q", "https://relay.example/#x"]) {
+    for (const baseUrl of ["file:///tmp", "https://user@relay.example", "https://:pass@relay.example", "https://relay.example?q", "https://relay.example/#x"]) {
       await expect(probeProviderEndpoints({ ...relay, baseUrl }, send)).rejects.toThrow("Invalid provider address");
     }
     setLlmEgress(() => { throw new Error(provider.apiKey); });
@@ -162,6 +163,24 @@ test("proxy routing and refusal both precede any local destination lookup", asyn
   } finally {
     pin.mockRestore();
     setLlmEgress(null);
+  }
+});
+
+test("direct probes reach an operator's loopback gateway and stop at redirects", async () => {
+  const paths: string[] = [];
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+    const path = new URL(req.url).pathname;
+    paths.push(path);
+    if (path === "/v1/files") return Response.redirect(new URL("/redirected", req.url));
+    return new Response();
+  } });
+  try {
+    const result = await probeProviderEndpoints({ ...provider, baseUrl: server.url + "v1" });
+    expect(paths.sort()).toEqual(["/v1/decisions", "/v1/files", "/v1/interactions", "/v1/models", "/v1/responses"]);
+    expect(result.caps).toEqual({ models: true, decisions: true, interactions: true, responses: true });
+    expect(result.errors.files).toBeDefined();
+  } finally {
+    server.stop(true);
   }
 });
 
@@ -179,7 +198,6 @@ test("auth, transport and temporary errors leave support unknown and never expos
   expect(JSON.stringify(result)).not.toContain(provider.apiKey);
   let requests = 0;
   const send = async () => { requests++; return new Response(); };
-  await expect(probeProviderEndpoints({ ...provider, baseUrl: "http://127.0.0.1" }, send)).rejects.toThrow(/blocked/);
   await expect(probeProviderEndpoints(provider, send, AbortSignal.abort(provider.apiKey))).rejects.toThrow("Endpoint probe aborted");
   expect(requests).toBe(0);
 });

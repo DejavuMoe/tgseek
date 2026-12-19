@@ -40,18 +40,17 @@ export interface ModelRef {
   modelId: string;
 }
 
-const endpointFlag = z.boolean().nullable().optional();
+const optionalFlag = z.boolean().nullable().optional();
 export const endpointSchema = z.object({
-  chatCompletions: endpointFlag, responses: endpointFlag, decisions: endpointFlag,
-  interactions: endpointFlag, files: endpointFlag, audioSpeech: endpointFlag,
-  audioTranscriptions: endpointFlag, images: endpointFlag, embeddings: endpointFlag, models: endpointFlag,
+  chatCompletions: optionalFlag, responses: optionalFlag, decisions: optionalFlag,
+  interactions: optionalFlag, files: optionalFlag, audioSpeech: optionalFlag,
+  audioTranscriptions: optionalFlag, images: optionalFlag, embeddings: optionalFlag, models: optionalFlag,
 });
 export type ProviderEndpointCaps = z.infer<typeof endpointSchema>;
 
-const modelFlag = z.boolean().optional();
 export const extendedSchema = z.object({
-  audioIn: modelFlag, videoIn: modelFlag, interactions: modelFlag,
-  thoughtSignature: modelFlag, videoRead: modelFlag, multiTurnImage: modelFlag,
+  audioIn: optionalFlag, videoIn: optionalFlag, interactions: optionalFlag,
+  thoughtSignature: optionalFlag, videoRead: optionalFlag, multiTurnImage: optionalFlag,
   resolutions: z.array(z.string().trim().min(1).max(64)).max(64).optional(),
 });
 export type ModelExtendedCaps = z.infer<typeof extendedSchema>;
@@ -365,6 +364,8 @@ export class ProvidersRepo {
 
   upsert(p: ProviderInput): StoredProvider {
     const existing = this.get(p.id);
+    const resetCaps = existing && p.endpointCaps === undefined
+      && (existing.protocol !== p.protocol || existing.baseUrl !== p.baseUrl);
     const keys = (p.apiKeys ?? existing?.apiKeys ?? []).filter((key) => key && key !== p.apiKey);
     const apiKeys = [...new Set(keys)].slice(0, MAX_EXTRA_API_KEYS);
     if (existing) {
@@ -400,7 +401,7 @@ export class ProvidersRepo {
         api_key: p.apiKey,
         api_keys_json: JSON.stringify(apiKeys),
         extra_headers_json: JSON.stringify(p.extraHeaders),
-        endpoint_caps_json: JSON.stringify({ ...existing?.endpointCaps, ...sanitizeCaps(endpointSchema, p.endpointCaps) }),
+        endpoint_caps_json: resetCaps ? "{}" : JSON.stringify({ ...existing?.endpointCaps, ...sanitizeCaps(endpointSchema, p.endpointCaps) }),
         enabled: p.enabled ? 1 : 0,
         now: Date.now(),
       });
@@ -553,7 +554,10 @@ export class ProvidersRepo {
         kind: modelKind(kept("kind")),
         price_per_mchars: price(kept("pricePerMChars")),
         meta_source: m.metaSource ?? current?.metaSource ?? "manual",
-        capabilities_json: JSON.stringify({ ...current?.capabilities, ...sanitizeCaps(extendedSchema, m.capabilities) }),
+        capabilities_json: JSON.stringify(
+          { ...current?.capabilities, ...sanitizeCaps(extendedSchema, m.capabilities) },
+          (_, value) => value ?? undefined,
+        ),
         provider_id: m.providerId,
         model_id: m.modelId,
         display_name: m.displayName,

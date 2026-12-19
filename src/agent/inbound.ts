@@ -1174,7 +1174,7 @@ export class InboundPipeline {
     const persona = personaFor(repos.settings, scope.key);
     // Notes that do not depend on which history is shown; the reply notes are added per assembly.
     const annotations: string[] = [];
-    const mediaReply = mediaSessionReplyAnnotation(repos, scope.key, msg.replyTo?.messageId);
+    const mediaReply = mediaSessionReplyAnnotation(repos, scope.key, msg.replyTo?.messageId, t.caller.id);
     if (mediaReply) annotations.push(mediaReply);
     if (t.retryTurnId) annotations.push(`${RETRY_NOTE} ${indentBody(msg.text)}`);
     // A skill named in the transcript can be switched off while this turn waits in the queue.
