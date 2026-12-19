@@ -32,6 +32,7 @@ Everything the operator changes in the Web Admin Console after the service is up
 | `sandboxCodeAllowedHosts` | list of string (at most 253 characters) (at most 100) | `[]` | When full member access is off, allow only these hosts or strict subdomains (`*.example.org`). Empty or without Landlock ABI 4+ means offline. |
 | `sandboxEnv` | object | `{}` | Variables added to the environment of every sandbox command, owners' and members' alike (a package index, a time zone). Never a secret: a value that carries a registered secret is refused. |
 | `sandboxToolboxMaxGiB` | number (0.5 to 500) | `10` | Total size cap of the toolbox (`<DATA_DIR>/sandbox/toolbox`), in GiB. An installation that would pass it is refused with the largest and least used tools listed; nothing is ever removed automatically. |
+| `sandboxTmpRetentionDays` | integer (0 to 365) | `7` | Days to retain files in the owner's managed tmp/. Zero disables automatic pruning. |
 | `sandboxMaxProcs` | integer (16 to 4096) | `512` | Processes and threads one owner command may have at once. |
 | `sandboxMaxCpuSec` | integer (10 to 14400) | `1200` | CPU time all processes of one owner command may use together, in seconds. |
 | `sandboxMaxMemMiB` | integer (256 to 32768) | `2048` | Private memory all processes of one owner command may hold together, in MiB. |

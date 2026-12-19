@@ -2,7 +2,7 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `v0.6.27` released on `master`, schema `v16` (`tgseek.sqlite`, provider and model capabilities, probe history and media sessions). `@tgseek/sdk` and `create-tgseek-plugin` are at `2.8.0` (§4.1). The official plugins live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins); its `marketplace.json` lists their versions.
+> **Current baseline**: `v0.6.28` released on `master`, schema `v16` (`tgseek.sqlite`, provider and model capabilities, probe history and media sessions). `@tgseek/sdk` and `create-tgseek-plugin` are at `2.8.0` (§4.1). The official plugins live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins); its `marketplace.json` lists their versions.
 >
 > **Checks every release passes**: `pnpm run build:ui` · `pnpm run typecheck` · `pnpm test` · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run release:check` · in `plugins/`: `bun test` and `build-plugins.ts --check`.
 >
@@ -475,9 +475,11 @@ Released on 2026-12-20 against `v0.6.26`. Schema `v16` stays unchanged.
 
 ### 2.7 `v0.6.28` — Sandbox File Manager Overhaul
 
-- [ ] Separate an explicitly managed `tmp/` in the owner workspace from persistent files. Daily housekeeping expires temporary files according to `sandboxTmpRetentionDays`. Leave existing unmanaged directories and the runtime’s `.tmp/` alone.
-- [ ] Add multi-select checkboxes and preview the files before batch deletion. Recheck each path, reject links and protected paths, and record the administrator’s action and its outcome. Keep the all-workspaces view read-only.
-- [ ] Make the dotfile count a toggle that works even when every match is hidden. Distinguish matches, hidden entries and visible entries, and flag a truncated listing.
+Released on 2026-12-20 against `v0.6.27`. Schema `v16` stays unchanged.
+
+- [x] Separate an explicitly managed `tmp/` in the owner workspace from persistent files. Daily housekeeping expires temporary files according to `sandboxTmpRetentionDays`, with upgrade-safe adoption, `ctimeMs`-aware retention and safe invalidation after snapshot restore or workspace reset.
+- [x] Add guarded owner-only file management APIs with containment, symlink and no-clobber protections, ETag concurrency, operation locks and administrator audit records. Add multi-select move and confirmation-protected deletion with previews, while keeping the all-workspaces view read-only.
+- [x] Make the dotfile count a unified interactive toggle that works when every match is hidden, and provide accurate match and visibility counts. Add the `tmp/` status bar and retention setting to the Web Admin Console.
 
 ### 2.8 `v0.6.29` — Unified Console Icon System & Motion Polish
 

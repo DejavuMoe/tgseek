@@ -6,6 +6,27 @@
 
 ## [Unreleased]
 
+## [v0.6.28] - 2026-12-20
+
+沙盒文件管理器改造已完成。数据库结构沿用 `v16`，`@tgseek/sdk` 和 `create-tgseek-plugin` 仍为 `2.8.0`。
+
+### 新增
+
+- **受管理的临时文件。** 所有者工作区中的 `tmp/` 现在与持久工作区分开。旧版已有的 `owner/tmp/` 文件在明确采用之前仍保持未管理状态。管理条目计算保留期限时使用 `ctimeMs`，因此解包或移动后的文件会获得完整的新保留期。恢复快照和重置工作区都会安全地使管理状态失效。
+- **临时文件保留。** 新设置 `sandboxTmpRetentionDays` 的范围是 `0..365`，默认值为 `7`，设为 `0` 时关闭自动清理。每日 housekeeping 会分块处理，即使条目超过 5,000 个也保持有界，并为仅所有者可用的助手提示提供说明。
+- **受保护的文件管理 API。** 仅所有者可用的 `POST /api/sandbox/files/{delete,move,clean-temp,adopt-tmp}` 会执行路径 containment、`O_NOFOLLOW` 符号链接安全检查、Linux `renameat2(RENAME_NOREPLACE)` 防覆盖移动、ETag 乐观并发控制、前台/后台/快照锁排他，以及写在命令可写工作区之外的轮换式 `0600` 管理员审计 JSONL。
+- **沙盒文件控制台。** Web 管理控制台新增 `tmp/` 状态栏，提供启用、采用、打开、清理过期文件和 dry-run 预览，显示文件与文件夹数量。Temp、Saved 和 System 徽章显示过期倒计时。多选支持受保护的批量移动和需确认的批量删除，过期清理后保留仍存在的文件预览。点文件控制改为一个交互式 `aria-pressed` 开关并显示准确计数，设置中也可调整 `sandboxTmpRetentionDays`。
+
+### 配置变更
+
+- `compose.yaml` 无变更。
+- `.env.example` 固定到新镜像。固定版本部署请先更新 `.env` 里的 `TGSEEK_VERSION`，再拉取镜像并重建容器。
+
+```diff
+-TGSEEK_VERSION=v0.6.27
++TGSEEK_VERSION=v0.6.28
+```
+
 ## [v0.6.27] - 2026-12-20
 
 实时多模态修复、控制台细节和核心整治已完成。数据库结构沿用 `v16`，`@tgseek/sdk` 和 `create-tgseek-plugin` 仍为 `2.8.0`，官方 `plugins/` 指针更新到 `3a1e548`，并用 `feed-watch` 替代已退役的 `release-watch` 和 `rss-watch`。
