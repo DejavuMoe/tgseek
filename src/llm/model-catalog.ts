@@ -266,7 +266,7 @@ const has = (row: CatalogRow | undefined, letter: string): boolean | undefined =
 export function modelCapabilities(
   provider: { id: string; protocol: Protocol | string },
   modelId: string,
-  row?: Partial<ModelMeta> & Partial<Pick<ProviderModel, "supportsVision" | "contextWindow" | "maxOutputTokens">> | null,
+  row?: Partial<ModelMeta> & Partial<Pick<ProviderModel, "supportsVision" | "contextWindow" | "maxOutputTokens" | "capabilities">> | null,
   listedVision?: boolean | null,
 ): ModelCapabilities {
   const kind = row?.kind ?? mediaKindOf(modelId) ?? "chat";
@@ -283,8 +283,8 @@ export function modelCapabilities(
     || (provider.protocol === "openai-responses" && /(?:^|\/)gpt-6\.3-astra(?:-|$)/.test(id))
   );
   return {
-    audioIn: nativeAv,
-    videoIn: nativeAv,
+    audioIn: row?.capabilities?.audioIn ?? nativeAv,
+    videoIn: row?.capabilities?.videoIn ?? nativeAv,
     vision,
     documents: row?.supportsDocuments ?? (kind === "chat" && (has(family, "d") ?? nameSaysDocuments(modelId))),
     tools: row?.supportsTools ?? (kind === "chat" && (has(family, "t") ?? true)),

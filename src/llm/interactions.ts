@@ -84,7 +84,9 @@ export async function requestInteraction(
 ) {
   const model = modelId.replace(/^models\//, "");
   const { imageConfig, input, response_modalities, generation_config, previous_interaction_id } = request;
-  if ((!replay || previous_interaction_id) && effectiveEndpointCaps(provider).interactions !== false) {
+  const savedModel = repos.providers.getModel(provider.id, modelId);
+  if ((!replay || previous_interaction_id) && savedModel?.capabilities.interactions !== false
+    && effectiveEndpointCaps(provider).interactions !== false) {
     // Google's 2026-05-20 revision moved image options into response_format. Compatible gateways still use modalities.
     const format = native(provider) ? {
       response_format: response_modalities.map((type) => type === "image" ? { type, ...imageConfig } : { type }),

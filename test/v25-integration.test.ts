@@ -7,6 +7,7 @@ import { ActionTokenStore } from "../src/format/action-tokens";
 import { t } from "../src/i18n";
 import { setLlmEgress } from "../src/llm/adapters/http";
 import { effectiveEndpointCaps, noteEndpointUnsupported } from "../src/llm/endpoint-caps";
+import { requestInteraction } from "../src/llm/interactions";
 import { LlmRegistry } from "../src/llm/registry";
 import { PlaybookRegistry } from "../src/playbooks";
 import { SecretsVault } from "../src/secrets/vault";
@@ -27,6 +28,45 @@ function fixture() {
   cleanup.push(() => repos.db.close());
   return repos;
 }
+
+const gemini = { id: "g", protocol: "gemini", baseUrl: "https://g.invalid", apiKey: "test", extraHeaders: {}, enabled: true } as const;
+const model = { providerId: gemini.id, displayName: "", protocol: null, baseUrl: null, supportsVision: null, enabled: true };
+
+test("saved audio and video flags override both native and unknown model defaults", () => {
+  const repos = fixture();
+  const provider = repos.providers.upsert(gemini);
+  const llm = new LlmRegistry(repos, silentLog);
+  for (const [modelId, native] of [["gemini-2.5-flash", true], ["custom", false]] as const) {
+    expect(llm.capabilities(provider, modelId)).toMatchObject({ audioIn: native, videoIn: native });
+    const capabilities = { audioIn: !native, videoIn: !native };
+    repos.providers.upsertModel({ ...model, modelId, capabilities });
+    expect(llm.capabilities(provider, modelId)).toMatchObject(capabilities);
+  }
+});
+
+test("a model can bypass Interactions without disabling it for its provider", async () => {
+  const repos = fixture();
+  const provider = repos.providers.upsert({ ...gemini, endpointCaps: { interactions: true } });
+  const modelId = "custom";
+  repos.providers.upsertModel({ ...model, modelId, capabilities: { interactions: false } });
+  const paths: string[] = [];
+  await requestInteraction(repos, { provider, modelId, ...SLOT_DEFAULTS.chat }, {
+    input: [{ type: "text", text: "draw" }], response_modalities: ["image"],
+  }, async (path) => {
+    paths.push(path);
+    return { candidates: [{ content: { parts: [{ inlineData: { data: "QQ==" } }] } }] };
+  });
+  expect(paths).toEqual(["models/custom:generateContent"]);
+  expect(repos.providers.get(provider.id)?.endpointCaps.interactions).toBeTrue();
+});
+
+test("a changed host or protocol keeps only the explicitly supplied endpoint flags", () => {
+  const { providers } = fixture();
+  providers.upsert({ ...gemini, endpointCaps: { files: false } });
+  const moved = { ...gemini, baseUrl: "https://other.invalid" };
+  expect(providers.upsert({ ...moved, endpointCaps: { interactions: true } }).endpointCaps).toEqual({ interactions: true });
+  expect(providers.upsert({ ...moved, protocol: "openai", endpointCaps: { responses: false } }).endpointCaps).toEqual({ responses: false });
+});
 
 test("a Files 404 persists across fresh registries and suppresses the next video upload", async () => {
   const repos = fixture();
