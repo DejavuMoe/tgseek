@@ -2,7 +2,7 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `v0.6.17` released on `master`, schema `v14` (`tgseek.sqlite`; `v14` adds scheduled-run integrity, DU-108 to DU-114). `@tgseek/sdk` and `create-tgseek-plugin` stay at `2.5.0` (§4.1). The official plugins live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins); its `marketplace.json` lists their versions.
+> **Current baseline**: `v0.6.18` released on `master`, schema `v14` (`tgseek.sqlite`; `v14` adds scheduled-run integrity, DU-108 to DU-114). `@tgseek/sdk` and `create-tgseek-plugin` stay at `2.5.0` (§4.1). The official plugins live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins); its `marketplace.json` lists their versions.
 >
 > **Checks every release passes**: `pnpm run build:ui` · `pnpm run typecheck` · `pnpm test` · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run release:check` · in `plugins/`: `bun test` and `build-plugins.ts --check`.
 >
@@ -293,11 +293,11 @@ What the reviews found and what was done about it:
 
 Small things noticed on the way and not done (none blocks a release):
 
-- `/retry` after `/skill` repeats the request without the note that names the skill; `/retry` could count as a sign that the earlier answer missed (the learning pipeline already marks a rephrased request).
+- [x] `v0.6.18` `/retry` after `/skill` keeps the note that names the skill, checked again when the turn starts (a skill switched off while the request waited is dropped with a notice), and `/retry` within five minutes counts as a sign that the earlier answer missed, without the rephrase test.
 - `/new` in a direct chat with topics cuts the lane of the whole chat but the summary of the current topic only.
-- A member's sandbox command that ends over its quota without a limit report throws before it is recorded (found while reviewing #114; older than DU-63).
+- [x] `v0.6.18` A member's sandbox command that ends over its disk quota is recorded in `sandbox_runs` with `limit/disk` and its real exit code.
 - In learning mode `auto`, a skill the owner switched back on after an automatic retirement is retired again the next night while it keeps failing (found while reviewing #113).
-- A one-time job paused in the middle of its run and then cut off by a kill of the process keeps the mark of that run: the first time it is switched on again it is closed as interrupted, the second time it runs. A one-time job moved to another conversation in the middle of its run gets its notice in the old conversation, where **Run again** is refused (found while reviewing DU-62).
+- [x] `v0.6.18` A one-time job paused in the middle of its run and cut off by a restart is closed as interrupted at startup, so switching it on again answers `closed_missed` and only its creator's **Run again** repeats it. A notice of an interrupted one-time job that was moved, given to someone else or deleted carries no **Run again** button and says why.
 - [x] `v0.6.14` A Claude model asked for adaptive thinking is sent no temperature, so a slot's reasoning effort and `/think` no longer make those turns fail.
 - [x] In `v0.6.13` the conversation drawer sets the same reasoning effort as `/think`.
 - [x] `v0.6.14` Tests drive `/skill` listing and invocation through the real `SkillManager` with SQLite and plugin scopes.
@@ -376,7 +376,7 @@ Small things noticed on the way and not done (none blocks a release):
 
 **Not yet looked at**
 
-- [x] **DU-80 · Read-only audits**, the way DU-8 and DU-9 were found. `v0.6.14` The functional audits of the plugin engine and SDK facade (`src/plugins/`, `src/sdk/`; DU80-01 to DU80-15, two-phase revocation of retained handles) and of the console backend (WA-01 to WA-20) are done and fixed with regression tests. A security penetration test and the live-platform checks stay separate. **Done on 2026-12-15**: the rest of memory, the knowledge base, MCP and the console API. Fixed at once: quadratic patterns in the knowledge-base converters and chunker, line breaks of a stored memory in the prompt, a stdio MCP server starting a Python from the sandbox-writable toolbox (removed; see DU-82), a channel's status stored unmasked, `allowPrivateNetwork` skipping the proxy for a public address, an approved destructive MCP tool losing its guard when the server drops the hint. Left open as DU-82 to DU-86.
+- [x] **DU-80 · Read-only audits**, the way DU-8 and DU-9 were found. `v0.6.14` The functional audits of the plugin engine and SDK facade (`src/plugins/`, `src/sdk/`; DU80-01 to DU80-15, two-phase revocation of retained handles) and of the console backend (WA-01 to WA-20) are done and fixed with regression tests. A security penetration test and the live-platform checks stay separate. **Done on 2026-12-15**: the rest of memory, the knowledge base, MCP and the console API. Fixed at once: quadratic patterns in the knowledge-base converters and chunker, line breaks of a stored memory in the prompt, a stdio MCP server starting a Python from the sandbox-writable toolbox (removed; see DU-82), a channel's status stored unmasked, `allowPrivateNetwork` skipping the proxy for a public address, an approved destructive MCP tool losing its guard when the server drops the hint. Left open as DU-82 to DU-86. `v0.6.18` The functional audit of all 14 official plugins (`DejavuMoe/tgseek-plugins`) is done: 58 defects fixed with regression tests (518 plugin tests), together with the core follow-ups CV-01 to CV-07 and OP-41.
 - [ ] **DU-82 · A stdio MCP server through the sandbox launcher.** An MCP child runs as the service user with no confinement. Run it through the launcher (Landlock, its own working directory, the proxy forwarder); only then may it use a Python from the toolbox again.
 - [x] **DU-83 · Knowledge-base quotas per conversation.** The 50,000-chunk cap is install-wide, so one conversation can use it up, and an edit that would pass the cap clears the document's old chunks (`src/kb/index.ts`). Give each scope a share, and keep the old chunks when the new ones do not fit. **Done:** a conversation may hold a fifth of the limit (the whole of a limit up to 1 000), `global` only the limit; a version that does not fit leaves the indexed one searchable.
 - [x] **DU-84 · One copy of the `global` vectors.** The knowledge-base vector cache copies every `global` vector for each conversation that searches (`src/kb/index.ts`). Share them. **Done:** vectors are cached per scope, `global` once; a write drops only its own scope.

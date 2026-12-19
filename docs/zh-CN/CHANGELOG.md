@@ -6,6 +6,48 @@
 
 ## [Unreleased]
 
+## [v0.6.18] - 2026-12-19
+
+### 修复
+
+- **核心并发与通道生命周期**（CV-01 至 CV-07、OP-41）：
+  - `tgseek-pkg` 的下载改用能感知错误的管道：打开、写入、排空或收尾失败时立即返回 `PkgError`，关闭后删除写了一半的文件，不再留下未捕获的错误（CV-01）。
+  - 通道实例停止或被替换时，其启动回调随之作废，迟到的回调不会在 `stop()` 之后触发，也不会改动 `lastInboundAt`（CV-02）。驱动在启动期间上报的状态（例如带二维码的 `awaiting_qr`）会被保留，不再被 `registered` 覆盖（CV-04）。构建后在校验或注册阶段被拒绝的适配器只会被 `stop()` 一次，其路由会完整回滚（CV-05）。
+  - 目标在异步权限检查之后重新读取最新记录，期间被取消或删除的目标不会再变回 `paused`；计时运行期间修改文字或活跃时段仍会推进 `nextWakeAt`，因为只有 `status`、`nextWakeAt`、`cadenceMin` 和 `eventTrigger` 算作调度变化（CV-03）。
+  - 语义回填会记录正在生成向量的 id，同一条目不会被重复嵌入或保存，而运行期间发生的变更仍会触发下一轮（CV-06）；5,000 条的队列上限在分页循环里的每次插入时都会检查（CV-07）。
+  - `composeChannelAdapter` 会转发驱动可选的 `setCommands`，Telegram 的命令菜单又能正常发布和清除（OP-41）。
+  - 移除五个未使用的内部声明（`HEALTH_HINT_CODES`、`SECRET_CONSUMER_KINDS`、`PlaybookRegistry.unregister`、`ConsolidationRunsRepo.list` 和 `pruneOlderThan`）。
+- **工具、记录与记忆**：
+  - `sys_inspect_chats` 按结构限制列表的标题和条目、详情的配置和消息，输出始终是 32,000 字符以内的合法 JSON；过大的 `config` 会先被压缩，再裁剪消息、记忆和访问规则。
+  - 超过大小上限被截断的工具记录仍是合法的 `ToolAudit`：按 UTF-8 字节分阶段截断，即使有 400 多个 MCP 工具也保留 `calls`；旧的截断记录在读取时修复，损坏的 `audit_json` 读作 `null`，不再让页面出错；控制台的工具记录视图能容忍缺失字段。
+  - 自动提取的 `UPDATE` 或 `SUPERSEDE` 目标已变化或消失时，这条事实会作为新记忆保存，不再被丢掉（MK-03 后续）。
+  - 正在移除的同步源返回 `409` 和专用代码 `KB_SOURCE_REMOVING`（MK-08 后续）。
+  - 英文的工作区快照上限提示更简短。
+- **日常使用**：
+  - 五分钟内的 `/retry` 算作“之前的回答没答好”的信号，不再要求换种说法；原 `/skill` 请求指定的技能会在回合开始时再次检查，请求排队期间被关闭的技能会被去掉并发出通知。
+  - 成员的沙箱命令让工作区超出磁盘配额时，会记入 `sandbox_runs`，带 `limit/disk` 和真实的退出码。
+  - 运行中被暂停、又被重启打断的一次性任务会在启动时按“被打断”关闭：再次启用会得到 `closed_missed`，只有创建者的**重新运行**能再跑一次。
+  - 被移到其他会话、换了创建者或已删除的一次性任务，其中断通知不再带**重新运行**按钮，并说明原因。
+- **测试**：行为与集成测试让目标核心模块的覆盖率达到 95–100 %（其中 `harden`、`keyfile`、`wiring`、工具审计和 `tool-audits` 为 100 %，`system` 99.82 %，`socks` 99.66 %，`job-runner` 99.45 %，`routes` 98.44 %，`inbound` 97.73 %，`runner` 97.56 %，`agent-routes` 95.95 %，`index` 95.24 %），`web-admin-du80` 和 `plugin-hardening` 里两处不稳定的等待改为确定性同步。
+- **官方插件**（`plugins/` 从 `f63f1e9` 到 `ab9ab08`；全部 14 个插件共修复 58 个缺陷，OP-01 至 OP-59，插件测试 518 个）。请在**插件 → 已安装**中更新：
+  - `kb-sync` `1.0.2`：sitemap、GitHub 目录树或 Notion 列表读不完整时整次运行失败，不会误删本地文档；按查询哈希命名的路径保持稳定并按运行轮换；Notion 的 `429` 在截止余量内遵守 `Retry-After`。
+  - `webhook-ingress` `1.0.4`：按动作记录重试并带两分钟的待处理租约，历史按 UTF-8 字节限长，HMAC 在原始字节上校验（包括 BOM），多条目去重，编辑会清除回执。
+  - `http-json-watch` `2.0.2` 按类型对值做哈希；`github-watch` `2.1.2` 统一大小写，只凭证据确认。
+  - `feed-watch` `1.0.3`、`release-watch` `2.0.2` 和 `rss-watch` `2.0.2`：发布列表跨页翻取，翻页边界缓存按基线锚点区分且只在跳过的运行中保留；完整 GUID 参与哈希，旧状态升级时去重；比较范围为最近 500 条。**升级说明**：RSS 和 Atom 文档改为严格按 XML 校验（接受 `DOCTYPE` 和 Unicode 组合字符），格式不正确的订阅源会让本次运行失败，而不是只读取一部分。
+  - 通道驱动 `channel-discord` `2.2.1`、`channel-feishu` `2.2.0`、`channel-onebot` `2.1.1`、`channel-slack` `2.2.1`、`channel-telegram` `2.8.1`、`channel-wecom` `2.1.0`、`channel-weixin` `2.0.2`：响应按流式字节上限读取，启动可安全中止，重连按稳定会话退避，私聊预览在链接、表格和截断情况下的采用方式一致。
+  - Discord 使用原生的定时禁言，解除禁言时按正确顺序处理角色，按消息标记语音并能恢复网关。飞书在明确被拒绝时回退，返回 `ChannelToolResult`，监测漏掉的 pong，并处理 `429` 和令牌刷新。Slack 以 `(channel, ts)` 标识消息，精确匹配 `<@ID>` 提及，并遵守禁言到期时间。Telegram 显式地从图片回退，保持连续的更新偏移并能从毒消息恢复，原生工具返回 `ChannelToolResult`，`draftUnsupported` 按范围生效。企业微信会清理套接字，固定草稿，返回 `ChannelToolResult`，在应用模式下校验 `errcode 0`，并能发送文档。微信对回复上下文限量并设过期（迁移 2.0.1 的状态），严格检查响应封装，并能发送文档。
+  - **升级说明**：`channel-onebot` 的反向 WebSocket 只认当前这一代连接，路由缓存持久且有上限；对既不是已加入的群、也不是好友的目标**直接拒绝**，不再当作私聊发送；非零的 `group_all_shut`（NapCat 为 `-1`）视为全员禁言，并检查 HTTP 状态码。`channel-feishu` `2.2.0` 和 `channel-wecom` `2.1.0` 需要核心 `v0.6.13` 或更新版本。
+
+### 配置变更
+
+- `compose.yaml` 无变更。数据库结构仍为 `v14`，`@tgseek/sdk` 和 `create-tgseek-plugin` 仍为 `2.5.0`，`plugins/` 版本从 `f63f1e9` 更新到 `ab9ab08`。没有新的运行时设置。
+- `.env.example` 更新镜像标签。固定版本的部署请先更新 `.env` 中的 `TGSEEK_VERSION`，再拉取镜像并重建容器。
+
+```diff
+-TGSEEK_VERSION=v0.6.17
++TGSEEK_VERSION=v0.6.18
+```
+
 ## [v0.6.17] - 2026-12-19
 
 ### 修复
