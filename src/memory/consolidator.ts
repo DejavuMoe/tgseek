@@ -27,11 +27,12 @@ import type { ConsolidationMode, ConsolidationSource } from "../db/repo/consolid
 import { MEMORY_CATEGORIES, normalizeFact, type Memory } from "../db/repo/memories";
 import { createHash } from "node:crypto";
 import { UNTRUSTED_DATA_RULE } from "../llm/prompts";
-import { parseJsonAnswer } from "../llm/structured";
+import { generateStructured, parseJsonAnswer } from "../llm/structured";
+import { isContextOverflowError } from "../llm/tokens";
 import type { LlmClient } from "../llm/types";
 import { isProfileScopeKey } from "../scope";
 import { TaskTracker } from "../util/tasks";
-import type { Logger } from "../logger";
+import { redact, type Logger } from "../logger";
 import { MEMORY_NOTE_MAX_CHARS, type CuratedNotes } from "./notes";
 
 export const GLOBAL_SCOPE_KEY = "global";
@@ -48,9 +49,14 @@ export const MEMORY_NOTE_MIN_MEMORIES = 8;
 const MEMORY_NOTE_INPUT_MEMORIES = 60;
 /** A scope needs at least this many unreviewed non-pinned memories before the LLM pass runs. */
 export const LLM_CONSOLIDATION_MIN = 15;
-/** Memories shown to the model per scope and pass. */
-const LLM_BATCH = 80;
+/** Memories shown to the model per scope and batch. */
+export const LLM_BATCH = 25;
+/** Maximum LLM merge batches drained for one scope per consolidation run. */
+export const MAX_BATCHES_PER_SCOPE = 3;
+/** A failed batch larger than this is split in half and retried once. */
+const SPLIT_MIN_CANDIDATES = 8;
 const MAX_FACT_CHARS = 300;
+const MAX_FAILURE_REASON_CHARS = 200;
 
 export interface ConsolidationReport {
   scopes: number;
@@ -66,6 +72,8 @@ export interface ConsolidationReport {
   /** `MEMORY.md` notes rewritten. */
   notes?: number;
   failedScopes?: number;
+  /** Concise scrubbed failure reason per failed scope (absent when no scope failed). */
+  failureReasons?: Record<string, string>;
 }
 
 export interface ConsolidateOptions {
@@ -282,14 +290,20 @@ export function applyMergePlan(repos: Repos, scopeKey: string, candidates: reado
  * Reviewed memories that resemble an unreviewed one, so a new fact can be
  * merged with (or replace) something the conversation has known for months.
  */
-function reviewedNeighbours(repos: Repos, scopeKey: string, candidates: readonly Memory[], now: number): Memory[] {
+function reviewedNeighbours(
+  repos: Repos,
+  scopeKey: string,
+  candidates: readonly Memory[],
+  now: number,
+  limit = LLM_BATCH,
+): Memory[] {
   const taken = new Set(candidates.map((m) => m.id));
   const out: Memory[] = [];
   for (const candidate of candidates) {
-    if (out.length >= LLM_BATCH) break;
+    if (out.length >= limit) break;
     let added = 0;
     for (const hit of repos.memories.related(scopeKey, candidate.fact, NEIGHBOURS_PER_MEMORY + 3, now)) {
-      if (added >= NEIGHBOURS_PER_MEMORY) break;
+      if (added >= NEIGHBOURS_PER_MEMORY || out.length >= limit) break;
       // A rule is never shown to the model (DU-77), and takes no neighbour's place.
       if (hit.pinned || hit.category === "rule" || taken.has(hit.id) || hit.consolidatedAt === null) continue;
       if ((hit.targetUserId ?? "") !== (candidate.targetUserId ?? "")) continue;
@@ -349,6 +363,46 @@ export async function refreshMemoryNote(repos: Repos, scopeKey: string, opts: Co
   return true;
 }
 
+type MergeFailureKind = "truncated" | "schema_invalid" | "parse_invalid" | "context_overflow";
+
+type MergeBatchOutcome =
+  | { ok: true }
+  | { ok: false; kind: MergeFailureKind; detail: string; finishReason?: string; candidateCount: number };
+
+function scrubReason(text: string, scrub?: (text: string) => string): string {
+  const cleaned = redact(scrub ? scrub(text) : text).replace(/\s+/g, " ").trim();
+  const chars = [...cleaned];
+  return chars.length <= MAX_FAILURE_REASON_CHARS ? cleaned : `${chars.slice(0, MAX_FAILURE_REASON_CHARS - 1).join("")}…`;
+}
+
+function recordScopeFailure(
+  report: ConsolidationReport,
+  scopeKey: string,
+  reason: string,
+  scrub?: (text: string) => string,
+): string {
+  const clean = scrubReason(reason, scrub);
+  report.failureReasons ??= {};
+  if (!Object.hasOwn(report.failureReasons, scopeKey)) {
+    report.failedScopes = (report.failedScopes ?? 0) + 1;
+    report.failureReasons[scopeKey] = clean;
+  }
+  return clean;
+}
+
+function classifyStructuredFailure(outcome: { reason: string; result: { finishReason?: string } }): {
+  kind: Exclude<MergeFailureKind, "context_overflow">;
+  detail: string;
+} {
+  if (outcome.result.finishReason === "length") {
+    return { kind: "truncated", detail: `truncated (finishReason=length): ${outcome.reason}` };
+  }
+  if (outcome.reason.includes("did not match the required shape")) {
+    return { kind: "schema_invalid", detail: `schema_invalid: ${outcome.reason}` };
+  }
+  return { kind: "parse_invalid", detail: `parse_invalid: ${outcome.reason}` };
+}
+
 /**
  * Full consolidation: the deterministic pass for every scope, then (with
  * `llm`) the LLM pass for conversations with at least `minForLlm` unreviewed
@@ -367,48 +421,94 @@ export async function consolidateMemories(repos: Repos, opts: ConsolidateOptions
       if (await refreshMemoryNote(repos, scopeKey, opts, now)) report.notes = (report.notes ?? 0) + 1;
     } catch (err) {
       if (opts.signal?.aborted) break;
-      report.failedScopes = (report.failedScopes ?? 0) + 1;
-      opts.log?.warn("memory consolidation failed", { scopeKey, err });
+      const raw = err instanceof Error ? err.message : String(err);
+      const reason = recordScopeFailure(report, scopeKey, raw || "unknown error", opts.scrub);
+      opts.log?.warn("memory consolidation failed", { scopeKey, reason, err });
     }
   }
   return report;
 }
 
-async function mergeScope(
-  repos: Repos, scopeKey: string, opts: ConsolidateOptions, minForLlm: number, now: number, report: ConsolidationReport,
-): Promise<void> {
-  const pending = repos.memories
-    .listForConsolidation(scopeKey, 5000, now)
-    .filter((m) => m.consolidatedAt === null);
-  // DU-77: rules are not shown to the model. They count as reviewed at once, so they never hold up the batch.
-  for (const m of pending) if (m.category === "rule") repos.memories.markConsolidated(m.id, undefined, now);
-  const candidates = pending.filter((m) => m.category !== "rule").slice(-LLM_BATCH);
-  if (candidates.length === 0) return;
-  const neighbours = reviewedNeighbours(repos, scopeKey, candidates, now);
-  if (opts.manual && candidates.length + neighbours.length === 1) {
-    repos.memories.markConsolidated(candidates[0]!.id, undefined, now);
-    return;
-  }
-  if (!opts.llm || candidates.length < minForLlm) return;
-  const res = await opts.llm.generate({
-    slot: "digest",
-    purpose: "learning",
-    scopeKey,
-    sessionKey: `consolidate:${scopeKey}`,
-    messages: [
-      { role: "system", content: CONSOLIDATION_PROMPT },
-      { role: "user", content: [...neighbours.map((m) => memoryLine(m, true)), ...candidates.map((m) => memoryLine(m))].join("\n") },
-    ],
-    jsonMode: true,
-    abortSignal: opts.signal,
-  });
+async function retrySplitBatch(
+  repos: Repos,
+  scopeKey: string,
+  candidates: readonly Memory[],
+  opts: ConsolidateOptions,
+  now: number,
+  report: ConsolidationReport,
+): Promise<MergeBatchOutcome> {
+  const mid = Math.ceil(candidates.length / 2);
+  const first = await mergeBatch(repos, scopeKey, candidates.slice(0, mid), opts, now, report, false);
   opts.signal?.throwIfAborted();
-  const plan = parseMergePlan(res.text);
-  if (!plan) {
-    report.failedScopes = (report.failedScopes ?? 0) + 1;
-    opts.log?.warn("memory consolidation: invalid model output", { scopeKey });
-    return;
+  const second = await mergeBatch(repos, scopeKey, candidates.slice(mid), opts, now, report, false);
+  if (!first.ok) return first;
+  if (!second.ok) return second;
+  return { ok: true };
+}
+
+async function mergeBatch(
+  repos: Repos,
+  scopeKey: string,
+  candidates: readonly Memory[],
+  opts: ConsolidateOptions,
+  now: number,
+  report: ConsolidationReport,
+  allowSplit: boolean,
+): Promise<MergeBatchOutcome> {
+  const llm = opts.llm!;
+  const neighbourLimit = allowSplit ? LLM_BATCH : Math.min(LLM_BATCH, candidates.length);
+  const neighbours = reviewedNeighbours(repos, scopeKey, candidates, now, neighbourLimit);
+  let outcome: Awaited<ReturnType<typeof generateStructured<typeof MergePlanSchema>>>;
+  try {
+    outcome = await generateStructured(
+      llm,
+      {
+        slot: "digest",
+        purpose: "learning",
+        scopeKey,
+        sessionKey: `consolidate:${scopeKey}`,
+        reasoningEffort: "off",
+        messages: [
+          { role: "system", content: CONSOLIDATION_PROMPT },
+          { role: "user", content: [...neighbours.map((m) => memoryLine(m, true)), ...candidates.map((m) => memoryLine(m))].join("\n") },
+        ],
+        abortSignal: opts.signal,
+      },
+      MergePlanSchema,
+    );
+  } catch (err) {
+    if (opts.signal?.aborted || !allowSplit || candidates.length <= SPLIT_MIN_CANDIDATES || !isContextOverflowError(err)) throw err;
+    const reason = scrubReason(err instanceof Error ? err.message : String(err), opts.scrub);
+    opts.log?.warn("memory consolidation: splitting batch after context overflow", {
+      scopeKey,
+      candidateCount: candidates.length,
+      failureClass: "context_overflow",
+      reason,
+    });
+    return retrySplitBatch(repos, scopeKey, candidates, opts, now, report);
   }
+  opts.signal?.throwIfAborted();
+  if (!outcome.ok) {
+    const failed = classifyStructuredFailure(outcome);
+    if (allowSplit && candidates.length > SPLIT_MIN_CANDIDATES) {
+      opts.log?.warn("memory consolidation: splitting batch after failure", {
+        scopeKey,
+        candidateCount: candidates.length,
+        finishReason: outcome.result.finishReason ?? "unknown",
+        failureClass: failed.kind,
+        reason: scrubReason(failed.detail, opts.scrub),
+      });
+      return retrySplitBatch(repos, scopeKey, candidates, opts, now, report);
+    }
+    return {
+      ok: false,
+      kind: failed.kind,
+      detail: failed.detail,
+      finishReason: outcome.result.finishReason,
+      candidateCount: candidates.length,
+    };
+  }
+  const plan = outcome.value;
   for (const group of plan.merges) if (opts.scrub) group.mergedFact = opts.scrub(group.mergedFact);
   repos.db.transaction(() => {
     // An admin can edit a memory while the model is thinking. Review only the original versions.
@@ -417,6 +517,45 @@ async function mergeScope(
     report.merged += applyMergePlan(repos, scopeKey, [...neighbours.filter(unchanged), ...reviewed], plan, now);
     for (const m of reviewed) repos.memories.markConsolidated(m.id, undefined, now);
   })();
+  return { ok: true };
+}
+
+async function mergeScope(
+  repos: Repos, scopeKey: string, opts: ConsolidateOptions, minForLlm: number, now: number, report: ConsolidationReport,
+): Promise<void> {
+  const attempted = new Set<number>();
+  for (let batch = 0; batch < MAX_BATCHES_PER_SCOPE; batch++) {
+    if (opts.signal?.aborted) break;
+    const pending = repos.memories
+      .listForConsolidation(scopeKey, 5000, now)
+      .filter((m) => m.consolidatedAt === null);
+    // DU-77: rules are not shown to the model. They count as reviewed at once, so they never hold up the batch.
+    for (const m of pending) if (m.category === "rule") repos.memories.markConsolidated(m.id, undefined, now);
+    const eligible = pending.filter((m) => m.category !== "rule" && !attempted.has(m.id));
+    if (eligible.length === 0) return;
+    if (batch === 0 && opts.manual && eligible.length === 1) {
+      const neighbours = reviewedNeighbours(repos, scopeKey, eligible, now);
+      if (eligible.length + neighbours.length === 1) {
+        repos.memories.markConsolidated(eligible[0]!.id, undefined, now);
+        return;
+      }
+    }
+    if (!opts.llm || eligible.length < minForLlm) return;
+    const candidates = eligible.slice(-LLM_BATCH);
+    for (const m of candidates) attempted.add(m.id);
+    const res = await mergeBatch(repos, scopeKey, candidates, opts, now, report, true);
+    if (!res.ok) {
+      const reason = recordScopeFailure(report, scopeKey, res.detail, opts.scrub);
+      opts.log?.warn("memory consolidation: invalid model output", {
+        scopeKey,
+        finishReason: res.finishReason ?? "unknown",
+        candidateCount: res.candidateCount,
+        failureClass: res.kind,
+        reason,
+      });
+      return;
+    }
+  }
 }
 
 /** One instance is shared by housekeeping and the admin API for the lifetime of the process. */
