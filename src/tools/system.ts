@@ -9,7 +9,9 @@ import { kindMismatch, slotKind } from "../llm/model-catalog";
 import type { ModelKind, ModelSlotName, ProviderModel } from "../db/repo/providers";
 
 const KIND_WORDS: Record<ModelKind, string> = {
-  chat: "a chat model", embedding: "an embedding model", stt: "a speech-to-text model", tts: "a text-to-speech model", image: "an image model",
+  chat: "a chat model", decision: "a decision model", embedding: "an embedding model",
+  stt: "a speech-to-text model", tts: "a text-to-speech model", image: "an image model",
+  music: "a music model", video: "a video model", realtime: "a real-time model", moderation: "a moderation model",
 };
 
 /** DU-98: refuses a model whose known kind may not serve `slot` (a model whose kind nobody knows is let through). */

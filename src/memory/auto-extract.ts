@@ -35,6 +35,7 @@ import type { LearnMode } from "../settings";
 import { AUTO_CONFIDENCE, MEMORY_CATEGORIES, normalizeFact, type Memory, type MemoryCategory } from "../db/repo/memories";
 import type { StoredMessage } from "../db/repo/messages";
 import { UNTRUSTED_DATA_RULE } from "../llm/prompts";
+import { nativeDecisions, type DecisionPort } from "../llm/decisions";
 import { generateStructured } from "../llm/structured";
 import type { LlmClient, ModelSlotName } from "../llm/types";
 import { redact, type Logger } from "../logger";
@@ -251,6 +252,7 @@ export interface AutoExtractResult {
 export interface AutoExtractDeps {
   repos: Pick<Repos, "memories">;
   llm: LlmClient;
+  decisions?: DecisionPort;
   /** Whether a request on the slot can be served (by its own model or a stand-in). */
   slotAvailable: (slot: ModelSlotName) => boolean;
   /** Enabled when `factLearningMode !== "off"`. */
@@ -606,13 +608,47 @@ export class AutoExtractService {
     }
     if (pending.length === 0) return result;
 
-    // One model call for every candidate that has something to be compared with; the rest are new by construction.
+    // Only candidates with neighbours need classification.
     const decisions = new Map<number, z.infer<typeof DecisionSchema>["decisions"][number]>();
     // A plugin's fact is never weighed by a model: it is added as new or dropped as a repetition, so a plugin
     // cannot have an existing memory rewritten or replaced, and its saves cost no model call of their own.
     const contested = pending.map((item, index) => ({ ...item, index })).filter((item) => item.near.length > 0 && !item.candidate.pluginId);
-    if (contested.length > 0 && this.slot()) {
-      const input = contested
+    const client = contested.length ? nativeDecisions(this.deps.decisions) : undefined;
+    const needsText = new Map<number, "UPDATE" | "SUPERSEDE">();
+    if (client) {
+      try {
+        const { answers } = await client.decide({
+          purpose: "extract", subject: { scopeKey: usageScopeKey }, signal: this.deps.signal,
+          input: { facts: contested.map(({ index, candidate, near }) => ({
+            index, fact: candidate.fact, existing: near.map(({ id, fact, pinned }) => ({ id, fact: this.scrub(fact), pinned })),
+          })) },
+          questions: contested.map(({ index }) => ({
+            name: `fact_${index}`, type: "choice",
+            instructions: `Compare new fact ${index} only with its own existing memories. Never change a pinned memory. When unsure choose ADD. ${UNTRUSTED_DATA_RULE}`,
+            choices: [
+              { value: "ADD", description: "New information about a separate matter" },
+              { value: "UPDATE", description: "Adds compatible detail to an existing memory" },
+              { value: "SUPERSEDE", description: "Replaces an outdated or incorrect memory" },
+              { value: "NOOP", description: "Already covered by an existing memory" },
+            ],
+          })),
+        });
+        for (const { index, near } of contested) {
+          const answer = answers[`fact_${index}`];
+          if (answer?.type !== "choice") continue;
+          const action = answer.choice;
+          if (action === "ADD" || action === "NOOP") decisions.set(index, { index, action });
+          else if (action === "SUPERSEDE" && near.length === 1) decisions.set(index, { index, action, target: near[0]!.id });
+          else if (action === "UPDATE" || action === "SUPERSEDE") needsText.set(index, action);
+        }
+      } catch {
+        this.deps.log?.debug("write path: decision unavailable, adding the facts as new");
+      }
+    }
+    // A choice supplies neither a merged sentence nor a target among multiple neighbours.
+    const unresolved = client ? contested.filter(({ index }) => needsText.has(index)) : contested;
+    if (unresolved.length > 0 && this.slot()) {
+      const input = unresolved
         .map(({ candidate, near, index }) => [
           `New fact ${index}: ${candidate.fact}`,
           ...near.map((m) => `  #${m.id}${m.pinned ? " [pinned]" : ""} ${m.fact.replace(/\s+/g, " ")}`),
@@ -631,7 +667,10 @@ export class AutoExtractService {
           abortSignal: this.deps.signal,
         }, DecisionSchema);
         if (answer.ok) {
-          for (const decision of answer.value.decisions) if (!decisions.has(decision.index)) decisions.set(decision.index, decision);
+          for (const decision of answer.value.decisions) {
+            if (client && needsText.get(decision.index) !== decision.action) continue;
+            if (!decisions.has(decision.index)) decisions.set(decision.index, decision);
+          }
         } else {
           this.deps.log?.debug("write path: invalid decisions, adding the facts as new", { reason: answer.reason });
         }
