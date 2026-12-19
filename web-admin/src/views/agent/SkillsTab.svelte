@@ -176,7 +176,7 @@
             </div>
             <div class="row-actions">
               <Switch checked={skill.enabled} disabled={toggling[skill.id] === true} label={t("skills.enableLabel", { name: skill.name })} onchange={(v) => toggle(skill, v)} />
-              <button class="btn ghost" type="button" aria-label={t("common.editNamed", { name: skill.name })} onclick={() => (drawer = open<Drawers, "edit">("edit", { id: skill.id }))}>{t("common.edit")}</button>
+              <button class="btn ghost sm" type="button" aria-label={t("common.editNamed", { name: skill.name })} onclick={() => (drawer = open<Drawers, "edit">("edit", { id: skill.id }))}>{t("common.edit")}</button>
               <HoldButton class="btn ghost sm danger" label={t("common.delete")} name={t("common.deleteNamed", { name: skill.name })} hint={t("skills.deleteBody")} action={() => remove(skill)} ondone={() => void load()} />
             </div>
           </div>

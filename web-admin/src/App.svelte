@@ -68,11 +68,11 @@
     ] },
     { label: "nav.group.system", items: [
       { id: "system", label: "sys.tab.general", icon: "settings" },
+      { id: "system", sub: "sandbox", label: "sys.tab.sandbox", icon: "terminal" },
       { id: "system", sub: "account", label: "sys.tab.account", icon: "user" },
       { id: "system", sub: "vault", label: "sys.tab.vault", icon: "key" },
       { id: "system", sub: "network", label: "sys.tab.network", icon: "globe" },
       { id: "system", sub: "search", label: "sys.tab.search", icon: "search" },
-      { id: "system", sub: "playground", label: "sys.tab.playground", icon: "terminal" },
     ] },
   ];
   const NAV: NavItem[] = NAV_GROUPS.flatMap((group) => group.items);

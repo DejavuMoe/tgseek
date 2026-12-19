@@ -432,8 +432,8 @@
                 <td class="cell-actions">
                   <div class="row-actions">
                     {@render testResult("slot:" + row.name)}
-                    <button class="btn ghost" type="button" disabled={running("slot:" + row.name)} aria-label={t("probe.testNamed", { name: slotLabel(row.name) })} onclick={() => runTest("slot:" + row.name, s.providerId, s.modelId, row.name)}>{t("probe.test")}</button>
-                    <button class="btn ghost" type="button" disabled={running("slot:" + row.name)} onclick={() => (overlay = openOverlay("slot", { slot: row.name }))}>{t("slots.change")}</button>
+                    <button class="btn ghost sm" type="button" disabled={running("slot:" + row.name)} aria-label={t("probe.testNamed", { name: slotLabel(row.name) })} onclick={() => runTest("slot:" + row.name, s.providerId, s.modelId, row.name)}>{t("probe.test")}</button>
+                    <button class="btn ghost sm" type="button" disabled={running("slot:" + row.name)} onclick={() => (overlay = openOverlay("slot", { slot: row.name }))}>{t("slots.change")}</button>
                   </div>
                 </td>
               {:else}
@@ -452,7 +452,7 @@
                     {#if row.name === "chat"}<span><Badge tone="warn" dot>{t("slots.chatRequired")}</Badge></span>{/if}
                   </div>
                 </td>
-                <td class="cell-actions"><div class="row-actions"><button class="btn ghost" type="button" onclick={() => (overlay = openOverlay("slot", { slot: row.name }))}>{t("slots.assign")}</button></div></td>
+                <td class="cell-actions"><div class="row-actions"><button class="btn ghost sm" type="button" onclick={() => (overlay = openOverlay("slot", { slot: row.name }))}>{t("slots.assign")}</button></div></td>
               {/if}
             </tr>
           {/each}
@@ -619,15 +619,15 @@
           </div>
           <div class="row-actions">
             <Switch checked={provider.enabled} disabled={toggling === provider.id} label={t("providers.enableLabel", { id: provider.id })} onchange={(v) => toggleProvider(provider, v)} />
-            <button class="btn ghost" type="button" aria-label={t("common.editNamed", { name: provider.id })} onclick={() => (overlay = openOverlay("provider", { provider }))}>{t("common.edit")}</button>
-            <button class="btn ghost danger" type="button" aria-label={t("common.deleteNamed", { name: provider.id })} onclick={() => deleteProvider(provider)}>{t("common.delete")}</button>
+            <button class="btn ghost sm" type="button" aria-label={t("common.editNamed", { name: provider.id })} onclick={() => (overlay = openOverlay("provider", { provider }))}>{t("common.edit")}</button>
+            <button class="btn ghost sm danger" type="button" aria-label={t("common.deleteNamed", { name: provider.id })} onclick={() => deleteProvider(provider)}>{t("common.delete")}</button>
           </div>
         </div>
         <div class="card-band">
           <span>{t("catalog.title")} <span class="tnum">{provider.models.length}</span></span>
           <div class="row-actions">
-            <button class="btn ghost" type="button" onclick={() => (overlay = openOverlay("upstream", { provider }))}><Icon name="download" size={14} />{t("catalog.fetch")}</button>
-            <button class="btn ghost" type="button" onclick={() => (overlay = openOverlay("model", { provider, model: null }))}><Icon name="plus" size={14} />{t("catalog.custom")}</button>
+            <button class="btn ghost sm" type="button" onclick={() => (overlay = openOverlay("upstream", { provider }))}><Icon name="download" size={14} />{t("catalog.fetch")}</button>
+            <button class="btn ghost sm" type="button" onclick={() => (overlay = openOverlay("model", { provider, model: null }))}><Icon name="plus" size={14} />{t("catalog.custom")}</button>
           </div>
         </div>
         {#if provider.models.length}
@@ -668,9 +668,9 @@
                     <td class="cell-actions">
                       <div class="row-actions">
                         {@render testResult(key)}
-                        <button class="btn ghost" type="button" disabled={running(key)} aria-label={t("probe.testNamed", { name: model.modelId })} onclick={() => runTest(key, provider.id, model.modelId)}>{t("probe.test")}</button>
-                        <button class="btn ghost" type="button" aria-label={t("common.editNamed", { name: model.modelId })} onclick={() => (overlay = openOverlay("model", { provider, model }))}>{t("common.edit")}</button>
-                        <button class="btn ghost danger" type="button" aria-label={t("common.deleteNamed", { name: model.modelId })} onclick={() => deleteModel(provider, model)}>{t("common.delete")}</button>
+                        <button class="btn ghost sm" type="button" disabled={running(key)} aria-label={t("probe.testNamed", { name: model.modelId })} onclick={() => runTest(key, provider.id, model.modelId)}>{t("probe.test")}</button>
+                        <button class="btn ghost sm" type="button" aria-label={t("common.editNamed", { name: model.modelId })} onclick={() => (overlay = openOverlay("model", { provider, model }))}>{t("common.edit")}</button>
+                        <button class="btn ghost sm danger" type="button" aria-label={t("common.deleteNamed", { name: model.modelId })} onclick={() => deleteModel(provider, model)}>{t("common.delete")}</button>
                       </div>
                     </td>
                   </tr>

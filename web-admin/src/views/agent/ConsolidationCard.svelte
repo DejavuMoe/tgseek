@@ -110,6 +110,8 @@
   const error = $derived(cons.s === "failed" || cons.s === "lost" ? cons.message : "");
   const elapsed = $derived(run ? Math.max(0, Math.round(((run.finishedAt ?? now) - run.startedAt) / 1000)) : 0);
   const modeName = (value: ConsolidationMode) => (value === "full" ? t("cons.mode.full") : t("cons.mode.deterministic"));
+  /** Why a conversation was left as it was, one line each; nothing from a service that does not say. */
+  const failures = $derived(Object.entries(run?.report?.failureReasons ?? {}));
 
   async function poll(runId: string) {
     try {
@@ -195,16 +197,31 @@
         <span>{t("cons.runningText", { mode: modeName(run.mode), s: elapsed })}</span>
       {:else}
         <Badge tone={run.status === "success" ? "ok" : "danger"} dot>{run.status === "success" ? t("cons.doneBadge") : t("cons.failBadge")}</Badge>
+        <!-- Which kind of run the figures are from: the choice above may have changed since. -->
+        <Badge outline>{modeName(run.mode)}</Badge>
         {#if run.report}
-          <span>
+          <span class="grow">
             {report(run.report, run.mode === "full")}
             {#if run.report.failedScopes}<span class="danger-fg">{t("cons.failedScopes", { n: run.report.failedScopes })}</span>{/if}
           </span>
         {:else}
-          <span>{t("cons.failedRun")}</span>
+          <span class="grow">{t("cons.failedRun")}</span>
         {/if}
+        <button class="btn ghost icon sm consolidate-dismiss" type="button" title={t("cons.dismiss")} aria-label={t("cons.dismiss")} onclick={() => send({ type: "dismiss" })}>
+          <Icon name="x" size={14} />
+        </button>
       {/if}
     </div>
+    {#if run.status !== "running" && failures.length}
+      <div class="consolidate-fails">
+        <span class="field-label">{t("cons.failures")}</span>
+        <ul>
+          {#each failures as [scope, reason] (scope)}
+            <li><span class="mono break-anywhere">{scope}</span><span class="fg-2 break-anywhere">{reason}</span></li>
+          {/each}
+        </ul>
+      </div>
+    {/if}
   {/if}
 </details>
 
@@ -212,4 +229,13 @@
   .consolidate-head { flex-wrap: wrap; gap: 4px 12px; min-height: var(--h-lg); padding: 6px 12px 6px 20px; font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--fg-2); }
   .consolidate[open] > .consolidate-head { border-bottom: var(--hairline) solid var(--border); }
   .consolidate-sum { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+  /* The button is taller than a line of the report: it keeps the bar's height by standing out of the line. */
+  .consolidate-dismiss { margin-block: calc((var(--lh) - var(--h-sm)) / 2); flex-shrink: 0; }
+  .consolidate-fails { display: grid; gap: 6px; padding: 0 20px 14px; }
+  .consolidate-fails ul { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; max-height: 168px; overflow-y: auto; }
+  .consolidate-fails li { display: grid; grid-template-columns: minmax(0, 240px) minmax(0, 1fr); gap: 12px; font-size: var(--text-sm); line-height: var(--lh-sm); }
+  @media (max-width: 640px) {
+    .consolidate-fails { padding-inline: 16px; }
+    .consolidate-fails li { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  }
 </style>

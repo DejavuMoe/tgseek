@@ -23,13 +23,18 @@
    */
   let { chats = [], onchanged }: { chats?: Chat[]; onchanged?: () => void } = $props();
 
-  const PAGE = 100;
+  /** A page of the list; the rest comes with "load more". */
+  const PAGE = 30;
+  /** The scope choice that lists every scope's lessons together. */
+  const ALL = "";
   /** `LESSON_RETIRED_RETENTION_MS` in src/db/repo/lessons.ts. */
   const RETENTION_MS = 90 * 86_400_000;
   type View = "live" | "retired";
 
   let scope = $state("global");
   let view = $state<View>("live");
+  /** Narrows the lessons already loaded: the text, what it is about, or `#id`. */
+  let search = $state("");
   let lessons = $state<Lesson[]>([]);
   let scopes = $state<LessonScope[]>([]);
   let caps = $state<Partial<Record<LessonKind, number>>>({});
@@ -50,7 +55,7 @@
     const ticket = guard.begin();
     loading = true;
     try {
-      const data = await learningApi.lessons({ scope, retired: view === "retired", limit: PAGE, before: before ?? undefined }, ticket.signal);
+      const data = await learningApi.lessons({ scope: scope || undefined, retired: view === "retired", limit: PAGE, before: before ?? undefined }, ticket.signal);
       if (!ticket.current()) return;
       if (before === null) lessons = data.lessons;
       else {
@@ -98,24 +103,32 @@
     return chat ? chatName(chat) : key;
   };
   const countsOf = (key: string) => scopes.find((s) => s.scopeKey === key) ?? { scopeKey: key, live: 0, retired: 0 };
-  /** Global first, then the scopes that hold lessons, then every other known conversation (so a first lesson can be added). */
+  const everywhere = $derived(scopes.reduce((sum, s) => ({ scopeKey: ALL, live: sum.live + s.live, retired: sum.retired + s.retired }), { scopeKey: ALL, live: 0, retired: 0 }));
+  /** Every scope together first, then global, the scopes that hold lessons, and every other known conversation (so a first lesson can be added). */
   const scopeOptions = $derived.by(() => {
     const keys = ["global", ...scopes.map((s) => s.scopeKey).filter((key) => key !== "global")];
     for (const chat of chats) if (!keys.includes(chat.scopeKey)) keys.push(chat.scopeKey);
-    if (!keys.includes(scope)) keys.push(scope);
-    return keys.map((key) => {
-      const c = countsOf(key);
-      const counts = t("lsn.scopeCounts", { live: count(c.live), retired: count(c.retired) });
-      return { value: key, label: scopeTitle(key), hint: key === "global" ? counts : joinList([counts, key]) };
-    });
+    if (scope !== ALL && !keys.includes(scope)) keys.push(scope);
+    return [
+      { value: ALL, label: t("lsn.scope.all"), hint: t("lsn.scopeCounts", { live: count(everywhere.live), retired: count(everywhere.retired) }) },
+      ...keys.map((key) => {
+        const c = countsOf(key);
+        const counts = t("lsn.scopeCounts", { live: count(c.live), retired: count(c.retired) });
+        return { value: key, label: scopeTitle(key), hint: key === "global" ? counts : joinList([counts, key]) };
+      }),
+    ];
   });
-  const current = $derived(countsOf(scope));
+  const current = $derived(scope === ALL ? everywhere : countsOf(scope));
   const isGlobal = $derived(scope === "global");
-  const groups = $derived(LESSON_KINDS.map((kind) => ({ kind, items: lessons.filter((l) => l.kind === kind) })).filter((g) => g.items.length > 0));
-  /** "12", or "12 / 61" while more of that kind wait on a later page. */
+  const needle = $derived(search.trim().toLowerCase());
+  const found = $derived(needle
+    ? lessons.filter((l) => [l.text, l.subject, l.subjectName, "#" + l.id, scope === ALL ? scopeTitle(l.scopeKey) : ""].some((text) => text?.toLowerCase().includes(needle)))
+    : lessons);
+  const groups = $derived(LESSON_KINDS.map((kind) => ({ kind, items: found.filter((l) => l.kind === kind) })).filter((g) => g.items.length > 0));
+  /** "12", or "12 / 61" while more of that kind wait on a later page; a search counts what it found. */
   const groupCount = (kind: LessonKind, shown: number) => {
     const total = kindCounts[kind] ?? shown;
-    return total > shown ? t("lsn.loadedOf", { loaded: count(shown), total: count(total) }) : count(shown);
+    return !needle && total > shown ? t("lsn.loadedOf", { loaded: count(shown), total: count(total) }) : count(shown);
   };
 
   /** Retiring is reversible on the service, so it happens at once and the toast offers Undo (a restore). */
@@ -154,6 +167,7 @@
 </script>
 
 {#snippet subjectOf(lesson: Lesson)}
+  {#if scope === ALL}<span class="badge lsn-where" title={joinList([scopeTitle(lesson.scopeKey), lesson.scopeKey])}><span class="truncate">{scopeTitle(lesson.scopeKey)}</span></span>{/if}
   {#if lesson.kind === "member"}
     <span class="break-anywhere" title={lesson.subject}>{t("lsn.member", { name: lesson.subjectName || lesson.subject })}</span>
   {:else if lesson.subject}
@@ -168,7 +182,7 @@
       { value: "live", label: t("lsn.view.live"), count: current.live },
       { value: "retired", label: t("lsn.view.retired"), count: current.retired },
     ]} />
-    <span class="grow"></span>
+    <div class="search grow"><Icon name="search" size={14} /><input class="input sm" type="search" placeholder={t("lsn.search")} aria-label={t("lsn.search")} bind:value={search} /></div>
     <button class="btn primary sm" type="button" onclick={() => (editing = { lesson: null })}><Icon name="plus" size={14} />{t("lsn.add")}</button>
   </div>
 
@@ -193,10 +207,12 @@
         {:else}<Empty icon="book" title={t("lsn.empty")} hint={t("lsn.emptyHint")} />{/if}
       </div>
     {/if}
+  {:else if found.length === 0}
+    <div class="card"><Empty icon="search" title={t("lsn.noMatch")} hint={nextBefore !== null ? t("lsn.noMatchMore") : undefined} /></div>
   {:else if view === "retired"}
     <div class="card">
       <div class="list">
-        {#each lessons as lesson (lesson.id)}
+        {#each found as lesson (lesson.id)}
           {@const at = lesson.retiredAt ?? lesson.updatedAt}
           <div class="list-item">
             <div class="list-body">
@@ -248,8 +264,8 @@
                 </span>
               </div>
               <div class="row-actions">
-                <button class="btn ghost" type="button" disabled={busy !== null} onclick={() => (editing = { lesson })}>{t("common.edit")}</button>
-                <button class="btn ghost danger" type="button" disabled={busy !== null} onclick={() => retire(lesson)}>{t("lsn.retire")}</button>
+                <button class="btn ghost sm" type="button" disabled={busy !== null} onclick={() => (editing = { lesson })}>{t("common.edit")}</button>
+                <button class="btn ghost sm danger" type="button" disabled={busy !== null} onclick={() => retire(lesson)}>{t("lsn.retire")}</button>
               </div>
             </div>
           {/each}
@@ -259,22 +275,30 @@
   {/if}
   {#if loaded && loading && lessons.length}<p class="fg-2" role="status">{t("common.loading")}</p>{/if}
   {#if nextBefore !== null && !loading}
-    <div class="lsn-more"><button class="btn sm" type="button" onclick={() => load(nextBefore)}>{t("mem.loadMore")}</button></div>
+    <div class="lsn-more">
+      <button class="btn sm" type="button" onclick={() => load(nextBefore)}>{t("mem.loadMore")}</button>
+      <span class="fg-2 tnum">{t("lsn.loaded", { n: count(lessons.length) })}</span>
+    </div>
   {/if}
 </div>
 
 {#if editing}
-  <LessonDrawer scopeKey={scope} scopeLabel={scopeTitle(scope)} lesson={editing.lesson} {caps} onclose={() => (editing = null)}
+  <!-- A lesson being edited keeps its own scope; a new one from the list of every scope is a global one. -->
+  <LessonDrawer scopeKey={editing.lesson?.scopeKey ?? (scope || "global")} scopeLabel={scopeTitle(editing.lesson?.scopeKey ?? (scope || "global"))} lesson={editing.lesson} {caps} onclose={() => (editing = null)}
     onsaved={saved} />
 {/if}
 
 <style>
   .lsn { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; }
   .lsn > :global(*) { margin-top: 0; }
-  .lsn :global(.lsn-scope) { flex: 0 1 320px; min-width: 0; }
+  .lsn :global(.lsn-scope) { flex: 0 1 320px; min-width: 0; max-width: none; }
+  .lsn .toolbar > .search { min-width: 160px; }
+  /* Which scope a lesson belongs to, in the list of every scope: one line, however long the conversation's name. */
+  /* A length, not a share of the row: a percentage counts as no limit while the row measures its narrowest width, and the name would widen the row. */
+  .lsn-where { max-width: 240px; }
   .lsn .band-title > span { font-weight: 400; }
   .lsn-band-hint { min-width: 0; overflow-wrap: anywhere; }
-  .lsn-more { display: flex; justify-content: center; }
+  .lsn-more { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 12px; }
   @media (max-width: 640px) {
     .lsn :global(.lsn-scope) { flex: 1 1 100%; }
   }

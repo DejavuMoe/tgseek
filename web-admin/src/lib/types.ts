@@ -170,7 +170,8 @@ export type ProxyMode = "inherit" | "proxy" | "direct";
 export type ProxyPolicy = ProxyMode;
 export interface ChannelHealth { instanceId: string; platform: string; running: boolean; lastError?: string; lastInboundAt?: number }
 export interface ChannelsHealth { ok: boolean; running: number; total: number; channels: ChannelHealth[] }
-export type ChannelState = "running" | "registered" | "stopped" | "disabled" | "unavailable" | "error" | "starting" | "awaiting_qr";
+/** `reconnecting`: the driver lost its connection and is dialling again; the instance is up but not online. */
+export type ChannelState = "running" | "registered" | "stopped" | "disabled" | "unavailable" | "error" | "starting" | "awaiting_qr" | "reconnecting";
 /** One configured connection (one bot account) of a chat platform, with its live state. */
 export interface ChannelInstance {
   id: string; pluginId: string; platform: string; name: string; enabled: boolean;
@@ -1084,7 +1085,11 @@ export interface ScopeStats {
   summaryThreads: Array<{ threadId: string; msgCount: number; updatedAt: number }>;
 }
 export type ConsolidationMode = "deterministic" | "full";
-export interface ConsolidationReport { scopes: number; expired: number; deduplicated: number; merged: number; failedScopes?: number }
+export interface ConsolidationReport {
+  scopes: number; expired: number; deduplicated: number; merged: number; failedScopes?: number;
+  /** Why a conversation could not be tidied, by scope key; absent from a service that does not report it. */
+  failureReasons?: Record<string, string>;
+}
 export interface ConsolidationRun {
   runId: string; source: "manual" | "nightly"; mode: ConsolidationMode; scopeKey: string | null;
   status: "running" | "success" | "failed"; startedAt: number; finishedAt: number | null;
@@ -1159,15 +1164,6 @@ export interface SkillRevision {
 export interface SkillDraft {
   id: string; skillId: string; action: "create" | "update"; content: string; files: Record<string, string>; scopes: string[]; reason: string;
   status: "pending" | "approved" | "rejected"; createdAt: number; resolvedAt: number | null;
-}
-
-export interface PlaygroundToolCall { round: number; name: string; arguments: unknown; kind: "skill" | "mock" | "unknown"; isError: boolean; result: string }
-export interface PlaygroundResult {
-  text: string;
-  model: { providerId: string; modelId: string; protocol: string; slot: SlotName | null };
-  toolCalls: PlaygroundToolCall[];
-  usage: { inputTokens: number; outputTokens: number; cachedTokens: number };
-  rounds: number; latencyMs: number; callLatencyMs: number[]; finishReason?: string; systemPrompt: string;
 }
 
 // ---- goals and background tasks ---------------------------------------------------
