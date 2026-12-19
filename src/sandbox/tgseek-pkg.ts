@@ -19,10 +19,11 @@
 import { createHash, randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
-  chmodSync, closeSync, constants, copyFileSync, createWriteStream, existsSync, lstatSync, mkdirSync, opendirSync, openSync,
+  chmodSync, closeSync, constants, copyFileSync, createWriteStream, existsSync, fstatSync, lstatSync, mkdirSync, opendirSync, openSync,
   readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmdirSync, rmSync, statSync,
-  symlinkSync, writeFileSync,
+  symlinkSync, writeFileSync, writeSync,
 } from "node:fs";
+import { dlopen } from "bun:ffi";
 import path from "node:path";
 import { Readable, Transform, Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -133,7 +134,7 @@ function writeJsonAtomic(file: string, value: unknown): void {
   mkdirSync(path.dirname(file), { recursive: true, mode: 0o755 });
   const tmp = `${file}.${randomBytes(6).toString("hex")}.tmp`;
   try {
-    writeFileSync(tmp, `${JSON.stringify(value)}\n`, { flag: "wx", mode: 0o644 });
+    writeFileSync(tmp, `${JSON.stringify(value)}\n`, { flag: "wx", mode: 0o644, flush: true });
     renameSync(tmp, file);
   } finally {
     rmSync(tmp, { force: true });
@@ -910,7 +911,7 @@ export function resolvePlan(universe: Universe, view: InstalledView, requested: 
     if (provided.length) {
       const sorted = [...provided].sort((a, b) => a.pkg.name.localeCompare(b.pkg.name));
       const first = sorted[0]!.pkg;
-      const real2 = best(universe.byName.get(first.name) ?? [first], { name: first.name }) ?? first;
+      const real2 = best(provided.filter(p => p.pkg.name === first.name).map(p => p.pkg), { name: first.name }) ?? first;
       if (sorted.length > 1) plan.notes.push(`${dep.name} is provided by several packages (${sorted.slice(0, 4).map((p) => p.pkg.name).join(", ")}${sorted.length > 4 ? ", …" : ""}); using ${real2.name}.`);
       return real2;
     }
@@ -1379,11 +1380,18 @@ export function relinkAbsolute(toolbox: string, rels: readonly string[]): void {
 
 /** Deletes files and links of a package, then the directories they leave empty (never the toolbox itself). */
 export function removePaths(toolbox: string, rels: readonly string[]): void {
+  for (const rel of rels) {
+    const file = safeJoin(toolbox, rel);
+    if (file) rmSync(file, { force: true });
+  }
+  pruneEmptyDirs(toolbox, rels);
+}
+
+function pruneEmptyDirs(toolbox: string, rels: readonly string[]) {
   const dirs = new Set<string>();
   for (const rel of rels) {
     const file = safeJoin(toolbox, rel);
     if (!file) continue;
-    rmSync(file, { force: true });
     for (let dir = path.dirname(file); dir !== toolbox && dir.startsWith(toolbox + path.sep); dir = path.dirname(dir)) dirs.add(dir);
   }
   for (const dir of [...dirs].sort((a, b) => b.length - a.length)) {
@@ -1421,51 +1429,209 @@ export function removeDeb(toolbox: string, name: string, opts: { force?: boolean
   if (dependents.length && !opts.force) {
     throw new PkgError(`${dependents.join(", ")} ${dependents.length === 1 ? "depends" : "depend"} on ${name}. Remove ${dependents.length === 1 ? "that package" : "those packages"} first, or use --force.`);
   }
-  removePaths(toolbox, entry.paths);
   manifest.entries = manifest.entries.filter((e) => e.id !== entry.id);
   manifest.history = [...manifest.history.filter((h) => h.id !== entry.id), {
     id: entry.id, name: entry.name, version: entry.version, kind: entry.kind, installCmd: entry.installCmd, removedAt: new Date().toISOString(),
   }].slice(-MANIFEST_HISTORY_MAX);
-  writeManifest(toolbox, manifest);
   delete state[name];
-  writeDebState(toolbox, state);
+  commitPackage(toolbox, manifest, state, entry.paths, [], () => {});
   return { entry, dependents };
 }
 
-/** Moves a package's files into `backup`, keeping their relative paths; returns what was moved (all or nothing). */
-function setAside(toolbox: string, rels: readonly string[], backup: string): string[] {
-  const moved: string[] = [];
+// Linux flock belongs to the open file description. Even SIGKILL releases it without a stale PID race.
+const libc = process.platform === "linux"
+  ? dlopen("libc.so.6", { flock: { args: ["i32", "i32"], returns: "i32" } }) : null;
+
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
-    for (const rel of rels) {
-      const file = safeJoin(toolbox, rel);
-      if (!file || !lstatSync(file, { throwIfNoEntry: false })) continue;
-      const dest = path.join(backup, ...rel.split("/"));
-      mkdirSync(path.dirname(dest), { recursive: true, mode: 0o755 });
-      renameSync(file, dest);
-      moved.push(rel);
-    }
+    process.kill(pid, 0);
+    return true;
   } catch (err) {
-    putBack(toolbox, moved, backup);
-    throw err;
+    return (err as NodeJS.ErrnoException).code !== "ESRCH";
   }
-  return moved;
 }
 
-/** Returns what `setAside` moved. The backup is deleted only when everything is back. */
-function putBack(toolbox: string, moved: readonly string[], backup: string): void {
-  let complete = true;
-  for (const rel of moved) {
-    const file = safeJoin(toolbox, rel);
-    if (!file) continue;
+/**
+ * Removes a non-Linux `.lock-exclusive` file when its recorded PID is dead (or a half-written empty/corrupt lock has
+ * aged past 2 s). Never follows symlinks.
+ */
+export function reapStaleLock(lock: string, now = Date.now()): boolean {
+  let raw: string;
+  let st: ReturnType<typeof fstatSync>;
+  try {
+    const nofollow = (constants as { O_NOFOLLOW?: number }).O_NOFOLLOW ?? 0;
+    const rfd = openSync(lock, constants.O_RDONLY | nofollow);
     try {
-      mkdirSync(path.dirname(file), { recursive: true, mode: 0o755 });
-      rmSync(file, { force: true });
-      renameSync(path.join(backup, ...rel.split("/")), file);
-    } catch {
-      complete = false;
+      st = fstatSync(rfd);
+      if (!st.isFile() || st.size > 4096) return false;
+      const buf = Buffer.alloc(st.size);
+      let got = 0;
+      while (got < buf.length) {
+        const n = readSync(rfd, buf, got, buf.length - got, got);
+        if (n <= 0) break;
+        got += n;
+      }
+      raw = buf.subarray(0, got).toString("utf8").trim();
+    } finally {
+      closeSync(rfd);
     }
+  } catch {
+    return false;
   }
-  if (complete) rmSync(backup, { recursive: true, force: true });
+  let stale = false;
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as { pid?: unknown };
+      if (typeof parsed?.pid === "number") stale = !isPidAlive(parsed.pid);
+      else stale = now - st.mtimeMs > 2_000;
+    } catch {
+      const pid = Number.parseInt(raw, 10);
+      if (String(pid) === raw) stale = !isPidAlive(pid);
+      else stale = now - st.mtimeMs > 2_000;
+    }
+  } else {
+    stale = now - st.mtimeMs > 2_000;
+  }
+  if (!stale) return false;
+  // Re-verify the lock inode/metadata before unlinking so a freshly created lock from another contender is not removed.
+  const again = lstatSync(lock, { throwIfNoEntry: false });
+  if (!again || !again.isFile() || again.ino !== st.ino || again.mtimeMs !== st.mtimeMs || again.size !== st.size) return false;
+  try {
+    rmSync(lock, { force: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** True when a package transaction directory (or non-directory replacement) exists; never follows symlinks or mutates. */
+export function hasPendingPackageTransaction(root: string): boolean {
+  const rootSt = lstatSync(root, { throwIfNoEntry: false });
+  if (!rootSt) return false;
+  if (!rootSt.isDirectory()) return true;
+  const deb = path.join(root, "deb");
+  const debSt = lstatSync(deb, { throwIfNoEntry: false });
+  if (!debSt) return false;
+  if (!debSt.isDirectory()) return true;
+  return lstatSync(path.join(deb, ".transaction"), { throwIfNoEntry: false }) !== undefined;
+}
+
+export async function withToolboxLock<T>(
+  root: string,
+  change: () => T | Promise<T>,
+  opts: { recover?: boolean } = {},
+): Promise<T> {
+  const deb = path.join(root, "deb");
+  const existing = lstatSync(root, { throwIfNoEntry: false });
+  if (existing && !existing.isDirectory()) throw new PkgError("Invalid toolbox directory.");
+  const debExisting = lstatSync(deb, { throwIfNoEntry: false });
+  if (debExisting && !debExisting.isDirectory()) throw new PkgError("Invalid toolbox metadata directory.");
+  if (!debExisting) mkdirSync(deb, { recursive: true });
+  const lock = path.join(deb, libc ? ".lock" : ".lock-exclusive");
+  const deadline = Date.now() + 30000;
+  for (let delay = 5; ; delay = Math.min(200, delay * 2)) {
+    let fd: number | undefined;
+    try {
+      fd = openSync(lock, constants.O_CREAT | constants.O_RDWR | (libc ? constants.O_NOFOLLOW : constants.O_EXCL), 0o600);
+    } catch (err) {
+      if (libc || (err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      if (reapStaleLock(lock) && Date.now() < deadline) continue;
+    }
+    if (fd !== undefined) {
+      try {
+        if (!libc) {
+          writeSync(fd, `${JSON.stringify({ pid: process.pid, createdAt: Date.now() })}\n`);
+        }
+        if (!libc || libc.symbols.flock(fd, 2 | 4) === 0) { // LOCK_EX | LOCK_NB
+          if (opts.recover !== false) recoverPackage(root);
+          return await change();
+        }
+      } finally {
+        closeSync(fd);
+        if (!libc) rmSync(lock, { force: true });
+      }
+    }
+    if (Date.now() >= deadline) throw new PkgError("Toolbox busy. Try again later.");
+    await Bun.sleep(delay);
+  }
+}
+
+const metadata = [MANIFEST_FILE, DEB_STATE_FILE];
+
+function transactionFile(root: string, rel: string): string {
+  const file = typeof rel === "string" && safeJoin(root, rel);
+  if (!file || !file.startsWith(root + path.sep) || throughLink(root, file)
+    || (file.startsWith(path.join(root, "deb") + path.sep) && rel !== DEB_STATE_FILE)) {
+    throw new PkgError("Unsafe package transaction path.");
+  }
+  return file;
+}
+
+// A flat backup index makes replay idempotent: a missing backup was never moved or is already restored.
+function recoverPackage(root: string) {
+  const dir = path.join(root, "deb/.transaction");
+  const st = lstatSync(dir, { throwIfNoEntry: false });
+  if (!st) return;
+  if (!st.isDirectory()) throw new PkgError("Invalid package transaction.");
+  const marker = path.join(dir, "pending");
+  const pending = lstatSync(marker, { throwIfNoEntry: false });
+  if (pending) {
+    if (!pending.isFile() || pending.nlink !== 1) throw new PkgError("Invalid package journal.");
+    const { saved, added } = JSON.parse(readFileSync(marker, "utf8")) as { saved: string[]; added: string[] };
+    if (!Array.isArray(saved) || !Array.isArray(added)) throw new PkgError("Invalid package journal.");
+    for (const rel of added) rmSync(transactionFile(root, rel), { force: true });
+    saved.forEach((rel, i) => {
+      const backup = path.join(dir, String(i));
+      if (lstatSync(backup, { throwIfNoEntry: false })) {
+        const file = transactionFile(root, rel);
+        mkdirSync(path.dirname(file), { recursive: true });
+        renameSync(backup, file);
+      }
+    });
+    rmSync(marker);
+  }
+  rmSync(dir, { recursive: true, force: true });
+}
+
+function commitPackage(root: string, manifest: Manifest, state: DebState, previous: string[], incoming: string[], place: () => void) {
+  const dir = path.join(root, "deb/.transaction");
+  if ([...previous, ...incoming].some(rel => metadata.includes(rel))) throw new PkgError("Reserved package metadata path.");
+  mkdirSync(dir, { mode: 0o700 });
+  const marker = path.join(dir, "pending");
+  try {
+    const saved: string[] = [];
+    const added: string[] = [];
+    const owned = new Set(previous);
+    for (const rel of new Set([...metadata, ...previous, ...incoming])) {
+      const file = transactionFile(root, rel);
+      let st;
+      try {
+        st = lstatSync(file, { throwIfNoEntry: false });
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === "ENOTDIR") throw new PkgError(`Cannot create ${rel}: a file is in the way.`);
+        throw err;
+      }
+      if (!st) added.push(rel);
+      else if (metadata.includes(rel)) {
+        if (!st.isFile() || st.nlink !== 1) throw new PkgError("Invalid package metadata.");
+        copyFileSync(file, path.join(dir, String(saved.length)));
+        saved.push(rel);
+      } else if (owned.has(rel)) saved.push(rel);
+    }
+    writeJsonAtomic(marker, { saved, added });
+    saved.forEach((rel, i) => {
+      if (!metadata.includes(rel)) renameSync(transactionFile(root, rel), path.join(dir, String(i)));
+    });
+    place();
+    writeManifest(dir, manifest);
+    writeDebState(dir, state);
+    for (const rel of metadata) renameSync(path.join(dir, rel), path.join(root, rel));
+    rmSync(marker);
+  } finally {
+    recoverPackage(root);
+  }
+  pruneEmptyDirs(root, previous);
 }
 
 /** Bound work on the command path. Ignore oversized listings instead of picking a filesystem-dependent subset. */
@@ -1546,29 +1712,72 @@ export async function install(ctx: Ctx, names: readonly string[], opts: InstallO
   } catch {
     throw new PkgError("The toolbox is read-only for you: only an owner installs into it. You can use what is installed (tgseek-pkg list).");
   }
-  const manifest = readManifest(ctx.toolbox);
-  const state = installedDebs(ctx.toolbox);
   const system = readSystemPackages(ctx.statusFile);
   const universe = await loadUniverse(ctx);
+  const downloads = new Map<PackageInfo, string>();
+  try {
+    // Never hold the lock over network I/O. Every pass resolves against the latest committed graph.
+    for (;;) {
+      const missing = await withToolboxLock(ctx.toolbox, () => applyPlan(ctx, names, opts, system, universe, downloads));
+      if (!missing) return;
+      for (const pkg of missing) {
+        const label = `${pkg.name} ${pkg.version}`;
+        const debFile = path.join(ctx.cache, `${pkg.sha256}-${randomBytes(6).toString("hex")}.deb`);
+        downloads.set(pkg, debFile);
+        if (/(^|\/)\.\.(\/|$)|^\//.test(pkg.filename) || !pkg.filename.endsWith(".deb")) throw new PkgError(`${label}: the archive names an unsafe file (${pkg.filename}).`);
+        ctx.out(`Downloading ${label} (${formatBytes(pkg.size)}) from ${pkg.source}…`);
+        const got = await download(`${pkg.base}/${pkg.filename}`, ctx.env, { file: debFile, maxBytes: Math.max(pkg.size, 1) + 1024 });
+        if (!got) throw new PkgError(`${label} is listed in the signed index but was not found at the archive.`);
+        if (got.size !== pkg.size || got.sha256 !== pkg.sha256) {
+          throw new PkgError(`${label} does not match the size and SHA-256 in the signed index. Nothing was installed.`);
+        }
+      }
+    }
+  } finally {
+    for (const file of downloads.values()) rmSync(file, { force: true });
+  }
+}
+
+function applyPlan(ctx: Ctx, names: readonly string[], opts: InstallOptions, system: Map<string, SystemPackage>,
+  universe: Universe, downloads: Map<PackageInfo, string>): PackageInfo[] | undefined {
+  const manifest = readManifest(ctx.toolbox);
+  const state = installedDebs(ctx.toolbox);
   const view = installedView(system, opts.reinstall ? Object.fromEntries(Object.entries(state).filter(([n]) => !names.includes(n))) : state);
   const plan = resolvePlan(universe, view, names, ctx.arch);
-  for (const n of plan.notes) ctx.out(`note: ${n}`);
-  for (const w of plan.warnings) ctx.warn(`warning: ${w}`);
+  const messages: string[] = [];
   const todo = plan.install.filter((p) => {
     const have = state[p.pkg.name];
     if (!have) return true;
     if (opts.reinstall && p.explicit) return true;
     // Pulled in as a dependency, though the toolbox has the name: its version does not meet a constraint, so it is replaced.
     if (p.viaDep && compareVersions(have.version, p.pkg.version) !== 0) return true;
-    if (p.explicit) ctx.out(`${p.pkg.name} ${have.version} is already installed in the toolbox${compareVersions(p.pkg.version, have.version) > 0 ? ` (${p.pkg.version} is available: tgseek-pkg install --reinstall ${p.pkg.name})` : ""}.`);
+    if (p.explicit) messages.push(`${p.pkg.name} ${have.version} is already installed in the toolbox${compareVersions(p.pkg.version, have.version) > 0 ? ` (${p.pkg.version} is available: tgseek-pkg install --reinstall ${p.pkg.name})` : ""}.`);
     return false;
   });
-  if (!todo.length) return;
   const need = todo.reduce((sum, p) => sum + Math.max(p.pkg.installedSize, p.pkg.size), 0);
   const total = treeSize(ctx.toolbox);
+  if (todo.length && total + need > ctx.maxBytes) throw new PkgError(capRefusal({ total, need, cap: ctx.maxBytes, entries: manifest.entries }));
+  if (!opts.dryRun) {
+    const missing = todo.map(p => p.pkg).filter(pkg => !downloads.has(pkg));
+    if (missing.length) return missing;
+    const installing = new Set(todo.map(p => p.pkg.name));
+    let promoted = false;
+    for (const { pkg, explicit } of plan.install) {
+      const have = state[pkg.name];
+      if (!explicit || !have || have.explicit || installing.has(pkg.name)) continue;
+      have.explicit = true;
+      const entry = manifest.entries.find(e => e.id === "deb:" + pkg.name);
+      if (entry) delete entry.auto;
+      promoted = true;
+    }
+    if (promoted) commitPackage(ctx.toolbox, manifest, state, [], [], () => {});
+  }
+  for (const n of plan.notes) ctx.out(`note: ${n}`);
+  for (const w of plan.warnings) ctx.warn(`warning: ${w}`);
+  for (const message of messages) ctx.out(message);
+  if (!todo.length) return;
   const listed = todo.map((p) => `${p.pkg.name} ${p.pkg.version}`);
   ctx.out(`Installing ${listed.length > 12 ? `${listed.slice(0, 12).join(", ")} and ${listed.length - 12} more packages` : listed.join(", ")} (about ${formatBytes(need)} unpacked; the toolbox holds ${formatBytes(total)} of ${formatBytes(ctx.maxBytes)}).`);
-  if (total + need > ctx.maxBytes) throw new PkgError(capRefusal({ total, need, cap: ctx.maxBytes, entries: manifest.entries }));
   if (opts.dryRun) {
     ctx.out("Dry run: nothing was downloaded or unpacked.");
     return;
@@ -1580,18 +1789,9 @@ export async function install(ctx: Ctx, names: readonly string[], opts: InstallO
   let running = total;
   for (const { pkg, explicit, depends } of todo) {
     const label = `${pkg.name} ${pkg.version}`;
-    const symlinkMark = symlinks.length;
-    const debFile = path.join(ctx.cache, `${pkg.sha256}.deb`);
+    const debFile = downloads.get(pkg)!;
     const stage = path.join(staging, `${pkg.name}-${randomBytes(4).toString("hex")}`);
     try {
-      if (/(^|\/)\.\.(\/|$)|^\//.test(pkg.filename) || !pkg.filename.endsWith(".deb")) throw new PkgError(`${label}: the archive names an unsafe file (${pkg.filename}).`);
-      ctx.out(`Downloading ${label} (${formatBytes(pkg.size)}) from ${pkg.source}…`);
-      const got = await download(`${pkg.base}/${pkg.filename}`, ctx.env, { file: debFile, maxBytes: Math.max(pkg.size, 1) + 1024 });
-      if (!got) throw new PkgError(`${label} is listed in the signed index but was not found at the archive.`);
-      if (got.size !== pkg.size || got.sha256 !== pkg.sha256) {
-        rmSync(debFile, { force: true });
-        throw new PkgError(`${label} does not match the size and SHA-256 in the signed index. Nothing was installed.`);
-      }
       mkdirSync(stage, { recursive: true, mode: 0o755 });
       const { scripts } = unpackDeb(debFile, stage, ctx.env);
       const staged = collectStaged(stage, (line) => ctx.warn(`warning: ${pkg.name}: ${line}`));
@@ -1599,14 +1799,9 @@ export async function install(ctx: Ctx, names: readonly string[], opts: InstallO
       if (running + stagedBytes > ctx.maxBytes) throw new PkgError(capRefusal({ total: running, need: stagedBytes, cap: ctx.maxBytes, entries: manifest.entries }));
       for (const w of [...describeScripts(pkg.name, scripts), ...describeFiles(pkg.name, ctx.toolbox, staged, stage, scripts.conffiles)]) ctx.warn(`warning: ${w}`);
       const previous = manifest.entries.find((e) => e.kind === "deb" && e.name === pkg.name);
-      // The old files are set aside, not deleted: if anything below fails they come back (and a half-placed
-      // new version goes), so a failed upgrade or reinstall never leaves the package broken.
-      const backup = previous ? path.join(ctx.toolbox, "deb", "backup", `${pkg.name}-${randomBytes(4).toString("hex")}`) : null;
-      const moved = previous && backup ? setAside(ctx.toolbox, previous.paths, backup) : [];
-      const entriesBefore = manifest.entries;
-      const stateBefore = state[pkg.name];
-      let placed: Placed | null = null;
-      try {
+      const incoming = staged.filter(f => f.type !== "dir").map(f => mapPath(f.rel)).filter((rel): rel is string => !!rel);
+      let placed!: Placed;
+      commitPackage(ctx.toolbox, manifest, state, previous?.paths ?? [], incoming, () => {
         placed = placeFiles({ toolbox: ctx.toolbox, stage, files: staged, owners: owners(manifest), self: pkg.name, withDocs: opts.withDocs ?? false });
         for (const rel of placed.skipped.slice(0, 3)) ctx.warn(`warning: ${pkg.name}: ${rel} already exists and belongs to something else; kept as it was.`);
         if (placed.skipped.length > 3) ctx.warn(`warning: ${pkg.name}: ${placed.skipped.length - 3} more files were kept as they were.`);
@@ -1620,28 +1815,10 @@ export async function install(ctx: Ctx, names: readonly string[], opts: InstallO
           installedAt: prevEntry?.installedAt ?? now, lastUsedAt: now, bins: placed.bins.slice(0, 40), ...(explicit || state[pkg.name]?.explicit ? {} : { auto: true }),
         });
         state[pkg.name] = { version: pkg.version, arch: pkg.arch, depends, explicit: explicit || state[pkg.name]?.explicit === true, installedAt: now };
-        writeManifest(ctx.toolbox, manifest);
-        writeDebState(ctx.toolbox, state);
-      } catch (err) {
-        if (placed) removePaths(ctx.toolbox, [...placed.files, ...placed.symlinks]);
-        if (backup) putBack(ctx.toolbox, moved, backup);
-        manifest.entries = entriesBefore;
-        if (stateBefore) state[pkg.name] = stateBefore;
-        else delete state[pkg.name];
-        symlinks.length = symlinkMark;
-        throw err;
-      }
-      const result = placed as Placed;
-      if (previous && backup) {
-        // What the old version had and the new one does not: gone with it, with the directories it leaves empty.
-        const kept = new Set([...result.files, ...result.symlinks]);
-        removePaths(ctx.toolbox, previous.paths.filter((rel) => !kept.has(rel)));
-        rmSync(backup, { recursive: true, force: true });
-      }
-      ctx.out(`Installed ${label}: ${result.files.length} files, ${formatBytes(result.bytes)}${result.bins.length ? `; commands: ${result.bins.slice(0, 8).join(", ")}${result.bins.length > 8 ? ", …" : ""}` : ""}.`);
+      });
+      ctx.out(`Installed ${label}: ${placed.files.length} files, ${formatBytes(placed.bytes)}${placed.bins.length ? `; commands: ${placed.bins.slice(0, 8).join(", ")}${placed.bins.length > 8 ? ", …" : ""}` : ""}.`);
     } finally {
       rmSync(stage, { recursive: true, force: true });
-      rmSync(debFile, { force: true });
     }
   }
   relinkAbsolute(ctx.toolbox, symlinks);
@@ -1698,12 +1875,15 @@ export async function runCli(argv: readonly string[], env: Env, io: { out(line: 
   const args = argv.filter((a) => !a.startsWith("--"));
   const command = args.shift();
   try {
+    if ((command === "list" || command === "info") && hasPendingPackageTransaction(ctx.toolbox)) {
+      await withToolboxLock(ctx.toolbox, () => {});
+    }
     switch (command) {
       case "install": {
         await install(ctx, args, { reinstall: flags.has("--reinstall"), dryRun: flags.has("--dry-run"), withDocs: flags.has("--with-docs") });
         return 0;
       }
-      case "remove": {
+      case "remove": return await withToolboxLock(ctx.toolbox, () => {
         if (!args.length) throw new PkgError("Usage: tgseek-pkg remove [--force] <package> …");
         for (const name of args) {
           const { entry } = removeDeb(ctx.toolbox, name, { force: flags.has("--force") });
@@ -1712,14 +1892,14 @@ export async function runCli(argv: readonly string[], env: Env, io: { out(line: 
         const left = orphans(ctx.toolbox);
         if (left.length) io.out(`No longer needed: ${left.join(", ")} (tgseek-pkg autoremove).`);
         return 0;
-      }
-      case "autoremove": {
+      });
+      case "autoremove": return await withToolboxLock(ctx.toolbox, () => {
         for (const name of orphans(ctx.toolbox)) {
           const { entry } = removeDeb(ctx.toolbox, name, { force: true });
           io.out(`Removed ${entry.name} ${entry.version}.`);
         }
         return 0;
-      }
+      });
       case "list":
         list(ctx);
         return 0;

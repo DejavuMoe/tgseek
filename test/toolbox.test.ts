@@ -708,6 +708,7 @@ describe("the toolbox manager (TB-1, TB-3, TB-4)", () => {
     };
     // npm global (prefix = toolbox)
     put("lib/node_modules/typescript/package.json", JSON.stringify({ name: "typescript", version: "5.6.2", bin: { tsc: "bin/tsc", tsserver: "bin/tsserver" } }));
+    put("lib/node_modules/typescript/bin/tsc", "#!/bin/sh\n");
     put("lib/node_modules/typescript/lib/big.js", Buffer.alloc(300_000, 1));
     put("lib/node_modules/@scope/pkg/package.json", JSON.stringify({ name: "@scope/pkg", version: "1.0.0", bin: "cli.js" }));
     put("lib/node_modules/@scope/pkg/cli.js", "x");
