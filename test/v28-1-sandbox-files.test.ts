@@ -225,7 +225,7 @@ test("legacy tmp stays unmanaged through initialization and housekeeping until e
   expect((await list("?path=tmp")).entries[0]).toMatchObject({ tier: "persistent", expiresAt: null });
   expect((await post("move", { paths: ["report"], destination: "temp" })).status).toBe(409);
   expect((await post("clean-temp", { mode: "all" })).status).toBe(409);
-  expect(await runner.files.pruneTemporary(clock.now)).toBeNull();
+  expect(await runner.files.pruneTemporary(clock.now)).toEqual({ status: "skipped" });
   expect(await (await post("adopt-tmp")).json()).toEqual({ ok: true, tmpState: "managed", tmpAdoptedAt: clock.now });
   expect((await list("?path=tmp")).entries[0]!.expiresAt).toBe(clock.now + 7 * day);
   expect(fs.readFileSync(file("tmp/legacy"), "utf8")).toBe("keep");
@@ -277,7 +277,7 @@ test("foreground, background and snapshot locks block changes, preview remains a
     expect((await post("clean-temp", { mode: "all" })).status).toBe(409);
     expect((await post("clean-temp", { mode: "all", dryRun: true })).status).toBe(200);
     expect((await post("adopt-tmp")).status).toBe(409);
-    expect(await runner.files.pruneTemporary(clock.now)).toBeNull();
+    expect(await runner.files.pruneTemporary(clock.now)).toEqual({ status: "busy" });
   };
   const signal = new AbortController();
   const cmd = runner.exec("sleep 10", { signal: signal.signal }).catch(() => {});
@@ -285,7 +285,7 @@ test("foreground, background and snapshot locks block changes, preview remains a
   const job = await runner.startJob("sleep 10", { jobId: "job_12345678", timeoutSec: 60 });
   try { await busy(); } finally { job.stop(); await job.done; }
   const pending = runner.snapshots.create("busy");
-  expect(await runner.files.pruneTemporary(clock.now)).toBeNull();
+  expect(await runner.files.pruneTemporary(clock.now)).toEqual({ status: "busy" });
   expect(() => runner.files.delete({ paths: ["keep"] })).toThrow("busy");
   await pending;
 });
@@ -302,9 +302,9 @@ test("housekeeping respects zero retention, protects runtime dirs and records on
   expect((await list()).summary.tmpState).toBe("disabled");
   expect((await list("?path=tmp")).entries[0]!.expiresAt).toBeNull();
   expect((await post("clean-temp", { mode: "expired" })).status).toBe(409);
-  expect(await runner.files.pruneTemporary(clock.now)).toBeNull();
+  expect(await runner.files.pruneTemporary(clock.now)).toEqual({ status: "skipped" });
   expect((await settings(7)).status).toBe(200);
-  expect(await runner.files.pruneTemporary(Date.now() + 8 * day)).toMatchObject({ deletedFiles: 1 });
+  expect(await runner.files.pruneTemporary(Date.now() + 8 * day)).toMatchObject({ status: "pruned", deletedFiles: 1 });
   const daily = new Runner({
     repos, verification: { expireDue: async () => 0 }, pool: { refill: () => undefined }, timeZone: "UTC", log: silentLog,
     pruneTemporary: async () => null,
@@ -339,10 +339,10 @@ test("temporary TTL uses creation time when mtime was preserved", async () => {
   fs.writeFileSync(file("tmp/unpacked"), "old mtime");
   fs.utimesSync(file("tmp/unpacked"), (createdAt - 400 * day) / 1000, (createdAt - 400 * day) / 1000);
   clock.now = createdAt + 0.1 * day;
-  expect(await runner.files.pruneTemporary(clock.now)).toMatchObject({ deletedFiles: 0 });
+  expect(await runner.files.pruneTemporary(clock.now)).toMatchObject({ status: "pruned", deletedFiles: 0 });
   expect(fs.existsSync(file("tmp/unpacked"))).toBe(true);
   clock.now = createdAt + 15 * day;
-  expect(await runner.files.pruneTemporary(clock.now)).toMatchObject({ deletedFiles: 1 });
+  expect(await runner.files.pruneTemporary(clock.now)).toMatchObject({ status: "pruned", deletedFiles: 1 });
   expect(fs.existsSync(file("tmp/unpacked"))).toBe(false);
 });
 
@@ -382,14 +382,14 @@ test("restore, replacement, corrupt metadata and reset never inherit an old prun
   await runner.snapshots.restore("save");
   clock.now += 10 * day;
   expect((await list()).summary.tmpState).toBe("unmanaged_existing");
-  expect(await runner.files.pruneTemporary(clock.now)).toBeNull();
+  expect(await runner.files.pruneTemporary(clock.now)).toEqual({ status: "skipped" });
   expect(fs.existsSync(file("tmp/save"))).toBe(true);
   expect((await post("adopt-tmp")).status).toBe(200);
   fs.renameSync(file("tmp"), file("old"));
   write("tmp/replacement");
-  expect(await runner.files.pruneTemporary(clock.now + 10 * day)).toBeNull();
+  expect(await runner.files.pruneTemporary(clock.now + 10 * day)).toEqual({ status: "skipped" });
   expect((await post("adopt-tmp")).status).toBe(200);
   fs.writeFileSync(join(base, ".sandbox-meta-v1.json"), "{");
-  expect(await runner.files.pruneTemporary(clock.now + 10 * day)).toBeNull();
+  expect(await runner.files.pruneTemporary(clock.now + 10 * day)).toEqual({ status: "skipped" });
   expect(fs.existsSync(file("tmp/replacement"))).toBe(true);
 });
