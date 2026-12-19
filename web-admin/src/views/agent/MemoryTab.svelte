@@ -3,6 +3,7 @@
   import Checkbox from "../../components/Checkbox.svelte";
   import Empty from "../../components/Empty.svelte";
   import Icon from "../../components/Icon.svelte";
+  import type { IconName } from "../../components/icons.generated";
   import Notice from "../../components/Notice.svelte";
   import Tabs from "../../components/Tabs.svelte";
   import { api, errorText } from "../../lib/api";
@@ -148,7 +149,7 @@
     return q ? listed.filter((c) => c.title.toLowerCase().includes(q) || c.chatId.toLowerCase().includes(q) || c.platform.toLowerCase().includes(q) || (c.username ?? "").toLowerCase().includes(q)) : listed;
   });
   const chat = $derived(selected === "global" || selected === "people" ? null : (chats.find((c) => c.scopeKey === selected) ?? null));
-  const chatIcon = (type: string) => (type === "channel" ? "radio" : type === "private" ? "user" : "users");
+  const chatIcon = (type: string): IconName => (type === "channel" ? "radio" : type === "private" ? "user" : "users");
   /** Sharing exists only for the global knowledge base, the answer mode only for a conversation. */
   const kbTabs = $derived<Array<{ value: KbTab; label: string }>>([
     { value: "docs", label: t("kb.tab.docs") },

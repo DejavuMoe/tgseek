@@ -3,6 +3,7 @@
   import CommandPalette, { MOD_KEY } from "./components/CommandPalette.svelte";
   import Dialog from "./components/Dialog.svelte";
   import Icon from "./components/Icon.svelte";
+  import type { IconName } from "./components/icons.generated";
   import LogTerminal from "./components/LogTerminal.svelte";
   import Mark from "./components/Mark.svelte";
   import Toasts from "./components/Toasts.svelte";
@@ -48,7 +49,7 @@
    * A link of the menu: a page, or one tab of a page (`sub`). Every address is the one the page already had.
    * The link without `sub` is the page's own: it is also current on any tab no other link names.
    */
-  interface NavItem { id: Route; sub?: string; label: Key; icon: string }
+  interface NavItem { id: Route; sub?: string; label: Key; icon: IconName }
   /** DU-40: the menu in three groups, after the overview. */
   const NAV_GROUPS: Array<{ label?: Key; items: NavItem[] }> = [
     { items: [{ id: "dashboard", label: "nav.dashboard", icon: "grid" }] },

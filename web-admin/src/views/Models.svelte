@@ -993,7 +993,7 @@
                         {#if modelTags(model).length}
                           <span class="model-tags">
                             {#each modelTags(model) as tag (tag)}
-                              <Badge tone={tag === "notWired" ? "warn" : "neutral"} title={tag === "notWired" ? t("mtag.notWiredTip") : undefined}>{t(MODEL_TAG_LABELS[tag])}</Badge>
+                              <Badge tone="neutral">{t(MODEL_TAG_LABELS[tag])}</Badge>
                             {/each}
                           </span>
                         {/if}

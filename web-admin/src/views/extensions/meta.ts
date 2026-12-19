@@ -1,4 +1,5 @@
 import { t } from "../../lib/i18n.svelte";
+import type { IconName } from "../../components/icons.generated";
 import type { MarketplaceItem, PermissionDomain, PluginAction, PluginRisk, PluginSource, PluginState } from "../../lib/types";
 
 export type Tone = "ok" | "warn" | "danger" | "neutral" | "accent";
@@ -33,8 +34,8 @@ export function kindLabel(kind: MarketplaceItem["kind"]): string {
 
 /** The six permission domains, in the order they are reviewed. */
 export const PERMISSION_DOMAINS: readonly PermissionDomain[] = ["channel", "tools", "storage", "network", "secrets", "automation"];
-const ICONS: Record<PermissionDomain, string> = { channel: "plug", tools: "zap", storage: "layers", network: "globe", secrets: "key", automation: "clock" };
-export function permissionMeta(domain: PermissionDomain): { label: string; icon: string; none: string; hint: string } {
+const ICONS: Record<PermissionDomain, IconName> = { channel: "plug", tools: "zap", storage: "layers", network: "globe", secrets: "key", automation: "clock" };
+export function permissionMeta(domain: PermissionDomain): { label: string; icon: IconName; none: string; hint: string } {
   switch (domain) {
     case "channel": return { label: t("perm.channel"), icon: ICONS.channel, none: t("perm.channel.none"), hint: t("perm.channel.hint") };
     case "tools": return { label: t("perm.tools"), icon: ICONS.tools, none: t("perm.tools.none"), hint: t("perm.tools.hint") };

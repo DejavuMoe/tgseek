@@ -5,13 +5,15 @@
   import { t } from "../../lib/i18n.svelte";
   import type { BackgroundTask, BackgroundTaskStatus } from "../../lib/types";
 
-  let { task, tone, statusLabel, elapsed, chatTitle, live, cancelling = false, oncancel, onclose }: {
+  let { task, tone, statusLabel, elapsed, chatTitle, live, cancellable, cancelling = false, oncancel, onclose }: {
     task: BackgroundTask;
     tone: "ok" | "neutral" | "warn" | "danger" | "accent";
     statusLabel: (status: BackgroundTaskStatus) => string;
     elapsed: string;
     chatTitle: string;
     live: boolean;
+    /** Whether the Cancel button shows; defaults to `live`. */
+    cancellable?: boolean;
     cancelling?: boolean;
     oncancel: () => void;
     onclose: () => void;
@@ -64,7 +66,7 @@
   {/if}
 
   {#snippet footer()}
-    {#if live}
+    {#if cancellable ?? live}
       <button class="btn danger start" type="button" disabled={cancelling} onclick={oncancel}>{cancelling ? t("bg.stopping") : t("bg.cancel")}</button>
     {/if}
     <button class="btn primary" type="button" onclick={onclose}>{t("common.close")}</button>

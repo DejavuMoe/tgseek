@@ -221,7 +221,7 @@ test("Gemini batch probes skip unsupported saved models without charging or mark
   using db = repos.db;
   repos.providers.upsert(gateway);
   const healthy = "gemini-4-carbon";
-  const unsupported = ["gemini-4-live", "gemini-3.8-flash-tts", "gpt-6-luna", "omni-moderation-latest"];
+  const unsupported = ["gemini-4-live", "gpt-6-luna", "omni-moderation-latest"];
   for (const modelId of [healthy, ...unsupported]) {
     repos.providers.upsertModel({ providerId: gateway.id, modelId, displayName: "", enabled: true,
       baseUrl: null, protocol: null, supportsVision: null });
@@ -271,6 +271,6 @@ test("model inputs and testability follow the effective protocol", () => {
     expect(caps, id).toMatchObject({ kind, vision, audioIn, videoIn });
     expect(modelTestMode(caps.kind, protocol)).toBe(mode);
   }
-  expect(modelTestMode("tts", "gemini")).toBe("none");
+  expect(modelTestMode("tts", "gemini")).toBe("live");
   expect(modelTestMode("tts", "openai")).toBe("live");
 });

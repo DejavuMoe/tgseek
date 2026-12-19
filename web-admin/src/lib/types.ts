@@ -1345,6 +1345,8 @@ export interface BackgroundTask {
   startedAt: number | null; finishedAt: number | null; resultSummary: string | null; error: string | null;
   /** The kind of stored task a restart may interrupt (`DURABLE_TASK_KINDS`); missing means a background task. */
   kind?: DurableTaskKind | string;
+  /** Whether Cancel can stop it now (a media job only while its live request runs); missing on older builds. */
+  cancellable?: boolean;
 }
 /** `DURABLE_TASK_KINDS` in src/db/repo/durable-tasks.ts. */
 export type DurableTaskKind = "background" | "sandbox_job" | "scheduled_job" | "media_job";

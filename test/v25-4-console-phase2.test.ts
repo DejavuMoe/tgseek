@@ -301,7 +301,7 @@ describe("console Phase 2: a model's last test and its multimodal abilities", ()
     const { call, login, providerView, asked } = await fixture(() => Response.json({ data: [{ id: "lyria-4" }] }));
     await login();
     const path = "providers/p/models";
-    for (const model of [{ modelId: "lyria-4" }, { modelId: "speech", kind: "tts", protocol: "gemini" },
+    for (const model of [{ modelId: "lyria-4" }, { modelId: "speech", kind: "realtime", protocol: "gemini" },
       { modelId: "gpt-6.2-sol", kind: "tts" }]) expect((await call(path, "POST", model)).status).toBe(200);
     expect((await providerView()).models).toEqual(expect.arrayContaining([
       expect.objectContaining({ modelId: "lyria-4", testMode: "presence" }),
@@ -313,7 +313,7 @@ describe("console Phase 2: a model's last test and its multimodal abilities", ()
     const batch = await call(path + "/probe-batch", "POST", { modelIds: ["speech"], includeExpensive: true });
     expect(batch.status).toBe(200);
     expect(await batch.json()).toEqual({ results: [
-      { modelId: "speech", kind: "tts", ok: false, mode: "unsupported", latencyMs: 0, reason: "unsupported_kind" },
+      { modelId: "speech", kind: "realtime", ok: false, mode: "unsupported", latencyMs: 0, reason: "unsupported_kind" },
     ] });
     expect(await (await call(path + "/lyria-4/test", "POST")).json()).toMatchObject({ ok: true, mode: "presence" });
     expect(asked).toEqual(["GET /v1/models"]);

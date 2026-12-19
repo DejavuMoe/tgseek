@@ -591,7 +591,7 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   // src/llm/model-catalog.ts), so nothing is inherited from the music model they are copied from.
   const EXTRA_GEMINI_MODELS = [
     { modelId: "gemini-4-live", kind: "realtime", testMode: "none" },
-    { modelId: "gemini-3.8-flash-tts", kind: "tts", testMode: "none" },
+    { modelId: "gemini-3.8-flash-tts", kind: "tts", testMode: "live" },
     { modelId: "omni-moderation-latest", kind: "moderation", testMode: "none" },
     { modelId: "gemini-3-pro-image", kind: "image", testMode: "live", vision: true, capabilities: { interactions: true, multiTurnImage: true } },
   ] as const;
@@ -613,7 +613,7 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   const geminiCard = main.locator(".card").filter({ has: page.locator(".card-header .card-title").filter({ hasText: new RegExp("^" + MEDIA_PROVIDER + "$") }) });
   async function checkGemini(lang: Record<string, string>, label: string) {
     const rowOf = (id: string) => geminiCard.locator("tbody tr").filter({ hasText: id });
-    for (const id of [MUSIC_MODEL, VIDEO_MODEL, "gemini-4-live", "gemini-3.8-flash-tts", "omni-moderation-latest"]) {
+    for (const id of [MUSIC_MODEL, VIDEO_MODEL, "gemini-4-live", "omni-moderation-latest"]) {
       await rowOf(id).first().waitFor();
       assert.equal(await rowOf(id).getByRole("button", { name: say(lang, "probe.testNamed", { name: id }), exact: true }).count(), 0, id + " offers no Test button");
       assert.equal(await rowOf(id).getByRole("button", { name: lang["probe.test"], exact: true }).count(), 0, id + " offers no Test button");
@@ -621,7 +621,9 @@ async function verifyViewport(page: Page, width: number, height: number, browser
     const imageRow = rowOf("gemini-3-pro-image");
     await imageRow.getByRole("button", { name: say(lang, "probe.testNamed", { name: "gemini-3-pro-image" }), exact: true }).waitFor();
     for (const key of ["slots.vision", "mtag.multiTurnImage", "mtag.interactions"]) await imageRow.locator(".model-tags").getByText(lang[key]!, { exact: true }).waitFor();
-    await rowOf("gemini-3.8-flash-tts").locator(".model-tags").getByText(lang["mtag.notWired"]!, { exact: true }).waitFor();
+    // v0.6.29 wired Gemini speech: its row gets a live Test button and no "not wired" tag.
+    await rowOf("gemini-3.8-flash-tts").getByRole("button", { name: say(lang, "probe.testNamed", { name: "gemini-3.8-flash-tts" }), exact: true }).waitFor();
+    assert.equal(await rowOf("gemini-3.8-flash-tts").locator(".model-tags").count(), 0, "gemini-3.8-flash-tts carries no tag");
     const toggle = geminiCard.getByRole("button", { name: lang["ep.toggle"], exact: true });
     await toggle.click();
     const panel = geminiCard.getByRole("group", { name: say(lang, "ep.title", { id: MEDIA_PROVIDER }), exact: true });
@@ -2751,6 +2753,138 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   for (const line of selectMetrics.splice(0)) console.log("  Select " + line);
 }
 
+/** The seven routes of the console, by their address. */
+const ROUTES = ["dashboard", "channels", "models", "agent", "extensions", "automation", "system"] as const;
+
+/** Every request a page makes stays on the console's own origin (v0.6.29: the icons are bundled, nothing is fetched). */
+function watchRequests(page: Page, origin: string, errors: string[]) {
+  page.on("request", (request) => {
+    const url = request.url();
+    if (!url.startsWith(origin + "/") && !url.startsWith("data:") && !url.startsWith("blob:")) errors.push("external request: " + url);
+  });
+}
+
+/**
+ * v0.6.29 icons (kubai-icons-static line set): on every route, in the light and the dark theme, the icons of the
+ * navigation and of the page draw real SVG shapes with a box of their own and the stylesheet's stroke weight; no
+ * two elements of the page share an SVG id, and every mask an icon uses is its own, inside the same `<svg>`.
+ */
+async function verifyIcons(page: Page, width: number, browserErrors: string[]): Promise<string> {
+  const narrow = width <= NARROW;
+  const problems: string[] = [];
+  let screens = 0;
+  let icons = 0;
+  let mostMasked = 0;
+  const menuButton = page.locator('header.mobile-bar button:has(svg.ki[data-icon="menu"])');
+  for (const theme of ["light", "dark"] as const) {
+    await page.evaluate((value) => document.documentElement.setAttribute("data-theme", value), theme);
+    for (const route of ROUTES) {
+      await page.evaluate((hash) => { location.hash = hash; }, "#/" + route);
+      await page.waitForFunction((hash) => location.hash === hash, "#/" + route);
+      await page.locator("main.main").getByRole("heading", { level: 1 }).first().waitFor();
+      if (narrow) {
+        await menuButton.click();
+        await page.locator("aside.sidebar").waitFor({ state: "visible" });
+        await page.waitForTimeout(300);
+      }
+      const report = await page.evaluate(() => {
+        const found: string[] = [];
+        const shown = (element: Element) => { const box = element.getBoundingClientRect(); return box.width > 0 && box.height > 0; };
+        const all = [...document.querySelectorAll<SVGSVGElement>("svg.ki")];
+        const main = all.filter((svg) => svg.closest("main.main") && shown(svg));
+        const nav = all.filter((svg) => svg.closest("aside.sidebar .nav") && shown(svg));
+        for (const svg of [...main, ...nav]) {
+          const name = svg.getAttribute("data-icon") ?? "?";
+          const shapes = [...svg.querySelectorAll<SVGGraphicsElement>("path, rect, circle")].filter((shape) => !shape.closest("mask"));
+          if (!shapes.length) found.push("icon " + name + " draws no shape");
+          else if (!shapes.some((shape) => typeof shape.getBBox === "function" && shape.getBBox().width + shape.getBBox().height > 0)) found.push("icon " + name + " is not an SVG shape with a box");
+          const weight = getComputedStyle(svg).strokeWidth;
+          if (weight !== "1.75px" && weight !== "2px") found.push("icon " + name + " stroke width " + weight);
+        }
+        const ids = [...document.querySelectorAll("svg [id]")].map((element) => element.id);
+        const twice = ids.filter((id, index) => ids.indexOf(id) !== index);
+        if (twice.length) found.push("duplicate SVG ids: " + [...new Set(twice)].join(", "));
+        for (const element of document.querySelectorAll("svg.ki [mask]")) {
+          const ref = /^url\(#(.+)\)$/.exec(element.getAttribute("mask") ?? "")?.[1];
+          const target = ref ? document.getElementById(ref) : null;
+          if (!target || target.tagName.toLowerCase() !== "mask" || target.closest("svg") !== element.closest("svg")) found.push("mask " + element.getAttribute("mask") + " does not resolve inside its own icon");
+        }
+        return { main: main.length, nav: nav.length, masked: all.filter((svg) => svg.querySelector("mask")).length, found };
+      });
+      if (narrow) {
+        await page.keyboard.press("Escape");
+        await page.locator("aside.sidebar").waitFor({ state: "hidden" });
+      }
+      screens++;
+      icons += report.main + report.nav;
+      mostMasked = Math.max(mostMasked, report.masked);
+      if (report.main < 1) problems.push(theme + " #/" + route + ": no icon drawn in the page");
+      if (report.nav < 17) problems.push(theme + " #/" + route + ": " + report.nav + " navigation icons drawn, expected 17");
+      problems.push(...report.found.map((problem) => theme + " #/" + route + ": " + problem));
+      problems.push(...browserErrors.splice(0).map((problem) => theme + " #/" + route + ": " + problem));
+    }
+  }
+  await page.evaluate(() => document.documentElement.removeAttribute("data-theme"));
+  // The routes alone may show one masked icon (the navigation's `users`); the open log terminal adds its `copy`
+  // button, so two icons with a mask of the same source name share one page and their scoped ids are checked.
+  const termToggle = page.locator("section.terminal button.term-toggle");
+  if (await termToggle.getAttribute("aria-expanded") !== "true") await termToggle.click();
+  await page.locator('section.terminal svg.ki[data-icon="copy"]').waitFor({ state: "attached" });
+  const scoped = await page.evaluate(() => {
+    const found: string[] = [];
+    const ids = [...document.querySelectorAll("svg [id]")].map((element) => element.id);
+    const twice = ids.filter((id, index) => ids.indexOf(id) !== index);
+    if (twice.length) found.push("duplicate SVG ids: " + [...new Set(twice)].join(", "));
+    for (const element of document.querySelectorAll("svg.ki [mask]")) {
+      const ref = /^url\(#(.+)\)$/.exec(element.getAttribute("mask") ?? "")?.[1];
+      const target = ref ? document.getElementById(ref) : null;
+      if (!target || target.tagName.toLowerCase() !== "mask" || target.closest("svg") !== element.closest("svg")) found.push("mask " + element.getAttribute("mask") + " does not resolve inside its own icon");
+    }
+    return { masked: document.querySelectorAll("svg.ki mask").length, found };
+  });
+  mostMasked = Math.max(mostMasked, scoped.masked);
+  problems.push(...scoped.found.map((problem) => "log terminal open: " + problem));
+  await termToggle.click();
+  await page.waitForFunction(() => document.querySelector("section.terminal button.term-toggle")?.getAttribute("aria-expanded") === "false");
+  assert.ok(mostMasked >= 2, "At least two masked icons render on one page (scoping is exercised): " + mostMasked);
+  assert.equal(problems.length, 0, "Icon problems at " + width + "px:\n" + [...new Set(problems)].join("\n"));
+  return screens + " route checks in light and dark, " + icons + " icons drawn, up to " + mostMasked + " masked icons on one page, 0 duplicate SVG ids";
+}
+
+/**
+ * v0.6.29 hover motion: with motion allowed, hovering a navigation link (keyboard focus on a touch screen, where hover
+ * is not offered) gives its icon a real transform, and the icon is still at rest; with reduced motion it never moves.
+ */
+async function verifyIconMotion(page: Page, width: number, reduced: boolean): Promise<string> {
+  const touch = width < 500;
+  await page.evaluate((hash) => { location.hash = hash; }, "#/dashboard");
+  await page.locator("main.main").getByRole("heading", { level: 1 }).first().waitFor();
+  const target = width <= NARROW
+    ? page.locator('header.mobile-bar button:has(svg.ki[data-icon="menu"])')
+    : page.locator("aside.sidebar .nav a:has(svg.ki)").nth(1);
+  const icon = target.locator("svg.ki").first();
+  const transform = () => icon.evaluate((svg) => getComputedStyle(svg).transform);
+  await page.mouse.move(0, 0);
+  await page.locator("body").evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.waitForTimeout(300);
+  assert.equal(await transform(), "none", "An icon is still at rest");
+  let how: string;
+  if (touch) {
+    await page.keyboard.press("Tab");
+    await target.focus();
+    how = "keyboard focus";
+  } else {
+    await target.hover();
+    how = "hover";
+  }
+  await page.waitForTimeout(400);
+  const moved = await transform();
+  if (reduced) assert.equal(moved, "none", "Reduced motion keeps the icon still on " + how);
+  else assert.notEqual(moved, "none", "The icon moves on " + how);
+  const name = await icon.getAttribute("data-icon");
+  return (reduced ? "reduced motion: " : "motion allowed: ") + how + " on " + name + " gives transform " + moved;
+}
+
 const dataDir = mkdtempSync(join(tmpdir(), "tgseek-ui-e2e-"));
 const model = startModelFixture();
 try {
@@ -2777,6 +2911,7 @@ try {
           const errors: string[] = [];
           page.on("console", (message) => { if (message.type() === "error") errors.push("console.error: " + message.text()); });
           page.on("pageerror", (error) => errors.push("pageerror: " + error.message));
+          watchRequests(page, app.baseURL, errors);
           const csrfToken = await login(page);
           if (width === 1440) {
             await seedBackgroundTask(context.request, csrfToken);
@@ -2786,8 +2921,34 @@ try {
             assert.equal(enabled.status(), 200);
           }
           await verifyViewport(page, width, height, errors);
+          console.log("  Icons " + await verifyIcons(page, width, errors));
+          console.log("  Icons " + await verifyIconMotion(page, width, true));
+          assert.deepEqual(errors, [], "Browser errors after the icon checks at " + width + "px");
         } finally {
           await context.close();
+        }
+        // The same size with motion allowed: hover (or keyboard focus on a touch screen) moves the icon.
+        const moving = await browser.newContext({
+          baseURL: app.baseURL, viewport: { width, height }, locale: "zh-CN", reducedMotion: "no-preference",
+          ...(width < 500 && { isMobile: true, hasTouch: true, deviceScaleFactor: 3 }),
+        });
+        try {
+          await moving.addInitScript(() => {
+            document.addEventListener("securitypolicyviolation", (event) => {
+              console.error("CSP violation: " + event.violatedDirective + " " + (event.blockedURI || "inline") + " at " + event.sourceFile + ":" + event.lineNumber);
+            });
+          });
+          const page = await moving.newPage();
+          page.setDefaultTimeout(10_000);
+          const errors: string[] = [];
+          page.on("console", (message) => { if (message.type() === "error") errors.push("console.error: " + message.text()); });
+          page.on("pageerror", (error) => errors.push("pageerror: " + error.message));
+          watchRequests(page, app.baseURL, errors);
+          await login(page);
+          console.log("  Icons " + await verifyIconMotion(page, width, false));
+          assert.deepEqual(errors, [], "Browser errors with motion allowed at " + width + "px");
+        } finally {
+          await moving.close();
         }
       }
     } finally {
