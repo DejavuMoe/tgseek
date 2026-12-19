@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { ApprovalService, APPROVAL_APPROVE, type ApprovalExecutor } from "../src/agent/approvals";
+import { InboundPipeline } from "../src/agent/inbound";
 import { createApprovals } from "../src/agent/wiring";
 import { AdminCache, AuthService, OwnerDirectory } from "../src/auth";
 import type { ButtonRows } from "../src/channels/types";
@@ -12,8 +13,9 @@ import { SecretsVault } from "../src/secrets/vault";
 import { createToolExecutor } from "../src/tools";
 import type { ToolExecutor } from "../src/tools/executor";
 import type { Caller, ToolContext, ToolServices } from "../src/tools/types";
+import { TaskTracker } from "../src/util/tasks";
 import {
-  FakeChannel, freshRepos, GROUP_ID, GROUP_SCOPE, INSTANCE, makePort, makeServices, OWNER_DM, OWNER_ID, PLATFORM, silentLog, TEST_KEY, toolCtx,
+  dmScope, FakeChannel, FakeLlm, sender, freshRepos, GROUP_ID, GROUP_SCOPE, INSTANCE, makePort, makeServices, OWNER_DM, OWNER_ID, PLATFORM, silentLog, TEST_KEY, toolCtx,
 } from "./helpers";
 
 const MEMBER = "7";
@@ -73,6 +75,41 @@ function base() {
   cleanup.push(() => repos.db.close());
   return { repos, fake, port, channels, admins, owners, auth, actions };
 }
+
+/**
+ * The real entry point of a button: the channel's `action` event through `InboundPipeline.handle`, which looks the
+ * token up, checks its conversation and `requiredCaps`, and runs it. Returns the toast the pipeline answered with.
+ */
+function pipelineFor(b: ReturnType<typeof base>, services: ToolServices, executor: ToolExecutor) {
+  const shutdown = new AbortController();
+  cleanup.push(() => shutdown.abort());
+  const pipeline = new InboundPipeline({
+    timeZone: "Asia/Shanghai", repos: b.repos, port: b.port, llm: new FakeLlm(async () => ({ text: "ok" })), auth: b.auth, admins: b.admins,
+    executor, services, tasks: new TaskTracker(), shutdown: shutdown.signal, log: silentLog, actions: b.actions, compactor: null,
+    verification: {
+      startMemberVerification: async () => undefined, startJoinRequestVerification: async () => undefined,
+      cancelOnLeave: async () => undefined, handleAnswer: async () => undefined,
+    },
+  });
+  return async (data: string, fromId: string, scopeKey: string, messageId = "900"): Promise<string | undefined> => {
+    const scope = scopeFromKey(scopeKey);
+    const before = b.fake.callsOf("answerAction").length;
+    await pipeline.handle({
+      type: "action",
+      action: {
+        instanceId: INSTANCE, platform: PLATFORM, chatId: scope.chatId, chatType: scope.type === "dm" ? "private" : "group",
+        actionId: "cb", timestampMs: Date.now(), data, user: sender(fromId), messageId,
+      },
+    });
+    const answers = b.fake.callsOf("answerAction");
+    expect(answers.length).toBe(before + 1);
+    return answers.at(-1)!.args[1] as string | undefined;
+  };
+}
+
+const DENIED = t("zh-CN", "chat.action.denied");
+const EXPIRED = t("zh-CN", "chat.action.expired");
+const lastEdit = (fake: FakeChannel) => (fake.callsOf("edit").at(-1)!.args[2] as { text: string }).text;
 
 // ---------------------------------------------------------------------------------------------------------------------
 
@@ -226,7 +263,7 @@ function mockMcp() {
 }
 
 describe("MCP tools on askTools", () => {
-  async function mcpSetup() {
+  async function mcpSetup(over: Record<string, unknown> = {}) {
     const b = base();
     const vault = new SecretsVault(b.repos.secrets, { key: TEST_KEY });
     const executor = createToolExecutor(silentLog);
@@ -238,16 +275,25 @@ describe("MCP tools on askTools", () => {
     });
     services.approvals = approvals;
     const remote = mockMcp();
-    const config = mcpServerConfigSchema.parse({ id: "sample", name: "Sample", url: remote.url, allowPrivateNetwork: true, enabled: true, askTools: ["write"] });
+    const config = mcpServerConfigSchema.parse({
+      id: "sample", name: "Sample", url: remote.url, allowPrivateNetwork: true, enabled: true, askTools: ["write"], ...over,
+    });
     const view = await manager.create(config);
     expect(view.status).toBe("connected");
     expect(view.tools).toEqual([expect.objectContaining({ remoteName: "write", askRequired: true, registered: true })]);
     // The setting is kept in `options_json`.
     expect(b.repos.mcpServers.get("sample")?.options.askTools).toEqual(["write"]);
+    const toolName = view.tools[0]!.name;
     const ownerCtx: ToolContext = { ...toolCtx(services), turn: { triggerMessageId: "77" } };
+    const groupCtx = async (callerId: string): Promise<ToolContext> => {
+      const ctx = toolCtx(services, { callerId, scopeKey: GROUP_SCOPE, chatTitle: "Group" });
+      const access = await b.auth.accessFor(callerId, ctx.scope);
+      return { ...ctx, caller: { ...ctx.caller, caps: access.caps, tools: access.tools }, turn: { triggerMessageId: "78" } };
+    };
     const call = (ctx: ToolContext) =>
-      executor.execute({ id: "c1", name: "mcp_sample_write", argumentsJson: '{"text":"hello","scope_key":"elsewhere"}' }, ctx);
-    return { ...b, executor, manager, remote, ownerCtx, call };
+      executor.execute({ id: "c1", name: toolName, argumentsJson: '{"text":"hello","scope_key":"elsewhere"}' }, ctx);
+    const pressReal = pipelineFor(b, services, executor);
+    return { ...b, executor, manager, remote, ownerCtx, groupCtx, call, pressReal };
   }
 
   test("a call posts a card and runs nothing; Approve runs it once with the frozen arguments", async () => {
@@ -311,6 +357,53 @@ describe("MCP tools on askTools", () => {
     expect(s.fake.sent.length).toBe(sentBefore);
     expect(s.remote.toolCalls()).toHaveLength(0);
   });
+
+  test("through the real pipeline: the owner approves or declines in their direct chat; another user is refused", async () => {
+    const s = await mcpSetup();
+    await s.call(s.ownerCtx);
+    const first = lastCard(s.fake);
+    // Someone else pressing a button of the owner's direct chat: the pipeline refuses before anything runs.
+    expect(await s.pressReal(first.approve, MEMBER, dmScope(MEMBER))).toBe(DENIED);
+    expect(s.remote.toolCalls()).toHaveLength(0);
+    expect(await s.pressReal(first.approve, OWNER_ID, OWNER_DM)).toBeUndefined();
+    expect(s.remote.toolCalls()).toHaveLength(1);
+    expect(lastEdit(s.fake)).toContain("written");
+    expect(await s.pressReal(first.decline, OWNER_ID, OWNER_DM)).toBe(EXPIRED);
+
+    await s.call(s.ownerCtx);
+    const second = lastCard(s.fake);
+    expect(await s.pressReal(second.decline, OWNER_ID, OWNER_DM)).toBeUndefined();
+    expect(await s.pressReal(second.approve, OWNER_ID, OWNER_DM)).toBe(EXPIRED);
+    expect(s.remote.toolCalls()).toHaveLength(1);
+  });
+
+  test("a tool ordinary members may call is approved by an owner, never by a member (not even the one who asked)", async () => {
+    const s = await mcpSetup({ capabilities: ["chat"], scopes: ["chat"], ownerDmOnly: false });
+    s.repos.acl.grant(GROUP_SCOPE, "user", MEMBER, ["chat"], OWNER_ID);
+    const out = await s.call(await s.groupCtx(MEMBER));
+    expect(JSON.parse(out.content)).toMatchObject({ status: "awaiting_approval" });
+    const card = lastCard(s.fake);
+    expect(s.actions.get(card.approve)?.requiredCaps).toBe("owner");
+    expect(await s.pressReal(card.approve, MEMBER, GROUP_SCOPE)).toBe(DENIED);
+    // Reaching the gate anyway changes nothing: it re-checks the approver.
+    await s.actions.get(card.approve)!.run(scopeFromKey(GROUP_SCOPE), MEMBER, {});
+    expect(s.remote.toolCalls()).toHaveLength(0);
+    expect(await s.pressReal(card.approve, OWNER_ID, GROUP_SCOPE)).toBeUndefined();
+    expect(s.remote.toolCalls()).toHaveLength(1);
+  });
+
+  test("a server that grants mod or task in a group: a moderator without task approves through the real pipeline", async () => {
+    const s = await mcpSetup({ capabilities: ["mod", "task"], scopes: ["chat"], ownerDmOnly: false });
+    s.repos.acl.grant(GROUP_SCOPE, "user", MOD, ["chat", "mod"], OWNER_ID);
+    s.repos.acl.grant(GROUP_SCOPE, "user", MEMBER, ["chat"], OWNER_ID);
+    await s.call(await s.groupCtx(MOD));
+    const card = lastCard(s.fake);
+    expect(s.actions.get(card.approve)?.requiredCaps).toEqual(["mod"]);
+    expect(await s.pressReal(card.approve, MEMBER, GROUP_SCOPE)).toBe(DENIED);
+    expect(s.remote.toolCalls()).toHaveLength(0);
+    expect(await s.pressReal(card.approve, MOD, GROUP_SCOPE)).toBeUndefined();
+    expect(s.remote.toolCalls()).toEqual([{ method: "tools/call", params: { name: "write", arguments: { text: "hello" } } }]);
+  });
 });
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -341,7 +434,8 @@ describe("mod_request (AD-6)", () => {
       return { ...out, json: out.isError ? null : (JSON.parse(out.content) as Record<string, unknown>) };
     };
     const mutes = () => b.fake.callsOf("mute");
-    return { ...b, executor, services, approvals, visible, request, mutes, ctxOf };
+    const pressReal = pipelineFor(b, services, executor);
+    return { ...b, executor, services, approvals, visible, request, mutes, ctxOf, pressReal };
   }
 
   test("offered only where the group switched it on, and never to someone who moderates", async () => {
@@ -440,5 +534,69 @@ describe("mod_request (AD-6)", () => {
     expect(fourth.content).toContain("3 moderation requests");
     // Another member has slots of their own.
     expect((await s.request(OTHER, { action: "pin", messageId: "5", reason: "rules" })).isError).toBe(false);
+  });
+  test("through the real pipeline: a member is refused, a moderator approves or declines", async () => {
+    const s = modSetup();
+    await s.request(MEMBER, { action: "mute", targetUserId: TARGET, durationSec: 300, reason: "spam" });
+    const first = lastCard(s.fake);
+    expect(await s.pressReal(first.approve, MEMBER, GROUP_SCOPE)).toBe(DENIED);
+    expect(await s.pressReal(first.approve, OTHER, GROUP_SCOPE)).toBe(DENIED);
+    expect(s.mutes()).toHaveLength(0);
+    expect(await s.pressReal(first.approve, MOD, GROUP_SCOPE)).toBeUndefined();
+    expect(s.mutes()).toHaveLength(1);
+    expect(lastEdit(s.fake)).toContain(t("zh-CN", "approval.state.approved", { name: `user${MOD}` }));
+    expect(await s.pressReal(first.decline, MOD, GROUP_SCOPE)).toBe(EXPIRED);
+
+    await s.request(MEMBER, { action: "mute", targetUserId: TARGET, durationSec: 120, reason: "again" });
+    const second = lastCard(s.fake);
+    expect(await s.pressReal(second.decline, MOD, GROUP_SCOPE)).toBeUndefined();
+    expect(lastEdit(s.fake)).toContain(t("zh-CN", "approval.state.declined", { name: `user${MOD}` }));
+    expect(await s.pressReal(second.approve, MOD, GROUP_SCOPE)).toBe(EXPIRED);
+    expect(s.mutes()).toHaveLength(1);
+  });
+
+  test("switching allowModRequests off before the press closes the pending card without acting", async () => {
+    const s = modSetup();
+    await s.request(MEMBER, { action: "mute", targetUserId: TARGET, durationSec: 300, reason: "spam" });
+    const card = lastCard(s.fake);
+    s.repos.settings.updateChatConfig(GROUP_SCOPE, { allowModRequests: false });
+    expect(await s.pressReal(card.approve, MOD, GROUP_SCOPE)).toBeUndefined();
+    expect(s.mutes()).toHaveLength(0);
+    expect(s.fake.callsOf("unmute")).toHaveLength(0);
+    expect(lastEdit(s.fake)).toContain(t("zh-CN", "approval.state.closed", { reason: t("zh-CN", "approval.closed.unsupported") }));
+    expect(s.actions.get(card.approve)).toBeUndefined();
+    expect(s.repos.moderation.list(GROUP_SCOPE)).toEqual([]);
+  });
+
+  test("a delete that removes nothing fails on the card and in the record", async () => {
+    const s = modSetup();
+    s.fake.handlers.deleteMessage = () => false;
+    await s.request(MEMBER, { action: "delete", messageIds: ["1", "2"], reason: "spam" });
+    const card = lastCard(s.fake);
+    expect(await s.pressReal(card.approve, MOD, GROUP_SCOPE)).toBeUndefined();
+    const text = lastEdit(s.fake);
+    expect(text).toContain(t("zh-CN", "approval.result.failed", { reason: "No messages could be deleted (0/2)." }));
+    expect(text).not.toContain(t("zh-CN", "approval.result.doneEmpty"));
+    const [row] = s.repos.moderation.list(GROUP_SCOPE);
+    expect(row).toMatchObject({ rule: "mod_request", action: "delete", outcome: "failed", error: "0/2 deleted" });
+  });
+
+  test("a delete that removes some messages shows the count and is recorded as a partial failure", async () => {
+    const s = modSetup();
+    s.fake.handlers.deleteMessage = (_chatId: string, id: string) => id !== "2";
+    await s.request(MEMBER, { action: "delete", messageIds: ["1", "2"], reason: "spam" });
+    const card = lastCard(s.fake);
+    expect(await s.pressReal(card.approve, MOD, GROUP_SCOPE)).toBeUndefined();
+    expect(lastEdit(s.fake)).toContain(t("zh-CN", "approval.result.done", { outcome: "1/2" }));
+    const [row] = s.repos.moderation.list(GROUP_SCOPE);
+    expect(row).toMatchObject({ rule: "mod_request", action: "delete", outcome: "failed", error: "partial: 1/2 deleted" });
+  });
+
+  test("a delete that removes every message is recorded as done", async () => {
+    const s = modSetup();
+    await s.request(MEMBER, { action: "delete", messageIds: ["1", "2"], reason: "spam" });
+    expect(await s.pressReal(lastCard(s.fake).approve, MOD, GROUP_SCOPE)).toBeUndefined();
+    expect(lastEdit(s.fake)).toContain(t("zh-CN", "approval.result.doneEmpty"));
+    expect(s.repos.moderation.list(GROUP_SCOPE)[0]).toMatchObject({ outcome: "done", error: "" });
   });
 });

@@ -44,6 +44,7 @@ import type { ApprovalDecision, ApprovalRefusal, ApprovalService } from "../agen
 import type { McpServerRecord, McpServersRepo } from "../db/repo/mcp-servers";
 import { t } from "../i18n";
 import { redact, type Logger } from "../logger";
+import type { Capability, Scope } from "../scope";
 import { ToolError, type ToolContext } from "../tools/types";
 import type { ToolExecutor } from "../tools/executor";
 import { McpClient, type McpClientOptions } from "./client";
@@ -561,7 +562,7 @@ export class McpManager {
     const submitted = await gate.submit({
       kind: "mcp_tool",
       scopeKey: ctx.scope.key,
-      requiredCaps: server.ownerDmOnly || server.capabilities.includes("system") ? "owner" : server.capabilities,
+      requiredCaps: this.approverCaps(server, view, ctx.scope.type),
       requester: { id: callerId, name: ctx.caller.displayName },
       action: (locale) => t(locale, "approval.mcp.action", { tool: view.remoteName, server: server.name }),
       details: JSON.stringify(args),
@@ -600,9 +601,21 @@ export class McpManager {
     const ownerDm = scope.type === "dm" && scope.chatId === approver.id && approver.isOwner;
     if (!(server.scopes as readonly string[]).includes(scope.type)) return { key: "approval.closed.mcpGone" };
     if ((server.ownerDmOnly || this.isDestructive(server, view)) && !ownerDm) return { key: "approval.closed.mcpGone" };
-    const ownerOnly = server.ownerDmOnly || server.capabilities.includes("system");
-    const holds = ownerOnly ? approver.isOwner : server.capabilities.some((cap) => approver.caps.has(cap));
+    const required = this.approverCaps(server, view, scope.type);
+    const holds = required === "owner" ? approver.isOwner : required.every((cap) => approver.caps.has(cap));
     return holds ? null : { key: "approval.refused.authority", keep: true };
+  }
+
+  /**
+   * Who may approve a call of a tool on `askTools`: an operator, never just someone who may call it. An owner for an
+   * owner-only, `system` or destructive tool; a group's moderators (or an owner) for a server that grants `mod` in a
+   * group; an owner everywhere else (a tool ordinary members may call is never approved by an ordinary member).
+   * One capability at most, so an approver needs exactly what this says (the token and the gate check "every").
+   */
+  private approverCaps(server: McpServerConfig, view: Pick<McpToolView, "destructive" | "remoteName">, scopeType: Scope["type"]): "owner" | readonly Capability[] {
+    if (server.ownerDmOnly || server.capabilities.includes("system") || this.isDestructive(server, view)) return "owner";
+    if (scopeType === "chat" && server.capabilities.includes("mod")) return ["mod"];
+    return "owner";
   }
 
   /** Runs an approved call once, with its frozen arguments; the result is redacted before anyone sees it. */
