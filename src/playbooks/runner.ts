@@ -24,13 +24,51 @@ import { issuesParam, paramText } from "./util";
 /** Reports with more table rows than this fold their detail table (§12.2.2). */
 export const PLAYBOOK_COLLAPSE_AFTER_ROWS = 20;
 
+/** Strip undefined-valued own properties on plain objects so JSON round-tripping matches Zod optional fields. */
+function stripUndefined(value: unknown, active = new Set<object>()): unknown {
+  if (value === null || typeof value !== "object") return value;
+  if (active.has(value)) return value;
+  if (Array.isArray(value)) {
+    // Keep exotic arrays untouched so dropped extra properties still fail comparison.
+    if (Object.getOwnPropertySymbols(value).length > 0) return value;
+    for (const key of Object.keys(value)) {
+      const index = Number(key);
+      if (!Number.isInteger(index) || index < 0 || String(index) !== key || index >= value.length) return value;
+    }
+    active.add(value);
+    try {
+      return value.map((item) => stripUndefined(item, active));
+    } finally {
+      active.delete(value);
+    }
+  }
+  if (Object.getPrototypeOf(value) !== Object.prototype) return value;
+  if (Object.getOwnPropertySymbols(value).length > 0 || typeof (value as { toJSON?: unknown }).toJSON === "function") return value;
+  active.add(value);
+  try {
+    const out: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value)) {
+      if (entry === undefined) continue;
+      Object.defineProperty(out, key, {
+        value: stripUndefined(entry, active),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    return out;
+  } finally {
+    active.delete(value);
+  }
+}
+
 /** Detach the snapshot from plugin objects and require a stable read on the next run. */
 function checkedState(def: AnyPlaybookDefinition, value: unknown): unknown {
   const next = def.stateSchema.parse(value);
   const snapshot: unknown = JSON.parse(JSON.stringify(next));
-  if (!isDeepStrictEqual(snapshot, next)) throw new Error("Lossy JSON state");
+  if (!isDeepStrictEqual(snapshot, stripUndefined(next))) throw new Error("Lossy JSON state");
   const restored = def.stateSchema.safeParse(structuredClone(snapshot));
-  if (!restored.success || !isDeepStrictEqual(restored.data, snapshot)) throw new Error("Unstable state schema");
+  if (!restored.success || !isDeepStrictEqual(stripUndefined(restored.data), snapshot)) throw new Error("Unstable state schema");
   return snapshot;
 }
 
@@ -194,7 +232,7 @@ export class PlaybookRunner {
 
     this.requireJob(job.id);
     // Delivery cannot be recalled. Keep its IDs even if a reset or cancellation prevents commit.
-    if (incomplete || opts.signal?.aborted || !isDeepStrictEqual(stored, taskStates.getState(job.id))) {
+    if (incomplete || opts.signal?.aborted || (!this.deps.dryRun && !isDeepStrictEqual(stored, taskStates.getState(job.id)))) {
       const gap = gaps[stateGaps]?.reason;
       const reason = gap ?? paramText(defaultLocale(), msg("jobs.playbook.aborted"));
       taskStates.recordFailure({ jobId: job.id, startedAt, finishedAt: this.now(), summary: rendered.summary, coverageGaps: gaps, error: reason });
