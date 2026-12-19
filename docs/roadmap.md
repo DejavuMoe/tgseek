@@ -215,7 +215,7 @@ The order is the order of work. Each package is one or more pull requests; DA-1 
 
 ## 2. Beyond `v0.6.6`
 
-The next milestone is proposed in §2.4; §2.1 to §2.3 are later directions.
+The three provider and media phases are complete (§2.5). The next patches are planned in §2.6–§2.8. The longer-term direction is in §2.1–§2.3 and §2.9.
 
 ### 2.1 `v0.7` preview — Agent Teams, Approvals and Durable Turns
 
@@ -447,11 +447,12 @@ Confirmed by the maintainer on 2026-12-19 with decisions 1A to 5A. All three pha
   - Classify models by ten `ModelKind` values, with corrected family and vision detection and manual overrides.
   - Page through `/models` for up to five pages and 2,000 models, lifting the old limit of 200.
   - Search, filter and fold dated snapshots in `UpstreamPicker`, import a selection, review missing entries and remove models in batches. Under decision 2A the default batch check runs live probes only for chat, embedding and decision models.
-  - The optional `decision` slot uses `DecisionClient` for `POST /v1/decisions` and falls back to structured classification when the endpoint is missing.
+  - The optional `decision` slot uses the Decisions API (`POST /v1/decisions`) through `DecisionClient` and falls back to structured classification when the endpoint is missing.
+  - The official store adds `edge-tts` `1.0.0`. `channel-weixin` `2.1.1` keeps its cursor across idle polls.
 - [x] **Phase 2 · `v0.6.25` · media sessions (additive schema `v16`).**
   - The Models page can probe provider routes, override capabilities, show the last live model test and set media limits.
   - Gemini and OpenAI Responses accept native audio and video. Decision 3A defaults `openaiVideoReadMode` to `auto` with Files cleanup and a sandbox FFmpeg preview fallback.
-  - Gemini Interactions and `generateContent` preserve `Part.thought_signature` for follow-up edits.
+  - The Gemini Interactions API and `generateContent` preserve `Part.thought_signature` for follow-up edits.
   - `media_sessions` lets the creator continue editing a Nano Banana 3 picture in the same conversation and request the original file.
   - `MediaJobManager` limits concurrent and daily jobs, supports cancellation and marks unfinished work interrupted on restart without replay.
 - [x] **Phase 3 · `v0.6.26` · SDK and Telegram media (schema `v16` unchanged).**
@@ -459,6 +460,33 @@ Confirmed by the maintainer on 2026-12-19 with decisions 1A to 5A. All three pha
   - An independent `music` slot (`Lyria 4`, `v1beta`, 30–300 s tracks, optional 3–300 s instrumental WAV or MP3 reference, sent with `sendAudio` and collapsible lyrics).
   - An independent `video` slot (`Gemini Omni 1.2 Flash`, 3–15 s, up to six reference images including optional first and last frames, output up to 48 MiB, sent with `sendVideo`).
   - The console configures both slots separately. Access defaults to owners, with group opt-in for each kind and daily quotas per person and kind (4A).
+
+The official channel plugins also include `channel-discord`, `channel-slack` and `channel-feishu` (Feishu and Lark). All three match a streamed preview to its final message by draft id.
+
+### 2.6 `v0.6.27` — Live Multimodal Fixes, Console Popover & Pool Fixes, Official Store Retirement & Core Hygiene
+
+Planned against `v0.6.26`. Schema `v16` stays unchanged.
+
+- [ ] Correct the native Interactions request format for Lyria and the aspect ratio and resolution sent in Omni’s `VideoResponseFormat`. For HTTP 400 and 422, show known reasons without echoing prompts, credentials or raw provider errors.
+- [ ] Probe only the sub-endpoints of the selected protocol. Keep detected capabilities separate from operator pins. Use the same rules everywhere to decide which models can be tested and explain unavailable tests.
+- [ ] Open every console `Select` in the browser’s top layer so drawers and cards cannot clip its menu. In `VerifyPoolCard`, validate the numeric input even after it is cleared and retyped. Show how many questions were added or rotated and update the count as the pool refills or pauses.
+- [ ] Retire `release-watch` and `rss-watch` from the official store and direct users to `feed-watch`.
+- [ ] Give each DM topic its own turn queue, upstream session and `/new` boundary. Break down `/usage` by slot and flag unpriced calls, including media with no tokens. Mask secrets split by zero-width characters in logs, replies and media labels while keeping emoji intact in message text.
+
+### 2.7 `v0.6.28` — Sandbox File Manager Overhaul
+
+- [ ] Separate an explicitly managed `tmp/` in the owner workspace from persistent files. Daily housekeeping expires temporary files according to `sandboxTmpRetentionDays`. Leave existing unmanaged directories and the runtime’s `.tmp/` alone.
+- [ ] Add multi-select checkboxes and preview the files before batch deletion. Recheck each path, reject links and protected paths, and record the administrator’s action and its outcome. Keep the all-workspaces view read-only.
+- [ ] Make the dotfile count a toggle that works even when every match is hidden. Distinguish matches, hidden entries and visible entries, and flag a truncated listing.
+
+### 2.8 `v0.6.29` — Unified Console Icon System & Motion Polish
+
+- [ ] Self-host the MIT-licensed `kubai-icons-static` icons. Render the layered SVGs as Svelte templates under the existing strict CSP, without `{@html}`.
+- [ ] Apply consistent, subtle hover animations across all console routes. Respect `prefers-reduced-motion` and keep keyboard focus visible without motion.
+
+### 2.9 `v0.7.0+` — Durable Turns, Proactive Feed, Routines & Guarded Write Connectors
+
+The direction in §2.1 remains open. Resume suspended work after a restart or approval, let people set the urgency of proactive updates, and bring scheduled and event-driven work together as routines. Write connectors depend on explicit approval and a fresh permission check. Plugin HTTP access stays read-only until that work lands.
 
 ---
 

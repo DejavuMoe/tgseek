@@ -194,7 +194,7 @@ export class ContextCompactor {
     const { messages, summaries } = this.deps.repos;
     const prev = summaries.get(scopeKey, threadId);
     const summary = prev?.summary.trim() || null;
-    const recent = messages.recent(scopeKey, HISTORY_FETCH_LIMIT, threadId);
+    const recent = messages.recentForContext(scopeKey, HISTORY_FETCH_LIMIT, threadId);
     const backlog = afterWatermark(recent, prev?.lastMsgId);
     // The newest messages do not reach back to the watermark: more unsummarized talk lies before them.
     const watermarkSeen = backlog.length < recent.length;
@@ -230,7 +230,7 @@ export class ContextCompactor {
   ): StoredMessage[] {
     const { messages, summaries } = this.deps.repos;
     const prev = summaries.get(scopeKey, threadId);
-    const recent = messages.recent(scopeKey, HISTORY_FETCH_LIMIT, threadId);
+    const recent = messages.recentForContext(scopeKey, HISTORY_FETCH_LIMIT, threadId);
     const backlog = afterWatermark(recent, prev?.lastMsgId);
     const keep = fitHistory({ history: backlog, budgetTokens: Math.floor(budget.budgetTokens * keepShare), ratio: budget.ratio });
     const keepIds = new Set(keep.messages.map((m) => m.messageId));

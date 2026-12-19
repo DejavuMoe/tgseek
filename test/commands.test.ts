@@ -860,7 +860,7 @@ describe("/new", () => {
     expect(cut).toEqual([]);
     expect((await w.send("/new", GROUP_SCOPE))![0]!.text).toBe(t(defaultLocale(), "chat.command.new.group"));
     expect(cut).toEqual([`${GROUP_SCOPE}:${ALICE}`]);
-    // A direct chat is one lane whoever writes.
+    // A direct chat's main lane does not depend on the sender id.
     expect((await w.send("/new", OWNER_DM, { id: null }))![0]!.text).toBe(t(defaultLocale(), "chat.command.new.dm"));
     expect((await world().send("/new", GROUP_SCOPE))![0]!.text).toBe(t(defaultLocale(), "chat.command.new.unavailable"));
   });
@@ -1233,6 +1233,22 @@ describe("/stop", () => {
 describe("/usage", () => {
   const NOW = 1_800_000_000_000;
 
+  test("zero-token media calls without a price are counted even beside a known zero price", async () => {
+    const w = world({ now: () => NOW });
+    knownChat(w.repos, OWNER_DM, "en");
+    const base = { slot: "video", providerId: "p", modelId: "clip", createdAt: NOW };
+    const report = async () => (await w.send("/usage", OWNER_DM, { id: OWNER_ID, isOwner: true }))![0]!.text;
+    w.repos.usage.record(base);
+    w.repos.usage.record(base);
+    const all = await report();
+    expect(all).toContain("Estimated cost · no price");
+    expect(all).not.toContain("$");
+    expect(w.repos.usage.summarize(0)).toMatchObject({ unpricedCalls: 2, unpricedTokens: 0 });
+    w.repos.usage.record({ ...base, costMicroUsd: 0 });
+    const mixed = await report();
+    expect(mixed.match(/\$0\.0000 · Unpriced calls 2/g)).toHaveLength(3);
+  });
+
   test("an owner in their direct chat gets the last 24 hours; nobody else gets a number", async () => {
     const w = world({ now: () => NOW });
     knownChat(w.repos, OWNER_DM, "en");
@@ -1255,12 +1271,18 @@ describe("/usage", () => {
     expect((await w.send("/usage", GROUP_SCOPE, { caps: ["chat", "mod", "acl"], isAdmin: true }))![0]!.text).toBe(refusal);
 
     const text = (await w.send("/usage", OWNER_DM, { id: OWNER_ID, isOwner: true }))![0]!.text;
+    const partial = t("en", "chat.command.usage.partial", { cost: "$2.50", calls: "2" });
     expect(text.split("\n")).toEqual([
       `<b>${t("en", "chat.command.usage.title")}</b>`,
       t("en", "chat.command.usage.calls", { calls: "6", failures: "2" }),
       t("en", "chat.command.usage.tokens", { input: "2,150", output: "405", cached: "1,000" }),
-      t("en", "chat.command.usage.cost", { cost: "$2.50" }),
+      t("en", "chat.command.usage.cost", { cost: partial }),
       t("en", "chat.command.usage.unpriced", { tokens: "1,000" }),
+      "",
+      `<b>${t("en", "chat.command.usage.slots")}</b>`,
+      `• <code>chat</code> — ${t("en", "chat.command.usage.model", { calls: "6", failures: "2", cost: partial })}`,
+      "",
+      `<b>${t("en", "chat.command.usage.models")}</b>`,
       `• <code>p1/unlisted</code> — ${t("en", "chat.command.usage.model", { calls: "3", failures: "1", cost: t("en", "chat.command.usage.noPrice") })}`,
       `• <code>p1/big &lt;model&gt;</code> — ${t("en", "chat.command.usage.model", { calls: "2", failures: "1", cost: "$2.50" })}`,
       `• <code>p1/small</code> — ${t("en", "chat.command.usage.model", { calls: "1", failures: "0", cost: "$0.0012" })}`,
@@ -1506,10 +1528,11 @@ test("a literal resend is replayable text", async () => {
 test("a DM reset in A leaves B's request and tool work available", async () => {
   const p = pipeline({ compaction: true });
   const b = { threadId: "B" };
+  const laneB = turnQueueKey(scopeFromKey(OWNER_DM), OWNER_ID, b.threadId);
   await p.deliver("find the book", undefined, b);
-  const [turn] = p.repos.sessionEvents.laneTurns(OWNER_DM, 1);
+  const [turn] = p.repos.sessionEvents.laneTurns(laneB, 1);
   p.repos.sessionEvents.append({
-    scopeKey: OWNER_DM, laneKey: OWNER_DM, ...b, callerId: OWNER_ID, turnId: turn!.turnId,
+    scopeKey: OWNER_DM, laneKey: laneB, ...b, callerId: OWNER_ID, turnId: turn!.turnId,
     seq: 99, kind: "tool_result", toolName: "lookup", content: "BookMarker",
   });
   p.repos.summaries.upsert({ scopeKey: OWNER_DM, threadId: "B", summary: "B summary", lastMsgId: "0", msgCount: 1 });
@@ -1523,7 +1546,7 @@ test("a DM reset in A leaves B's request and tool work available", async () => {
   // Legacy resets covered every topic even when issued in a specific topic.
   p.repos.sessionEvents.append({
     scopeKey: OWNER_DM, laneKey: OWNER_DM, callerId: OWNER_ID, threadId: "A", turnId: "legacy-topic", seq: 0,
-    kind: "compaction", content: "", meta: { fresh: true, throughId: p.repos.sessionEvents.lastId(OWNER_DM) },
+    kind: "compaction", content: "", meta: { fresh: true, throughId: p.repos.sessionEvents.lastId(laneB) },
   });
   await p.deliver("/retry", undefined, b);
   expect(p.llm.calls).toHaveLength(2);
@@ -1531,7 +1554,7 @@ test("a DM reset in A leaves B's request and tool work available", async () => {
   // Old unthreaded cuts still cover every topic.
   p.repos.sessionEvents.append({
     scopeKey: OWNER_DM, laneKey: OWNER_DM, callerId: OWNER_ID, turnId: "legacy", seq: 0,
-    kind: "compaction", content: "", meta: { fresh: true, throughId: p.repos.sessionEvents.lastId(OWNER_DM) },
+    kind: "compaction", content: "", meta: { fresh: true, throughId: p.repos.sessionEvents.lastId(laneB) },
   });
   await p.deliver("/retry", undefined, b);
   expect(p.llm.calls).toHaveLength(3);
