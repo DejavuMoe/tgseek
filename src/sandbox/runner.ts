@@ -9,6 +9,7 @@ import { globalSubjectId, type Capability, type Scope } from "../scope";
 import { DEFAULT_RUNTIME_SETTINGS, SANDBOX_CODE_OUTPUT_MAX_BYTES, SANDBOX_CODE_TIMEOUT_MAX_SEC, SANDBOX_TIMEOUT_MAX_SEC, sandboxEnvKeyReserved, type RuntimeSettingsValues } from "../settings";
 import { ChatRateLimiter } from "../util/ratelimit";
 import type { SandboxRoute } from "../web/sandbox-proxy";
+import { launcherInstalled, launcherPath, probeLauncher, type SandboxCapabilities } from "./launcher";
 import { GIB, ToolboxManager, toolboxEnvironment, toolboxSearchPaths, type ToolboxSummary } from "./toolbox";
 import { SkillScriptMirror, SKILLS_DIR_ENV, type ScriptSet } from "./skill-scripts";
 import { WorkspaceSnapshotManager } from "./snapshots";
@@ -119,18 +120,8 @@ const LIMIT_TEXT: Record<SandboxLimit, (l: CommandLimits) => string> = {
 
 interface CommandLimits { maxProcs: number; maxCpuSec: number; maxMemBytes: number; dataBytes: number; maxFileBytes: number; nice: number }
 
-/** What the installed launcher reports about this kernel (`--probe`). */
-export interface SandboxCapabilities {
-  /** The launcher answered; false off Linux, without a launcher, or with one that predates the probe. */
-  available: boolean;
-  landlockAbi: number;
-  /** An owner's command may read /proc (the service and PID 1 are not dumpable). */
-  procVisible: boolean;
-  /** Landlock limits TCP connections to the forwarder's port (ABI 4 and later). */
-  proxyKernelEnforced: boolean;
-  /** Signals and abstract Unix sockets are scoped to the command (ABI 6 and later). */
-  signalScope: boolean;
-}
+/** What the installed launcher reports about this kernel (`--probe`); see `./launcher`. */
+export type { SandboxCapabilities } from "./launcher";
 
 /** The sandbox as the console and the runtime state describe it. */
 export interface SandboxEnvironment extends SandboxCapabilities {
@@ -595,12 +586,17 @@ export class SandboxRunner {
   }
 
   private get launcher(): string {
-    return this.opts.launcher ?? "/usr/local/bin/tgseek-sandbox-exec";
+    return launcherPath(this.opts.launcher);
+  }
+
+  /** The launcher is installed on this Linux host (not yet asked whether the kernel has Landlock). */
+  private get launcherInstalled(): boolean {
+    return launcherInstalled(this.launcher, this.opts.platform ?? process.platform);
   }
 
   /** True when the Linux Landlock launcher is installed and confirmed active (Landlock ABI >= 1). */
   private get isolated(): boolean {
-    return (this.opts.platform ?? process.platform) === "linux" && existsSync(this.launcher) && this.capabilities().available;
+    return this.launcherInstalled && this.capabilities().available;
   }
 
   private isProtectedCommand(command: string): boolean {
@@ -610,27 +606,8 @@ export class SandboxRunner {
 
   /** What the launcher reports about this kernel; asked once. A launcher that cannot answer means "nothing confirmed". */
   capabilities(): SandboxCapabilities {
-    if (this.probed) return this.probed;
-    let caps: SandboxCapabilities = { available: false, landlockAbi: 0, procVisible: false, proxyKernelEnforced: false, signalScope: false };
-    if ((this.opts.platform ?? process.platform) === "linux" && existsSync(this.launcher)) {
-      try {
-        const probe = Bun.spawnSync([this.launcher, "--probe"], { env: {}, stdin: "ignore", stdout: "pipe", stderr: "ignore", timeout: 5_000 });
-        const report = probe.exitCode === 0 ? JSON.parse(probe.stdout.toString()) as Partial<Record<keyof SandboxCapabilities, unknown>> : null;
-        if (report && typeof report.landlockAbi === "number") {
-          caps = {
-            available: report.landlockAbi > 0,
-            landlockAbi: report.landlockAbi,
-            procVisible: report.procVisible === true,
-            proxyKernelEnforced: report.proxyKernelEnforced === true,
-            signalScope: report.signalScope === true,
-          };
-        }
-      } catch {
-        // an older or broken launcher: keep "nothing confirmed"
-      }
-    }
-    this.probed = caps;
-    return caps;
+    this.probed ??= probeLauncher(this.launcher, this.opts.platform ?? process.platform);
+    return this.probed;
   }
 
   /** The kernel's sandbox features and the network route a command gets now. */
@@ -786,7 +763,7 @@ export class SandboxRunner {
     const user = this.memberId(actor);
     const member = user !== null;
     const linux = (this.opts.platform ?? process.platform) === "linux";
-    const isolated = linux && existsSync(this.launcher);
+    const isolated = linux && this.launcherInstalled;
     if (member && !isolated) throw new SandboxError("Member sandbox execution requires the Linux Landlock launcher.");
     // Only a non-Linux development host may fall back to the unconfined local shell.
     if (linux && !isolated) throw new SandboxError("Sandbox execution on Linux requires the Landlock launcher, which is not installed.");
@@ -1009,7 +986,7 @@ export class SandboxRunner {
     const { file: cwd } = this.target(root, opts.cwd ?? ".", mount);
     if (!existsSync(cwd) || !statSync(cwd).isDirectory()) throw new SandboxError(`Working directory does not exist: ${opts.cwd ?? "."}`);
     const linux = (this.opts.platform ?? process.platform) === "linux";
-    const isolated = linux && existsSync(this.launcher);
+    const isolated = linux && this.launcherInstalled;
     if (linux && !isolated) throw new SandboxError("Sandbox execution on Linux requires the Landlock launcher, which is not installed.");
     const settings = this.opts.settings();
     const timeoutSec = clamp(opts.timeoutSec, SANDBOX_JOB_TIMEOUT_MIN_SEC, SANDBOX_JOB_TIMEOUT_MAX_SEC);

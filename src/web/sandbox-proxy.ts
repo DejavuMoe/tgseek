@@ -44,7 +44,8 @@ export function sandboxUpstream(router: Pick<ProxyRouter, "route">): Upstream | 
   return upstreamOf(route.proxy);
 }
 
-function upstreamOf(proxy: FetchProxy): Upstream | null {
+/** A proxy option as the forwarder uses it; null when it is not an `http:` or `https:` proxy it can reach. */
+export function upstreamOf(proxy: FetchProxy): Upstream | null {
   const spec = typeof proxy === "string" ? { url: proxy } : (proxy as { url: string; headers?: Record<string, string> | Headers });
   let url: URL;
   try {
