@@ -5,6 +5,11 @@
  * evaluation measures cannot drift from what the service sends.
  */
 import { MULTIMODAL_SLOTS } from "../db/repo/providers";
+import type { Logger } from "../logger";
+import type { McpManager } from "../mcp/manager";
+import { registerModRequestApprovals } from "../tools/approvals";
+import type { ToolServices } from "../tools/types";
+import { ApprovalService, type ApprovalServiceDeps } from "./approvals";
 import type { ActionTokenStore } from "../format/action-tokens";
 import type { GoalEngine } from "../goals/engine";
 import type { KbIndex } from "../kb/index";
@@ -57,6 +62,33 @@ export function registerCoreTools(executor: ToolExecutor, deps: CoreToolDeps): v
     skills: deps.skills,
     sandbox: (ctx) => sandboxSnapshot({ settings: deps.settings, sandbox: deps.sandbox }, ctx),
   }));
+}
+
+export interface ApprovalWiringDeps extends Omit<ApprovalServiceDeps, "log"> {
+  /** Tools on `askTools` of an MCP server ask for approval through the gate. */
+  mcp?: Pick<McpManager, "useApprovals">;
+  services: () => ToolServices;
+  log: Logger;
+}
+
+/**
+ * The approval gate (V22-2): the Approve / Decline buttons (persisted tokens), what an approved MCP call and an
+ * approved member request run, and `services.approvals` for `mod_request`. Returns the service and a disposer.
+ */
+export function createApprovals(deps: ApprovalWiringDeps): { approvals: ApprovalService; dispose: () => void } {
+  const { mcp, services, log, ...rest } = deps;
+  const approvals = new ApprovalService({ ...rest, log: log.child({ mod: "approvals" }) });
+  const disposers = [
+    approvals.register(),
+    registerModRequestApprovals(approvals, { services, scrub: deps.scrub, log: log.child({ mod: "mod-request" }) }),
+    ...(mcp ? [mcp.useApprovals(approvals)] : []),
+  ];
+  return {
+    approvals,
+    dispose: () => {
+      for (const dispose of disposers.reverse()) dispose();
+    },
+  };
 }
 
 /** Who a snapshot is for: the caller of a chat turn, a background task or a goal wakeup. */

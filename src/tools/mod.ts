@@ -241,7 +241,7 @@ export const modInspectUser = defineTool({
 export const modConfigChat = defineTool({
   name: "mod_config_chat",
   description:
-    "View or change this group's settings: join verification on/off and timeout, the avatar/bio spam check on join, wake keywords, whether a member's next messages after an answer count as addressed to the bot (engagement), random reply probability and cooldown, quiet hours, the language of the bot's own notices, whether answers are shown while they are written, and what members may have the bot do to themselves at their own request (mute them, remove them from the group, delete their own recent messages, remind them). With no fields it only returns the current settings. " +
+    "View or change this group's settings: join verification on/off and timeout, the avatar/bio spam check on join, wake keywords, whether a member's next messages after an answer count as addressed to the bot (engagement), random reply probability and cooldown, quiet hours, the language of the bot's own notices, whether answers are shown while they are written, what members may have the bot do to themselves at their own request (mute them, remove them from the group, delete their own recent messages, remind them), and whether members may ask the moderators for an action by an approval request. With no fields it only returns the current settings. " +
     "When someone makes a vague request like \"learn to chime in\", \"talk more\", \"talk less\" or \"keep it down at night\": first call it once without arguments to see the current values, then pick concrete values and apply them directly (for chiming in, randomReplyProb 0.05–0.15 and randomCooldownSec 300–900 are typical; for starting topics when the group goes quiet, create an active_chat job with job_manage instead), and finally say exactly what you changed. " +
     "Quiet hours only pause random replies and proactive topics; when @-mentioned, replied to, or a wake keyword matches, the bot answers as usual.",
   schema: z.object({
@@ -308,6 +308,10 @@ export const modConfigChat = defineTool({
       .boolean()
       .optional()
       .describe("Lets every member who may talk to the bot set a few reminders for themselves in this group (self_remind): the bot posts the member's own note back at the time they asked for. false (default) turns it off."),
+    allowModRequests: z
+      .boolean()
+      .optional()
+      .describe("Lets every member who may talk to the bot ask this group's moderators for a moderation action (mod_request: pin, unpin, delete a few messages, a short mute). Nothing happens until a moderator approves the request with a button; the member gains no moderation right. Needs a platform with buttons. false (default) turns it off."),
   }),
   anyOf: ["mod"],
   scopes: ["chat"],
@@ -340,6 +344,7 @@ export const modConfigChat = defineTool({
         selfKick: cfg.selfKick,
         selfDeleteMaxMin: cfg.selfDeleteMaxMin,
         selfRemind: cfg.selfRemind,
+        allowModRequests: cfg.allowModRequests === true,
       },
     };
   },

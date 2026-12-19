@@ -3,6 +3,7 @@ import { z } from "zod";
 import { callerKeyOf } from "../llm/budget";
 import { LocalizedError } from "../i18n";
 import type { SelfServiceGuide, PromiseCheck } from "../agent/self-service-guide";
+import type { ApprovalService } from "../agent/approvals";
 import type { BackgroundTaskManager } from "../agent/background";
 import type { AdminCache, AuthService, OwnerDirectory } from "../auth";
 import type { ActionPort } from "../channels/action-port";
@@ -94,6 +95,8 @@ export interface ToolServices {
   /** An owner's global rules, merged when full (DU-96); absent: a full set of rules refuses the save. */
   ruleWriter?: Pick<GlobalRuleWriter, "save">;
   background?: BackgroundTaskManager;
+  /** The approval gate (`mod_request`, MCP tools on `askTools`); absent hides `mod_request`. */
+  approvals?: Pick<ApprovalService, "submit" | "takeRequestSlot" | "supportsButtons">;
   /** Persistent goals and follow-ups (`goal_manage`, `schedule_followup`); absent disables both tools. */
   goals?: GoalEngine;
   multimodal?: Pick<MultimodalClient, "configured" | "transcribe" | "synthesize" | "generateImage">;

@@ -1,5 +1,6 @@
 import type { Logger } from "../logger";
 import { ACL_TOOLS } from "./acl";
+import { modRequest } from "./approvals";
 import { BACKGROUND_TOOLS } from "./background";
 import { CHAT_TOOLS } from "./chats";
 import { ToolExecutor, type AnyToolSpec } from "./executor";
@@ -18,6 +19,7 @@ import { TASK_TOOLS } from "./tasks";
 
 export const ALL_TOOLS: readonly AnyToolSpec[] = [
   ...MOD_TOOLS,
+  modRequest,
   ...SELF_TOOLS,
   ...ACL_TOOLS,
   ...MEMORY_TOOLS,
