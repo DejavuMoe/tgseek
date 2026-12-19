@@ -264,6 +264,45 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await accessDrawer.getByRole("button", { name: zh["common.done"], exact: true }).click();
   await accessDrawer.waitFor({ state: "detached" });
 
+  // v0.6.32 hints, in the service's own shapes: each worded with its slots, each linking where it is fixed. The service
+  // may already send some of them (the fixture's tmp/ starts unmanaged): those are replaced, so each shows exactly once.
+  const v032Hints = new Set(["sandbox_tmp_unmanaged", "slot_provider_disabled", "media_slot_failing"]);
+  const unhint = await rewrite<{ hints: Array<Record<string, unknown>> }>("/api/onboarding", (body) => ({
+    ...body,
+    hints: [
+      ...body.hints.filter((hint) => !v032Hints.has(String(hint.code))),
+      { id: "sandbox_tmp_unmanaged", code: "sandbox_tmp_unmanaged" },
+      { id: "slot_provider_disabled", code: "slot_provider_disabled", slots: ["chat", "tts"] },
+      { id: "media_slot_failing", code: "media_slot_failing", slots: [{ slot: "tts", providerId: "e2e-speech", modelId: "voice-1" }, { slot: "image", providerId: "e2e-art", modelId: "paint-2" }] },
+    ],
+  }));
+  await page.reload();
+  await heading(zh["dash.title"]).waitFor();
+  const hintsCard = main.locator("section.hints-card");
+  const sep = zh["common.listSep"];
+  await hintsCard.getByText(zh["dash.hint.sandbox_tmp_unmanaged"], { exact: true }).waitFor();
+  await hintsCard.getByText(say(zh, "dash.hint.slot_provider_disabled", { slots: zh["slot.chat"] + sep + zh["slot.tts"], n: 2 }), { exact: true }).waitFor();
+  await hintsCard.getByText(say(zh, "dash.hint.media_slot_failing", {
+    slots: zh["slot.tts"] + " (e2e-speech/voice-1)" + sep + zh["slot.image"] + " (e2e-art/paint-2)", n: 2,
+  }), { exact: true }).waitFor();
+  assert.ok(!(await hintsCard.innerText()).includes(String.fromCharCode(0xb7)), "no middle dot in the hints");
+  await check("Dashboard v0.6.32 hints");
+  const sandboxHint = hintsCard.locator(".list-item").filter({ hasText: zh["dash.hint.sandbox_tmp_unmanaged"] });
+  await sandboxHint.getByRole("button", { name: zh["dash.hint.sandbox_tmp_unmanagedCta"], exact: true }).click();
+  await page.waitForFunction(() => location.hash === "#/system/sandbox?part=files");
+  await main.getByRole("tablist", { name: zh["sys.tabs"], exact: true }).getByRole("tab", { name: zh["sys.tab.sandbox"], exact: true, selected: true }).waitFor();
+  await main.getByRole("tablist", { name: zh["sbw.parts"], exact: true }).getByRole("tab", { name: zh["sbw.part.files"], exact: true, selected: true }).waitFor();
+  await heading(zh["sfiles.title"]).waitFor();
+  await check("Sandbox files from the dashboard hint");
+  await unhint();
+  await page.evaluate(() => { location.hash = "#/dashboard"; });
+  await page.reload();
+  await heading(zh["dash.title"]).waitFor();
+  await hintsCard.getByText(zh["dash.hint.search_off"], { exact: true }).waitFor();
+  // The fixture's own hints are gone; the service may still report its real tmp/ hint, so that one is not asserted.
+  await hintsCard.getByText(say(zh, "dash.hint.slot_provider_disabled", { slots: zh["slot.chat"] + sep + zh["slot.tts"] }), { exact: true }).waitFor({ state: "detached" });
+  assert.ok(!(await hintsCard.innerText()).includes("e2e-speech/voice-1"), "the injected media hint is gone");
+
   if (narrow) {
     const bar = page.locator("header.mobile-bar");
     await bar.waitFor();
@@ -2465,7 +2504,77 @@ async function verifyViewport(page: Page, width: number, height: number, browser
     assert.equal((await listingOf()).summary.tmpStats.fileCount, 0, "nothing is left in tmp/");
     assert.ok(!existsSync(join(ownerDir, "tmp", prefix + "junk.bin")) && !existsSync(join(ownerDir, "tmp", prefix + "junk-dir")), "tmp/ is empty");
     await closeToasts();
+
+    // Management log (v0.6.32): read only when opened, one row per operation with its actor, action, summary and outcome.
+    const emptiedResult = await emptied.json() as { deletedFiles: number; freedBytes: number };
+    const auditBox = main.locator(".sfiles-audit");
+    const auditToggle = auditBox.getByRole("button", { name: zh["sfiles.audit.title"], exact: true });
+    assert.equal(await auditToggle.getAttribute("aria-expanded"), "false", "the management log starts closed");
+    assert.equal(await auditBox.locator(".sfiles-audit-list").count(), 0, "nothing is read before the log is opened");
+    const auditCall = () => page.waitForResponse((response) => new URL(response.url()).pathname === "/api/sandbox/files/audit" && response.request().method() === "GET");
+    const [auditAnswer] = await Promise.all([auditCall(), auditToggle.click()]);
+    assert.equal(auditAnswer.status(), 200, "the management log loads: " + await auditAnswer.text());
+    assert.equal(new URL(auditAnswer.url()).searchParams.get("limit"), "30");
+    const auditJson = await auditAnswer.json() as { entries: Array<{ opId: string; action: string; outcome: string; pathHashes: string[] }> };
+    const ops = new Set(auditJson.entries.map((entry) => entry.opId));
+    assert.ok(auditJson.entries.some((entry) => entry.action === "clean-temp" && entry.outcome === "success"), "the service recorded the clean-up");
+    assert.equal(await auditToggle.getAttribute("aria-expanded"), "true");
+    const auditRowsShown = auditBox.locator(".sfiles-audit-list > li");
+    await auditRowsShown.first().waitFor();
+    assert.equal(await auditRowsShown.count(), ops.size, "one row per operation: " + ops.size);
+    assert.ok(ops.size >= 5, "adopt, two moves, a delete and a clean-up were recorded: " + ops.size);
+    // Newest first: emptying tmp/ by the operator, with what it freed.
+    const newest = auditRowsShown.first();
+    await newest.getByText(zh["sfiles.audit.action.cleanTemp"], { exact: true }).waitFor();
+    await newest.getByText(zh["sfiles.audit.actor.admin"], { exact: true }).waitFor();
+    await newest.getByText(zh["sfiles.audit.outcome.ok"], { exact: true }).waitFor();
+    await newest.getByText(say(zh, "sfiles.audit.part.freed", { size: sizeText(emptiedResult.freedBytes) }), { exact: true }).waitFor();
+    assert.equal(await auditRowsShown.filter({ hasText: zh["sfiles.audit.action.move"] }).count() >= 2, true, "both moves are listed");
+    await auditRowsShown.filter({ hasText: zh["sfiles.audit.action.delete"] }).first().getByText(zh["sfiles.audit.outcome.ok"], { exact: true }).waitFor();
+    await auditRowsShown.filter({ hasText: zh["sfiles.audit.action.adoptTmp"] }).first().waitFor();
+    const auditText = await auditBox.innerText();
+    for (const entry of auditJson.entries) for (const hash of entry.pathHashes) assert.ok(!auditText.includes(hash), "no path hash is shown");
+    assert.ok(!auditText.includes(prefix), "no file name is shown");
+    assert.ok(!auditText.includes(String.fromCharCode(0xb7)), "no middle dot in the log");
+    for (const icon of ["history", "chevron-down", "refresh"]) {
+      assert.ok(await auditBox.locator(`svg.ki[data-icon="${icon}"]`).first().isVisible(), "the log shows the " + icon + " icon");
+    }
+    await check("System / Sandbox files management log");
+    // Refresh reads it again.
+    const [again] = await Promise.all([auditCall(), auditBox.getByRole("button", { name: zh["sact.refresh"], exact: true }).click()]);
+    assert.equal(again.status(), 200);
+    // English.
+    await setLanguage("en");
+    await auditBox.getByRole("button", { name: en["sfiles.audit.title"], exact: true }).waitFor();
+    await auditRowsShown.first().getByText(en["sfiles.audit.action.cleanTemp"], { exact: true }).waitFor();
+    await auditRowsShown.first().getByText(en["sfiles.audit.actor.admin"], { exact: true }).waitFor();
+    await auditRowsShown.first().getByText(en["sfiles.audit.outcome.ok"], { exact: true }).waitFor();
+    await auditRowsShown.first().getByText(say(en, "sfiles.audit.part.freed", { size: sizeText(emptiedResult.freedBytes) }), { exact: true }).waitFor();
+    await check("System / Sandbox files management log in English");
+    await setLanguage("zh-CN");
+    await auditToggle.waitFor();
     rmSync(join(ownerDir, "." + prefix + "notes"), { force: true });
+    await refresh();
+
+    // A write while the log is open reads it again: adopting the (already managed) tmp/ is recorded too.
+    await auditBox.locator(".sfiles-audit-list").waitFor();
+    writeFileSync(join(ownerDir, prefix + "again.txt"), "again\n");
+    await refresh();
+    await select(prefix + "again.txt");
+    const [, reread] = await Promise.all([
+      filesCall("move"),
+      auditCall(),
+      selection.getByRole("button", { name: zh["sfiles.move.toTemp"], exact: true }).click(),
+    ]);
+    assert.equal(reread.status(), 200, "the log reloads after a write");
+    const latestOp = (await reread.json() as { entries: Array<{ action: string; outcome: string }> }).entries[0];
+    assert.deepEqual(latestOp && [latestOp.action, latestOp.outcome], ["move", "success"], "the newest record is the move just made");
+    await auditRowsShown.first().getByText(zh["sfiles.audit.action.move"], { exact: true }).waitFor();
+    await closeToasts();
+    rmSync(join(ownerDir, "tmp", prefix + "again.txt"), { force: true });
+    await auditToggle.click();
+    assert.equal(await auditToggle.getAttribute("aria-expanded"), "false");
+    await auditBox.locator(".sfiles-audit-list").waitFor({ state: "detached" });
     await refresh();
   }
 

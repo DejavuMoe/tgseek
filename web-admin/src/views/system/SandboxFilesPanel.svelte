@@ -10,14 +10,15 @@
   import Segmented from "../../components/Segmented.svelte";
   import Select from "../../components/Select.svelte";
   import { api, errorText } from "../../lib/api";
-  import { count, datetime, relative, sentences, size } from "../../lib/format";
+  import { count, datetime, datetimeFull, relative, sentences, size } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import { latest } from "../../lib/request-guard";
   import { confirmAction, toast } from "../../lib/ui.svelte";
   import {
-    LISTING_CAP, chosenEntries, deleteRequest, dotCounts, dotToggle, emptyReason, expiryOf, footerCounts, gonePaths, headerState,
+    AUDIT_LIMIT, LISTING_CAP, auditRows, auditSummary, auditTone, chosenEntries, deleteRequest, dotCounts, dotToggle, emptyReason, expiryOf, footerCounts, gonePaths, headerState,
     inTmp, isSelectable, keepFailed, keepListed, moveOptions, pathPreview, previewSurvives, selectionTotals, tmpBar, toggleOne, toggleVisible, touches, visibleEntries,
-    type FileEntry, type FilesListing, type MoveDestination,
+    type AuditAction, type AuditActor, type AuditEntry, type AuditOutcome, type AuditPart, type AuditRow, type FileEntry, type FilesListing,
+    type MoveDestination,
   } from "./sandbox-files";
 
   /**
@@ -61,6 +62,56 @@
     { value: "owner" as const, label: t("sfiles.area.owner") },
     { value: "all" as const, label: t("sfiles.area.all") },
   ]);
+  // ---- Management log: lazy, read when opened and again after a write while it is open. ----
+  const ACTOR: Record<AuditActor, string> = {
+    admin: "sfiles.audit.actor.admin", scheduler: "sfiles.audit.actor.scheduler", unknown: "sfiles.audit.actor.unknown",
+  };
+  const ACTION: Record<AuditAction, string> = {
+    delete: "sfiles.audit.action.delete", move: "sfiles.audit.action.move", cleanTemp: "sfiles.audit.action.cleanTemp",
+    cleanExpired: "sfiles.audit.action.cleanExpired", adoptTmp: "sfiles.audit.action.adoptTmp", unknown: "sfiles.audit.action.unknown",
+  };
+  const OUTCOME: Record<AuditOutcome, string> = {
+    ok: "sfiles.audit.outcome.ok", partial: "sfiles.audit.outcome.partial", conflict: "sfiles.audit.outcome.conflict",
+    error: "sfiles.audit.outcome.error", pending: "sfiles.audit.outcome.pending", unknown: "sfiles.audit.outcome.unknown",
+  };
+  function partText(part: AuditPart): string {
+    switch (part.kind) {
+      case "deleted": return t("sfiles.audit.part.deleted", { n: count(part.n) });
+      case "moved": return t("sfiles.audit.part.moved", { n: count(part.n) });
+      case "items": return t("sfiles.audit.part.items", { n: count(part.n) });
+      case "failed": return t("sfiles.audit.part.failed", { n: count(part.n) });
+      case "freed": return t("sfiles.audit.part.freed", { size: size(part.bytes) });
+    }
+  }
+  let auditOpen = $state(false);
+  let auditLoading = $state(false);
+  let auditError = $state("");
+  let audit = $state<AuditRow[] | null>(null);
+  let auditAt = $state(Date.now());
+  const audits = latest();
+
+  async function loadAudit() {
+    const mine = audits.begin();
+    auditLoading = true;
+    auditError = "";
+    try {
+      const got = await api<{ entries: AuditEntry[] }>(`sandbox/files/audit?limit=${AUDIT_LIMIT}`, "GET", undefined, mine.signal);
+      if (!mine.current()) return;
+      audit = auditRows(got.entries);
+      auditAt = Date.now();
+    } catch (err) {
+      if (mine.current()) auditError = errorText(err);
+    } finally {
+      if (mine.current()) auditLoading = false;
+    }
+  }
+
+  function toggleAudit() {
+    auditOpen = !auditOpen;
+    if (auditOpen) void loadAudit();
+    else audits.cancel();
+  }
+
   const sortOptions = $derived([
     { value: "name" as const, label: t("sfiles.sort.name"), title: t("sfiles.sort.nameTip") },
     { value: "size" as const, label: t("sfiles.sort.size"), title: t("sfiles.sort.sizeTip") },
@@ -186,7 +237,9 @@
     if (acting) return null;
     acting = true;
     try {
-      return await run();
+      const result = await run();
+      if (auditOpen) void loadAudit();
+      return result;
     } catch (err) {
       toast(errorText(err), "danger");
       await reload();
@@ -274,7 +327,7 @@
     listing = null;
     dir = ".";
     void open(".");
-    return () => { folders.cancel(); previews.cancel(); };
+    return () => { folders.cancel(); previews.cancel(); audits.cancel(); };
   });
 </script>
 
@@ -435,6 +488,45 @@
       <div class="card-body"><span class="muted">{t("common.loading")}</span></div>
     {/if}
   </div>
+  <div class="sfiles-audit">
+    <div class="sfiles-audit-head">
+      <button class="btn ghost sm sfiles-audit-toggle" type="button" aria-expanded={auditOpen} aria-controls="sfiles-audit-body" title={t("sfiles.audit.tip")}
+        onclick={toggleAudit}>
+        <Icon name="history" size={14} /><span>{t("sfiles.audit.title")}</span>
+        <span class="sfiles-audit-chevron" class:open={auditOpen}><Icon name="chevron-down" size={14} motion="none" /></span>
+      </button>
+      {#if auditOpen}
+        <button class="btn ghost sm" type="button" disabled={auditLoading} onclick={loadAudit}><Icon name="refresh" size={14} />{t("sact.refresh")}</button>
+      {/if}
+    </div>
+    {#if auditOpen}
+      <div id="sfiles-audit-body" class="sfiles-audit-body">
+        {#if auditError}
+          <Notice tone="danger">{auditError}</Notice>
+        {:else if audit && audit.length === 0}
+          <div class="card"><Empty icon="history" title={t("sfiles.audit.empty")} hint={t("sfiles.audit.emptyHint")} /></div>
+        {:else if audit}
+          <ul class="card sfiles-audit-list" aria-label={t("sfiles.audit.list")}>
+            {#each audit as row (row.key)}
+              <li class="sfiles-audit-row">
+                <span class="sfiles-audit-when tnum fg-2" title={datetimeFull(row.ts)}>{relative(row.ts, auditAt)}</span>
+                <Badge tone={row.actor === "scheduler" ? "accent" : "neutral"} outline={row.actor !== "scheduler"}>{t(ACTOR[row.actor])}</Badge>
+                <strong class="sfiles-audit-action">{t(ACTION[row.action])}</strong>
+                <span class="sfiles-audit-summary tnum fg-2">
+                  {#each auditSummary(row) as part (part.kind)}<span class:danger-fg={part.kind === "failed"}>{partText(part)}</span>{/each}
+                </span>
+                <span class="sfiles-audit-outcome">
+                  <Badge tone={auditTone(row.outcome)} dot title={row.outcome === "pending" ? t("sfiles.audit.pendingTip") : undefined}>{t(OUTCOME[row.outcome])}</Badge>
+                </span>
+              </li>
+            {/each}
+          </ul>
+        {:else}
+          <span class="muted">{t("common.loading")}</span>
+        {/if}
+      </div>
+    {/if}
+  </div>
 </Section>
 
 {#if preview}
@@ -487,6 +579,20 @@
   .sfiles-name { max-width: 100%; margin-left: -8px; }
   /* The sheet scrolls, not the block inside it. */
   .sfiles-pre { max-height: none; }
+  /* Management log: a toggle below the table, then one wrapping line per operation. */
+  .sfiles-audit { margin-top: 16px; }
+  .sfiles-audit-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .sfiles-audit-toggle { margin-left: -8px; font-weight: 600; }
+  .sfiles-audit-chevron { display: inline-flex; }
+  .sfiles-audit-chevron.open { transform: rotate(180deg); }
+  .sfiles-audit-body { margin-top: 8px; }
+  .sfiles-audit-list { list-style: none; margin: 0; padding: 0; }
+  .sfiles-audit-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 10px 16px; min-width: 0; }
+  .sfiles-audit-row + .sfiles-audit-row { border-top: var(--hairline) solid var(--border); }
+  .sfiles-audit-row > * { min-width: 0; }
+  .sfiles-audit-when { flex: 0 0 auto; min-width: 72px; font-size: var(--text-sm); }
+  .sfiles-audit-summary { display: inline-flex; flex-wrap: wrap; gap: 2px 10px; flex: 1 1 160px; font-size: var(--text-sm); }
+  .sfiles-audit-outcome { margin-left: auto; }
   @media (max-width: 860px) {
     .sfiles-bar { flex-wrap: wrap; }
     .sfiles-trail { flex-basis: 100%; order: 1; }

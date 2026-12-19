@@ -23,7 +23,7 @@
   import { documentVisibility, navigate, toast } from "../lib/ui.svelte";
   import GroupAccessDrawer from "./agent/GroupAccessDrawer.svelte";
   import LearningWeekCard from "./agent/LearningWeekCard.svelte";
-  import { CHANNEL_TONE, channelError, channelStateLabel, jobStatusLabel, modelKindLabel, searchProblemLabel, slotLabel, usageErrorClassLabel, usagePurposeLabel } from "./labels";
+  import { CHANNEL_TONE, channelError, channelStateLabel, jobStatusLabel, modelKindLabel, searchProblemLabel, slotLabel, slotNameLabel, usageErrorClassLabel, usagePurposeLabel } from "./labels";
 
   type Range = "24h" | "7d";
   type Metric = "tokens" | "calls" | "cost";
@@ -314,6 +314,29 @@
           text: t("dash.hint.vault_consumers_issue", { n: hint.count }),
           cta: t("dash.hint.vault_consumers_issueCta"), go: () => navigate("system", "vault"),
         };
+      case "sandbox_tmp_unmanaged":
+        return {
+          text: t("dash.hint.sandbox_tmp_unmanaged"),
+          cta: t("dash.hint.sandbox_tmp_unmanagedCta"), go: () => navigate("system", "sandbox?part=files"),
+        };
+      case "slot_provider_disabled":
+        return {
+          text: t("dash.hint.slot_provider_disabled", { slots: hint.slots.map(slotNameLabel).join(t("common.listSep")) }),
+          cta: t("dash.hint.slot_provider_disabledCta"), go: () => navigate("models"),
+        };
+      case "media_slot_failing":
+        return {
+          text: t("dash.hint.media_slot_failing", {
+            slots: hint.slots.map((s) => `${slotNameLabel(s.slot)} (${s.providerId}/${s.modelId})`).join(t("common.listSep")),
+          }),
+          cta: t("dash.hint.media_slot_failingCta"), go: () => navigate("models"),
+        };
+      default: {
+        // A hint from a newer service: its code is shown rather than nothing.
+        const unknown = hint as { code?: unknown; message?: unknown };
+        const text = typeof unknown.message === "string" && unknown.message ? unknown.message : String(unknown.code ?? "");
+        return { text, cta: "", go: () => {} };
+      }
     }
   }
   const coolingHintTargets = $derived(
@@ -322,7 +345,8 @@
   const cooling = $derived((overview?.cooldowns ?? []).filter((c) => c.until > now && !coolingHintTargets.has(c.target)));
   /** The service's health hints, then every model that is cooling down (the fallback chain itself lives under Models). */
   const attention = $derived<Attention[]>([
-    ...(onboarding?.hints ?? []).map((hint) => ({ ...hintView(hint), id: hint.id })),
+    // A slot hint that names no slot has nothing to say.
+    ...(onboarding?.hints ?? []).filter((hint) => !("slots" in hint) || hint.slots.length > 0).map((hint) => ({ ...hintView(hint), id: hint.id })),
     ...cooling.map((c) => ({
       reason: c.reason && usageErrorClassLabel(c.reason),
       text: t("dash.hint.cooldown", { model: c.target, when: relative(c.until, now) }),
@@ -583,7 +607,7 @@
                   {@const id = item.id}
                   <button class="btn ghost sm" type="button" disabled={changingHints.has(null) || changingHints.has(id)} onclick={() => changeHints(id)}>{t("dash.hint.dismiss")}</button>
                 {/if}
-                <button class="btn sm" type="button" onclick={item.go}>{item.cta}<Icon name="arrow-right" size={14} /></button>
+                {#if item.cta}<button class="btn sm" type="button" onclick={item.go}>{item.cta}<Icon name="arrow-right" size={14} /></button>{/if}
               </div>
             </div>
           {/each}
