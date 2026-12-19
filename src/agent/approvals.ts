@@ -27,9 +27,10 @@ import { randomBytes } from "node:crypto";
 import { z } from "zod";
 import type { AuthService } from "../auth";
 import type { ActionPort } from "../channels/action-port";
+import type { Db } from "../db/client";
 import type { SettingsRepo } from "../db/repo/settings";
 import { newActionTokenId, type ActionContext, type ActionTokenStore } from "../format/action-tokens";
-import { escapeHtml } from "../format/html";
+import { escapeHtml, htmlToPlain } from "../format/html";
 import { chatLocale, errorText, t, type Key, type Locale, type Params } from "../i18n";
 import type { Logger } from "../logger";
 import { CAPABILITIES, type Capability, type Scope } from "../scope";
@@ -64,6 +65,18 @@ const envelopeSchema = z.strictObject({
   payload: z.unknown(),
 });
 type Envelope = z.output<typeof envelopeSchema>;
+
+export interface PendingApprovalView {
+  approvalId: string;
+  kind: ApprovalKind;
+  scopeKey: string;
+  requesterId: string;
+  requesterName: string;
+  /** Scrubbed plain text from the posted card. */
+  summary: string;
+  createdAt: number;
+  expiresAt: number;
+}
 
 export interface ApprovalSubmission {
   kind: ApprovalKind;
@@ -124,7 +137,9 @@ export interface ApprovalExecutor<P = unknown> {
 }
 
 export interface ApprovalServiceDeps {
-  actions: Pick<ActionTokenStore, "issue" | "registerKind" | "revoke">;
+  actions: Pick<ActionTokenStore, "issue" | "registerKind" | "revoke" | "get">;
+  /** The token store's database, when persisted. */
+  db?: Db;
   port: Pick<ActionPort, "sendHtml" | "editHtml" | "capabilities">;
   settings: Pick<SettingsRepo, "getChat">;
   auth: Pick<AuthService, "accessFor" | "isOwner">;
@@ -141,6 +156,7 @@ export class ApprovalService {
   private readonly executors = new Map<ApprovalKind, ApprovalExecutor>();
   /** Requests being decided right now: a second press of either button does nothing. */
   private readonly inFlight = new Set<string>();
+  private readonly pending = new Map<string, { token: string; createdAt: number; expiresAt: number }>();
   /** Recent request times per conversation and member (`takeRequestSlot`). */
   private readonly requests = new Map<string, number[]>();
   private readonly now: () => number;
@@ -167,10 +183,64 @@ export class ApprovalService {
   register(): () => void {
     const approve = this.deps.actions.registerKind(APPROVAL_APPROVE, (ctx) => this.press(ctx, true));
     const decline = this.deps.actions.registerKind(APPROVAL_DECLINE, (ctx) => this.press(ctx, false));
+    // Restore only the index. The token store remains authoritative for the request and its expiry.
+    const rows = this.deps.db?.query<{ token: string }, [string, number]>(
+      "SELECT token FROM action_tokens WHERE action_kind = ? AND expires_at > ?",
+    ).all(APPROVAL_APPROVE, this.now());
+    for (const { token } of rows ?? []) {
+      const request = this.requestFor(token);
+      if (request) {
+        const { env, expiresAt } = request;
+        this.pending.set(env.approvalId, { token, createdAt: expiresAt - this.ttlMs, expiresAt });
+      }
+    }
     return () => {
       approve();
       decline();
     };
+  }
+
+  private requestFor(token: string) {
+    const action = this.deps.actions.get(token);
+    if (action?.kind !== APPROVAL_APPROVE) return null;
+    const parsed = envelopeSchema.safeParse(action.payload);
+    if (!parsed.success || parsed.data.scopeKey !== action.scopeKey) return null;
+    return { env: parsed.data, expiresAt: action.expiresAt };
+  }
+
+  private pruneExpired(now: number): void {
+    for (const [id, entry] of this.pending) if (entry.expiresAt <= now) this.pending.delete(id);
+  }
+
+  listPending(): PendingApprovalView[] {
+    this.pruneExpired(this.now());
+    const views: PendingApprovalView[] = [];
+    const plain = (value: string) => this.deps.scrub(value)
+      .replace(/act:[A-Za-z0-9_-]{22}/g, "[redacted]").replace(/<redacted>/g, "[redacted]").replace(/<[^>]*>/g, "");
+    for (const [approvalId, { token, createdAt, expiresAt }] of this.pending) {
+      const request = this.requestFor(token);
+      if (request?.env.approvalId !== approvalId) {
+        this.pending.delete(approvalId);
+        continue;
+      }
+      const { kind, scopeKey, requesterId, requesterName, card } = request.env;
+      views.push({
+        approvalId, kind, scopeKey: plain(scopeKey), requesterId: plain(requesterId), requesterName: plain(requesterName),
+        summary: plain(htmlToPlain(card)), createdAt, expiresAt,
+      });
+    }
+    return views;
+  }
+
+  async cancel(approvalId: string, by = "console"): Promise<boolean> {
+    if (this.inFlight.has(approvalId)) return false;
+    const entry = this.pending.get(approvalId);
+    if (!entry || entry.expiresAt <= this.now()) return false;
+    const request = this.requestFor(entry.token);
+    if (request?.env.approvalId !== approvalId) return false;
+    this.consume(entry.token, request.env);
+    this.deps.log?.info("approval cancelled", { approvalId, by });
+    return true;
   }
 
   /** Whether the conversation's channel can show the buttons of a card (false when it is not connected). */
@@ -224,9 +294,12 @@ export class ApprovalService {
       requesterId: request.requester.id, requesterName: cut(request.requester.name, 200), card,
     };
     const spec = { scopeKey: request.scopeKey, requiredCaps, createdBy: request.requester.id, ttlMs: this.ttlMs };
-    const expiresAt = this.now() + this.ttlMs;
+    const createdAt = this.now();
+    const expiresAt = createdAt + this.ttlMs;
+    this.pruneExpired(createdAt);
     actions.issue({ ...spec, id: approveToken, kind: APPROVAL_APPROVE, payload: { ...base, peer: declineToken, payload: request.payload } satisfies Envelope });
     actions.issue({ ...spec, id: declineToken, kind: APPROVAL_DECLINE, payload: { ...base, peer: approveToken, payload: null } satisfies Envelope });
+    this.pending.set(approvalId, { token: approveToken, createdAt, expiresAt });
     const minutes = Math.max(1, Math.round(this.ttlMs / 60_000));
     try {
       await port.sendHtml(request.scopeKey, `${card}\n${t(locale, "approval.card.expiry", { minutes })}`, {
@@ -240,8 +313,7 @@ export class ApprovalService {
         ...(request.replyTo ? { replyTo: request.replyTo } : {}),
       });
     } catch (err) {
-      actions.revoke(approveToken);
-      actions.revoke(declineToken);
+      this.consume(approveToken, { approvalId, peer: declineToken });
       log?.warn("approval card could not be sent", { scopeKey: request.scopeKey, kind: request.kind, err });
       return { ok: false, reason: "send_failed" };
     }
@@ -271,7 +343,7 @@ export class ApprovalService {
     }
     const env = parsed.data;
     // The pipeline matched the token to the conversation it was pressed in; the stored request must agree.
-    if (ctx.scope.key !== env.scopeKey || !ctx.token) return;
+    if (ctx.scope.key !== env.scopeKey || !ctx.token || !this.deps.actions.get(ctx.token)) return;
     const executor = this.executors.get(env.kind);
     if (!executor) return;
     const locale = chatLocale(this.deps.settings, env.scopeKey);
@@ -288,7 +360,7 @@ export class ApprovalService {
       }
       const name = escapeHtml(cut(this.deps.scrub(approver.name), NAME_MAX));
       if (!approve) {
-        this.consume(ctx.token, env.peer);
+        this.consume(ctx.token, env);
         log?.info("approval declined", { scopeKey: env.scopeKey, approvalId: env.approvalId, by: approver.id });
         await this.close(env, ctx, t(locale, "approval.state.declined", { name }));
         return;
@@ -302,7 +374,7 @@ export class ApprovalService {
       try {
         payload = executor.parse(env.payload);
       } catch {
-        this.consume(ctx.token, env.peer);
+        this.consume(ctx.token, env);
         await this.close(env, ctx, t(locale, "approval.state.closed", { reason: t(locale, "approval.closed.unsupported") }));
         return;
       }
@@ -316,7 +388,7 @@ export class ApprovalService {
         return;
       }
       // From here on neither button does anything again.
-      this.consume(ctx.token, env.peer);
+      this.consume(ctx.token, env);
       if (refusal) {
         await this.close(env, ctx, t(locale, "approval.state.closed", { reason: t(locale, refusal.key, refusal.params) }));
         return;
@@ -347,9 +419,14 @@ export class ApprovalService {
     return { ...base, caps: access.caps, tools: access.tools };
   }
 
-  private consume(token: string, peer: string): void {
-    this.deps.actions.revoke(token);
-    this.deps.actions.revoke(peer);
+  private consume(token: string, { approvalId, peer }: Pick<Envelope, "approvalId" | "peer">): void {
+    const revoke = () => {
+      this.deps.actions.revoke(token);
+      this.deps.actions.revoke(peer);
+    };
+    if (this.deps.db) this.deps.db.transaction(revoke)();
+    else revoke();
+    this.pending.delete(approvalId);
   }
 
   /** A short answer to whoever pressed, under the card; the request stays as it is. */
