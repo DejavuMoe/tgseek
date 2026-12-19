@@ -224,8 +224,8 @@ test("MK-08 removal waits for the active pull and rejects new runs and removals"
   const conflicts = Promise.allSettled([sync.run(id), sync.remove(id)]);
   expect(repos.kbSources.get(id)).not.toBeNull();
   release.resolve();
-  expect(await active).toMatchObject({ added: 1 });
-  expect(await removal).toEqual({ removed: true, documents: 1 });
+  await expect(active).rejects.toMatchObject({ status: 409, code: "KB_SOURCE_STALE" });
+  expect(await removal).toEqual({ removed: true, documents: 0 });
   await tasks.idle(2000);
   for (const conflict of await conflicts) {
     expect(conflict).toMatchObject({ status: "rejected", reason: { status: 409, code: "KB_SOURCE_REMOVING" } });

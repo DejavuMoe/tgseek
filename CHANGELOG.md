@@ -4,6 +4,29 @@ English | [简体中文](docs/zh-CN/CHANGELOG.md)
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/) using `vX.Y.Z` tags.
 
+## [v0.6.34] - 2026-12-20
+
+Core security and reliability hardening is complete. Schema `v16` stays unchanged, and `@tgseek/sdk` and `create-tgseek-plugin` stay at `2.8.0`.
+
+### Fixed
+
+- **Core Security & Reliability Hardening.** `TurnTranscript.scrubArguments` omits non-empty malformed JSON tool arguments as `[malformed tool arguments omitted]` and scrubs both object keys and nested string values, preventing JSON-escaped registered secrets from persisting into `session_events`.
+- **Per-query embedding cancellation.** `MemoryRecall` (`src/memory/search.ts`) and `KbIndex` (`src/kb/index.ts`) propagate a per-call `AbortSignal`, combined with the shutdown signal, into `MultimodalClient` (`src/llm/multimodal.ts`) so timed-out upstream HTTP requests are cancelled while the 60 s query-embedding memo hit path is preserved.
+- **Stdio transport teardown.** `McpStdioClient` (`src/mcp/stdio-client.ts`) awaits and catches asynchronous `child.stdin.flush()` rejections across client writes and server-request replies, routing dead-pipe failures cleanly through transport teardown instead of emitting unhandled rejections.
+- **Knowledge-base sync rollback.** `KbSyncService` (`src/kb/sync.ts`) aborts in-flight pulls when a source is edited or removed and fences stale commits, rolling back newly created KB files and their `kb_source_docs` rows so subsequent pulls re-import cleanly with zero orphan files or skipped documents.
+- **Group-rule bounded state.** `GroupRuleEngine` (`src/features/group-rules.ts`) bounds `calledAdmins` and `raids` maps with expiry pruning and oldest-entry eviction, and retries failed scheduled notice deletions with age-scaled backoff until deletion succeeds or the give-up age expires.
+- **Official Plugins Submodule (`bb827e2`).** Completed full adversarial audit hardening across the remaining six official plugins: `channel-discord` `2.2.4`, `channel-slack` `2.2.5`, `channel-feishu` `2.2.4`, `channel-onebot` `2.1.2`, `channel-wecom` `2.1.1`, and `http-json-watch` `2.0.3`. The changes propagate `inbound.dispatch` with retry-safe dedup rollback, enforce webhook timestamp freshness and post-auth/post-ready replay guards, use distinct OneBot notice replay keys, bound media and typing deadlines, add bounded TTL/LRU caches with Discord REST guild fallback, handle SDK 2.8.0 `title`/`performer` fields on OneBot and WeCom, and abort on duplicate IDs in `http-json-watch`.
+
+### Configuration Changes
+
+- `compose.yaml`: No changes.
+- `.env.example`:
+
+```diff
+-TGSEEK_VERSION=v0.6.33
++TGSEEK_VERSION=v0.6.34
+```
+
 ## [v0.6.33] - 2026-12-20
 
 CI Chromium resilience, richer sandbox audit metadata, Sandbox Files UX polish, and official plugin reliability hardening are complete. Schema `v16` stays unchanged, and `@tgseek/sdk` and `create-tgseek-plugin` stay at `2.8.0`.

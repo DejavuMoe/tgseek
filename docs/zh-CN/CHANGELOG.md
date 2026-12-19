@@ -4,6 +4,29 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)，统一写作 `vX.Y.Z`。
 
+## [v0.6.34] - 2026-12-20
+
+**核心安全与可靠性加固**已经完成。数据库结构保持 `v16` 不变，`@tgseek/sdk` 和 `create-tgseek-plugin` 保持 `2.8.0`。
+
+### 修复
+
+- **核心安全与可靠性加固。** `TurnTranscript.scrubArguments` 将非空的格式错误 JSON 工具参数省略为 `[malformed tool arguments omitted]`，并同时脱敏对象键和嵌套字符串值，防止 JSON 转义的已注册密钥持久化到 `session_events`。
+- **按查询取消嵌入请求。** `MemoryRecall`（`src/memory/search.ts`）和 `KbIndex`（`src/kb/index.ts`）传递每次调用的 `AbortSignal`，并与关闭信号合并后传给 `MultimodalClient`（`src/llm/multimodal.ts`），从而取消超时的上游 HTTP 请求，同时保留 60 秒查询嵌入记忆命中路径。
+- **stdio 传输清理。** `McpStdioClient`（`src/mcp/stdio-client.ts`）在客户端写入和服务端请求回复中等待并捕获异步 `child.stdin.flush()` 拒绝，将断管失败干净地导向传输清理，避免产生未处理拒绝。
+- **知识库同步回滚。** `KbSyncService`（`src/kb/sync.ts`）在源被编辑或删除时中止进行中的拉取，并为过期提交设置栅栏，回滚新建的知识库文件及其 `kb_source_docs` 行，使后续拉取可以重新导入，不留下孤儿文件或跳过文档。
+- **群组规则状态有界化。** `GroupRuleEngine`（`src/features/group-rules.ts`）为 `calledAdmins` 和 `raids` 映射增加过期清理和最旧条目淘汰，并以随年龄增长的退避重试失败的定时通知删除，直到删除成功或达到放弃时限。
+- **官方插件子模块（`bb827e2`）。** 完成剩余 6 个官方插件的完整对抗性审计加固：`channel-discord` `2.2.4`、`channel-slack` `2.2.5`、`channel-feishu` `2.2.4`、`channel-onebot` `2.1.2`、`channel-wecom` `2.1.1`、`http-json-watch` `2.0.3`。改动包括传递 `inbound.dispatch` 并支持可安全重试的去重回滚、webhook 时间戳新鲜度及认证后/就绪后重放保护、独立的 OneBot 通知重放键、有界媒体和 typing 超时、带 Discord REST guild 回退的有界 TTL/LRU 缓存、OneBot 与 WeCom 对 SDK 2.8.0 `title`/`performer` 字段的处理，以及 `http-json-watch` 的重复 ID 中止。
+
+### 配置变更
+
+- `compose.yaml`：无变更。
+- `.env.example`：
+
+```diff
+-TGSEEK_VERSION=v0.6.33
++TGSEEK_VERSION=v0.6.34
+```
+
 ## [v0.6.33] - 2026-12-20
 
 **CI Chromium 稳定性、更加丰富的沙盒审计元数据、沙盒文件控制台体验和官方插件可靠性加固**已经完成。数据库结构保持 `v16` 不变，`@tgseek/sdk` 和 `create-tgseek-plugin` 保持 `2.8.0`。

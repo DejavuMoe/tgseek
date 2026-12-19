@@ -2,7 +2,7 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `v0.6.33` released on `master`, schema `v16` (`tgseek.sqlite`, provider and model capabilities, probe history and media sessions). `@tgseek/sdk` and `create-tgseek-plugin` are at `2.8.0` (§4.1). The official plugins live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins); its `marketplace.json` lists their versions.
+> **Current baseline**: `v0.6.34` released on `master`, schema `v16` (`tgseek.sqlite`, provider and model capabilities, probe history and media sessions). `@tgseek/sdk` and `create-tgseek-plugin` are at `2.8.0` (§4.1). The official plugins live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins); its `marketplace.json` lists their versions.
 >
 > **Checks every release passes**: `pnpm run build:ui` · `pnpm run typecheck` · `pnpm test` · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run release:check` · in `plugins/`: `bun test` and `build-plugins.ts --check`.
 >
@@ -515,7 +515,17 @@ Released on 2026-12-20 against `v0.6.29`. Schema `v16` stays unchanged.
 - [x] Polish the Sandbox Files console with stable loading subtitles, paired `opId` audit rows, visible crash-interrupted pending rows, directional move and cleanup labels, and moved item counts.
 - [x] Harden headless Chromium installation against transient Ubuntu third-party Microsoft apt mirror 403 responses with a bounded retry, and update the official plugins submodule through 12 audited reliability and hardening fixes.
 
-### 2.13 `v0.7.0+` — Durable Turns, Proactive Feed, Routines & Guarded Write Connectors
+### 2.13 `v0.6.34` — Core Security & Reliability Hardening
+
+Released on 2026-12-20 against `v0.6.33`. Schema `v16` stays unchanged.
+
+- [x] Harden `TurnTranscript.scrubArguments` against malformed JSON and nested secret values, and omit unsafe arguments from `session_events`.
+- [x] Add per-query embedding cancellation through `MemoryRecall`, `KbIndex` and `MultimodalClient`, while preserving the 60 s memo hit path.
+- [x] Make MCP stdio flush failures safe, roll back stale knowledge-base sync pulls, and bound group-rule state with retrying notice deletion.
+- [x] Advance the official plugins submodule to `bb827e2` with the remaining six plugin audit hardening fixes.
+
+### 2.14 `v0.7.0+` — Durable Turns, Proactive Feed, Routines & Guarded Write Connectors
+
 
 The direction in §2.1 remains open. Resume suspended work after a restart or approval, let people set the urgency of proactive updates, and bring scheduled and event-driven work together as routines. Write connectors depend on explicit approval and a fresh permission check. Plugin HTTP access stays read-only until that work lands.
 

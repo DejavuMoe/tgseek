@@ -2,7 +2,7 @@
 
 [English](../roadmap.md) | 简体中文
 
-> **当前基线**：`master` 已发布 **`v0.6.33`**，数据库结构 `v16`（`tgseek.sqlite`，服务商与模型能力、探测记录和媒体会话）。`@tgseek/sdk` 和 `create-tgseek-plugin` 为 `2.8.0`（§4.1）。官方插件在 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)，各插件的版本见那里的 `marketplace.json`。
+> **当前基线**：`master` 已发布 **`v0.6.34`**，数据库结构 `v16`（`tgseek.sqlite`，服务商与模型能力、探测记录和媒体会话）。`@tgseek/sdk` 和 `create-tgseek-plugin` 为 `2.8.0`（§4.1）。官方插件在 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)，各插件的版本见那里的 `marketplace.json`。
 >
 > **每次发版都要通过的检查**：`pnpm run build:ui` · `pnpm run typecheck` · `pnpm test` · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run release:check` · `plugins/` 下的 `bun test` 与 `build-plugins.ts --check`。
 >
@@ -515,7 +515,17 @@ DU-108 至 DU-112 和 DU-114 已经实现，并由真实进程加脚本模型和
 - [x] 打磨沙盒文件控制台，稳定加载副标题，按 `opId` 折叠成对的审计行，保留崩溃中断的待处理行，加入方向性移动和清理标签与移动项目数量。
 - [x] 针对 Ubuntu 第三方 Microsoft apt 镜像的瞬时 403 响应以有界重试加固无头 Chromium 安装，并通过 12 个经过审计的可靠性和加固修复更新官方插件子模块。
 
-### 2.13 `v0.7.0+` — 可恢复的对话、主动动态、例行任务和受审批保护的写入连接器
+### 2.13 `v0.6.34` — 核心安全与可靠性加固
+
+已于 2026-12-20 基于 `v0.6.33` 发布，数据库结构保持 `v16` 不变。
+
+- [x] 加固 `TurnTranscript.scrubArguments` 对格式错误 JSON 和嵌套密钥值的处理，避免不安全参数进入 `session_events`。
+- [x] 通过 `MemoryRecall`、`KbIndex` 和 `MultimodalClient` 增加按查询取消嵌入请求，同时保留 60 秒记忆命中路径。
+- [x] 安全处理 MCP stdio flush 失败，回滚过期的知识库同步拉取，并为群组规则状态设上限和重试通知删除。
+- [x] 将官方插件子模块推进到 `bb827e2`，包含剩余 6 个插件的审计加固修复。
+
+### 2.14 `v0.7.0+` — 可恢复的对话、主动动态、例行任务和受审批保护的写入连接器
+
 
 延续 §2.1 的长期方向。重启或审批后从中断处继续，让用户设置主动通知的紧急程度，把定时和事件触发的工作统一为例行任务。写入连接器须经明确审批并重新核验权限。在此之前，插件的 HTTP 访问保持只读。
 
