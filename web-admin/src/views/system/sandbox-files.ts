@@ -215,6 +215,21 @@ export function tmpBar(summary: FilesSummary | undefined, dir: string): TmpBar |
   }
 }
 
+/** A path in the managed `tmp/` folder (or the folder itself). */
+export function inTmp(path: string): boolean {
+  return path === "tmp" || path.startsWith("tmp/");
+}
+
+/**
+ * Whether a file preview stays open after a `tmp/` clean-up, judged from the folder as reloaded. Emptying removes
+ * everything in `tmp/`; cleaning expired files leaves fresh ones, so a preview closes only when its file is gone.
+ */
+export function previewSurvives(mode: "expired" | "all", path: string, entries: readonly FileEntry[]): boolean {
+  if (!inTmp(path)) return true;
+  if (mode === "all") return false;
+  return entries.some((entry) => entry.relPath === path);
+}
+
 /** Every listed path that the batch removed or moved away: a preview of one of them closes. */
 export function gonePaths(result: { deleted?: string[]; moved?: Array<{ from: string }> }): string[] {
   return [...(result.deleted ?? []), ...(result.moved ?? []).map((item) => item.from)];

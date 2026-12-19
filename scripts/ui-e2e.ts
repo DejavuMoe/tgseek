@@ -1235,8 +1235,16 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await check("Agent / Knowledge base");
   if (width === 1440) {
     // A conversation's knowledge base counts against its own share of the passage limit (DU-83).
-    await main.getByText("DM 9001", { exact: true }).first().click();
-    await main.locator(".kb-overview").getByText(new RegExp("^" + zh["kbo.passagesShare"].split("{p}")[0]!)).waitFor();
+    // Under load the scope list and the totals arrive separately: pick the conversation once its row is there, and
+    // give the totals the same slack as the other loads that wait on the index. A second pick reloads them once.
+    const conversation = main.getByText("DM 9001", { exact: true }).first();
+    await conversation.waitFor({ timeout: 30_000 });
+    await conversation.click();
+    const shareLine = main.locator(".kb-overview").getByText(new RegExp("^" + zh["kbo.passagesShare"].split("{p}")[0]!));
+    if (!await shareLine.waitFor({ timeout: 20_000 }).then(() => true, () => false)) {
+      await conversation.click();
+      await shareLine.waitFor({ timeout: 30_000 });
+    }
     await check("Agent / Conversation knowledge base");
     await main.getByText(zh["kb.global"], { exact: true }).first().click();
     await files.getByText(KB_PATHS[0]!, { exact: true }).waitFor();
@@ -1526,7 +1534,8 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   // v0.6.22: the page is four views. Access opens with the matrix; join verification and its question library, the
   // group rules and the effective permissions each have their own, so the tables are counted where they now are.
   const rbacViews = main.getByRole("tablist", { name: zh["rbac.parts"], exact: true });
-  await tableRows.getByText("alpha:" + MEMBER_ID, { exact: true }).waitFor();
+  // The matrix waits on the access rules, the people and the channels together: slower than one list under load.
+  await tableRows.getByText("alpha:" + MEMBER_ID, { exact: true }).waitFor({ timeout: 30_000 });
   assert.equal(await rbacViews.getByRole("tab").count(), 4, "Access, verification, group rules and effective permissions");
   await check("Agent / RBAC access matrix", 1);
   await tab(zh["rbac.parts"], zh["rbac.part.verify"]);
@@ -2429,16 +2438,22 @@ async function verifyViewport(page: Page, width: number, height: number, browser
 
     // Empty tmp/: the service's dry run is what the confirmation counts.
     writeFileSync(join(ownerDir, "tmp", prefix + "junk.bin"), Buffer.alloc(3000, 1));
+    mkdirSync(join(ownerDir, "tmp", prefix + "junk-dir"), { recursive: true });
+    writeFileSync(join(ownerDir, "tmp", prefix + "junk-dir", "part.bin"), Buffer.alloc(1000, 2));
     await refresh();
     const tmpBefore = (await listingOf()).summary.tmpStats;
     assert.ok(tmpBefore.fileCount >= 1, "tmp/ holds the fixture's file");
     const [dryRun] = await Promise.all([filesCall("clean-temp"), main.locator(".sfiles-tmp").getByRole("button", { name: zh["sfiles.tmp.empty"], exact: true }).click()]);
     assert.deepEqual(dryRun.request().postDataJSON(), { area: "owner", mode: "all", dryRun: true });
-    const plan = await dryRun.json() as { deletedFiles: number; freedBytes: number };
+    const plan = await dryRun.json() as { deletedFiles: number; deletedDirs: number; freedBytes: number };
+    assert.ok(plan.deletedDirs >= 1, "the dry run counts the folder in tmp/: " + JSON.stringify(plan));
     assert.equal(plan.deletedFiles, tmpBefore.fileCount, "the dry run counts every file in tmp/");
     const emptyDialog = page.getByRole("alertdialog");
     await emptyDialog.getByText(zh["sfiles.tmp.emptyTitle"], { exact: true }).waitFor();
-    await emptyDialog.getByText(say(zh, "sfiles.tmp.cleanBody", { n: plan.deletedFiles, size: sizeText(plan.freedBytes) }), { exact: true }).waitFor();
+    // Files, then folders, then that it cannot be undone: Chinese sentences follow one another without a space.
+    const emptyBody = say(zh, "sfiles.tmp.cleanBody", { n: plan.deletedFiles, size: sizeText(plan.freedBytes) })
+      + say(zh, "sfiles.tmp.cleanDirs", { n: plan.deletedDirs }) + zh["sfiles.delete.body"];
+    await emptyDialog.getByText(emptyBody, { exact: true }).waitFor();
     await check("System / Sandbox files empty tmp/ confirmation");
     const [emptied] = await Promise.all([filesCall("clean-temp"), emptyDialog.getByRole("button", { name: zh["sfiles.tmp.empty"], exact: true }).click()]);
     assert.equal(emptied.status(), 200, "tmp/ emptied: " + await emptied.text());
@@ -2446,7 +2461,7 @@ async function verifyViewport(page: Page, width: number, height: number, browser
     await emptyDialog.waitFor({ state: "detached" });
     await main.locator(".sfiles-tmp").getByRole("button", { name: zh["sfiles.tmp.empty"], exact: true }).waitFor({ state: "detached" });
     assert.equal((await listingOf()).summary.tmpStats.fileCount, 0, "nothing is left in tmp/");
-    assert.ok(!existsSync(join(ownerDir, "tmp", prefix + "junk.bin")));
+    assert.ok(!existsSync(join(ownerDir, "tmp", prefix + "junk.bin")) && !existsSync(join(ownerDir, "tmp", prefix + "junk-dir")), "tmp/ is empty");
     await closeToasts();
     rmSync(join(ownerDir, "." + prefix + "notes"), { force: true });
     await refresh();

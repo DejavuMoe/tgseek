@@ -8,7 +8,7 @@ import { resolve } from "node:path";
 import { EN, ZH } from "../web-admin/src/lib/i18n";
 import {
   chosenEntries, deleteRequest, dotCounts, dotToggle, emptyReason, expiryOf, footerCounts, gonePaths, headerState, isSelectable,
-  keepFailed, keepListed, moveOptions, pathPreview, selectablePaths, selectionTotals, tmpBar, toggleOne, toggleVisible, touches,
+  inTmp, keepFailed, keepListed, moveOptions, pathPreview, previewSurvives, selectablePaths, selectionTotals, tmpBar, toggleOne, toggleVisible, touches,
   visibleEntries, type FileEntry, type FilesSummary,
 } from "../web-admin/src/views/system/sandbox-files";
 
@@ -213,6 +213,38 @@ describe("the tmp/ bar", () => {
   });
 });
 
+describe("clean-up of tmp/", () => {
+  const fresh = entry("tmp/fresh.txt", { name: "fresh.txt", relPath: "tmp/fresh.txt", tier: "temp", expiresAt: NOW + 3 * DAY });
+
+  test("cleaning expired files keeps the preview of a fresh file that is still listed", () => {
+    expect(previewSurvives("expired", "tmp/fresh.txt", [fresh])).toBe(true);
+  });
+
+  test("cleaning expired files closes the preview of a file that is gone", () => {
+    expect(previewSurvives("expired", "tmp/old.txt", [fresh])).toBe(false);
+    expect(previewSurvives("expired", "tmp/old.txt", [])).toBe(false);
+  });
+
+  test("emptying tmp/ closes any preview inside it; a preview outside tmp/ is never touched", () => {
+    expect(previewSurvives("all", "tmp/fresh.txt", [fresh])).toBe(false);
+    expect(previewSurvives("all", "report.txt", [])).toBe(true);
+    expect(previewSurvives("expired", "tmpfile.txt", [])).toBe(true);
+    expect([inTmp("tmp"), inTmp("tmp/a/b"), inTmp("tmpx/a"), inTmp("a/tmp/b")]).toEqual([true, true, false, false]);
+  });
+
+  test("the confirmation counts files and, when there are any, folders", () => {
+    const say = (table: Record<string, string>, key: string, values: Record<string, string | number>) => {
+      const [one, other = one] = table[key]!.split("|");
+      return (Number(values.n) === 1 ? one! : other ?? "").replace(/\{(\w+)\}/g, (_, name: string) => String(values[name]));
+    };
+    expect([say(EN, "sfiles.tmp.cleanBody", { n: 3, size: "4 KiB" }), say(EN, "sfiles.tmp.cleanDirs", { n: 2 }), EN["sfiles.delete.body"]].join(" "))
+      .toBe("3 files (4 KiB) will be permanently deleted. 2 folders will be removed too. This cannot be undone.");
+    expect(say(EN, "sfiles.tmp.cleanDirs", { n: 1 })).toBe("1 folder will be removed too.");
+    expect(say(ZH, "sfiles.tmp.cleanBody", { n: 3, size: "4 KiB" }) + say(ZH, "sfiles.tmp.cleanDirs", { n: 2 }) + ZH["sfiles.delete.body"])
+      .toBe("将永久删除 3 个文件（4 KiB）。还会删除 2 个文件夹。删除后无法恢复。");
+  });
+});
+
 describe("the panel", () => {
   const root = resolve(import.meta.dir, "../web-admin/src");
   const panel = readFileSync(resolve(root, "views/system/SandboxFilesPanel.svelte"), "utf8");
@@ -233,6 +265,8 @@ describe("the panel", () => {
     expect(panel).not.toContain('label={t("sfiles.hideDot")}');
     for (const route of ["sandbox/files/delete", "sandbox/files/move", "sandbox/files/clean-temp", "sandbox/files/adopt-tmp"]) expect(panel).toContain(route);
     expect(panel).toContain("dryRun: true");
+    expect(panel).toContain('t("sfiles.tmp.cleanDirs"');
+    expect(panel).toContain("previewSurvives(mode, preview.path, listing.entries)");
     expect(tab).toContain("sandboxTmpRetentionDays: form.tmpRetentionDays");
     expect(tab).toContain('t("sbx.tmpRetention")');
   });

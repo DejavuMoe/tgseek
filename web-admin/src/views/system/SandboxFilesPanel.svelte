@@ -10,13 +10,13 @@
   import Segmented from "../../components/Segmented.svelte";
   import Select from "../../components/Select.svelte";
   import { api, errorText } from "../../lib/api";
-  import { count, datetime, relative, size } from "../../lib/format";
+  import { count, datetime, relative, sentences, size } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import { latest } from "../../lib/request-guard";
   import { confirmAction, toast } from "../../lib/ui.svelte";
   import {
     LISTING_CAP, chosenEntries, deleteRequest, dotCounts, dotToggle, emptyReason, expiryOf, footerCounts, gonePaths, headerState,
-    isSelectable, keepFailed, keepListed, moveOptions, pathPreview, selectionTotals, tmpBar, toggleOne, toggleVisible, touches, visibleEntries,
+    inTmp, isSelectable, keepFailed, keepListed, moveOptions, pathPreview, previewSurvives, selectionTotals, tmpBar, toggleOne, toggleVisible, touches, visibleEntries,
     type FileEntry, type FilesListing, type MoveDestination,
   } from "./sandbox-files";
 
@@ -252,13 +252,19 @@
       }
       const ok = await confirmAction({
         title: t(mode === "all" ? "sfiles.tmp.emptyTitle" : "sfiles.tmp.cleanTitle"),
-        body: t("sfiles.tmp.cleanBody", { n: plan.deletedFiles, size: size(plan.freedBytes) }),
+        body: sentences(
+          t("sfiles.tmp.cleanBody", { n: plan.deletedFiles, size: size(plan.freedBytes) }),
+          plan.deletedDirs > 0 ? t("sfiles.tmp.cleanDirs", { n: plan.deletedDirs }) : "",
+          t("sfiles.delete.body"),
+        ),
         confirmLabel: t(mode === "all" ? "sfiles.tmp.empty" : "sfiles.tmp.cleanExpired"), danger: true,
       });
       if (!ok) return;
       const done = await api<CleanResult>("sandbox/files/clean-temp", "POST", { area: "owner", mode });
       toast(t("sfiles.tmp.cleaned", { n: done.deletedFiles, size: size(done.freedBytes) }));
-      await reload(preview && (preview.path === "tmp" || preview.path.startsWith("tmp/")) ? [preview.path] : []);
+      // Emptying closes a preview inside tmp/ at once; after cleaning expired files only a file that is gone closes.
+      await reload(preview && mode === "all" && inTmp(preview.path) ? [preview.path] : []);
+      if (preview && listing && !previewSurvives(mode, preview.path, listing.entries)) preview = null;
     });
   }
 
