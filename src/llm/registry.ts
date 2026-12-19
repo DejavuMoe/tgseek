@@ -207,7 +207,7 @@ class CooldownBook {
     return this.rest(key)?.explicit === true;
   }
 
-  set(key: string, until: number, reason?: CooldownReason, explicit = false): void {
+  set(key: string, until: number, reason: CooldownReason, explicit = false): void {
     const map = this.entries();
     const now = this.now();
     for (const [known, rest] of map) if (rest.until <= now) map.delete(known);
@@ -247,7 +247,11 @@ function readRest(value: unknown): Rest | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const { until, reason, explicit } = value as Record<string, unknown>;
   if (typeof until !== "number" || !Number.isFinite(until)) return null;
-  return { until, reason: typeof reason === "string" && COOLDOWN_REASONS.has(reason) ? reason as CooldownReason : undefined, explicit: explicit === true };
+  return {
+    until,
+    ...(typeof reason === "string" && COOLDOWN_REASONS.has(reason) ? { reason: reason as CooldownReason } : {}),
+    ...(explicit === true ? { explicit: true } : {}),
+  };
 }
 
 /** Aborts after `ms` without a `touch`: the longest silence a stream may have. */
@@ -598,6 +602,7 @@ export class LlmRegistry implements LlmClient {
       `m:${target.provider.id}/${target.modelId}`,
       this.now() + cooldownFor(new LlmError("rest", undefined, undefined, { retryAfterMs })),
       reason,
+      retryAfterMs !== undefined,
     );
   }
 

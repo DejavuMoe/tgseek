@@ -39,12 +39,12 @@ import { inspectBundle, MAX_BUNDLE_BYTES, MAX_MANIFEST_BYTES } from "../plugins/
 import type { MarketplaceService } from "../plugins/marketplace";
 import { PluginApprovalError, pluginIdSchema, type PluginApproval } from "../plugins/permissions";
 import type { PluginWebhookRegistry } from "../plugins/webhooks";
-import { MAX_MANUAL_FALLBACKS, type FallbackManager } from "../llm/fallback";
+import { backupAllowed, loadFallbackState, MAX_MANUAL_FALLBACKS, type FallbackManager } from "../llm/fallback";
 import { modelSupportsVision, OPENCODE_GO_BASE_URLS, PROVIDER_PRESETS } from "../llm/presets";
 import { LLM_CONSOLIDATION_MIN } from "../memory/consolidator";
 import { personaRepeat } from "../memory/rule-merge";
 import { loadPersona } from "../llm/persona";
-import type { LlmRegistry } from "../llm/registry";
+import type { LlmRegistry, ModelCooldown } from "../llm/registry";
 import { LlmError } from "../llm/types";
 import type { MultimodalClient } from "../llm/multimodal";
 import { log, redact, registerSecret } from "../logger";
@@ -733,11 +733,42 @@ export function scopeNaming(repos: Pick<Repos, "acl" | "channels" | "settings">,
   return { title: repos.settings.getChat(scopeKey)?.title ?? "", scopeKind: "chat" };
 }
 
+/** Cooldown entries whose `(providerId, modelId)` is still referenced by a slot, fallback chain, catalog model or active chat override. */
+function activeCooldowns(deps: Pick<WebAdminDeps, "repos" | "llm" | "fallback">): ModelCooldown[] {
+  const raw = deps.llm?.cooldowns?.() ?? [];
+  if (!raw.length) return [];
+  const { repos } = deps;
+  const known = new Set<string>();
+  for (const slot of repos.providers.listSlots()) {
+    known.add(`${slot.providerId}/${slot.modelId}`);
+    for (const ref of slot.fallbacks) known.add(`${ref.providerId}/${ref.modelId}`);
+  }
+  const fb = deps.fallback?.status() ?? loadFallbackState(repos as Repos);
+  if (fb.mode !== "off") {
+    for (const backup of fb.backups) {
+      if (backupAllowed(fb, backup)) known.add(`${backup.providerId}/${backup.modelId}`);
+    }
+    if (fb.providerId && fb.modelId && backupAllowed(fb, { training: fb.training })) {
+      known.add(`${fb.providerId}/${fb.modelId}`);
+    }
+  }
+  for (const chat of repos.settings.listChats()) {
+    if (chat.chatType !== "private" && !chat.isMember) continue;
+    if (chat.modelOverride) known.add(`${chat.modelOverride.providerId}/${chat.modelOverride.modelId}`);
+  }
+  return raw.filter((entry) => {
+    if (known.has(entry.target)) return true;
+    const slash = entry.target.indexOf("/");
+    if (slash <= 0 || slash >= entry.target.length - 1) return false;
+    return repos.providers.getModel(entry.target.slice(0, slash), entry.target.slice(slash + 1)) !== null;
+  });
+}
+
 function healthDeps(deps: WebAdminDeps): HealthDeps {
   return {
     repos: deps.repos,
     search: deps.search,
-    cooldowns: () => cooldownEntries(deps.llm?.cooldowns?.() ?? []),
+    cooldowns: () => cooldownEntries(activeCooldowns(deps)),
     hookStats: deps.pluginHooks && (deps.pluginEngine || deps.plugins)
       ? () => {
         const activeIds = deps.pluginEngine
@@ -773,9 +804,14 @@ function enrichPluginView(plugin: PluginView, deps: Pick<WebAdminDeps, "repos" |
 }
 
 async function overview(deps: WebAdminDeps) {
-  const { repos, runtimeInfo, fallback, llm } = deps;
+  const { repos, runtimeInfo, fallback } = deps;
   const count = (table: string) => repos.db.query<{ count: number }, []>("SELECT COUNT(*) AS count FROM " + table).get()!.count;
   const now = Date.now();
+  const activeMemories = repos.db
+    .query<{ count: number }, { now: number }>(
+      "SELECT COUNT(*) AS count FROM memories WHERE superseded_at IS NULL AND (expires_at IS NULL OR expires_at > $now)",
+    )
+    .get({ now })!.count;
   const { rss, heapUsed, heapTotal } = process.memoryUsage();
   const windowStart = now - DAY;
   const usage24h = repos.usage.summarize(windowStart);
@@ -803,7 +839,7 @@ async function overview(deps: WebAdminDeps) {
     memory: { rss, heapUsed, heapTotal },
     channels: runtimeInfo?.channels?.() ?? null,
     counts: {
-      chats: count("chat_configs"), messages: count("messages"), memories: count("memories"),
+      chats: count("chat_configs"), messages: count("messages"), memories: activeMemories,
       jobs: count("scheduled_jobs"), providers: repos.providers.count(),
       channels: repos.channels.count(), owners: repos.owners.list().length,
     },
@@ -817,8 +853,8 @@ async function overview(deps: WebAdminDeps) {
     budget: deps.budget ? { limits: deps.budget.limits(), spent: deps.budget.spent(), dayStart: deps.budget.dayStart() } : null,
     fallback: backup,
     // `reason` of each: the class of the failure that sent the model to rest (DU-33), never the provider's text.
-    cooldowns: llm.cooldowns(),
-    keyCooldowns: llm.keyCooldowns?.() ?? [],
+    cooldowns: activeCooldowns(deps),
+    keyCooldowns: deps.llm.keyCooldowns?.() ?? [],
     // Health hints without the dismissed ones (DU-42); `dismissedCount` / `dismissedIds`: those hidden that apply now.
     healthHints: collectHealthHints(healthDeps(deps)),
   };
@@ -1703,7 +1739,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       ? await read(req, z.strictObject({ providerId: name.optional() }))
       : {};
     const cleared = llm.clearCooldown(body.providerId);
-    return json({ cleared, cooldowns: llm.cooldowns() });
+    return json({ cleared, cooldowns: activeCooldowns(deps) });
   }
 
   if (resource === "llm" && id === "fallback") {
@@ -2139,10 +2175,14 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       if (!secrets.configured) throw new ApiError(503, msg("api.secrets.vaultUnavailable"));
       const existing = secrets.list().find((item) => item.name === input.name);
       const effectiveKind = input.kind ?? existing?.kind;
+      const kindChanged = !existing || (input.kind !== undefined && input.kind !== existing.kind);
       const effectiveConsumers = input.allowedConsumers ?? existing?.allowedConsumers ?? [];
-      if (effectiveKind && effectiveConsumers.length) {
+      const consumersToCheck = kindChanged
+        ? effectiveConsumers
+        : effectiveConsumers.filter((consumer) => !existing.allowedConsumers.includes(consumer));
+      if (effectiveKind && consumersToCheck.length) {
         const refuses = consumerRefusal(deps);
-        const bad = effectiveConsumers.find((consumer) => refuses(consumer, effectiveKind));
+        const bad = consumersToCheck.find((consumer) => refuses(consumer, effectiveKind));
         if (bad) {
           throw new ApiError(400, msg("api.vault.consumerKindRefused", { consumer: bad, kind: effectiveKind }), "CONSUMER_KIND_REFUSED", "allowedConsumers");
         }

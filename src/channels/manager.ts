@@ -33,10 +33,10 @@ export class ChannelManagerError extends LocalizedError {
 }
 
 /** Live state of one instance, as the console shows it. */
-export type ChannelState = "running" | "registered" | "stopped" | "disabled" | "unavailable" | "error" | "starting" | "awaiting_qr";
+export type ChannelState = "running" | "registered" | "stopped" | "disabled" | "unavailable" | "error" | "starting" | "awaiting_qr" | "reconnecting";
 
 export interface ChannelInstanceView extends ChannelInstance {
-  /** Live state: the running adapter wins over the stored status. */
+  /** Live state: combines running adapter status with driver-reported states such as awaiting_qr, reconnecting and error. */
   state: ChannelState;
   running: boolean;
   /** Whether the driver of its platform (from its plugin) is registered. */
@@ -239,8 +239,9 @@ export class ChannelManager {
     if (!row.enabled) state = "disabled";
     else if (!driverAvailable) state = "unavailable";
     else if (stored === "awaiting_qr" && this.deps.drivers.isRunning(row.id)) state = "awaiting_qr";
-    else if (running) state = "running";
+    else if (stored === "reconnecting" && this.deps.drivers.isRunning(row.id)) state = "reconnecting";
     else if (stored === "error") state = "error";
+    else if (running) state = "running";
     else if (this.deps.drivers.isRunning(row.id)) state = "registered";
     else state = stored === "running" ? "stopped" : "starting";
     return {
