@@ -170,8 +170,12 @@ async function dispatch(req: Request, url: URL, deps: AgentApiDeps): Promise<Res
     case "background-tasks": {
       if (rest.length === 0 && method === "GET") {
         const title = (scopeKey: string) => deps.repos.settings.getChat(scopeKey)?.title ?? null;
+        const scrub = (value: string | null | undefined, max = 500) => value === null || value === undefined ? null : redact(value).slice(0, max);
         const background = need(deps.background).list().map((task) => ({
-          ...task, kind: "background_task" as const, scopeName: title(task.scopeKey), summary: task.resultSummary ?? task.error,
+          id: task.id, kind: "background" as const, scopeKey: task.scopeKey, instanceId: task.instanceId, chatId: task.chatId,
+          scopeName: title(task.scopeKey), title: scrub(task.title, 120) ?? "", prompt: scrub(task.prompt, 4_000) ?? "",
+          status: task.status, steps: task.steps.map((step) => scrub(step, 160) ?? ""), startedAt: task.startedAt, finishedAt: task.finishedAt,
+          resultSummary: scrub(task.resultSummary), error: scrub(task.error), summary: scrub(task.resultSummary ?? task.error),
           cancellable: task.status === "queued" || task.status === "running",
         }));
         const cutoff = Date.now() - 7 * 86_400_000;
@@ -179,9 +183,12 @@ async function dispatch(req: Request, url: URL, deps: AgentApiDeps): Promise<Res
           .filter((task) => task.status === "queued" || task.status === "running" || Math.max(task.createdAt, task.updatedAt) >= cutoff)
           .slice(0, 50)
           .map((task) => ({
-            id: task.id, kind: "media_job" as const, title: redact(task.title).slice(0, 120), summary: redact(task.resultSummary ?? task.error ?? "").slice(0, 500) || null,
-            scopeKey: task.scopeKey, scopeName: title(task.scopeKey), status: task.status === "queued" || task.status === "running" ? "running" : task.status === "timeout" ? "failed" : task.status,
-            createdAt: task.createdAt, updatedAt: task.updatedAt, startedAt: task.startedAt, finishedAt: task.finishedAt, cancellable: false,
+            id: task.id, kind: "media_job" as const, scopeKey: task.scopeKey, instanceId: task.instanceId, chatId: task.chatId,
+            scopeName: title(task.scopeKey), title: scrub(task.title, 120) ?? "", prompt: "",
+            status: task.status === "queued" || task.status === "running" ? "running" : task.status === "timeout" ? "failed" : task.status,
+            steps: task.steps.map((step) => scrub(step, 160) ?? ""), startedAt: task.startedAt, finishedAt: task.finishedAt,
+            resultSummary: scrub(task.resultSummary), error: scrub(task.error), summary: scrub(task.resultSummary ?? task.error),
+            createdAt: task.createdAt, updatedAt: task.updatedAt, cancellable: false,
           })) ?? [];
         const taskTime = (task: typeof background[number] | typeof media[number]) => "updatedAt" in task ? task.updatedAt : task.finishedAt ?? task.startedAt ?? 0;
         return json({ tasks: [...background, ...media].sort((a, b) => Number((b.status === "running")) - Number((a.status === "running")) || taskTime(b) - taskTime(a)).slice(0, 100) });
