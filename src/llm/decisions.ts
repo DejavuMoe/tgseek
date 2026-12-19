@@ -93,6 +93,7 @@ function parseAnswers(raw: unknown, questions: readonly DecisionQuestion[]): Dec
   const invalid = new LlmError("Invalid decision answers");
   for (const answer of z.array(nativeAnswer).length(questions.length).parse(raw)) {
     const { name } = answer;
+    if (!remaining.has(name)) throw invalid;
     const q = remaining.get(name);
     remaining.delete(name);
     if (answer.type === "predicate" && q?.type === "predicate") {
@@ -125,6 +126,7 @@ function parseAnswers(raw: unknown, questions: readonly DecisionQuestion[]): Dec
       answers[name] = { name, type: "score", score: answer.score, level: answer.level, probabilities };
     }
   }
+  if (remaining.size !== 0) throw invalid;
   return answers;
 }
 
