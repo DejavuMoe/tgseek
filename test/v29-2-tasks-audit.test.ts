@@ -9,6 +9,7 @@ import { WebAdminServer } from "../src/web-admin";
 import { OwnerDirectory } from "../src/auth";
 import { PlaybookRegistry } from "../src/playbooks";
 import { SecretsVault } from "../src/secrets/vault";
+import { registerSecret } from "../src/logger";
 import { hashBootstrapToken } from "../src/web-admin/auth";
 import { LessonStore } from "../src/learning/lessons";
 import { freshRepos, GROUP_SCOPE, INSTANCE, OWNER_ID, PLATFORM, TEST_KEY, TEST_KEYS } from "./helpers";
@@ -48,7 +49,9 @@ function adminServer(overrides: Record<string, unknown> = {}) {
 
 describe("v0.6.29 task and sandbox audit APIs", () => {
   test("tasks expose background and media durable rows with safe fields and auth", async () => {
-    const background = { list: () => [{ id: "bg-1", scopeKey: GROUP_SCOPE, instanceId: INSTANCE, chatId: "-1001", title: "background", prompt: "secret prompt", caller: { id: OWNER_ID, name: "owner", isOwner: true, caps: ["chat"] }, status: "done", steps: [], startedAt: 1, finishedAt: 2, resultSummary: "finished", error: null }], get: () => undefined, cancel: () => false };
+    const secret = "v29-task-secret-4f5a";
+    registerSecret(secret);
+    const background = { list: () => [{ id: "bg-1", scopeKey: GROUP_SCOPE, instanceId: INSTANCE, chatId: "-1001", title: `${secret} title`, prompt: `${secret} prompt`, caller: { id: OWNER_ID, name: "owner", isOwner: true, caps: ["chat"] }, status: "failed", steps: [`step ${secret}`], startedAt: 1, finishedAt: 2, resultSummary: `${secret} summary`, error: `${secret} error` }], get: () => undefined, cancel: () => false };
     const app = adminServer({ background });
     app.repos.settings.ensureChat({ instanceId: INSTANCE, platform: PLATFORM, chatId: "-100123", chatType: "group", title: "Named group" });
     app.repos.durableTasks.insert({ id: "media-1", kind: "media_job", scopeKey: GROUP_SCOPE, instanceId: INSTANCE, chatId: "-100123", title: "Generate media", payload: { mediaKind: "image", prompt: "credential should stay out" }, caller: { id: OWNER_ID, name: "owner", isOwner: true, caps: [] }, status: "interrupted" });
@@ -59,12 +62,17 @@ describe("v0.6.29 task and sandbox audit APIs", () => {
     expect(response.status).toBe(200);
     const body = await response.json() as { tasks: Array<Record<string, unknown>> };
     expect(body.tasks).toEqual(expect.arrayContaining([
-      expect.objectContaining({ id: "bg-1", kind: "background_task", scopeName: "Named group" }),
-      expect.objectContaining({ id: "media-1", kind: "media_job", scopeKey: GROUP_SCOPE, scopeName: "Named group", status: "interrupted", cancellable: false }),
+      expect.objectContaining({ id: "bg-1", kind: "background", scopeName: "Named group", steps: ["step <redacted>"] }),
+      expect.objectContaining({ id: "media-1", kind: "media_job", scopeKey: GROUP_SCOPE, scopeName: "Named group", status: "interrupted", steps: [], prompt: "", resultSummary: null, error: null, cancellable: false }),
     ]));
-    const media = body.tasks.find((task) => task.id === "media-1")!;
-    expect(JSON.stringify(media)).not.toContain("credential should stay out");
-    expect(media).not.toHaveProperty("payload");
+    for (const path of ["tasks", "background-tasks"]) {
+      const listed = await app.request(path);
+      const rows = (await listed.json() as { tasks: Array<Record<string, unknown>> }).tasks;
+      expect(JSON.stringify(rows)).not.toContain(secret);
+      const media = rows.find((task) => task.id === "media-1")!;
+      expect(media).toMatchObject({ kind: "media_job", status: "interrupted", scopeKey: GROUP_SCOPE, scopeName: "Named group", title: expect.any(String), prompt: "", steps: [],
+        summary: null, resultSummary: null, error: null, createdAt: expect.any(Number), updatedAt: expect.any(Number), startedAt: null, finishedAt: null, cancellable: false });
+    }
   });
 
   test("sandbox audit is projected, newest first, bounded, and refuses symlinks", async () => {
