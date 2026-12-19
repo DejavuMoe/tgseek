@@ -66,7 +66,7 @@ function agentTrace(id: number, over: Partial<AgentTrace> = {}): AgentTrace {
 }
 
 describe("evidence groups", () => {
-  test("traces are split by whose evidence they are; autonomous and untrusted ones belong to none", () => {
+  test("traces are split by whose evidence they are; non-owner/anonymous autonomous and untrusted ones belong to none", () => {
     const groups = evidenceGroups([
       agentTrace(1),
       agentTrace(2, { scopeKey: GROUP_SCOPE, kind: "tool_error", toolName: "web_fetch" }),
@@ -78,7 +78,7 @@ describe("evidence groups", () => {
       agentTrace(8, { scopeKey: GROUP_SCOPE, origin: "member", callerId: "7", kind: "tool_error" }),
       agentTrace(9, { scopeKey: GROUP_SCOPE, origin: "member", callerId: "7", kind: "workflow", ok: true }),
       agentTrace(10, { scopeKey: GROUP_SCOPE, origin: "member", callerId: null }),
-      agentTrace(11, { origin: "autonomous" }),
+      agentTrace(11, { origin: "autonomous", callerIsOwner: false }),
       agentTrace(12, { origin: "untrusted" }),
     ], 5);
     expect(groups.map((g) => ({ kind: g.kind, scopeKey: g.scopeKey, callerId: g.callerId, ids: g.traces.map((t) => t.id), fresh: g.fresh, signals: g.signals }))).toEqual([
@@ -121,7 +121,7 @@ describe("a reflection pass", () => {
     const u1 = h.member("Answer me in English");
     const u2 = h.member("I said English please", { kind: "retry" });
     h.member("Stop that", { callerId: "9" });
-    h.trace({ origin: "autonomous", summary: "goal 3 failed" });
+    h.trace({ origin: "autonomous", callerIsOwner: false, summary: "goal 3 failed" });
     const report = await h.reflection.run();
     expect(report).toMatchObject({ groups: 3, traces: 7 });
     expect(report.skipped).toBeUndefined();
@@ -167,13 +167,13 @@ describe("a reflection pass", () => {
     };
     h.plans.member = {
       lessons: [
-        { text: "Answer this member in English", about: "general", evidence: [u1.id, u2.id] },
+        { text: "Answer this member in English", about: "speaker", evidence: [u1.id, u2.id] },
         { text: "Use English in this group", about: "conversation", evidence: [u2.id] },
         { text: "Never use the mirror for downloads", about: "tool", subject: "web_fetch", evidence: [o2.id] },
       ],
     };
     const report = await h.reflection.run();
-    expect(report).toMatchObject({ groups: 3, lessonsAdded: 7, rejected: 4 });
+    expect(report).toMatchObject({ groups: 3, lessonsAdded: 6, rejected: 5 });
     const stored = h.live().map((l) => [l.text, l.kind, l.scopeKey, l.subject, l.origin, l.source]);
     expect(stored.sort()).toEqual([
       ["Answer this member in English", "member", GROUP_SCOPE, "7", "member", "reflection"],
@@ -181,7 +181,6 @@ describe("a reflection pass", () => {
       ["Pin the weekly schedule after posting it", "chat", GROUP_SCOPE, "", "moderator", "reflection"],
       ["Post release summaries in this group as a list", "chat", GROUP_SCOPE, "", "owner", "reflection"],
       ["Quote the release date next to each version", "global", "global", "", "owner", "reflection"],
-      ["Use English in this group", "member", GROUP_SCOPE, "7", "member", "reflection"],
       ["Use the mirror when a page answers with an error", "tool", "global", "web_fetch", "owner", "reflection"],
     ]);
     const entry = h.repos.learningEvents.list({ kind: "lesson" }).find((e) => e.summary === "Answer this member in English");
@@ -303,7 +302,7 @@ describe("what a pass reads", () => {
 
   test("records no group can use are passed over without a call", async () => {
     const h = setup();
-    const autonomous = h.trace({ origin: "autonomous" });
+    const autonomous = h.trace({ origin: "autonomous", callerIsOwner: false });
     h.member("only once");
     h.moderator("a workflow", { kind: "workflow", ok: true });
     expect(await h.reflection.run()).toMatchObject({ skipped: "no-traces", traces: 3 });
@@ -392,7 +391,7 @@ describe("early passes and traces", () => {
     const h = setup();
     const error = { scopeKey: GROUP_SCOPE, kind: "tool_error", createdAt: T0 - HOUR } as const;
     h.trace({ ...error, origin: "untrusted", callerIsOwner: false, callerId: null, toolName: "plugin:example" });
-    h.trace({ ...error, origin: "autonomous" });
+    h.trace({ ...error, origin: "autonomous", callerIsOwner: false });
     h.member("failed call", error);
     h.member("anonymous correction", { callerId: null, createdAt: T0 - HOUR });
     expect(h.repos.traces.pendingSignals(0, T0)).toEqual([]);
@@ -401,7 +400,7 @@ describe("early passes and traces", () => {
     h.trace(error);
     h.moderator("failed call", error);
     const last = h.trace({ ...error, kind: "correction", createdAt: T0 - 20 * MIN });
-    h.trace({ ...error, origin: "autonomous", createdAt: T0 });
+    h.trace({ ...error, origin: "autonomous", callerIsOwner: false, createdAt: T0 });
     expect(h.repos.traces.pendingSignals(0, T0)).toEqual([{ scopeKey: GROUP_SCOPE, signals: 3, lastAt: last.createdAt, maxId: last.id }]);
     expect(h.reflection.checkSignals(T0)).toBe(true);
     await h.tasks.idle(2_000);

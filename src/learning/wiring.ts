@@ -82,7 +82,9 @@ export interface Learning {
   /** Whether a conversation learns at all (its own switch; default on). */
   enabledFor(scopeKey: string): boolean;
   /** The lessons section of an autonomous run (a goal wakeup, a background task, an agent job). */
-  autonomousLessons(ctx: ToolContext, query: string): string | null;
+  autonomousLessons(ctx: ToolContext, query: string, semantic?: ReadonlyMap<number, number>): string | null;
+  /** Async variant that resolves semantic lesson similarities before selecting lessons for an autonomous run. */
+  autonomousLessonsAsync(ctx: ToolContext, query: string): Promise<string | null>;
   /** Knowledge-base file hook: an edit of `global/LESSONS.md` is taken over. */
   onKbChange(scopeKey: string, path: string, content: string | null): void;
   /** Daily housekeeping: retention, skill retirement, the weekly summary. Never throws. */
@@ -222,6 +224,7 @@ export function createLearning(deps: LearningWiringDeps): Learning {
     skillLifecycle,
     skills,
     budget,
+    creator,
     learningEnabled: enabledFor,
     settings: values,
     timeZone: deps.timeZone,
@@ -232,22 +235,85 @@ export function createLearning(deps: LearningWiringDeps): Learning {
     now,
   });
 
+  const AUTONOMOUS_SEMANTIC_TTL_MS = 10 * 60_000;
+  const AUTONOMOUS_SEMANTIC_CACHE_MAX = 64;
+  const semanticCache = new Map<string, { at: number; scores: ReadonlyMap<number, number> }>();
+  const semanticInFlight = new Set<string>();
+  const cacheKeyOf = (scope: { scopeKey: string; callerId: string | null; includeGlobal: boolean }, candidates: readonly Lesson[], query: string) =>
+    `${scope.scopeKey}\n${scope.callerId ?? ""}\n${scope.includeGlobal ? 1 : 0}\n${candidates.map((l) => `${l.id}:${l.updatedAt}`).join(",")}\n${query}`;
+  const rememberSemantic = (key: string, scores: ReadonlyMap<number, number>) => {
+    const at = now();
+    for (const [k, v] of semanticCache) if (at - v.at >= AUTONOMOUS_SEMANTIC_TTL_MS) semanticCache.delete(k);
+    if (semanticCache.size >= AUTONOMOUS_SEMANTIC_CACHE_MAX) semanticCache.delete(semanticCache.keys().next().value as string);
+    semanticCache.set(key, { at, scores });
+  };
+  const cachedSemantic = (scope: { scopeKey: string; callerId: string | null; includeGlobal: boolean }, query: string): ReadonlyMap<number, number> | undefined => {
+    if (!deps.lessonSimilarities || !query.trim()) return undefined;
+    const candidates = lessons.candidatesFor(scope);
+    if (candidates.length === 0) return undefined;
+    const key = cacheKeyOf(scope, candidates, query);
+    const hit = semanticCache.get(key);
+    if (hit && now() - hit.at < AUTONOMOUS_SEMANTIC_TTL_MS) return hit.scores;
+    if (!semanticInFlight.has(key) && !deps.signal?.aborted) {
+      semanticInFlight.add(key);
+      const started = deps.tasks.spawn(async () => {
+        try {
+          const scores = await deps.lessonSimilarities!(candidates, query);
+          if (!deps.signal?.aborted) rememberSemantic(key, scores);
+        } catch (err) {
+          log.debug("autonomous semantic lesson lookup failed", { scopeKey: scope.scopeKey, err });
+        } finally {
+          semanticInFlight.delete(key);
+        }
+      });
+      if (!started) semanticInFlight.delete(key);
+    }
+    return undefined;
+  };
+  const autonomousLessons = (ctx: ToolContext, query: string, semantic?: ReadonlyMap<number, number>): string | null => {
+    try {
+      const scope = { scopeKey: ctx.scope.key, callerId: ctx.caller.id, includeGlobal: ctx.caller.isOwner };
+      const picked = lessons.forTurn({
+        ...scope, query,
+        tools: deps.executor.visibleNames(ctx),
+        semantic: semantic ?? cachedSemantic(scope, query),
+        now: now(),
+      });
+      if (!picked.section) return null;
+      const clean = redact(picked.section);
+      return deps.forModel ? deps.forModel(clean, ctx.isOwnerDm) : clean;
+    } catch (err) {
+      log.debug("loading lessons for an autonomous run failed", { scopeKey: ctx.scope.key, err });
+      return null;
+    }
+  };
+  const autonomousLessonsAsync = async (ctx: ToolContext, query: string): Promise<string | null> => {
+    let semantic: ReadonlyMap<number, number> | undefined;
+    if (deps.lessonSimilarities && query.trim()) {
+      const scope = { scopeKey: ctx.scope.key, callerId: ctx.caller.id, includeGlobal: ctx.caller.isOwner };
+      const candidates = lessons.candidatesFor(scope);
+      if (candidates.length > 0) {
+        const key = cacheKeyOf(scope, candidates, query);
+        const hit = semanticCache.get(key);
+        if (hit && now() - hit.at < AUTONOMOUS_SEMANTIC_TTL_MS) {
+          semantic = hit.scores;
+        } else {
+          try {
+            semantic = await deps.lessonSimilarities(candidates, query);
+            rememberSemantic(key, semantic);
+          } catch (err) {
+            log.debug("autonomous semantic lesson lookup failed", { scopeKey: scope.scopeKey, err });
+          }
+        }
+      }
+    }
+    return autonomousLessons(ctx, query, semantic);
+  };
+
   return {
     ledger, budget, lessons, autoExtract, skillLifecycle, preferences, pipeline, autonomous, reflection, enabledFor,
-    autonomousLessons(ctx, query) {
-      try {
-        const picked = lessons.forTurn({
-          scopeKey: ctx.scope.key, callerId: ctx.caller.id, includeGlobal: ctx.caller.isOwner, query,
-          tools: deps.executor.visibleNames(ctx), now: now(),
-        });
-        if (!picked.section) return null;
-        const clean = redact(picked.section);
-        return deps.forModel ? deps.forModel(clean, ctx.isOwnerDm) : clean;
-      } catch (err) {
-        log.debug("loading lessons for an autonomous run failed", { scopeKey: ctx.scope.key, err });
-        return null;
-      }
-    },
+    autonomousLessons,
+    autonomousLessonsAsync,
     onKbChange(scopeKey, path, content) {
       if (scopeKey !== GLOBAL_SCOPE_KEY || path !== LESSONS_FILE) return;
       try {

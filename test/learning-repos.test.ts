@@ -120,19 +120,19 @@ describe("LessonsRepo", () => {
     expect(() => repos.lessons.add({ kind: "global", scopeKey: "global", text: "  - ", origin: "owner", source: "turn" })).toThrow();
   });
 
-  test("at the cap the least useful lesson is retired: lowest confidence, then least used, then oldest", () => {
+  test("at the cap the least useful lesson is retired: least used, oldest last used, then lowest confidence, then oldest", () => {
     const repos = newRepos();
-    expect(LESSON_CAPS).toEqual({ global: 200, chat: 100, member: 30, tool: 10, skill: 10 });
+    expect(LESSON_CAPS).toEqual({ global: 200, chat: 100, member: 30, tool: 20, skill: 10 });
     const add = (text: string, confidence: number, at: number) =>
       repos.lessons.add({ kind: "tool", scopeKey: "global", subject: "web_fetch", text, origin: "owner", source: "turn", confidence, createdAt: at }).lesson;
     const usedOnce = add("low and used once", 0.4, T0 + 1);
     const victim = add("low, unused and oldest", 0.4, T0 + 2);
     add("low, unused and newer", 0.4, T0 + 3);
-    for (let i = 0; i < 7; i++) add(`confident ${i}`, 0.9, T0 + 10 + i);
+    for (let i = 0; i < 17; i++) add(`confident ${i}`, 0.9, T0 + 10 + i);
     repos.lessons.markUsed([usedOnce.id]);
-    const { evicted } = repos.lessons.add({ kind: "tool", scopeKey: "global", subject: "web_fetch", text: "the eleventh", origin: "owner", source: "turn", createdAt: T0 + 100 });
+    const { evicted } = repos.lessons.add({ kind: "tool", scopeKey: "global", subject: "web_fetch", text: "the twenty-first", origin: "owner", source: "turn", createdAt: T0 + 100 });
     expect(evicted).toMatchObject({ id: victim.id, retiredReason: "evicted", retiredAt: T0 + 100 });
-    expect(repos.lessons.count({ kind: "tool", scopeKey: "global", subject: "web_fetch" })).toBe(10);
+    expect(repos.lessons.count({ kind: "tool", scopeKey: "global", subject: "web_fetch" })).toBe(20);
     expect(repos.lessons.get(victim.id)).toBeNull();
     expect(repos.lessons.getAny(victim.id)?.retiredReason).toBe("evicted");
     // Other reaches have their own caps.

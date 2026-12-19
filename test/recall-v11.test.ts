@@ -321,10 +321,9 @@ describe("RM-2: lessons by meaning", () => {
     const scope = { scopeKey: GROUP_SCOPE, callerId: ALICE, includeGlobal: false };
     const similar = await w.semantic.lessonSimilarities({ candidates: store.candidatesFor(scope), query: "how do we publish releases" });
     expect([...similar.keys()]).toEqual([deploy.id]);
-    // With the meaning the deploy lesson outranks the other one for the same confidence; both are carried (two lines fit).
+    // With the meaning the deploy lesson is picked, and the unrelated learned lesson without a match is skipped.
     const picked = store.forTurn({ ...scope, query: "how do we publish releases", semantic: similar });
-    expect(picked.ids[0]).toBe(deploy.id);
-    expect(picked.ids).toContain(other.id);
+    expect(picked.ids).toEqual([deploy.id]);
     // Without an embedding model nothing is computed and the words decide as before.
     w.embedder.current = undefined;
     expect((await w.semantic.lessonSimilarities({ candidates: store.candidatesFor(scope), query: "how do we publish releases" })).size).toBe(0);

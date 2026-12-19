@@ -298,8 +298,9 @@ export class LearningPipeline {
         ? turn.retryTurnId === recent.turnId
         : isRephrase(sessionEvents.turn(recent.turnId).find((e) => e.kind === "user")?.content ?? "", turn.userText);
       if (repeated && outcomes.markRetried(recent.turnId)) {
-        // Asked again right away: the lessons that turn carried did not help (counted once per turn).
-        this.countFeedback(recent, -1);
+        // Bare /retry carries no new correction text (only failed tools match); rephrases match against the rephrased text.
+        const targets = this.affectedLessons(recent, -1, { source: "retry", text: turn.retryTurnId !== undefined ? null : turn.userText });
+        this.countFeedback(recent, -1, targets);
         if (record) {
           traces.record({ ...trace, kind: "retry", summary: this.scrub(clip(turn.userText, TRACE_TEXT_CHARS)), ok: false, turnId: recent.turnId });
         }
@@ -316,12 +317,57 @@ export class LearningPipeline {
   }
 
   /**
+   * Selects which carried lessons a turn's feedback applies to. Positive feedback applies to all carried
+   * lessons; negative feedback narrows to lessons whose text or subject overlaps the correction/rephrase
+   * (or a tool that errored in that turn) so unrelated carried lessons are never collectively punished.
+   */
+  private affectedLessons(
+    outcome: Pick<TurnOutcome, "turnId" | "lessons">,
+    feedback: -1 | 1,
+    opts: { source: "reaction" | "message" | "retry"; text?: string | null },
+  ): number[] {
+    if (outcome.lessons.length === 0) return [];
+    if (feedback > 0) return [...outcome.lessons];
+    const events = this.deps.repos.sessionEvents.turn(outcome.turnId);
+    const failedTools = new Set<string>();
+    for (const e of events) {
+      if (e.kind === "tool_result" && e.meta.isError === true && e.toolName) {
+        failedTools.add(e.toolName.toLowerCase());
+      }
+    }
+    let matchText = opts.text ?? "";
+    if (opts.source === "reaction") {
+      if (outcome.lessons.length === 1) return [...outcome.lessons];
+      matchText = events.find((e) => e.kind === "user")?.content ?? "";
+    }
+    const terms = termsOf(matchText);
+    const matched: number[] = [];
+    for (const id of new Set(outcome.lessons)) {
+      const lesson = this.deps.repos.lessons.get(id);
+      if (!lesson) continue;
+      if (lesson.kind === "tool" && failedTools.has(lesson.subject.toLowerCase())) {
+        matched.push(id);
+        continue;
+      }
+      if (terms.size === 0) continue;
+      if (lesson.subject && terms.has(lesson.subject.toLowerCase())) {
+        matched.push(id);
+        continue;
+      }
+      if (relevance(terms, lesson.text) > 0) {
+        matched.push(id);
+      }
+    }
+    return matched;
+  }
+
+  /**
    * Counts what followed a turn on the lessons it carried (`corrected_count` / `praised_count`), once per turn and
    * polarity: a reaction taken back and given again, or a correction after a retry, does not count twice.
    */
-  private countFeedback(outcome: Pick<TurnOutcome, "turnId" | "lessons">, feedback: -1 | 1): void {
-    if (outcome.lessons.length === 0) return;
-    if (this.deps.repos.outcomes.claimFeedbackCount(outcome.turnId, feedback)) this.deps.repos.lessons.recordFeedback(outcome.lessons, feedback);
+  private countFeedback(outcome: Pick<TurnOutcome, "turnId" | "lessons">, feedback: -1 | 1, targets: readonly number[]): void {
+    if (targets.length === 0) return;
+    if (this.deps.repos.outcomes.claimFeedbackCount(outcome.turnId, feedback)) this.deps.repos.lessons.recordFeedback(targets, feedback);
   }
 
   /**
@@ -330,7 +376,7 @@ export class LearningPipeline {
    */
   private applyFeedback(
     outcome: TurnOutcome, feedback: -1 | 0 | 1, source: "reaction" | "message",
-    by: { userId: string | null; origin: LearningOrigin; text?: string | null }, now: number,
+    by: { userId: string | null; origin: LearningOrigin; text?: string | null; userText?: string | null }, now: number,
   ): boolean {
     const { outcomes, traces, skills } = this.deps.repos;
     if (this.deps.enabledFor?.(outcome.scopeKey) === false) return false;
@@ -346,10 +392,12 @@ export class LearningPipeline {
         ok: feedback > 0, createdAt: now,
       });
     }
-    this.countFeedback(outcome, feedback);
+    const matchText = source === "message" ? [by.text ?? "", by.userText ?? ""].filter(Boolean).join(" ") : by.text;
+    const targets = this.affectedLessons(outcome, feedback, { source, text: matchText });
+    this.countFeedback(outcome, feedback, targets);
     // Once per turn and polarity: a reaction taken back and given again must not move a lesson's confidence again.
-    if (outcome.lessons.length > 0 && this.deps.repos.outcomes.claimFeedbackAdjustment(outcome.turnId, feedback)) {
-      this.deps.lessons.onTurnFeedback(outcome.lessons, feedback, now);
+    if (targets.length > 0 && this.deps.repos.outcomes.claimFeedbackAdjustment(outcome.turnId, feedback)) {
+      this.deps.lessons.onTurnFeedback(targets, feedback, now);
     }
     if (feedback < 0 && outcome.skills.length && outcome.status === "ok" && outcomes.claimFeedbackSkillFailure(outcome.turnId)) {
       skills.markFailed(skills.currentReads(outcome.skills, outcome.skillGenerations));
@@ -432,7 +480,7 @@ export class LearningPipeline {
       correction = extracted.correction;
       if (followsUp && (correction || extracted.praise)) {
         report.feedback = correction ? -1 : 1;
-        this.applyFeedback(followsUp, report.feedback, "message", { userId: turn.callerId, origin, text: correction }, this.now());
+        this.applyFeedback(followsUp, report.feedback, "message", { userId: turn.callerId, origin, text: correction, userText: turn.userText }, this.now());
       }
       if (correction) report.signals.push("correction");
       if (extracted.remember) report.signals.push("remember");

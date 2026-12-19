@@ -14,7 +14,7 @@
  */
 import type { Repos } from "../db/repo";
 import { cjkBigramsOf, type Memory } from "../db/repo/memories";
-import type { BudgetSubject } from "../llm/budget";
+import { BudgetExhaustedError, type BudgetSubject } from "../llm/budget";
 import type { Logger } from "../logger";
 import type { TaskTracker } from "../util/tasks";
 
@@ -39,6 +39,10 @@ export async function embedGroup(embedder: MemoryEmbedder, texts: string[], subj
 // Indexing queue
 
 const QUEUE_MAX = 5_000;
+const SCOPE_BACKOFF_MS = 60_000;
+const ERROR_BACKOFF_MS = 30_000;
+const MAX_CONSECUTIVE_ERRORS = 3;
+const BACKOFF_CACHE_MAX = 500;
 
 export interface MemoryIndexerDeps {
   repos: Pick<Repos, "memories">;
@@ -60,6 +64,8 @@ export const SWEEP_INTERVAL_MS = 10 * 60_000;
 export class MemoryIndexer {
   private readonly queue: Array<{ scopeKey: string; id: number }> = [];
   private readonly queued = new Set<number>();
+  private readonly scopeBackoff = new Map<string, number>();
+  private backoffUntil = 0;
   private running = false;
   private sweptModel: string | null = null;
   private sweptAt = 0;
@@ -68,6 +74,15 @@ export class MemoryIndexer {
 
   get pending(): number {
     return this.queue.length;
+  }
+
+  private backoffScope(scopeKey: string, until: number): void {
+    const now = Date.now();
+    if (this.scopeBackoff.size >= BACKOFF_CACHE_MAX) {
+      for (const [k, exp] of this.scopeBackoff) if (exp <= now) this.scopeBackoff.delete(k);
+      if (this.scopeBackoff.size >= BACKOFF_CACHE_MAX) this.scopeBackoff.delete(this.scopeBackoff.keys().next().value as string);
+    }
+    this.scopeBackoff.set(scopeKey, until);
   }
 
   enqueue(memory: Pick<Memory, "id" | "scopeKey">): void {
@@ -89,7 +104,14 @@ export class MemoryIndexer {
       this.sweptModel = null;
       return;
     }
-    if (model !== this.sweptModel || now - this.sweptAt >= SWEEP_INTERVAL_MS) this.sweep(now);
+    if (model !== this.sweptModel || now - this.sweptAt >= SWEEP_INTERVAL_MS) {
+      this.sweep(now);
+      return;
+    }
+    if (this.queue.length > 0 && now >= this.backoffUntil) {
+      for (const [k, exp] of this.scopeBackoff) if (exp <= now) this.scopeBackoff.delete(k);
+      this.drain(now);
+    }
   }
 
   /** Queues every live memory that has no vector of the current model. */
@@ -98,6 +120,8 @@ export class MemoryIndexer {
     if (!embedder || this.deps.signal.aborted) return;
     this.sweptModel = embedder.model;
     this.sweptAt = now;
+    this.backoffUntil = 0;
+    this.scopeBackoff.clear();
     let cursor = 0;
     while (this.queue.length < QUEUE_MAX) {
       const page = this.deps.repos.memories.pendingEmbeddings(embedder.model, cursor, 200);
@@ -110,45 +134,104 @@ export class MemoryIndexer {
       cursor = page[page.length - 1]!.id;
       if (page.length < 200) break;
     }
-    this.drain();
+    this.drain(now);
   }
 
-  private drain(): void {
-    if (this.running || this.queue.length === 0) return;
+  private drain(now = Date.now()): void {
+    if (this.running || this.queue.length === 0 || now < this.backoffUntil) return;
     this.running = true;
     const started = this.deps.tasks.spawn(async () => {
+      const deferred: Array<{ scopeKey: string; id: number }> = [];
+      let consecutiveErrors = 0;
+      let abortDrain = false;
       try {
-        while (this.queue.length && !this.deps.signal.aborted) {
+        while (this.queue.length && !this.deps.signal.aborted && !abortDrain) {
           const current = this.deps.embedder();
-          if (!current) return;
+          if (!current) break;
           const page = this.queue.splice(0, current.embedBatch ? 100 : 1);
-          for (const [scopeKey, group] of Map.groupBy(page, (item) => item.scopeKey)) {
-            if (this.deps.signal.aborted) return;
+          for (const item of page) this.queued.delete(item.id);
+          const groups = [...Map.groupBy(page, (item) => item.scopeKey)];
+          const deferFrom = (startIdx: number) => {
+            for (let k = startIdx; k < groups.length; k++) {
+              for (const item of groups[k]![1]) deferred.push(item);
+            }
+          };
+          for (let gi = 0; gi < groups.length; gi++) {
+            const [scopeKey, group] = groups[gi]!;
+            if (this.deps.signal.aborted) {
+              abortDrain = true;
+              break;
+            }
+            const until = this.scopeBackoff.get(scopeKey);
+            if (until !== undefined) {
+              if (Date.now() < until) {
+                for (const item of group) deferred.push(item);
+                continue;
+              }
+              this.scopeBackoff.delete(scopeKey);
+            }
             const embedder = this.deps.embedder();
-            const memories = group.map(({ id }) => {
-              this.queued.delete(id);
-              return this.deps.repos.memories.get(scopeKey, id);
-            }).filter((memory) => memory != null);
-            if (!embedder || !memories.length) continue;
+            if (!embedder) {
+              deferFrom(gi);
+              abortDrain = true;
+              break;
+            }
+            const memories = group
+              .map(({ id }) => this.deps.repos.memories.get(scopeKey, id))
+              .filter((memory) => memory != null);
+            if (!memories.length) continue;
             try {
               const texts = memories.map((memory) => this.deps.scrub(memory.fact));
               const vectors = await embedGroup(embedder, texts, { scopeKey }, this.deps.signal);
-              if (this.deps.signal.aborted) return;
+              if (this.deps.signal.aborted) {
+                abortDrain = true;
+                break;
+              }
               if (this.deps.embedder()?.model !== embedder.model) continue;
               // saveEmbedding rejects a fact changed while the request was in flight.
               memories.forEach((memory, i) => {
                 const vector = vectors[i];
                 if (vector) this.deps.repos.memories.saveEmbedding(memory, embedder.model, vector);
               });
+              consecutiveErrors = 0;
             } catch (err) {
-              this.deps.log?.debug("memory embedding failed", { memoryId: group[0]!.id, err });
-              this.queue.length = 0;
-              this.queued.clear();
-              return;
+              this.deps.log?.debug("memory embedding failed", { memoryId: group[0]!.id, scopeKey, err });
+              if (this.deps.signal.aborted) {
+                abortDrain = true;
+                break;
+              }
+              if (!this.deps.embedder()) {
+                deferFrom(gi + 1);
+                abortDrain = true;
+                break;
+              }
+              if (err instanceof BudgetExhaustedError && err.stop.kind === "global") {
+                deferFrom(gi + 1);
+                this.backoffUntil = Date.now() + ERROR_BACKOFF_MS;
+                abortDrain = true;
+                break;
+              }
+              this.backoffScope(scopeKey, Date.now() + SCOPE_BACKOFF_MS);
+              if (!(err instanceof BudgetExhaustedError)) {
+                consecutiveErrors++;
+                if (consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) {
+                  deferFrom(gi + 1);
+                  this.backoffUntil = Date.now() + ERROR_BACKOFF_MS;
+                  abortDrain = true;
+                  break;
+                }
+              }
             }
           }
         }
       } finally {
+        if (!this.deps.signal.aborted) {
+          for (const item of deferred) {
+            if (this.queued.has(item.id) || this.queue.length >= QUEUE_MAX) continue;
+            this.queued.add(item.id);
+            this.queue.push(item);
+          }
+        }
         this.running = false;
       }
     }, () => {
