@@ -84,9 +84,28 @@ const ZH_MEMBER_ACTION_CLAIMS: readonly RegExp[] = [
   /(?<![未没不无别])消息[^，。！？!?\n]{0,8}(?:已(?:经)?|刚刚?)(?:被)?(?:删除|删掉|撤回|清空)/u,
 ];
 
-/** Third-person or historical cues that mark a Chinese clause as an objective report rather than a bot action claim. */
-const ZH_THIRD_PARTY_REPORT = /(?:管理员|群主|版主|房管|系统|对方|平台|原帖|去年|昨天|前天|上周|上个月|之前|此前|曾经|早年|当时|原本)/u;
-const ZH_FIRST_PERSON_START = /我(?:已经|已|刚刚|刚)/u;
+const ZH_MEMBER_ACTION_VERBS = "封禁|踢出|禁言|移出|删除|删掉|撤回|清空";
+const ZH_THIRD_PARTY_ACTOR = "管理员|群主|版主|房管|系统|平台|对方";
+const ZH_PAST_TIME = "昨天|去年|前天|上周|上个月|之前|此前|曾经|早就|早已";
+
+/**
+ * Narrow exemptions for objective Chinese third-party / historical reports so incidental mentions
+ * ("按管理员要求已封禁该用户", "之前那条消息已删除") are NEVER skipped:
+ * (a) a named third-party actor acting directly right before the action (not preceded by "按/根据/应/替/帮/为/受/遵照/把/将/对/向"),
+ * (b) a named third-party/external-post/historical passive ("被管理员…", "原帖已被…", "他去年已被…"),
+ * (c) an explicit distant-past clause ("去年/前天/上周/上个月/曾经/早在…") without first-person or direct self-action.
+ */
+const ZH_THIRD_PARTY_ACTOR_ACTION = new RegExp(
+  `(?<!按|按照|根据|依据|应|替|帮|为|受|遵照|把|将|对|向)(?:${ZH_THIRD_PARTY_ACTOR})(?:刚才|刚刚|${ZH_PAST_TIME})?(?:已经?|刚刚?|就){0,2}(?:(?:把|将|给)[^，。！？!?\\n；;：:]{1,16}?)?(?:永久)?(?:${ZH_MEMBER_ACTION_VERBS})`,
+  "u",
+);
+const ZH_THIRD_PARTY_PASSIVE = new RegExp(
+  `(?:被(?:${ZH_THIRD_PARTY_ACTOR})|(?:原帖|帖子|文章|评论)(?:[里中]?的?消息)?(?:${ZH_PAST_TIME})?(?:已经?|就){0,2}被(?!我)|(?:他|她|它|对方|该用户|账号)?(?:${ZH_PAST_TIME})(?:已经?|就){0,2}被(?!我))`,
+  "u",
+);
+const ZH_DISTANT_PAST_START = /^(?:去年|前天|上周|上个月|曾经|早在)/u;
+const ZH_DIRECT_SELF_ACTION = new RegExp(`(?:我|已(?:经)?(?:永久)?(?:${ZH_MEMBER_ACTION_VERBS})|把)`, "u");
+const ZH_FIRST_PERSON_START = /(?<![把将对向替帮])我(?:也)?(?:已经?|刚刚?|把|将)/u;
 
 const NON_ZH_MEMBER_ACTION_CLAIMS: readonly RegExp[] = [
   /\bI(?:'ve| have)?(?: already| just| now| successfully)? (?:banned|kicked|muted)\b/i,
@@ -127,6 +146,14 @@ export function extractSelfNames(persona: string, displayName?: string): string[
   return [...seen].slice(0, 8);
 }
 
+function isChineseThirdPartyReport(clause: string): boolean {
+  if (ZH_FIRST_PERSON_START.test(clause)) return false;
+  if (ZH_THIRD_PARTY_ACTOR_ACTION.test(clause)) return true;
+  if (ZH_THIRD_PARTY_PASSIVE.test(clause)) return true;
+  if (ZH_DISTANT_PAST_START.test(clause) && !ZH_DIRECT_SELF_ACTION.test(clause)) return true;
+  return false;
+}
+
 /** Whether `text` says a member was muted, removed or banned, or that messages were deleted. */
 export function looksLikeMemberActionClaim(text: string): boolean {
   const trimmed = plain(text).trim();
@@ -139,7 +166,7 @@ export function looksLikeMemberActionClaim(text: string): boolean {
   for (const clause of clauses) {
     const part = clause.trim();
     if (!part) continue;
-    if (ZH_THIRD_PARTY_REPORT.test(part) && !ZH_FIRST_PERSON_START.test(part)) continue;
+    if (isChineseThirdPartyReport(part)) continue;
     if (ZH_MEMBER_ACTION_CLAIMS.some((pattern) => pattern.test(part))) return true;
   }
   return false;

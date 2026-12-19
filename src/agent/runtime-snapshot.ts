@@ -85,7 +85,10 @@ export interface RuntimeSnapshotInput {
   enabledPlugins?: readonly string[];
   activeGoals?: ReadonlyArray<{ id: string; title: string; byOwner?: boolean }>;
   runningTasks?: ReadonlyArray<{ id: string; title: string }>;
+  /** Knowledge-base files in the current conversation (`kb_read` default scope `"current"`). */
   kbPaths?: readonly string[];
+  /** Shared/global knowledge-base files readable here (`kb_read` with `scope="global"`). */
+  globalKbPaths?: readonly string[];
 }
 
 export function buildRuntimeSnapshot(input: RuntimeSnapshotInput): string {
@@ -177,9 +180,13 @@ export function buildRuntimeSnapshot(input: RuntimeSnapshotInput): string {
     lines.push(`- Background tasks running in this conversation: ${items}.`);
   }
 
-  if (input.kbPaths && input.kbPaths.length > 0) {
-    const shown = input.kbPaths.slice(0, 12).join(", ");
-    const more = input.kbPaths.length > 12 ? ` and more (${input.kbPaths.length} in total)` : "";
+  const kbEntries = [
+    ...(input.globalKbPaths ?? []).map((path) => `${path} (shared: kb_read scope="global")`),
+    ...(input.kbPaths ?? []),
+  ];
+  if (kbEntries.length > 0) {
+    const shown = kbEntries.slice(0, 12).join(", ");
+    const more = kbEntries.length > 12 ? ` and more (${kbEntries.length} in total)` : "";
     lines.push(`- Knowledge base files: ${shown}${more} (read them with kb_read / kb_search).`);
   }
 

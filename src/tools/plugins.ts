@@ -1,15 +1,17 @@
 /**
  * `plugin_scope`: a moderator decides whether a running plugin acts in their
- * own conversation.
+ * own conversation; in their direct chat the owner may also target a group on
+ * the same channel instance.
  *
  * The plugin was installed and its permissions approved by the operator in the
- * Web Admin Console; this tool grants nothing. It only writes the switch of
- * the trusted conversation (`ctx.scope`, never an argument) to
- * `plugin_scopes`, the same switch the console writes.
+ * Web Admin Console; this tool grants nothing. It writes the switch of the
+ * trusted conversation (or, in the owner's direct chat only, a same-instance
+ * group) to `plugin_scopes`, the same switch the console writes.
  */
 import { z } from "zod";
 import type { PluginScopes } from "../plugins/scopes";
-import { resolveChat } from "./resolve";
+import { instanceIdOfScope } from "../scope";
+import { parseChatRef, resolveChat } from "./resolve";
 import { ANONYMOUS_ADMIN_ACTOR, defineTool, ToolError, type ToolSpec } from "./types";
 
 export interface SwitchablePlugin {
@@ -53,9 +55,18 @@ export function createPluginScopeTool(options: PluginScopeToolOptions): ToolSpec
     visible: (ctx) => !ctx.job && !ctx.goalId && !ctx.backgroundTaskId && (ctx.scope.type !== "dm" || ctx.isOwnerDm) && options.running().length > 0,
     async execute(args, ctx) {
       let scopeKey = ctx.scope.key;
-      if (args.target) {
-        if (!ctx.caller.isOwner) throw new ToolError("Only the owner can manage plugins for another conversation.");
-        const target = await resolveChat(ctx, args.target, { types: ["group", "private"] });
+      if (args.target !== undefined) {
+        if (!ctx.caller.isOwner || !ctx.isOwnerDm) {
+          throw new ToolError("Managing plugins for another conversation is only available in the owner's direct chat.");
+        }
+        const ref = parseChatRef(args.target);
+        if (ref.kind === "scope" && instanceIdOfScope(ref.scopeKey) !== ctx.scope.instanceId) {
+          throw new ToolError("Can only manage plugins for groups on the same channel instance.");
+        }
+        const target = await resolveChat(ctx, args.target, { types: ["group"] });
+        if (target.instanceId !== ctx.scope.instanceId) {
+          throw new ToolError("Can only manage plugins for groups on the same channel instance.");
+        }
         scopeKey = target.scopeKey;
       }
       const view = (plugin: SwitchablePlugin) => {

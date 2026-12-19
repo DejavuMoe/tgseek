@@ -2279,15 +2279,12 @@ export class InboundPipeline {
     }
     try {
       const required = token.requiredCaps;
-      const requiredTool = (token as { requiredTool?: string }).requiredTool;
+      // Use `accessFor` (not `capabilitiesFor`) so a limited `mod` grant only holding named tools
+      // never passes a general capability check such as `requiredCaps: ["mod"]`.
       const authorized =
         required === "owner"
           ? auth.isOwner(action.instanceId, fromId)
-          : await auth.accessFor(fromId, scope).then((access) =>
-            requiredTool
-              ? required.every((cap) => access.caps.has(cap) || access.tools[cap]?.has(requiredTool) === true)
-              : required.every((cap) => access.caps.has(cap)),
-          );
+          : await auth.accessFor(fromId, scope).then((access) => required.every((cap) => access.caps.has(cap)));
       if (!authorized) {
         await deny();
         return;

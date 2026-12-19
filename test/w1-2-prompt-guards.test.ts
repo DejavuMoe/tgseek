@@ -267,9 +267,12 @@ describe("W1-2 §2: enriched runtimeSnapshot & explicit prompt layer precedence"
 
     const settings = new RuntimeSettings(repos.settings);
     const kb = new KnowledgeBase(dir);
-    kb.write(GLOBAL_SCOPE_KEY, "shared.md", "# Shared");
+    kb.write(GLOBAL_SCOPE_KEY, "rules.md", "# Rules");
+    kb.write(GLOBAL_SCOPE_KEY, "global/guide.md", "# Global Guide");
     kb.write(GROUP_SCOPE, "local.md", "# Local");
-    repos.kb.bind("shared.md", GROUP_SCOPE, OWNER_ID);
+    kb.write(GROUP_SCOPE, "global/local.md", "# Local in global dir");
+    repos.kb.bind("rules.md", GROUP_SCOPE, OWNER_ID);
+    repos.kb.bind("global/guide.md", GROUP_SCOPE, OWNER_ID);
     repos.goals.create({ scopeKey: GROUP_SCOPE, ownerId: OWNER_ID, byOwner: true, title: "Ops Goal", objective: "ops" });
     repos.goals.create({ scopeKey: GROUP_SCOPE, ownerId: MEMBER, byOwner: false, title: "User Goal", objective: "user" });
 
@@ -307,8 +310,15 @@ describe("W1-2 §2: enriched runtimeSnapshot & explicit prompt layer precedence"
     expect(ownerSnap).toContain('"User Goal"');
     expect(ownerSnap).toContain(", member)");
     expect(ownerSnap).toContain("currently running in this workspace");
-    expect(ownerSnap).toContain("global/shared.md");
-    expect(ownerSnap).toContain("local.md");
+    // Global KB files keep their true unprefixed paths with an explicit scope="global" label,
+    // including global files whose own path starts with "global/". Conversation files stay plain.
+    expect(ownerSnap).toContain('rules.md (shared: kb_read scope="global")');
+    expect(ownerSnap).not.toContain("global/rules.md");
+    expect(ownerSnap).toContain('global/guide.md (shared: kb_read scope="global")');
+    expect(ownerSnap).toMatch(/(?:^|, )local\.md(?:,| \()/);
+    expect(ownerSnap).not.toContain('local.md (shared: kb_read scope="global")');
+    expect(ownerSnap).toMatch(/(?:^|, )global\/local\.md(?:,| \()/);
+    expect(ownerSnap).not.toContain('global/local.md (shared: kb_read scope="global")');
   });
 
   test("SECURITY_RULES declares explicit layer precedence and agentJobRules states [SKIP]/[FAIL] override persona wording rules", () => {
@@ -413,7 +423,8 @@ describe("W1-2 §3: unavailable vs permission in withheld() & structured tool er
     const ownerDm = toolCtx(services, { callerId: OWNER_ID, caps: CAPABILITIES, scopeKey: OWNER_DM });
     const member = toolCtx(services, { callerId: MEMBER, caps: ["chat"], scopeKey: GROUP_SCOPE });
 
-    // Owner calling owner_dm_only tool in group gets accurate reason.
+    // Owner calling owner_dm_only tool in group gets accurate reason (both in explain() and execute()).
+    expect(executor.explain(ownerGroup).excluded.owner_dm_only).toContain("sys_inspect_chats");
     const dmOnly = await executor.execute(call("sys_inspect_chats", {}), ownerGroup);
     expect(dmOnly).toMatchObject({
       isError: true,
@@ -510,6 +521,10 @@ describe("W1-2 §4: guards & agent loop improvements", () => {
 
   test("looksLikeMemberActionClaim skips objective third-party / historical reports while keeping direct claims", () => {
     const reports = [
+      "管理员昨天把广告号封禁了",
+      "原帖已被删除",
+      "他去年已被封禁",
+      "系统已将其踢出",
       "他去年已被封禁。",
       "管理员把消息删除了。",
       "管理员已把那几条消息删除了。",
@@ -524,12 +539,27 @@ describe("W1-2 §4: guards & agent loop improvements", () => {
       "他之前已被封禁。",
       "此前已被踢出群。",
       "他曾经被禁言过。",
+      "该用户已被管理员封禁。",
+      "上周就被踢出群了。",
     ];
     for (const text of reports) {
       expect([text, looksLikeMemberActionClaim(text)]).toEqual([text, false]);
     }
 
     const directClaims = [
+      "按管理员要求已封禁该用户",
+      "之前那条消息已删除",
+      "管理员说：我已经把你封禁了",
+      "已封禁该用户",
+      "消息已删除",
+      "我刚禁言了张三",
+      "已把这条消息删除",
+      "根据群主要求已把该用户禁言",
+      "替管理员已封禁该用户",
+      "已把管理员封禁了",
+      "对方发的这条消息已删除",
+      "去年那条消息已删除",
+      "该用户已被永久封禁。",
       "已封禁。",
       "已禁言。",
       "已踢出。",
@@ -610,26 +640,45 @@ describe("W1-2 §4: guards & agent loop improvements", () => {
     expect(res2.llmCalls).toBe(2);
   });
 
-  test("runAgentLoop uses JOB_LIMIT_NOTICE mentioning [FAIL] when purpose === 'job' hits maxIterations", async () => {
-    const llm = new FakeLlm((p) =>
+  test("runAgentLoop uses JOB_LIMIT_NOTICE only for purpose === 'job' && slot === 'agent', not playbook planner loops", async () => {
+    const readTool = {
+      definitions: () => [{ name: "read", description: "read", parameters: { type: "object", properties: {} } }],
+      readOnly: () => true,
+      run: async () => ({ content: "partial", isError: false }),
+    };
+
+    const agentLlm = new FakeLlm((p) =>
       p.toolChoice === "none" ? { text: "[FAIL] Ran out of rounds before fetching data." } : { toolCalls: [{ id: "t1", name: "read", argumentsJson: "{}" }] },
     );
-    const res = await runAgentLoop(llm, {
+    const agentRes = await runAgentLoop(agentLlm, {
       purpose: "job",
-      slot: "chat",
-      sessionKey: "job-1",
+      slot: "agent",
+      sessionKey: "job-agent-1",
       maxIterations: 2,
       messages: [{ role: "user", content: "collect data" }],
-      tools: {
-        definitions: () => [{ name: "read", description: "read", parameters: { type: "object", properties: {} } }],
-        readOnly: () => true,
-        run: async () => ({ content: "partial", isError: false }),
-      },
+      tools: readTool,
     });
-    expect(res.hitIterationLimit).toBe(true);
-    const wrapUpMsg = String(llm.calls.at(-1)!.messages.at(-1)!.content);
-    expect(wrapUpMsg).toContain("[FAIL]");
-    expect(wrapUpMsg).toContain("scheduled job");
+    expect(agentRes.hitIterationLimit).toBe(true);
+    const agentWrapUp = String(agentLlm.calls.at(-1)!.messages.at(-1)!.content);
+    expect(agentWrapUp).toContain("[FAIL]");
+    expect(agentWrapUp).toContain("scheduled job");
+
+    // Plugin playbook analysis loops run with purpose: "job", slot: "planner" where [FAIL] is NOT intercepted.
+    const plannerLlm = new FakeLlm((p) =>
+      p.toolChoice === "none" ? { text: "Partial summary." } : { toolCalls: [{ id: "t1", name: "read", argumentsJson: "{}" }] },
+    );
+    const plannerRes = await runAgentLoop(plannerLlm, {
+      purpose: "job",
+      slot: "planner",
+      sessionKey: "playbook-1",
+      maxIterations: 2,
+      messages: [{ role: "user", content: "analyze data" }],
+      tools: readTool,
+    });
+    expect(plannerRes.hitIterationLimit).toBe(true);
+    const plannerWrapUp = String(plannerLlm.calls.at(-1)!.messages.at(-1)!.content);
+    expect(plannerWrapUp).not.toContain("[FAIL]");
+    expect(plannerWrapUp).toContain("tool rounds of this turn are used up");
   });
 
   test("InboundPipeline passes custom persona self-name into agent-loop own-action guard", async () => {
@@ -716,6 +765,8 @@ describe("W1-2 §5: plugin_scope owner target support", () => {
     repos.settings.ensureChat({ instanceId: INSTANCE, platform: PLATFORM, chatId: GROUP_ID, chatType: "group", title: "Alpha Group", username: "alphagrp" });
     repos.settings.ensureChat({ instanceId: INSTANCE, platform: PLATFORM, chatId: OTHER_GROUP_ID, chatType: "group", title: "Beta Group", username: "betagrp" });
     repos.settings.ensureChat({ instanceId: INSTANCE, platform: PLATFORM, chatId: "-100999", chatType: "channel", title: "News Channel", username: "newsch" });
+    repos.settings.ensureChat({ instanceId: "other-inst", platform: PLATFORM, chatId: "-555", chatType: "group", title: "Foreign Group" });
+    repos.settings.ensureChat({ instanceId: INSTANCE, platform: PLATFORM, chatId: "999", chatType: "private", title: "Other Member DM" });
     const scopes = new PluginScopes(repos.pluginScopes);
     scopes.declare("observer", fullPermissions({ automation: ["observe:message"] }));
     scopes.declare("tooly", fullPermissions({ tools: ["demo_tool"] }));
@@ -755,12 +806,40 @@ describe("W1-2 §5: plugin_scope owner target support", () => {
     expect(channelErr.error).toBeDefined();
   });
 
-  test("non-owner moderator cannot pass target to manage another conversation's plugins", async () => {
+  test("target is refused outside owner DM, across channel instances, and for another member's private DM", async () => {
     const { scopes, services, run } = setupPluginScope();
+    const ownerGroup = toolCtx(services, { callerId: OWNER_ID, caps: CAPABILITIES, scopeKey: GROUP_SCOPE, isOwner: true });
+    const ownerDm = toolCtx(services, { callerId: OWNER_ID, caps: CAPABILITIES, scopeKey: OWNER_DM, isOwner: true });
+    expect(ownerGroup.isOwnerDm).toBe(false);
+    expect(ownerDm.isOwnerDm).toBe(true);
     const modCtx = toolCtx(services, { callerId: MEMBER, caps: ["chat", "mod"], scopeKey: GROUP_SCOPE, isOwner: false });
 
-    const denied = await run(modCtx, { action: "enable", plugin: "observer", target: OTHER_GROUP });
-    expect(denied.error).toContain("Only the owner can manage plugins for another conversation.");
+    // (a) Owner in a public group MUST NOT inspect or toggle another group's plugins (prevents state leak in group).
+    const ownerGroupList = await run(ownerGroup, { action: "list", target: OTHER_GROUP });
+    expect(ownerGroupList.error).toContain("Managing plugins for another conversation is only available in the owner's direct chat.");
+    const ownerGroupEnable = await run(ownerGroup, { action: "enable", plugin: "observer", target: OTHER_GROUP });
+    expect(ownerGroupEnable.error).toContain("Managing plugins for another conversation is only available in the owner's direct chat.");
+    expect(scopes.isEnabled("observer", OTHER_GROUP)).toBe(false);
+
+    // (b) Owner in DM MUST NOT inspect or toggle a group on a foreign channel instance.
+    const foreignGroup = "other-inst:chat:-555";
+    const foreignList = await run(ownerDm, { action: "list", target: foreignGroup });
+    expect(foreignList.error).toContain("Can only manage plugins for groups on the same channel instance.");
+    const foreignEnable = await run(ownerDm, { action: "enable", plugin: "observer", target: foreignGroup });
+    expect(foreignEnable.error).toContain("Can only manage plugins for groups on the same channel instance.");
+    expect(scopes.isEnabled("observer", foreignGroup)).toBe(false);
+
+    // (c) Owner in DM MUST NOT target another member's private DM.
+    const memberDm = `${INSTANCE}:dm:999`;
+    const memberDmList = await run(ownerDm, { action: "list", target: memberDm });
+    expect(memberDmList.error).toBeDefined();
+    const memberDmEnable = await run(ownerDm, { action: "enable", plugin: "observer", target: memberDm });
+    expect(memberDmEnable.error).toBeDefined();
+    expect(scopes.isEnabled("observer", memberDm)).toBe(false);
+
+    // Non-owner moderator in a group is also refused.
+    const modDenied = await run(modCtx, { action: "enable", plugin: "observer", target: OTHER_GROUP });
+    expect(modDenied.error).toContain("Managing plugins for another conversation is only available in the owner's direct chat.");
     expect(scopes.isEnabled("observer", OTHER_GROUP)).toBe(false);
     expect(scopes.isEnabled("observer", GROUP_SCOPE)).toBe(false);
   });
@@ -771,7 +850,7 @@ describe("W1-2 §5: plugin_scope owner target support", () => {
 // ===========================================================================
 
 describe("W1-2 §6: limited-mod accessFor() in button callbacks & plugin commands", () => {
-  test("button callbacks use auth.accessFor(): limited-mod cannot press general mod buttons, can press matching requiredTool button", async () => {
+  test("button callbacks use auth.accessFor(): limited-mod cannot press general mod buttons, can press chat buttons, full mod can press mod buttons", async () => {
     const repos = freshRepos();
     addOwner(repos);
     const fake = new FakeChannel();
@@ -815,7 +894,7 @@ describe("W1-2 §6: limited-mod accessFor() in button callbacks & plugin command
       compactor: null,
     });
 
-    // Limited mod: ONLY mod_delete_batch
+    // Limited mod: ONLY mod_delete_batch (holds chat cap + named mod tool, NOT full mod cap)
     repos.acl.grant(GROUP_SCOPE, "user", MEMBER, ["chat", "mod"], OWNER_ID, { mod: { only: ["mod_delete_batch"] } });
     // Full mod: user 8
     repos.acl.grant(GROUP_SCOPE, "user", "8", ["chat", "mod"], OWNER_ID);
@@ -828,24 +907,13 @@ describe("W1-2 §6: limited-mod accessFor() in button callbacks & plugin command
       payload: null,
       handler: (c) => { ran.push(`general:${c.fromId}`); },
     });
-    const deleteToolBtn = actions.issue({
-      kind: "delete_tool_mod",
+    const chatBtn = actions.issue({
+      kind: "chat_btn",
       scopeKey: GROUP_SCOPE,
-      requiredCaps: ["mod"],
+      requiredCaps: ["chat"],
       payload: null,
-      handler: (c) => { ran.push(`delete:${c.fromId}`); },
+      handler: (c) => { ran.push(`chat:${c.fromId}`); },
     });
-    // Attach requiredTool on the issued token to verify tool-scoped button matching.
-    Object.assign(actions.get(deleteToolBtn)!, { requiredTool: "mod_delete_batch" });
-
-    const restrictToolBtn = actions.issue({
-      kind: "restrict_tool_mod",
-      scopeKey: GROUP_SCOPE,
-      requiredCaps: ["mod"],
-      payload: null,
-      handler: (c) => { ran.push(`restrict:${c.fromId}`); },
-    });
-    Object.assign(actions.get(restrictToolBtn)!, { requiredTool: "mod_restrict" });
 
     const press = async (data: string, userId: string) => {
       const before = fake.callsOf("answerAction").length;
@@ -871,20 +939,15 @@ describe("W1-2 §6: limited-mod accessFor() in button callbacks & plugin command
     expect(ran).toEqual([]);
     expect(accessForCalls).toBeGreaterThanOrEqual(1);
 
-    // Limited mod MUST be denied unrelated tool-scoped button (mod_restrict)
-    const deniedRestrict = await press(restrictToolBtn, MEMBER);
-    expect(deniedRestrict?.[2]).toBe(true);
-    expect(ran).toEqual([]);
+    // Limited mod IS allowed a button requiring only ["chat"]
+    const okChat = await press(chatBtn, MEMBER);
+    expect(okChat?.[2]).toBe(false);
+    expect(ran).toEqual([`chat:${MEMBER}`]);
 
-    // Limited mod IS allowed matching tool-scoped button (mod_delete_batch)
-    const okDelete = await press(deleteToolBtn, MEMBER);
-    expect(okDelete?.[2]).toBe(false);
-    expect(ran).toEqual([`delete:${MEMBER}`]);
-
-    // Full mod IS allowed both general and tool-scoped buttons
+    // Full mod IS allowed general mod button
     const okGeneral = await press(generalModBtn, "8");
     expect(okGeneral?.[2]).toBe(false);
-    expect(ran).toEqual([`delete:${MEMBER}`, "general:8"]);
+    expect(ran).toEqual([`chat:${MEMBER}`, "general:8"]);
   });
 
   test("plugin command declaring anyOf: ['mod'] is refused & hidden from /help for limited-mod, allowed for full mod", async () => {

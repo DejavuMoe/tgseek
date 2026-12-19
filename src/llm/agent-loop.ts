@@ -131,7 +131,7 @@ export interface AgentLoopOptions {
   onRequest?: (info: ModelRequestInfo) => void;
   /** The check of a reply that said a tool was missing sent the model back once (DU-113). Must not throw. */
   onCorrection?: (correction: DenialCorrection) => void;
-  /** Optional wrap-up notice when `maxIterations` is reached (defaults to `JOB_LIMIT_NOTICE` for `purpose === "job"`, else `LIMIT_NOTICE`). */
+  /** Optional wrap-up notice when `maxIterations` is reached (defaults to `JOB_LIMIT_NOTICE` for `purpose === "job" && slot === "agent"`, else `LIMIT_NOTICE`). */
   limitNotice?: string;
   /** Custom self-reference names (bot display name / persona self-name) for the own-action guard. */
   selfNames?: readonly string[];
@@ -519,5 +519,5 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
 
   result.hitIterationLimit = true;
   opts.log?.warn("agent loop hit iteration limit", { slot: opts.slot, toolRuns: result.toolRuns.length });
-  return wrapUp(opts.limitNotice ?? (opts.purpose === "job" ? JOB_LIMIT_NOTICE : LIMIT_NOTICE));
+  return wrapUp(opts.limitNotice ?? (opts.purpose === "job" && opts.slot === "agent" ? JOB_LIMIT_NOTICE : LIMIT_NOTICE));
 }
