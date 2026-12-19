@@ -177,12 +177,16 @@ export const memorySave = defineTool({
   phase: 1,
   async execute(args, ctx) {
     const { repos } = ctx.services;
+    const category = args.category ?? (args.interaction ? "preference" : "fact");
+    if (category === "rule" && !canManage(ctx)) {
+      throw new ToolError("Only owners, moderators, system callers, or a user's own direct chat can save rule memories.");
+    }
     if (args.scope === "me") {
       if (ctx.caller.id === null) throw new ToolError("An anonymous admin has no profile; post as yourself to use scope: \"me\".");
       if (args.pinned || args.aboutUserId) throw new ToolError("scope: \"me\" takes neither pinned nor aboutUserId: the profile is always about the speaker.");
       const result = profilesOf(ctx).save(ctx.scope.instanceId, ctx.caller.id, {
         fact: args.fact,
-        category: args.category ?? (args.interaction ? "preference" : "fact"),
+        category,
         interaction: args.interaction,
       });
       return {
@@ -198,7 +202,6 @@ export const memorySave = defineTool({
     if (pinned) assertCanPin(ctx, scopeKey);
     const existing = repos.memories.findDuplicate(scopeKey, args.fact);
     if (existing) return { ok: true, deduplicated: true, memory: view(ctx, existing) };
-    const category = args.category ?? "fact";
     const days = args.expiresInDays ?? (category === "event" ? EVENT_DEFAULT_DAYS : null);
     // An owner's own rule in a live turn: when the rules are full the write merges instead of refusing (DU-96).
     // No goal, job or background run merges a pinned rule.
