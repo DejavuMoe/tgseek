@@ -1,8 +1,9 @@
 // tgseek-sandbox-exec: runs one shell command of the assistant sandbox (docs/spec.md, sandbox).
 //
 // The launcher forks. The child confines itself (Landlock, a seccomp filter, resource limits, a
-// lower priority) and runs `/bin/sh -c <command>`. The parent stays outside that confinement as the
-// command's supervisor:
+// lower priority) and runs `/bin/sh -c <command>`, or with `--exec` the program and arguments after
+// `--` directly (no shell; a stdio MCP server, DU-82, which keeps its standard input). The parent
+// stays outside that confinement as the command's supervisor:
 //   - it traces every process and thread of the command (ptrace, attached to every new task on
 //     fork and clone) and is their child subreaper, so a process that detaches itself (setsid,
 //     a double fork) is still adopted, ended and reaped by it (P2);
@@ -87,7 +88,9 @@ enum net_mode { NET_OFFLINE, NET_DIRECT, NET_PROXY };
 
 static struct {
     const char *workspace, *mount, *toolbox, *skills, *data, *command;
-    int toolbox_writable, owner, nice;
+    // `--exec`: the program (an absolute path) and its arguments, run without a shell.
+    char **exec_argv;
+    int toolbox_writable, owner, nice, exec_mode;
     enum net_mode net;
     unsigned proxy_port;
     unsigned long long fsize, max_procs, max_cpu_sec, max_mem_bytes, data_limit;
@@ -1012,6 +1015,14 @@ static void run_child(int out, int err, int abi, int proc_visible) {
     sigprocmask(SIG_SETMASK, &none, NULL);
     signal(SIGPIPE, SIG_DFL);
     if (dup2(out, STDOUT_FILENO) < 0 || dup2(err, STDERR_FILENO) < 0) fail("Sandbox cannot connect the output");
+    if (!cfg.exec_argv) {
+        // A shell command reads nothing: its standard input is /dev/null whatever the launcher was given. Only
+        // `--exec` keeps it, for a stdio MCP server's requests (DU-82).
+        int none = open("/dev/null", O_RDONLY);
+        if (none < 0) fail("Sandbox cannot detach the input");
+        if (dup2(none, STDIN_FILENO) < 0) fail("Sandbox cannot detach the input");
+        if (none > STDERR_FILENO) close(none);
+    }
     if (syscall(SYS_close_range, 3U, ~0U, 0) < 0) fail("Sandbox cannot isolate the child process");
     // A session of its own: the command's process groups never include the service.
     if (setsid() < 0) fail("Sandbox cannot start a session");
@@ -1037,6 +1048,11 @@ static void run_child(int out, int err, int abi, int proc_visible) {
     raise(SIGSTOP);  // the supervisor sets its tracing options before anything else runs
     confine_files(abi, proc_visible);
     restrict_syscalls(abi);
+    if (cfg.exec_argv) {
+        // Standard input stays connected: a stdio MCP server reads its requests there (DU-82).
+        execv(cfg.exec_argv[0], cfg.exec_argv);
+        fail("Sandbox could not start the program");
+    }
     execl("/bin/sh", "sh", "-c", cfg.command, (char *)NULL);
     fail("Sandbox could not start the shell");
 }
@@ -1059,6 +1075,7 @@ static void parse_arguments(int argc, char **argv) {
         if (strcmp(arg, "--job-log") == 0) { job_log = 1; continue; }
         if (strcmp(arg, "--owner") == 0) { cfg.owner = 1; continue; }
         if (strcmp(arg, "--toolbox-writable") == 0) { cfg.toolbox_writable = 1; continue; }
+        if (strcmp(arg, "--exec") == 0) { cfg.exec_mode = 1; continue; }
         if (i + 1 >= argc) fail_usage("Sandbox launcher: missing value");
         const char *value = argv[++i];
         if (strcmp(arg, "--workspace") == 0) cfg.workspace = value;
@@ -1088,8 +1105,15 @@ static void parse_arguments(int argc, char **argv) {
         else if (strcmp(arg, "--data-limit") == 0) cfg.data_limit = number(value);
         else fail_usage("Sandbox launcher: unknown option");
     }
-    if (i != argc - 1) fail_usage("Sandbox launcher: expected exactly one command after --");
-    cfg.command = argv[i];
+    if (cfg.exec_mode) {
+        // A program and its arguments; the program is named by an absolute path (no search, no shell).
+        if (i >= argc) fail_usage("Sandbox launcher: expected a program after --");
+        if (argv[i][0] != '/') fail_usage("Sandbox launcher: the program must be an absolute path");
+        cfg.exec_argv = &argv[i];
+    } else {
+        if (i != argc - 1) fail_usage("Sandbox launcher: expected exactly one command after --");
+        cfg.command = argv[i];
+    }
     if (!cfg.workspace || !cfg.data) fail_usage("Sandbox launcher: --workspace and --data are required");
     if (cfg.toolbox_writable && !cfg.owner) fail_usage("Sandbox launcher: only an owner writes the toolbox");
     if (cfg.mount && !cfg.owner) fail_usage("Sandbox launcher: only an owner uses the external workspace");
