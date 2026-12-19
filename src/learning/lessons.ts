@@ -23,6 +23,9 @@
  *   days, one corrected more than praised, and a tool lesson whose tool is
  *   gone or changed are retired, and the global lessons are kept near a soft
  *   target. Each step is a ledger entry with undo, told only in the weekly summary.
+ * - A lesson that says a capability is missing is retired as `env-changed` once the service reports it (W2-3), and
+ *   a new lesson that says the opposite of a live one of the same reach (and not the operator's) supersedes it, or
+ *   names it in the pending proposal until the owner approves.
  */
 import { createHash } from "node:crypto";
 import type { Repos } from "../db/repo";
@@ -38,6 +41,7 @@ import { KnowledgeBaseError, type KnowledgeBase } from "../memory/kb";
 import { personaRepeat } from "../memory/rule-merge";
 import { GLOBAL_SCOPE_KEY } from "../scope";
 import type { LearnMode } from "../settings";
+import { environmentFingerprint, staleCapabilityClaim, type EnvironmentCapabilities } from "./environment";
 import { LedgerError, type LearningLedger } from "./ledger";
 import { loadPersona, PERSONA_LAYERS } from "../llm/persona";
 import {
@@ -79,9 +83,32 @@ export const GLOBAL_LESSON_TARGET = 60;
 /** A tool missing at two nightly passes this far apart is gone (an MCP server may be down for a while). */
 const TOOL_GONE_MS = 20 * 3_600_000;
 
+/** `kv_settings` key: the fingerprint of the environment the last nightly care ran under (W2-3). */
+export const LESSONS_ENV_KEY = "lessons_env_fingerprint";
+/** At most this many live lessons a new one may supersede in one go. */
+const MAX_SUPERSEDED = 3;
+
 /** What one turn carries at most. */
 export const TURN_LESSON_LINES = 8;
 export const TURN_LESSON_CHARS = 1_200;
+/**
+ * Whatever shows lessons to a model (a turn, a review, a learning pass) stays under this many characters in all, besides
+ * its count cap, so a few verbose lessons cannot take over the prompt budget (W0-2).
+ */
+export const SHOWN_LESSONS_MAX_CHARS = 12_000;
+
+/** The first of `lessons`, in the order given, that fit in `maxChars` together (a lesson that does not fit is skipped). */
+export function fitShownLessons<T extends Pick<Lesson, "text" | "subject">>(lessons: readonly T[], maxChars = SHOWN_LESSONS_MAX_CHARS): T[] {
+  const out: T[] = [];
+  let chars = 0;
+  for (const lesson of lessons) {
+    const cost = lesson.text.length + lesson.subject.length + 12;
+    if (chars + cost > maxChars) continue;
+    chars += cost;
+    out.push(lesson);
+  }
+  return out;
+}
 /** Standing operator-authored lessons carried without a query match. */
 export const TURN_OPERATOR_UNMATCHED_LINES = 3;
 const KIND_CAPS: Record<Exclude<LessonKind, "skill">, number> = { member: 4, chat: 4, global: 5, tool: 3 };
@@ -211,6 +238,11 @@ export interface LessonStoreDeps {
    */
   toolVersion?: (name: string, scopeKey: string) => string | null;
   skillExists?: (id: string) => boolean;
+  /**
+   * What the service can do right now (the sandbox, a web search, the registered tools), for nightly care: a lesson
+   * that says one of them is missing is retired once it is there. Absent: no such check.
+   */
+  environmentCapabilities?: () => EnvironmentCapabilities;
   /** Similarity by meaning of live lessons to a text (the embedding index); absent or empty: words only. */
   similarities?: (candidates: readonly Lesson[], text: string) => Promise<Map<number, number>>;
   log?: Pick<Logger, "debug" | "info" | "warn">;
@@ -351,6 +383,9 @@ export class LessonStore {
     const subjectVersion = reach.kind === "tool" ? this.deps.toolVersion?.(reach.subject ?? "", reach.scopeKey) ?? "" : "";
     if (reach.kind === "tool" && this.deps.toolVersion && !subjectVersion) return { status: "refused", reason: "unknown-subject" };
     const proposed = { subjectVersion, kind: reach.kind, scopeKey: reach.scopeKey, subject: reach.subject ?? "", text, confidence, origin: ctx.author.origin, source: ctx.source };
+    // Live lessons of the same reach this one says the opposite of: superseded when it takes effect, named while it waits.
+    const conflicts = this.conflicting(reach, text, confidence, candidate.basis, rewrites?.id);
+    const conflictIds = conflicts.map((l) => l.id);
     if (mode === "confirm") {
       // Asked once: the same proposal from the same author on the same road joins the one that is waiting.
       const waiting = this.waitingProposal(base, rewrites ? "update" : "add", rewrites ? String(rewrites.id) : null, proposed);
@@ -360,6 +395,7 @@ export class LessonStore {
         targetId: rewrites ? String(rewrites.id) : null,
         before: rewrites ? lessonState(rewrites) : null,
         after: proposed,
+        ...(conflictIds.length ? { evidence: { ...base.evidence, conflictsWith: conflictIds } } : {}),
       }, { silent: ctx.confirm === "console" });
       return { status: "pending", event };
     }
@@ -368,9 +404,11 @@ export class LessonStore {
         text, confidence: Math.max(rewrites.confidence, confidence), updatedAt: now, ...(subjectVersion ? { subjectVersion } : {}),
       });
       if (!updated) return { status: "refused", reason: "no-reach" };
+      const superseded = this.supersede(conflicts, updated.id, now);
       const event = this.deps.ledger.record({
         ...base, action: "update", status: "applied", summary: text, targetId: String(updated.id),
-        before: lessonState(rewrites), after: lessonState(updated),
+        before: lessonState(rewrites), after: { ...lessonState(updated), ...supersedesOf(superseded) },
+        ...(superseded.length ? { evidence: { ...base.evidence, conflictsWith: superseded.map((l) => l.id) } } : {}),
       });
       this.changed(updated);
       return { status: "updated", lesson: updated, event };
@@ -385,12 +423,41 @@ export class LessonStore {
       throw err;
     }
     const { lesson, evicted } = inserted;
+    const superseded = this.supersede(conflicts, lesson.id, now);
     const event = this.deps.ledger.record({
-      ...base, action: "add", status: "applied", summary: text, targetId: String(lesson.id), after: lessonState(lesson),
+      ...base, action: "add", status: "applied", summary: text, targetId: String(lesson.id),
+      after: { ...lessonState(lesson), ...supersedesOf(superseded) },
+      ...(superseded.length ? { evidence: { ...base.evidence, conflictsWith: superseded.map((l) => l.id) } } : {}),
     });
     if (evicted) this.recordRetired(evicted, "turn");
     this.changed(lesson);
     return { status: "added", lesson, event };
+  }
+
+  /**
+   * The live lessons of the reach (not the operator's) that a new lesson says the opposite of, most confident first and at
+   * most three: "always use X" against "never use X". Lexical (`contradicted`), so it needs no index. A correction or
+   * a request supersedes whatever it contradicts; a lesson learned from how the work went (an outcome, a review) only
+   * one it is at least as confident as, so a weak guess does not push out a lesson that has held up. `skipId` is the lesson
+   * the proposal rewrites in place.
+   */
+  private conflicting(reach: LessonReach, text: string, confidence: number, basis: LessonCandidate["basis"], skipId?: number): Lesson[] {
+    const explicit = basis === "correction" || basis === "request";
+    return this.deps.repos.lessons.live(reach)
+      .filter((lesson) => lesson.id !== skipId && !operatorWrote(lesson) && (explicit || confidence >= lesson.confidence)
+        && contradicted(text, [lesson.text]) !== null)
+      .slice(0, MAX_SUPERSEDED);
+  }
+
+  /** Retires the lessons a new lesson (`by`) replaces; returns those that were still live. */
+  private supersede(conflicts: readonly Lesson[], by: number, now: number): Lesson[] {
+    const gone: Lesson[] = [];
+    for (const old of conflicts) {
+      if (old.id === by || !this.deps.repos.lessons.retire(old.id, "superseded", { by, at: now })) continue;
+      gone.push(old);
+      this.changed(old);
+    }
+    return gone;
   }
 
   /**
@@ -495,22 +562,29 @@ export class LessonStore {
    * are left alone. Retires, in this order, a tool lesson whose tool is gone (missing at two passes) or whose schema
    * changed since it was learned, a lesson corrected at least twice and more often than praised, and one no turn
    * carried for 30 days; then, above the soft target of global lessons, the least used global ones. Each is a ledger
-   * entry with undo (source `housekeeping`) and is told only in the weekly summary.
+   * entry with undo (source `housekeeping`) and is told only in the weekly summary. A general or tool lesson that
+   * says a capability is missing (web search, the sandbox, a tool) is retired as `env-changed` once the service
+   * reports it (`environmentCapabilities`); the operator's own lessons are never touched.
    */
   care(now = this.now()): { retired: number; stamped: number } {
     const { lessons } = this.deps.repos;
     let retired = 0;
     let stamped = 0;
-    const retire = (lesson: Lesson, reason: "unused" | "corrected" | "tool-changed" | "evicted" | "contradicts" | "source-reading") => {
+    const retire = (
+      lesson: Lesson, reason: "unused" | "corrected" | "tool-changed" | "evicted" | "contradicts" | "source-reading" | "env-changed",
+      extra: { environment?: string } = {},
+    ) => {
       if (!lessons.retire(lesson.id, reason, { at: now })) return;
       retired++;
       this.deps.ledger.record({
         kind: "lesson", action: "retire", status: "applied", scopeKey: lesson.scopeKey, targetId: String(lesson.id),
         summary: lesson.text, before: lessonState(lesson), after: lessonState(lessons.getAny(lesson.id)!),
-        origin: lesson.origin, source: "housekeeping", evidence: { reason }, createdAt: now,
+        origin: lesson.origin, source: "housekeeping", evidence: { reason, ...extra }, createdAt: now,
       });
       this.changed(lesson);
     };
+    const env = this.environment();
+    const fingerprint = env ? environmentFingerprint(env) : null;
     const live = lessons.learnedLive();
     const seen = new Set<number>();
     const standing = this.standing();
@@ -546,6 +620,13 @@ export class LessonStore {
           }
         }
       }
+      // "Web search is not available" stops being true when the operator switches it on. A person who put the lesson back
+      // after care retired it has judged it, so it is not looked at again.
+      if (env && fingerprint && (lesson.kind === "global" || lesson.kind === "tool") && !restored.has(String(lesson.id))
+        && staleCapabilityClaim(lesson.text, lesson.subject, env)) {
+        retire(lesson, "env-changed", { environment: fingerprint });
+        continue;
+      }
       // Learned before these checks existed, or before the rule or persona it now contradicts.
       if (!restored.has(String(lesson.id))) {
         if (teachesSourceReading(lesson.text) || mentionsInternalDetails(lesson.text)) {
@@ -567,6 +648,7 @@ export class LessonStore {
       }
     }
     for (const id of this.toolMissing.keys()) if (!seen.has(id)) this.toolMissing.delete(id);
+    if (fingerprint) this.noteEnvironment(fingerprint);
     // The soft target counts every live global lesson, the operator's too, but only learned ones make room, and only
     // after their first 30 days (counted from when they were learned, said again or restored): a new lesson has had
     // no chance to be used yet.
@@ -583,6 +665,26 @@ export class LessonStore {
       }
     }
     return { retired, stamped };
+  }
+
+  /** The capabilities of the service now, or null without a source or when asking fails (then no claim is judged). */
+  private environment(): EnvironmentCapabilities | null {
+    if (!this.deps.environmentCapabilities) return null;
+    try {
+      return this.deps.environmentCapabilities();
+    } catch (err) {
+      this.deps.log?.debug("the environment could not be read; capability claims are left alone", { err });
+      return null;
+    }
+  }
+
+  /** Remembers the environment nightly care last ran under and says when it changed. */
+  private noteEnvironment(fingerprint: string): void {
+    const { settings } = this.deps.repos;
+    const last = settings.get(LESSONS_ENV_KEY);
+    if (last === fingerprint) return;
+    settings.set(LESSONS_ENV_KEY, fingerprint);
+    if (last) this.deps.log?.info("the environment changed since the last nightly care", { from: last, to: fingerprint });
   }
 
   /**
@@ -726,7 +828,8 @@ export class LessonStore {
       const updated = lessons.update(current.id, { text, confidence: confidence + feedback, subjectVersion });
       if (!updated) throw new LedgerError("the lesson this proposal rewrites no longer exists", "FAILED");
       this.changed(updated);
-      return { targetId: String(updated.id), after: { ...lessonState(updated), previousConfidence: current.confidence } };
+      const superseded = this.supersedeFor(event, updated);
+      return { targetId: String(updated.id), after: { ...lessonState(updated), previousConfidence: current.confidence, ...supersedesOf(superseded) } };
     }
     const duplicate = lessons.findDuplicate({ kind, scopeKey, subject }, text);
     // The lesson was there before this proposal: the entry names none, so undoing it cannot retire that lesson.
@@ -738,7 +841,37 @@ export class LessonStore {
     });
     if (evicted) this.recordRetired(evicted, "turn");
     this.changed(lesson);
-    return { targetId: String(lesson.id), after: lessonState(lesson) };
+    const superseded = this.supersedeFor(event, lesson);
+    return { targetId: String(lesson.id), after: { ...lessonState(lesson), ...supersedesOf(superseded) } };
+  }
+
+  /**
+   * An approved proposal that named lessons it contradicts retires those that are still live, still of its reach and
+   * still opposite in meaning (the lesson may have been edited while the proposal waited). Never the operator's.
+   */
+  private supersedeFor(event: LearningEvent, lesson: Lesson): Lesson[] {
+    const named = Array.isArray(event.evidence.conflictsWith) ? event.evidence.conflictsWith : [];
+    const found: Lesson[] = [];
+    for (const id of named.slice(0, MAX_SUPERSEDED)) {
+      const old = typeof id === "number" ? this.deps.repos.lessons.get(id) : null;
+      if (!old || old.id === lesson.id || operatorWrote(old)) continue;
+      if (old.kind !== lesson.kind || old.scopeKey !== lesson.scopeKey || old.subject !== lesson.subject) continue;
+      if (contradicted(lesson.text, [old.text]) === null) continue;
+      found.push(old);
+    }
+    return this.supersede(found, lesson.id, this.now());
+  }
+
+  /** Puts back the lessons an undone entry had superseded, unless a person has dealt with them since. */
+  private restoreSuperseded(event: LearningEvent, by: number): void {
+    const ids = Array.isArray(event.after?.supersedes) ? event.after.supersedes : [];
+    for (const id of ids) {
+      if (typeof id !== "number") continue;
+      const old = this.deps.repos.lessons.getAny(id);
+      if (!old || old.retiredAt === null || old.retiredReason !== "superseded" || old.supersededBy !== by) continue;
+      const restored = this.deps.repos.lessons.restore(id);
+      if (restored) this.changed(restored);
+    }
   }
 
   private undo(event: LearningEvent): void {
@@ -772,6 +905,7 @@ export class LessonStore {
     } else {
       throw new LedgerError(`a lesson ${event.action} cannot be undone`, "UNSUPPORTED", 501);
     }
+    if (event.action === "add" || event.action === "update") this.restoreSuperseded(event, id);
     const current = lessons.getAny(id);
     if (current) this.changed(current);
   }
@@ -844,7 +978,7 @@ export class LessonStore {
       if (!matched && operator && unmatchedOperator >= TURN_OPERATOR_UNMATCHED_LINES) continue;
       if ((perKind[kind] ?? 0) >= KIND_CAPS[kind]) continue;
       const cost = lesson.text.length + lesson.subject.length + 4;
-      if (chars + cost > TURN_LESSON_CHARS) continue;
+      if (chars + cost > Math.min(TURN_LESSON_CHARS, SHOWN_LESSONS_MAX_CHARS)) continue;
       perKind[kind] = (perKind[kind] ?? 0) + 1;
       if (!matched && operator) unmatchedOperator++;
       chars += cost;
@@ -974,6 +1108,11 @@ export class LessonStore {
       else this.onFileChanged(content);
     } else if (this.globalLessons().length > 0) this.writeMirror();
   }
+}
+
+/** The ids a lesson entry superseded, for its `after` state (empty when it superseded none). */
+function supersedesOf(lessons: readonly Pick<Lesson, "id">[]): { supersedes?: number[] } {
+  return lessons.length ? { supersedes: lessons.map((l) => l.id) } : {};
 }
 
 /** A lesson the operator wrote (the console or `LESSONS.md`): no automatic pass retires or rewrites it. */

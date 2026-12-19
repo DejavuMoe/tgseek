@@ -101,25 +101,40 @@ export class EmbeddingIndexer<T extends { id: number }> {
     this.drain();
   }
 
-  /** Sweeps when the model appeared or changed, while a backlog is left, and otherwise every `SWEEP_INTERVAL_MS`. */
+  /**
+   * Sweeps when the model appeared or changed, while a backlog is left, and otherwise every `SWEEP_INTERVAL_MS`.
+   * A provider that failed keeps its backoff across the sweeps a backlog asks for (W2-3): a backlog left by an outage
+   * must not start a request again at every tick. Only a new model, the slow periodic sweep or an explicit `sweep()`
+   * starts afresh, so an outage is retried once per interval at most.
+   */
   tick(now = Date.now()): void {
     const model = this.deps.embedder()?.model ?? null;
     if (model === null) {
       this.sweptModel = null;
       return;
     }
-    if (model !== this.sweptModel || this.backlog || now - this.sweptAt >= SWEEP_INTERVAL_MS) this.sweep(now);
+    if (model !== this.sweptModel || now - this.sweptAt >= SWEEP_INTERVAL_MS) {
+      this.sweep(now);
+      return;
+    }
+    // Held back until the pause after a provider failure is over: nothing to scan or send yet.
+    if (this.backlog && now >= this.backoffUntil) this.sweep(now, { keepBackoff: true });
   }
 
-  /** Queues a bounded batch of the records that have no vector of the current model. */
-  sweep(now = Date.now()): void {
+  /**
+   * Queues a bounded batch of the records that have no vector of the current model. Called by hand it also forgets
+   * the pauses after earlier failures; the periodic `tick` keeps them (`keepBackoff`).
+   */
+  sweep(now = Date.now(), opts: { keepBackoff?: boolean } = {}): void {
     const embedder = this.deps.embedder();
     if (!embedder || this.deps.signal.aborted) return;
     this.sweptModel = embedder.model;
     this.sweptAt = now;
     this.backlog = false;
-    this.backoffUntil = 0;
-    this.keyBackoff.clear();
+    if (!opts.keepBackoff) {
+      this.backoffUntil = 0;
+      this.keyBackoff.clear();
+    }
     let cursor = 0;
     let added = 0;
     while (this.queue.length < QUEUE_MAX) {

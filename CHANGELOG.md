@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- **Lessons notice a changed environment** (W2-3): nightly care retires a general or tool lesson that says a capability is missing ("web search is not available", "the sandbox is off", "`kb_import` is not available") once the service reports it (a search backend that can answer, the sandbox switched on, the tool registered), as `env-changed`, with undo; the operator's own lessons are never touched, and a lesson put back by a person is not judged again.
+- **A lesson that says the opposite of a live one** (W2-3): a correction or request supersedes the lesson of the same reach it contradicts ("always use X" against "never use X"), recorded in one ledger entry whose undo restores the old lesson and retires the new one; in `confirm` mode the pending entry names the lessons it contradicts (`conflictsWith`) and retires them when approved. Lessons learned from how the work went supersede only a lesson they are at least as confident as. The operator's lessons are never superseded.
+- **Evidence in the learning ledger** (W2-3): `GET /api/learning/events` adds `origin`, `toolNames`, `errorClasses`, `conflictsWith`, `signalCount` and `confidence` to each entry's `evidence`, taken from the entry and its linked traces, tool records and turn outcome: names, statuses and counts only, never a member's words.
+
+### Fixed
+
+- **Review polish** (W2-3): lessons shown to a model stay under 12,000 characters in all (reviews, learning passes, turns); the vector sweep keeps its backoff across periodic ticks during a provider outage; a compaction summary cut off by the output limit at the smallest input is refused with a `compaction_truncated_at_floor` warning instead of being folded in; reading the source of one of the service's own modules (`gateway`, `model-catalog`, `executor` and the like) is no longer taken for reading a third-party library.
+
 ## [v0.6.20] - 2026-12-19
 
 Twelve audited quality, learning, autonomous-safety, operations and console batches (W0-1 to W0-4, W1-1 to W1-4, R1 to R4), each with an independent review and regression tests.
