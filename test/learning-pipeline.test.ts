@@ -318,11 +318,12 @@ describe("pipeline: reactions", () => {
 });
 
 describe("pipeline: learning after the turn", () => {
-  test("a correction is applied to the turn before it: its outcome, a trace, its lessons and its skills", async () => {
+  test("a correction is applied to the turn before it: its outcome, a trace, overlapping lessons and its skills", async () => {
     const h = harness();
     h.repos.skills.upsert({ id: "release-notes", name: "Release Notes", contentMd: SKILL_MD });
-    const lesson = h.addLesson("Quote dates in ISO format");
-    const first = h.turn({ lessonIds: [lesson.id], skillIds: ["release-notes"] });
+    const lesson = h.addLesson("Read the commit log for release notes");
+    const unrelated = h.addLesson("Quote dates in ISO format");
+    const first = h.turn({ lessonIds: [lesson.id, unrelated.id], skillIds: ["release-notes"] });
     h.record(first);
     h.clock.advance(2 * MIN);
     h.extract.next = { correction: "Use the changelog, not the commit log" };
@@ -336,6 +337,7 @@ describe("pipeline: learning after the turn", () => {
       expect.objectContaining({ kind: "correction", summary: "Use the changelog, not the commit log", ok: false, origin: "owner", callerId: OWNER_ID }),
     ]);
     expect(h.repos.lessons.get(lesson.id)!.confidence).toBeCloseTo(0.7);
+    expect(h.repos.lessons.get(unrelated.id)!.confidence).toBeCloseTo(0.8);
     expect(h.repos.skills.get("release-notes")?.recentFails).toBe(1);
     expect(h.llm.calls).toHaveLength(1);
     expect(h.llm.calls[0]).toMatchObject({ slot: "fast", purpose: "learning", scopeKey: OWNER_DM });
@@ -465,16 +467,16 @@ describe("pipeline: learning after the turn", () => {
     h.extract.next = { correction: "Answer me in English" };
     h.pass.plan = {
       lessons: [
-        { text: "Answer this user in English", about: "general", basis: "correction" },
+        { text: "Answer this user in English", about: "speaker", basis: "correction" },
         { text: "Reply in English in this group", about: "conversation", basis: "correction" },
         { text: "Check the venue page before quoting dates", about: "tool", subject: "web_fetch", basis: "outcome" },
       ],
     };
     const report = await h.learnNow(h.memberTurn("7", { userText: "Please answer me in English from now on" }));
-    expect(report.lessons.map((r) => (r.status === "refused" ? r.reason : r.status))).toEqual(["added", "added", "no-reach"]);
+    expect(report.lessons.map((r) => (r.status === "refused" ? r.reason : r.status))).toEqual(["added", "no-reach", "no-reach"]);
     expect(h.pass.inputs[0]).toContain("The user of this turn is a member of this conversation.");
     expect(h.repos.lessons.list({ retired: false }).map((l) => [l.kind, l.scopeKey, l.subject, l.origin])).toEqual([
-      ["member", GROUP_SCOPE, "7", "member"], ["member", GROUP_SCOPE, "7", "member"],
+      ["member", GROUP_SCOPE, "7", "member"],
     ]);
     expect(h.traces(first.turnId)).toEqual([expect.objectContaining({ kind: "correction", origin: "member", callerId: "7" })]);
   });

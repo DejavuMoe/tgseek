@@ -241,7 +241,7 @@ describe("learning API: lessons", () => {
     expect(listed.lessons).toHaveLength(3);
     expect(listed.lessons[0].text).not.toContain(SECRET_KEY);
     expect(listed.lessons.find((l: Json) => l.id === member.id).subjectName).toBe("@ann");
-    expect(listed.caps).toEqual({ global: 200, chat: 100, member: 30, tool: 10, skill: 10 });
+    expect(listed.caps).toEqual({ global: 200, chat: 100, member: 30, tool: 20, skill: 10 });
     expect(listed.scopes).toEqual([{ scopeKey: "global", live: 1, retired: 0 }, { scopeKey: GROUP_SCOPE, live: 2, retired: 0 }]);
     expect((await read(await api.call(`learning/lessons?scope=${encodeURIComponent(GROUP_SCOPE)}&kind=member`))).lessons.map((l: Json) => l.id)).toEqual([member.id]);
     const page = await read(await api.call("learning/lessons?limit=2"));

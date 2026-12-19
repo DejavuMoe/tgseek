@@ -121,19 +121,52 @@ export function negations(text: string): number {
 
 /** Texts this alike in words, one saying "no" where the other does not, contradict each other. */
 const CONTRADICT_SIMILAR = 0.5;
+/** Conflicting advice embedded in a longer sentence: overlap on the shorter clause when it has at least four terms. */
+const CONTRADICT_OVERLAP = 0.7;
+const CONTRADICT_OVERLAP_MIN_TERMS = 4;
+
+// i18n-exempt-begin: CJK clause separators
+const CLAUSE_SPLIT = /[,，;；]+/u;
+// i18n-exempt-end
+
+interface Clause {
+  terms: ReadonlySet<string>;
+  no: boolean;
+}
+
+function clausesOf(text: string): Clause[] {
+  const parts = text
+    .split(CLAUSE_SPLIT)
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((part) => ({ terms: termsOf(part), no: negations(part) > 0 }))
+    .filter((part) => part.terms.size >= 3);
+  if (parts.length > 1) return parts;
+  const whole = { terms: termsOf(text), no: negations(text) > 0 };
+  return whole.terms.size >= 3 ? [whole] : [];
+}
+
+function clausesContradict(a: Clause, b: Clause): boolean {
+  if (a.terms.size < 3 || b.terms.size < 3 || a.no === b.no) return false;
+  if (jaccard(a.terms, b.terms) >= CONTRADICT_SIMILAR) return true;
+  return Math.min(a.terms.size, b.terms.size) >= CONTRADICT_OVERLAP_MIN_TERMS
+    && overlap(a.terms, b.terms) >= CONTRADICT_OVERLAP;
+}
 
 /**
  * The first of `against` (sentences of rules or a persona) that a text contradicts: much the same words, but one says
- * "no" and the other does not. Lexical only; it catches "do X" against "never do X", not a contradiction in other words.
+ * "no" and the other does not. Lexical only; catches both whole-sentence and clause-level contradictions.
  */
 export function contradicted(text: string, against: readonly string[]): string | null {
-  const terms = termsOf(text);
-  if (terms.size < 3) return null;
-  const no = negations(text) > 0;
+  const left = clausesOf(text);
+  if (left.length === 0) return null;
   for (const piece of against) {
-    const other = termsOf(piece);
-    if (other.size < 3 || (negations(piece) > 0) === no) continue;
-    if (jaccard(terms, other) >= CONTRADICT_SIMILAR) return piece;
+    const right = clausesOf(piece);
+    for (const a of left) {
+      for (const b of right) {
+        if (clausesContradict(a, b)) return piece;
+      }
+    }
   }
   return null;
 }

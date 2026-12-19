@@ -147,7 +147,9 @@ export interface LessonAuthor {
  * - a moderator's evidence (someone who may manage the conversation) stays in
  *   that conversation: a lesson of the conversation, about answering them, or
  *   about a tool or skill as used there;
- * - a member's evidence teaches only how to answer that member there;
+ * - a member's evidence teaches only how to answer that member there (`about: "speaker"`);
+ *   non-speaker labels (`tool`, `skill`, `conversation`, `general`) are dropped so tool or
+ *   group failures never poison a member's prompts;
  * - an autonomous run's evidence and untrusted text store nothing by themselves:
  *   the bare `autonomous` label is never trusted. A run teaches only through
  *   `verifyAutonomousAuthor`, which names the creator's origin after checking
@@ -171,6 +173,7 @@ export function reachFor(author: LessonAuthor, about: LessonAbout, subject?: str
       if (about === "skill") return named ? { kind: "skill", scopeKey: conversation, subject: named } : null;
       return { kind: "chat", scopeKey: conversation };
     case "member":
+      if (about !== "speaker") return null;
       return conversation && author.userId ? { kind: "member", scopeKey: conversation, subject: author.userId } : null;
     default:
       return null;
