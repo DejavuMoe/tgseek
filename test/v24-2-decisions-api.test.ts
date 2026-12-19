@@ -74,25 +74,33 @@ describe("DecisionClient", () => {
     }
   });
 
-  test("the live decision slot honors model and provider switches and meters fresh and cached input", async () => {
+  test("the live decision slot honors model overrides and switches and meters fresh and cached input", async () => {
     const repos = freshRepos();
     try {
       const llm = new LlmRegistry(repos, silentLog);
+      let endpoint = "";
       const client = new DecisionClient({
         llm, resolveTarget: () => llm.resolveDecisionTarget(), recordUsage: (ev) => repos.usage.record(ev),
-        fetch: async () => Response.json({ answers, usage: { input_tokens: 20, input_tokens_details: { cached_tokens: 4 } } }),
+        fetch: async (url) => {
+          endpoint = String(url);
+          return Response.json({ answers, usage: { input_tokens: 20, input_tokens_details: { cached_tokens: 4 } } });
+        },
       });
       expect(client.hasNative()).toBe(false);
       const provider = { ...target().provider, protocol: "openai" as const };
       repos.providers.upsert(provider);
-      const model = { providerId: provider.id, modelId: "classifier", displayName: "", protocol: null, baseUrl: null,
+      const model = { providerId: provider.id, modelId: "classifier", displayName: "", protocol: "openai-responses" as const,
+        baseUrl: "https://classifier.example/v1",
         supportsVision: null, enabled: true, priceIn: 3, priceCached: 0.5 };
       repos.providers.assignSlot({ slot: "decision", providerId: provider.id, modelId: model.modelId,
         temperature: 0, maxTokens: 500, timeoutMs: 7_000 });
       expect(client.hasNative()).toBe(true);
       repos.providers.upsertModel(model);
-      expect(llm.resolveDecisionTarget()).toMatchObject({ timeoutMs: 7_000, priceIn: 3, priceCached: 0.5 });
+      expect(llm.resolveDecisionTarget()).toMatchObject({
+        provider: { protocol: model.protocol }, timeoutMs: 7_000, priceIn: 3, priceCached: 0.5,
+      });
       expect((await client.decide(request)).engine).toBe("decisions_api");
+      expect(endpoint).toBe("https://classifier.example/v1/decisions");
       expect(repos.db.query("SELECT slot, provider_id, model_id, cost_micro_usd FROM usage_events").all()).toEqual([
         { slot: "decision", provider_id: provider.id, model_id: model.modelId, cost_micro_usd: 50 },
       ]);
