@@ -192,6 +192,78 @@ test("instrumental input rejects invalid magic, mismatches, excess size and out-
   expect(seen).toHaveLength(1);
 });
 
+function wavFile(seconds: number) {
+  const size = seconds * 8000;
+  const bytes = Buffer.alloc(54 + size);
+  bytes.write("RIFF");
+  bytes.writeUInt32LE(bytes.length - 8, 4);
+  bytes.write("WAVEJUNK", 8);
+  bytes.writeUInt32LE(1, 16); // One byte of metadata plus the RIFF alignment byte.
+  bytes.write("fmt ", 22);
+  bytes.writeUInt32LE(16, 26);
+  bytes.writeUInt16LE(1, 30);
+  bytes.writeUInt16LE(1, 32);
+  bytes.writeUInt32LE(8000, 34);
+  bytes.writeUInt32LE(8000, 38);
+  bytes.writeUInt16LE(1, 42);
+  bytes.writeUInt16LE(8, 44);
+  bytes.write("data", 46);
+  bytes.writeUInt32LE(size, 50);
+  return bytes;
+}
+
+function mp3File(frames: number) {
+  // MPEG-1 Layer III, 48 kHz (24 ms per frame), alternating 32 and 40 kbps with padding.
+  const a = Buffer.alloc(96);
+  a.writeUInt32BE(0xfffb1400);
+  const b = Buffer.alloc(121);
+  b.writeUInt32BE(0xfffb2600);
+  return Buffer.concat(Array.from({ length: frames }, (_, i) => i % 2 ? b : a));
+}
+
+test("reference duration comes from padded RIFF chunks and variable-rate MP3 frames, with or without ID3v2", async () => {
+  const { multimodal, seen } = fixture();
+  const tag = Buffer.alloc(10 + 128);
+  tag.write("ID3");
+  tag[3] = 4;
+  tag[8] = 1; // Synchsafe tag size 0x00 00 01 00.
+  for (const [mimeType, bytes] of [
+    ["audio/wav", wavFile(5)], ["audio/mpeg", Buffer.concat([tag, mp3File(209)])],
+    ["audio/mpeg", mp3File(125)], ["audio/mpeg", mp3File(12500)],
+  ] as const) {
+    await multimodal.generateMusic("test", { referenceAudio: { mimeType, base64: bytes.toString("base64") } });
+  }
+  expect(seen).toHaveLength(4);
+});
+
+test("short or long WAV and MP3 are refused before fetch even when the platform claims 10 seconds", async () => {
+  const { multimodal, seen } = fixture();
+  for (const [mimeType, bytes] of [
+    ["audio/wav", wavFile(2)], ["audio/wav", wavFile(301)],
+    ["audio/mpeg", mp3File(124)], ["audio/mpeg", mp3File(12501)],
+  ] as const) {
+    for (const durationSec of [undefined, 10]) {
+      const referenceAudio = { mimeType, base64: bytes.toString("base64"), durationSec };
+      await expect(multimodal.generateMusic("test", { referenceAudio })).rejects.toThrow("3 to 300");
+    }
+  }
+  expect(seen).toHaveLength(0);
+});
+
+test("missing duration fails closed on truncated WAV chunks, ID3 tags and MP3 frames", async () => {
+  const { multimodal, seen } = fixture();
+  const noRate = wavFile(5);
+  noRate.writeUInt32LE(0, 38);
+  for (const [mimeType, bytes] of [
+    ["audio/wav", noRate], ["audio/wav", wavFile(5).subarray(0, -1)],
+    ["audio/mpeg", Buffer.from("ID3")], ["audio/mpeg", mp3File(209).subarray(0, -1)],
+  ] as const) {
+    const referenceAudio = { mimeType, base64: bytes.toString("base64") };
+    await expect(multimodal.generateMusic("test", { referenceAudio })).rejects.toThrow("duration");
+  }
+  expect(seen).toHaveLength(0);
+});
+
 for (const status of [404, 405, 501]) {
   test(`Lyria HTTP ${status} replays the signed model audio, never the user reference`, async () => {
     const { repos, seen, owner, services } = fixture((path, model) => model === "gemini-omni-1.2-flash"

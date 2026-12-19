@@ -94,6 +94,63 @@ export function audioFormatOf(bytes: Uint8Array): "mp3" | "opus" | "wav" | undef
   return undefined;
 }
 
+function wavDuration(bytes: Buffer): number | undefined {
+  const end = bytes.readUInt32LE(4) + 8;
+  if (end > bytes.length) return;
+  let byteRate = 0;
+  let dataSize: number | undefined;
+  for (let offset = 12; offset + 8 <= end;) {
+    const id = bytes.toString("latin1", offset, offset + 4);
+    const size = bytes.readUInt32LE(offset + 4);
+    offset += 8;
+    if (offset + size > end) return;
+    if (id === "fmt " && size >= 16) byteRate = bytes.readUInt32LE(offset + 8);
+    if (id === "data") dataSize = size;
+    if (byteRate && dataSize !== undefined) return dataSize / byteRate;
+    offset += size + (size & 1); // RIFF pads odd-sized chunks to a word boundary.
+  }
+}
+
+const MP3_KBPS_V1 = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320];
+const MP3_KBPS_V2 = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160];
+const MP3_RATES = [44100, 48000, 32000];
+
+function mp3Duration(bytes: Buffer): number | undefined {
+  let offset = 0;
+  if (bytes.toString("latin1", 0, 3) === "ID3") {
+    if (bytes.length < 10) return;
+    let size = 0;
+    for (const digit of bytes.subarray(6, 10)) {
+      if (digit > 127) return;
+      size = size * 128 + digit;
+    }
+    const footer = bytes[3] === 4 && (bytes[5]! & 0x10) !== 0;
+    offset = 10 + size + (footer ? 10 : 0);
+  }
+  let samples = 0;
+  let sampleRate = 0;
+  while (offset < bytes.length) {
+    if (bytes.length - offset === 128 && bytes.toString("latin1", offset, offset + 3) === "TAG") break;
+    if (offset + 4 > bytes.length) return;
+    const header = bytes.readUInt32BE(offset);
+    const version = (header >>> 19) & 3;
+    if ((header >>> 21) !== 0x7ff || version === 1 || ((header >>> 17) & 3) !== 1) return; // Layer III only.
+    const kbps = (version === 3 ? MP3_KBPS_V1 : MP3_KBPS_V2)[(header >>> 12) & 15];
+    const baseRate = MP3_RATES[(header >>> 10) & 3];
+    if (!kbps || !baseRate) return;
+    const rate = baseRate / (version === 3 ? 1 : version === 2 ? 2 : 4);
+    if (sampleRate && rate !== sampleRate) return;
+    sampleRate = rate;
+    const frameSamples = version === 3 ? 1152 : 576;
+    const padding = (header >>> 9) & 1;
+    offset += Math.floor(frameSamples * kbps * 1000 / (8 * rate)) + padding;
+    if (offset > bytes.length) return;
+    samples += frameSamples;
+  }
+  // Sum samples before dividing so exact 3 s and 300 s boundaries stay inclusive.
+  return sampleRate ? samples / sampleRate : undefined;
+}
+
 function bareMime(value: unknown): string {
   return typeof value === "string" ? value.toLowerCase().split(";")[0]!.trim() : "";
 }
@@ -690,13 +747,20 @@ export class MultimodalClient {
     const input: InteractionInput[] = [];
     const audio = opts.referenceAudio;
     if (audio) {
-      if (audio.durationSec !== undefined && (!Number.isFinite(audio.durationSec) || audio.durationSec < 3 || audio.durationSec > 300)) {
-        throw new ToolError("The instrumental reference must be 3 to 300 seconds long.");
-      }
       if (audio.base64.length > Math.ceil(MAX_AUDIO_BYTES / 3) * 4) throw new ToolError("Reference audio exceeds 10 MiB.");
-      const mime = audioMime(Buffer.from(audio.base64, "base64"));
+      const bytes = Buffer.from(audio.base64, "base64");
+      const mime = audioMime(bytes);
       if ((mime !== "audio/mpeg" && mime !== "audio/wav") || audio.mimeType !== mime) {
         throw new ToolError("Provide instrumental MP3 or WAV audio up to 10 MiB.");
+      }
+      const measured = mime === "audio/wav" ? wavDuration(bytes) : mp3Duration(bytes);
+      if (measured === undefined && audio.durationSec === undefined) {
+        throw new ToolError("Could not determine the instrumental reference duration. Attach a complete MP3 or WAV file.");
+      }
+      for (const seconds of [measured, audio.durationSec]) {
+        if (seconds !== undefined && (!Number.isFinite(seconds) || seconds < 3 || seconds > 300)) {
+          throw new ToolError("The instrumental reference duration must be 3 to 300 seconds.");
+        }
       }
       input.push({ type: "audio", mime_type: mime, data: audio.base64 });
     }
