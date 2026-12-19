@@ -97,7 +97,7 @@ export type SelfServiceKind = (typeof SELF_SERVICE_KINDS)[number];
  * Kinds of action a prompt names when the speaker is offered none of it here: a tool group, or
  * one self-service tool. A fixed list: the prompt never lists the tools or the rules behind it.
  */
-export const WITHHELD_KINDS = ["moderation", ...SELF_SERVICE_KINDS, "automation", "admin"] as const;
+export const WITHHELD_KINDS = ["moderation", ...SELF_SERVICE_KINDS, "automation", "admin", "web_search", "sandbox"] as const;
 export type WithheldKind = (typeof WITHHELD_KINDS)[number];
 
 export const WITHHELD_LABELS: Record<WithheldKind, string> = {
@@ -108,6 +108,8 @@ export const WITHHELD_LABELS: Record<WithheldKind, string> = {
   self_remind: "setting a reminder for the speaker",
   automation: "scheduled jobs, goals and digests",
   admin: "access rules and the service's settings",
+  web_search: "searching the public web",
+  sandbox: "running commands or working with files in the sandbox",
 };
 
 /** Self-service tools that act on a member or on messages (a reminder does neither). */

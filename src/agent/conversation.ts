@@ -168,6 +168,15 @@ export interface PromptRuntime {
 export const KB_STRICT_RULE =
   "This conversation answers questions from its knowledge base only. Answer from the passages here and from kb_search results. When they do not cover the question, say plainly that the knowledge base does not cover it and do not answer from general knowledge. Greetings, small talk and questions about the conversation itself may be answered as usual.";
 
+/** Platform name and rendering capabilities of the conversation (cacheable layer). */
+export interface PromptPlatform {
+  name: string;
+  richFormat?: "html" | "markdown" | "plain" | (string & {});
+  supportsEdit?: boolean;
+  supportsButtons?: boolean;
+  maxMessageLength?: number;
+}
+
 export interface PromptInput {
   persona: string;
   now: number;
@@ -229,8 +238,12 @@ export interface PromptInput {
   omitted?: number;
   /** The caller is offered `spawn_background_task` in this turn. */
   canSpawnBackground?: boolean;
+  /** Platform and rendering capabilities of this conversation (e.g. telegram/html vs weixin/plain). */
+  platform?: PromptPlatform;
   /** Kinds of action the speaker is offered nothing of here (`ToolExecutor.withheld`), named so a refusal can be truthful. */
   withheld?: readonly WithheldKind[];
+  /** Kinds of action the speaker would be permitted to use, but that are disabled or unconfigured here (`ToolExecutor.unavailableKinds`). */
+  unavailable?: readonly WithheldKind[];
   /** The speaker is an owner outside their direct chat, and some of their tools exist only there (DU-93). */
   ownerDmOnlyTools?: boolean;
 }
@@ -297,6 +310,22 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
     `- Where you are: ${where} (chat_id: ${p.scope.chatId})`,
     `- You: ${p.me.name} (${p.me.username ? `@${p.me.username}, ` : ""}user_id: ${p.me.id})`,
   ];
+  if (p.platform?.name) {
+    const details: string[] = [];
+    if (p.platform.richFormat) details.push(`format: ${p.platform.richFormat}`);
+    if (p.platform.supportsEdit !== undefined) details.push(p.platform.supportsEdit ? "editable" : "no edit");
+    if (p.platform.supportsButtons !== undefined) details.push(p.platform.supportsButtons ? "buttons" : "no buttons");
+    if (p.platform.maxMessageLength !== undefined && Number.isFinite(p.platform.maxMessageLength)) {
+      details.push(`max ${p.platform.maxMessageLength} chars/msg`);
+    }
+    const suffix = details.length ? ` (${details.join("; ")})` : "";
+    env.push(`- Platform: ${p.platform.name}${suffix}`);
+    if (p.platform.richFormat === "plain") {
+      env.push(
+        "- Plain-text platform: this platform renders plain text only: avoid raw HTML tags and :::details fold blocks; write clean plain prose and Markdown links (which convert to title (url)).",
+      );
+    }
+  }
   if (p.runtime) {
     env.push(
       `- Version: tgseek ${p.runtime.version}; chat model: ${p.runtime.model ?? "unknown"} (say so honestly when asked which version or model you are; never the endpoint address or keys)`,
@@ -337,6 +366,11 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
   if (p.withheld?.length) {
     env.push(
       `- Not available to the speaker here: ${p.withheld.map((kind) => WITHHELD_LABELS[kind]).join("; ")}. A request for one of these is declined as that, in one sentence: never blame a tool or a glitch, never say it was done, and offer no workaround.`,
+    );
+  }
+  if (p.unavailable?.length) {
+    env.push(
+      `- Disabled or not configured here (not a permission denial): ${p.unavailable.map((kind) => WITHHELD_LABELS[kind]).join("; ")}. If asked for one of these, say plainly that this feature is not configured or is turned off in this conversation.`,
     );
   }
   const ownerRules = p.globalMemories?.length
@@ -706,6 +740,8 @@ export interface ConversationTurnInput {
   onSoftDeadline?: () => Promise<string | null> | string | null;
   /** The turn is offered nothing that acts on members or messages (`AgentLoopOptions.noMemberActions`). */
   noMemberActions?: boolean;
+  /** Custom self-reference names (bot display name / persona self-name) for the own-action guard. */
+  selfNames?: readonly string[];
 }
 
 const LAST_ROUND_HANDOFF_HINT =
@@ -765,6 +801,7 @@ export async function runConversationTurn(deps: ConversationTurnDeps, input: Con
     onModelCall: input.onModelCall,
     additions: input.additions,
     noMemberActions: input.noMemberActions,
+    selfNames: input.selfNames,
     stream: input.stream,
     softDeadline: { signal: soft, onReached: input.onSoftDeadline },
     softHandoffHint: hasBgTool ? LAST_ROUND_HANDOFF_HINT : undefined,

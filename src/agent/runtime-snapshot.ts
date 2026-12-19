@@ -69,6 +69,10 @@ function sandboxCaveats(s: RuntimeSandboxSnapshot): string[] {
 export interface RuntimeSnapshotInput {
   callerIsOwner: boolean;
   sandbox?: RuntimeSandboxSnapshot;
+  /** Whether a sandbox command or workspace operation is running right now in this workspace. */
+  sandboxBusy?: boolean;
+  /** Live web search availability (`!ready` emits a concise unavailability notice). */
+  searchStatus?: { ready: boolean; mode?: string; problem?: string | null };
   chatMaxIterations?: number;
   bgMaxIterations?: number;
   canSpawnBackground?: boolean;
@@ -77,9 +81,14 @@ export interface RuntimeSnapshotInput {
   playbookCount?: number;
   webAdminEnabled?: boolean;
   activePlugins?: number;
-  activeGoals?: ReadonlyArray<{ id: string; title: string }>;
+  /** Feature plugin ids/names enabled in this conversation (capped cleanly). */
+  enabledPlugins?: readonly string[];
+  activeGoals?: ReadonlyArray<{ id: string; title: string; byOwner?: boolean }>;
   runningTasks?: ReadonlyArray<{ id: string; title: string }>;
+  /** Knowledge-base files in the current conversation (`kb_read` default scope `"current"`). */
   kbPaths?: readonly string[];
+  /** Shared/global knowledge-base files readable here (`kb_read` with `scope="global"`). */
+  globalKbPaths?: readonly string[];
 }
 
 export function buildRuntimeSnapshot(input: RuntimeSnapshotInput): string {
@@ -104,9 +113,16 @@ export function buildRuntimeSnapshot(input: RuntimeSnapshotInput): string {
       if (caveats.length) lines.push(`- Sandbox limits: ${caveats.join("; ")}.`);
       const toolbox = toolboxLine(s);
       if (toolbox) lines.push(toolbox);
+      if (input.sandboxBusy) {
+        lines.push("- Sandbox status: a command or workspace operation is currently running in this workspace; new commands or workspace writes may wait or return busy.");
+      }
     } else {
       lines.push("- Sandbox: not available to this caller or in this conversation.");
     }
+  }
+
+  if (input.searchStatus && !input.searchStatus.ready) {
+    lines.push(`- Web search: currently unavailable (${input.searchStatus.problem || "not configured"}).`);
   }
 
   if (input.chatMaxIterations !== undefined || input.bgMaxIterations !== undefined) {
@@ -144,8 +160,17 @@ export function buildRuntimeSnapshot(input: RuntimeSnapshotInput): string {
     }
   }
 
+  if (input.enabledPlugins && input.enabledPlugins.length > 0) {
+    const shown = input.enabledPlugins.slice(0, 12).join(", ");
+    const more = input.enabledPlugins.length > 12 ? ` and more (${input.enabledPlugins.length} in total)` : "";
+    lines.push(`- Plugins enabled in this conversation: ${shown}${more}.`);
+  }
+
   if (input.activeGoals && input.activeGoals.length > 0) {
-    const items = input.activeGoals.slice(0, 5).map((g) => `"${g.title}" (${g.id})`).join(", ");
+    const items = input.activeGoals
+      .slice(0, 5)
+      .map((g) => `"${g.title}" (${g.id}${g.byOwner !== undefined ? `, ${g.byOwner ? "owner" : "member"}` : ""})`)
+      .join(", ");
     const more = input.activeGoals.length > 5 ? ` and more (${input.activeGoals.length} in total)` : "";
     lines.push(`- Active goals of this conversation: ${items}${more}.`);
   }
@@ -155,9 +180,13 @@ export function buildRuntimeSnapshot(input: RuntimeSnapshotInput): string {
     lines.push(`- Background tasks running in this conversation: ${items}.`);
   }
 
-  if (input.kbPaths && input.kbPaths.length > 0) {
-    const shown = input.kbPaths.slice(0, 12).join(", ");
-    const more = input.kbPaths.length > 12 ? ` and more (${input.kbPaths.length} in total)` : "";
+  const kbEntries = [
+    ...(input.globalKbPaths ?? []).map((path) => `${path} (shared: kb_read scope="global")`),
+    ...(input.kbPaths ?? []),
+  ];
+  if (kbEntries.length > 0) {
+    const shown = kbEntries.slice(0, 12).join(", ");
+    const more = kbEntries.length > 12 ? ` and more (${kbEntries.length} in total)` : "";
     lines.push(`- Knowledge base files: ${shown}${more} (read them with kb_read / kb_search).`);
   }
 
