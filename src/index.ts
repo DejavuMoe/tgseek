@@ -848,6 +848,7 @@ async function main(): Promise<void> {
     playbooks,
     secrets,
     mcp,
+    approvals,
     sandbox,
   };
   const webAdmin = new WebAdminServer(config.adminWeb, webAdminDeps, { adminAuth: repos.adminAuth, adminSessions: repos.adminSessions, settings: repos.settings, keys });

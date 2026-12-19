@@ -70,6 +70,8 @@
     codeDiskMiB: number | null; codeExecPerMin: number | null;
     /** `sandboxEnv` as `NAME=value` lines. */
     env: string;
+    /** `sandboxCodeAllowedHosts` as lines (commas also separate). */
+    codeHosts: string;
   }
   /** Same bounds and defaults as src/settings.ts. */
   const SBX_LIMITS = {
@@ -97,6 +99,9 @@
   const ENV_RESERVED = new Set(["PATH", "LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "HOME", "TMPDIR"]);
   const ENV_MAX = 50;
   const ENV_VALUE_MAX = 2048;
+  /** Same shape as `sandboxCodeAllowedHosts` in src/settings.ts; the service also refuses internal names. */
+  const HOSTS_MAX = 100;
+  const HOST_LABEL = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
   let sandbox = $state<SandboxForm | null>(null);
   let busy = $state(false);
@@ -130,7 +135,25 @@
       codeDiskMiB: values.sandboxCodeDiskMiB ?? SBX_LIMITS.codeDiskMiB.default,
       codeExecPerMin: values.sandboxCodeExecPerMin ?? SBX_LIMITS.codeExecPerMin.default,
       env: Object.entries(values.sandboxEnv ?? {}).map(([key, value]) => `${key}=${value}`).join("\n"),
+      codeHosts: (values.sandboxCodeAllowedHosts ?? []).join("\n"),
     };
+  }
+
+  /** Host names or `*.example.org`, one per line or comma-separated, lower-cased and without repeats; or the first problem. */
+  function parseHosts(text: string): { hosts: string[]; error: string } {
+    const hosts: string[] = [];
+    for (const raw of text.split(/[\s,]+/)) {
+      const host = raw.trim().toLowerCase();
+      if (!host) continue;
+      const name = host.startsWith("*.") ? host.slice(2) : host;
+      const labels = name.split(".");
+      if (name.length > 253 || !labels.every((label) => HOST_LABEL.test(label)) || /^(?:[0-9]+|0x[0-9a-f]*)$/.test(labels.at(-1)!)) {
+        return { hosts, error: t("sbx.codeHosts.bad", { host: host.slice(0, 60) }) };
+      }
+      if (!hosts.includes(host)) hosts.push(host);
+    }
+    if (hosts.length > HOSTS_MAX) return { hosts, error: t("sbx.codeHosts.tooMany", { max: HOSTS_MAX }) };
+    return { hosts, error: "" };
   }
 
   /** `NAME=value` lines (blank lines and `#` comments skipped), or the first problem found. */
@@ -164,6 +187,7 @@
       sandboxCodeMaxMemMiB: form.codeMaxMemMiB ?? undefined,
       sandboxCodeDiskMiB: form.codeDiskMiB ?? undefined, sandboxCodeExecPerMin: form.codeExecPerMin ?? undefined,
       sandboxEnv: parseEnv(form.env).env,
+      sandboxCodeAllowedHosts: parseHosts(form.codeHosts).hosts,
     };
   }
 
@@ -194,9 +218,11 @@
   const patch = $derived<Partial<Settings>>(saved && sandbox ? changed(sandboxSettings(sandbox), sandboxSettings(sandboxOf(saved))) : {});
   const dirty = $derived(Object.keys(patch).length > 0);
   const envError = $derived(sandbox ? parseEnv(sandbox.env).error : "");
+  const hostsError = $derived(sandbox ? parseHosts(sandbox.codeHosts).error : "");
+  const hostsListed = $derived(sandbox ? parseHosts(sandbox.codeHosts).hosts.length > 0 : false);
   // A line that cannot be read is in no patch, yet it is an edit: it can be reverted and is asked about before leaving.
-  const touched = $derived(dirty || (!!saved && !!sandbox && sandbox.env !== sandboxOf(saved).env));
-  const invalid = $derived(Boolean(envError) || Boolean(toolboxCapError) || (Object.keys(SBX_LIMITS) as SandboxLimitKey[]).some((key) => limitError(key)));
+  const touched = $derived(dirty || (!!saved && !!sandbox && (sandbox.env !== sandboxOf(saved).env || sandbox.codeHosts !== sandboxOf(saved).codeHosts)));
+  const invalid = $derived(Boolean(envError) || Boolean(hostsError) || Boolean(toolboxCapError) || (Object.keys(SBX_LIMITS) as SandboxLimitKey[]).some((key) => limitError(key)));
 
   // The draft lives here, not in the settings view: it survives a look at the records or the files.
   $effect(() => {
@@ -302,9 +328,12 @@
     event.preventDefault();
     if (!sandbox || busy || !dirty || invalid) return;
     const sent = { ...patch };
+    const before = saved?.sandboxCodeAllowedHosts ?? [];
+    const added = (sent.sandboxCodeAllowedHosts ?? []).filter((host) => !before.includes(host));
     const risks = [
       ...(sent.sandboxMode === "owner_anywhere" ? [t("sbx.risk.anywhere")] : []),
       ...(sent.sandboxCodeAllowNetwork === true ? [t("sbx.risk.network")] : []),
+      ...(added.length > 0 ? [t("sbx.risk.hosts", { hosts: added.slice(0, 5).join(", ") + (added.length > 5 ? ", …" : "") })] : []),
     ];
     if (!(await confirmRisks(risks))) return;
     busy = true;
@@ -445,6 +474,16 @@
           <Setting title={t("sbx.codeNetwork")} description={t("sbx.codeNetworkDesc")}>
             <Switch checked={sandbox.codeAllowNetwork} label={t("sbx.codeNetwork")} onchange={(v) => { if (sandbox) sandbox.codeAllowNetwork = v; }} />
           </Setting>
+        </div>
+        <div class="card-body form">
+          <Field label={t("sbx.codeHosts")} optional hint={t("sbx.codeHostsHint")} error={hostsError}>
+            <textarea class="textarea mono" rows="3" spellcheck="false" placeholder="pypi.org, *.pythonhosted.org" bind:value={sandbox.codeHosts} aria-invalid={Boolean(hostsError)}></textarea>
+          </Field>
+          {#if hostsListed && sandbox.codeAllowNetwork}
+            <Notice tone="info">{t("sbx.codeHosts.unused")}</Notice>
+          {:else if hostsListed && kernel && (!kernel.available || kernel.landlockAbi < 4)}
+            <Notice tone="warn">{t("sbx.codeHosts.noAbi", { abi: kernel.available ? kernel.landlockAbi : 0 })}</Notice>
+          {/if}
         </div>
         <div class="card-footer">
           {#if touched}<span class="warn-fg">{t("sbw.unsaved")}</span>{/if}

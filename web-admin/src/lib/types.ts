@@ -290,6 +290,8 @@ export interface RuntimeSettingsValues {
   sandboxCodeTimeoutSec: number;
   sandboxCodeMaxOutputBytes: number;
   sandboxCodeAllowNetwork: boolean;
+  /** Hosts (or `*.example.org`) member commands may reach while `sandboxCodeAllowNetwork` is off; needs Landlock ABI 4+ (v0.6.23; missing before). */
+  sandboxCodeAllowedHosts?: string[];
   /** Variables added to every sandbox command (v0.6.6; missing before). */
   sandboxEnv?: Record<string, string>;
   /** Per-command limits of owner commands: processes and threads, CPU seconds, private memory in MiB (v0.6.6). */

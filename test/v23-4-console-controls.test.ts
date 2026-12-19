@@ -1,9 +1,12 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { ApprovalService } from "../src/agent/approvals";
 import { OwnerDirectory } from "../src/auth";
+import type { ButtonRows } from "../src/channels/types";
+import { ActionTokenStore } from "../src/format/action-tokens";
 import type { Repos } from "../src/db/repo";
-import { registerSecret } from "../src/logger";
+import { redact, registerSecret } from "../src/logger";
 import { McpManager } from "../src/mcp/manager";
 import { PlaybookRegistry } from "../src/playbooks";
 import { scopeKeyOf } from "../src/scope";
@@ -13,7 +16,7 @@ import { WebAdminServer, type WebAdminDeps } from "../src/web-admin";
 import { EN, ZH } from "../web-admin/src/lib/i18n";
 import { confinementRoute } from "../web-admin/src/lib/mcp-network";
 import { HashGuard, HISTORY_INDEX, type HistoryLike } from "../web-admin/src/lib/unsaved";
-import { freshRepos, GROUP_ID, GROUP_SCOPE, INSTANCE, PLATFORM, silentLog, TEST_KEY, TEST_KEYS } from "./helpers";
+import { freshRepos, GROUP_ID, GROUP_SCOPE, INSTANCE, makePort, makeServices, OWNER_DM, OWNER_ID, PLATFORM, silentLog, TEST_KEY, TEST_KEYS } from "./helpers";
 
 // v0.6.23 V23-4: what the console's new controls talk to. The list of tools that ask before running on an MCP
 // server, a group's switch for members' requests to its moderators, and the approval gate's open requests. Every
@@ -336,6 +339,53 @@ describe("V23-4 pending approvals", () => {
     expect(await busy.json()).toMatchObject({ code: "APPROVAL_BUSY" });
     expect(cancelled).toEqual([[APPROVAL_B, "console"]]);
     expect((await (await call("approvals")).json() as Listed).items).toHaveLength(2);
+  });
+});
+
+describe("V23-4 pending approvals against the real approval gate", () => {
+  // The service hands its own ApprovalService to the console (`src/index.ts`): no stand-in here. A request the gate
+  // posted with buttons is listed through the route, and closing it from the console revokes both persisted buttons.
+  test("a submitted request is listed and closed through the console, and its buttons stop working", async () => {
+    const made = fixture();
+    const { repos, deps, call, login } = made;
+    const { port, fake } = makePort(repos);
+    const { auth, owners } = makeServices(repos, port);
+    const actions = new ActionTokenStore({ repo: repos.actionTokens });
+    const service = new ApprovalService({
+      actions, db: repos.db, port, settings: repos.settings,
+      auth: { isOwner: owners.isOwner.bind(owners), accessFor: auth.accessFor.bind(auth) },
+      scrub: redact,
+    });
+    service.register();
+    let runs = 0;
+    service.handle("mcp_tool", { parse: (payload) => payload, check: async () => null, run: async () => { runs++; return "ok"; } });
+    deps.approvals = service;
+    await login();
+    expect(await (await call("approvals")).json()).toEqual({ items: [] });
+
+    const submitted = await service.submit({
+      kind: "mcp_tool", requiredCaps: "owner", scopeKey: OWNER_DM, requester: { id: OWNER_ID, name: "Owner" },
+      action: () => "Run mcp_remote_post", details: "<b>details</b>", payload: { internal: "hidden-payload" },
+    });
+    if (!submitted.ok) throw new Error(submitted.reason);
+    const [approve, decline] = (fake.sent.at(-1)!.opts!.buttons as ButtonRows)[0]!.map((button) => button.data!);
+
+    const listed = await call("approvals");
+    expect(listed.status).toBe(200);
+    const text = await listed.text();
+    expect((JSON.parse(text) as Listed).items).toEqual([expect.objectContaining({
+      approvalId: submitted.approvalId, kind: "mcp_tool", scopeKey: OWNER_DM, requesterId: OWNER_ID, requesterName: "Owner",
+    })]);
+    for (const leaked of ["act:", "hidden-payload", "<b>"]) expect(text).not.toContain(leaked);
+
+    const closed = await call("approvals/" + submitted.approvalId + "/cancel", "POST");
+    expect(closed.status).toBe(200);
+    expect(await closed.json()).toEqual({ cancelled: true });
+    expect(await (await call("approvals")).json()).toEqual({ items: [] });
+    expect(actions.get(approve!)).toBeUndefined();
+    expect(actions.get(decline!)).toBeUndefined();
+    expect((await call("approvals/" + submitted.approvalId + "/cancel", "POST")).status).toBe(404);
+    expect(runs).toBe(0);
   });
 });
 
