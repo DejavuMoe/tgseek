@@ -10,13 +10,15 @@
   import Select, { type SelectOption } from "../../components/Select.svelte";
   import Setting from "../../components/Setting.svelte";
   import Switch from "../../components/Switch.svelte";
+  import Tabs from "../../components/Tabs.svelte";
   import { api, enc, errorText } from "../../lib/api";
   import { latest } from "../../lib/request-guard";
   import { chatKind } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import type { AclRule, ChannelInstance, Chat, ChatAccess, ModLimits } from "../../lib/types";
-  import { confirmAction, hashParams, markUnsaved, toast } from "../../lib/ui.svelte";
+  import { confirmAction, confirmDiscard, hashParams, markUnsaved, toast } from "../../lib/ui.svelte";
   import { capHint, capLabel, roleLabel, sortCapabilities } from "../labels";
+  import EffectivePermissions from "./EffectivePermissions.svelte";
   import ModLimitsDrawer from "./ModLimitsDrawer.svelte";
   import GroupSelfService from "./GroupSelfService.svelte";
   import GroupRules from "./GroupRules.svelte";
@@ -26,6 +28,14 @@
 
   type Subject = { kind: "role"; role: string } | { kind: "user"; instanceId: string; userId: string };
   type Row = { subject: Subject; caps: string[]; limits?: ModLimits; explicit: boolean };
+  /**
+   * The four views of the tab: who holds which capability, join verification, a group's rules, and what one
+   * person may do in the end. `#/agent/rbac?part=effective` opens one of them.
+   */
+  type Part = "access" | "verify" | "rules" | "effective";
+  const PARTS: Part[] = ["access", "verify", "rules", "effective"];
+  const askedPart = hashParams().get("part") ?? "";
+  let part = $state<Part>((PARTS as string[]).includes(askedPart) ? (askedPart as Part) : "access");
 
   const RAW_ID = /^[^\s:]{1,128}$/;
   /** Capabilities that let a member act on other people or run code: granting them to everyone asks first. */
@@ -244,6 +254,14 @@
     const draft = draftTimeout(chat);
     if (draft.changed && !draft.error) void saveVerify(chat, { timeoutSec: draft.value });
   }
+
+  /** Leaving a view drops what was typed there and not saved: the question comes first. */
+  async function switchPart(next: Part) {
+    if (part === next || !(await confirmDiscard(["rbac-verify", "rbac-self", "rbac-rules"]))) return;
+    drafts = {};
+    part = next;
+  }
+  const scopeChat = $derived(chats.find((chat) => chat.scopeKey === scopeKey) ?? null);
 </script>
 
 {#if error}
@@ -255,13 +273,25 @@
   </Notice>
 {/if}
 
-<Section title={t("rbac.title")} description={t("rbac.desc")}>
-  {#snippet actions()}
+<div class="tab-subtabs rbac-parts">
+  <Tabs pills label={t("rbac.parts")} value={part} onchange={switchPart} options={[
+    { value: "access", label: t("rbac.part.access") },
+    { value: "verify", label: t("rbac.part.verify") },
+    { value: "rules", label: t("rbac.part.rules") },
+    { value: "effective", label: t("rbac.part.effective") },
+  ]} />
+  <!-- Verification lists every group; the other views look at one scope. -->
+  {#if part !== "verify"}
     <div class="rbac-scope">
       <span class="rbac-scope-label" aria-hidden="true">{t("rbac.scope")}</span>
       <div class="scope-select"><Select size="sm" label={t("rbac.scope")} disabled={busy || locked || !!editing} value={scopeKey} onchange={(next) => (scopeKey = next)} options={scopeOptions} /></div>
     </div>
-  {/snippet}
+  {/if}
+</div>
+
+<div class="tab-panel">
+{#if part === "access"}
+<Section title={t("rbac.title")} description={t("rbac.desc")}>
   <div class="card">
     <details class="card-body">
       <summary>{t("rbac.includes")}</summary>
@@ -340,7 +370,7 @@
         <GroupAccess {scopeKey} access={groupAccess} name={scopeName} onsaved={() => void load().then(() => matrixVersion++)} />
       </Setting>
     </div>
-    {#key scopeKey}<GroupSelfService {scopeKey} bind:locked={selfLocked} /><GroupRules {scopeKey} bind:locked={rulesLocked} />{/key}
+    {#key scopeKey}<GroupSelfService {scopeKey} bind:locked={selfLocked} />{/key}
   {/if}
 </Section>
 
@@ -349,7 +379,18 @@
   <ModLimitsDrawer subject={t("common.paren", { a: who(row.subject), b: scopeName })} tools={catalog.mod ?? []} initial={row.limits} {busy}
     onclose={() => (editing = null)} onsave={(limits) => saveMod(row, limits)} />
 {/if}
-
+{:else if part === "rules"}
+  <!-- The rules card carries its own heading; a scope that is not a group has no rules to show. -->
+  {#if isGroup}
+    {#key scopeKey}<GroupRules {scopeKey} bind:locked={rulesLocked} />{/key}
+  {:else}
+    <div class="card"><Empty icon="shield" title={t("rbac.rulesPick")} hint={t("rbac.rulesPickHint")} /></div>
+  {/if}
+{:else if part === "effective"}
+<Section title={t("eff.title")} description={t("eff.desc")}>
+  <EffectivePermissions chat={scopeChat} />
+</Section>
+{:else}
 <Section title={t("ver.title")} description={t("ver.desc")}>
   <div class="card">
     {#if groups.length === 0}
@@ -387,8 +428,15 @@
   </div>
   <VerifyPoolCard />
 </Section>
+{/if}
+</div>
 
 <style>
+  /* The views on the left, the scope they look at on the right; stacked where the row is too narrow for both. */
+  .rbac-parts { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 16px; min-width: 0; margin-top: 28px; }
+  :global(.notice) + .rbac-parts { margin-top: 16px; }
+  /* A view's heading follows the row of views directly. */
+  .tab-panel > :global(.section:first-child) { margin-top: 0; }
   /* The scope picker is the matrix's main control, so it carries a visible label. */
   .rbac-scope { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
   .rbac-scope-label { font-size: var(--text); font-weight: 500; color: var(--fg-2); white-space: nowrap; }

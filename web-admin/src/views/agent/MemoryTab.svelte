@@ -1,5 +1,6 @@
 <script lang="ts">
   import Badge from "../../components/Badge.svelte";
+  import Checkbox from "../../components/Checkbox.svelte";
   import Empty from "../../components/Empty.svelte";
   import Icon from "../../components/Icon.svelte";
   import Notice from "../../components/Notice.svelte";
@@ -7,7 +8,7 @@
   import { api, errorText } from "../../lib/api";
   import { chatKind, count, relative } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
-  import type { AclRule, Chat, EpisodeScope, PurgeResult, SessionScope } from "../../lib/types";
+  import type { AclRule, ChannelInstance, Chat, EpisodeScope, PurgeResult, ScopeStats, SessionScope } from "../../lib/types";
   import { confirmDiscard, toast } from "../../lib/ui.svelte";
   import ContextBudgetDrawer from "./ContextBudgetDrawer.svelte";
   import ConversationDrawer from "./ConversationDrawer.svelte";
@@ -22,12 +23,14 @@
   import OverrideDrawer from "./OverrideDrawer.svelte";
   import PeoplePanel from "./PeoplePanel.svelte";
   import PurgeChatDrawer from "./PurgeChatDrawer.svelte";
+  import RecallTester from "./RecallTester.svelte";
+  import ReplyDiagnostics from "./ReplyDiagnostics.svelte";
   import { none, open, type Overlay } from "../../lib/overlay";
   import { chatName, workspaceEditors } from "./scopes";
   import SessionsPanel from "./SessionsPanel.svelte";
   import SummaryPanel from "./SummaryPanel.svelte";
 
-  type Tab = "memory" | "summary";
+  type Tab = "memory" | "summary" | "recall";
   type Mode = "structured" | "markdown" | "sessions";
   type KbTab = "docs" | "search" | "sharing" | "answer" | "sources";
   type SessTab = "turns" | "episodes";
@@ -70,6 +73,30 @@
     }
   }
   void loadChats();
+
+  // What the list may fold away: conversations the bot left, or whose channel instance is gone, that hold no memory.
+  // Both facts come from requests of their own; while either is unknown nothing is hidden.
+  let instanceIds = $state<Set<string> | null>(null);
+  let memoryCounts = $state<Map<string, number> | null>(null);
+  async function loadHideFacts() {
+    const [channels, scopes] = await Promise.all([
+      api<{ channels: ChannelInstance[] }>("channels").catch(() => null),
+      api<{ scopes: ScopeStats[] }>("memories/scopes").catch(() => null),
+    ]);
+    instanceIds = channels ? new Set(channels.channels.map((channel) => channel.id)) : null;
+    memoryCounts = scopes ? new Map(scopes.scopes.map((scope) => [scope.scopeKey, scope.active + scope.expired])) : null;
+  }
+  void loadHideFacts();
+  const hideable = (c: Chat) => {
+    if (!instanceIds || !memoryCounts || (memoryCounts.get(c.scopeKey) ?? 0) > 0) return false;
+    return (c.chatType !== "private" && !c.isMember) || !instanceIds.has(c.instanceId);
+  };
+  const hideableCount = $derived(chats.filter(hideable).length);
+  /** The operator's own choice once made; until then the list hides them whenever there are any. */
+  let hideChoice = $state<boolean | null>(null);
+  const hiding = $derived(hideChoice ?? hideableCount > 0);
+  /** The conversation that is open stays in the list, whatever it is. */
+  const listed = $derived(hiding ? chats.filter((c) => c.scopeKey === selected || !hideable(c)) : chats);
 
   async function loadPeopleCount() {
     try {
@@ -118,7 +145,7 @@
 
   const filtered = $derived.by(() => {
     const q = query.trim().toLowerCase();
-    return q ? chats.filter((c) => c.title.toLowerCase().includes(q) || c.chatId.toLowerCase().includes(q) || c.platform.toLowerCase().includes(q) || (c.username ?? "").toLowerCase().includes(q)) : chats;
+    return q ? listed.filter((c) => c.title.toLowerCase().includes(q) || c.chatId.toLowerCase().includes(q) || c.platform.toLowerCase().includes(q) || (c.username ?? "").toLowerCase().includes(q)) : listed;
   });
   const chat = $derived(selected === "global" || selected === "people" ? null : (chats.find((c) => c.scopeKey === selected) ?? null));
   const chatIcon = (type: string) => (type === "channel" ? "radio" : type === "private" ? "user" : "users");
@@ -189,6 +216,7 @@
     if (result.deleted.chatRemoved) selected = "global";
     revision++;
     await loadChats();
+    void loadHideFacts();
     toast(result.deleted.chatRemoved ? t("mem.purgedRemoved") : t("mem.purged"));
   }
 </script>
@@ -251,8 +279,11 @@
         </div>
       {:else}
       <div class="rail-group">
-        <div class="rail-heading"><span>{t("mem.rail")}</span><span class="tnum">{query.trim() ? t("mem.railCount", { shown: filtered.length, total: chats.length }) : chats.length}</span></div>
+        <div class="rail-heading"><span>{t("mem.rail")}</span><span class="tnum">{filtered.length < chats.length ? t("mem.railCount", { shown: filtered.length, total: chats.length }) : chats.length}</span></div>
         <div class="search"><Icon name="search" size={14} /><input class="input sm" type="search" placeholder={t("mem.search")} aria-label={t("mem.search")} bind:value={query} /></div>
+        {#if hideableCount > 0}
+          <div class="rail-filter"><Checkbox checked={hiding} onchange={(next) => (hideChoice = next)} label={t("mem.hideLeft", { n: hideableCount })} title={t("mem.hideLeftHint")} /></div>
+        {/if}
       </div>
       <div class="rail-list">
         {#each filtered as c (c.scopeKey)}
@@ -303,7 +334,10 @@
         <div class="workspace-body"><PeoplePanel /></div>
       {:else if selected === "global"}
         <div class="workspace-header"><div class="stack"><h2>{t("mem.global")}</h2><span class="cell-sub">{t("mem.globalDesc")}</span></div></div>
-        <div class="workspace-body"><MemoryPanel scope="global" scopeLabel={t("mem.global")} /></div>
+        <Tabs label={t("mem.tabs")} value={tab === "recall" ? "recall" : "memory"} onchange={switchTab} options={[{ value: "memory", label: t("mem.tab.memory") }, { value: "recall", label: t("mem.tab.recall") }]} />
+        <div class="workspace-body">
+          {#if tab === "recall"}<RecallTester scope="global" />{:else}<MemoryPanel scope="global" scopeLabel={t("mem.global")} />{/if}
+        </div>
       {:else if chat}
         <div class="workspace-header">
           {@render chatHeader(chat)}
@@ -322,10 +356,16 @@
             </Notice>
           </div>
         {/if}
-        <Tabs label={t("mem.tabs")} value={tab} onchange={switchTab} options={[{ value: "memory", label: t("mem.tab.memory") }, { value: "summary", label: t("mem.tab.summary") }]} />
+        <Tabs label={t("mem.tabs")} value={tab} onchange={switchTab} options={[
+          { value: "memory", label: t("mem.tab.memory") }, { value: "summary", label: t("mem.tab.summary") }, { value: "recall", label: t("mem.tab.recall") },
+        ]} />
         <div class="workspace-body">
+          <!-- Asked for when it is opened; it belongs to the conversation, not to one of its views. -->
+          {#key chat.scopeKey + "|" + revision}<ReplyDiagnostics scopeKey={chat.scopeKey} />{/key}
           {#key chat.scopeKey + "|" + tab + "|" + revision}
-            {#if tab === "memory"}<MemoryPanel scope={chat.scopeKey} scopeLabel={chatName(chat)} />{:else}<SummaryPanel scopeKey={chat.scopeKey} />{/if}
+            {#if tab === "memory"}<MemoryPanel scope={chat.scopeKey} scopeLabel={chatName(chat)} />
+            {:else if tab === "recall"}<RecallTester scope={chat.scopeKey} />
+            {:else}<SummaryPanel scopeKey={chat.scopeKey} />{/if}
           {/key}
         </div>
       {/if}
@@ -349,4 +389,5 @@
    */
   .memory-tab { display: flex; flex-direction: column; flex: 1 1 auto; gap: 12px; min-width: 0; min-height: 0; margin-top: 20px; }
   .memory-tab > :global(.notice) { flex-shrink: 0; margin: 0; }
+  .rail-filter { margin-top: 8px; font-size: var(--text-sm); color: var(--fg-2); }
 </style>

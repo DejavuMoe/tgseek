@@ -187,6 +187,9 @@ export interface SkillView {
   /** The skill's script files: path and size only (SK-1). */
   scripts: SkillFileInfo[];
   updatedAt: number;
+  /** How often the skill was read for a turn, and when last (the console's skill list). */
+  useCount: number;
+  lastUsedAt: number | null;
 }
 
 export interface SkillDetail extends SkillView {
@@ -762,7 +765,7 @@ export class SkillManager {
     return {
       id: skill.id, name: skill.name, description: skill.description, triggers: meta.triggers, scopes: skill.scopes,
       enabled: skill.enabled, sourceUrl: skill.sourceUrl, bytes: Buffer.byteLength(skill.contentMd), scripts: fileInfos(skill.files),
-      updatedAt: skill.updatedAt,
+      updatedAt: skill.updatedAt, useCount: skill.useCount, lastUsedAt: skill.lastUsedAt,
     };
   }
 

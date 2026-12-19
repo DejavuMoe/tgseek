@@ -7,7 +7,7 @@
     alignSeq, forgetHigh, initialLink, initialMark, linkStatus, logReducer, mergeBySeq, RETRY_MS, type LogEvent, type LogLink, type SeqMark,
   } from "../lib/log-stream";
   import type { LogEntry, LogLevel } from "../lib/types";
-  import { copyText, downloadText, setTerminal, terminal } from "../lib/ui.svelte";
+  import { copyText, downloadText, nextTerminalSize, setTerminal, terminal, type TerminalSize } from "../lib/ui.svelte";
   import { untrack } from "svelte";
   import Icon from "./Icon.svelte";
   import Select from "./Select.svelte";
@@ -33,6 +33,9 @@
   let fold = $state(true);
   let body = $state<HTMLElement>();
   let stickToEnd = true;
+  /** On a narrow screen the filters and actions fold away behind one button, so the lines keep the height. */
+  let toolsOpen = $state(false);
+  const filtered = $derived(Boolean(query.trim()) || Boolean(mod));
 
   const paused = $derived(frozen !== null);
   const modules = $derived([...new Set(entries.map((entry) => entry.mod).filter((m): m is string => Boolean(m)))].sort());
@@ -229,6 +232,18 @@
     toggle(id);
   }
 
+  /** Longest filter a clicked field writes: a long value still matches by its beginning. */
+  const TOKEN_FILTER_MAX = 120;
+
+  /** A click on a `key=value` field filters the log by it, unless the click ended a text selection. */
+  function filterBy(event: MouseEvent, pair: FieldToken) {
+    event.stopPropagation();
+    if (window.getSelection()?.toString()) return;
+    query = (pair.key + "=" + pair.value).slice(0, TOKEN_FILTER_MAX);
+    // The filter that now applies is shown, also where the tools are folded away.
+    toolsOpen = true;
+  }
+
   function clear() {
     clearedUpTo = Math.max(clearedUpTo, entries.length ? entries[entries.length - 1]!.seq : 0);
     entries = [];
@@ -240,9 +255,12 @@
   const stamp = () => new Date().toISOString().replace(/[:.]/g, "-");
   const levelLabel = (value: LogLevel) => t(value === "debug" ? "term.debug" : value === "info" ? "term.info" : value === "warn" ? "term.warn" : "term.error");
   const linkLabel = $derived(paused ? t("term.paused") : link === "live" ? t("term.live") : link === "offline" ? t("term.offline") : t("term.connecting"));
+  const sizeName = (size: TerminalSize) => size === "sm" ? t("term.size.compact") : size === "lg" ? t("term.size.tall") : t("term.size.standard");
+  /** The size button names the height it gives next. */
+  const sizeLabel = $derived(t("term.resize", { size: sizeName(nextTerminalSize(terminal.size)) }));
 </script>
 
-<section class="terminal" class:open={terminal.open} class:lg={terminal.open && terminal.size === "lg"} aria-label={t("term.title")}>
+<section class="terminal" class:open={terminal.open} class:sm={terminal.open && terminal.size === "sm"} class:lg={terminal.open && terminal.size === "lg"} aria-label={t("term.title")}>
   <header class="term-bar">
     <button class="term-toggle" type="button" aria-expanded={terminal.open} title={terminal.open ? t("term.collapse") : t("term.expand")} onclick={() => setTerminal(!terminal.open)}>
       <Icon name="terminal" />
@@ -254,7 +272,10 @@
       <span class="term-chev" class:flip={terminal.open}><Icon name="chevron-up" size={14} /></span>
     </button>
     {#if terminal.open}
-      <div class="term-tools">
+      <button class="btn ghost sm term-more" type="button" aria-expanded={toolsOpen} aria-controls="term-tools" onclick={() => (toolsOpen = !toolsOpen)}>
+        <Icon name="more" size={14} />{t("term.tools")}{#if filtered && !toolsOpen}<span class="dot warn"></span>{/if}
+      </button>
+      <div class="term-tools" class:folded={!toolsOpen} id="term-tools">
         <div class="term-select"><Select size="sm" label={t("term.level")} value={level} onchange={(v) => (level = v)}
           options={LEVELS.map((value) => ({ value, label: levelLabel(value) }))} /></div>
         <div class="term-select"><Select size="sm" label={t("term.module")} value={mod} onchange={(v) => (mod = v)}
@@ -272,8 +293,8 @@
         <button class="btn ghost icon sm" type="button" title={t("term.copy")} aria-label={t("term.copy")} onclick={() => copyText(text())}><Icon name="copy" size={14} /></button>
         <button class="btn ghost icon sm" type="button" title={t("term.download")} aria-label={t("term.download")} onclick={() => downloadText("tgseek-" + stamp() + ".log", text() + "\n")}><Icon name="download" size={14} /></button>
         <button class="btn ghost icon sm" type="button" title={t("term.clear")} aria-label={t("term.clear")} onclick={clear}><Icon name="trash" size={14} /></button>
-        <button class="btn ghost icon sm" type="button" title={terminal.size === "lg" ? t("term.smaller") : t("term.bigger")} aria-label={terminal.size === "lg" ? t("term.smaller") : t("term.bigger")}
-          onclick={() => setTerminal(true, terminal.size === "lg" ? "md" : "lg")}><Icon name={terminal.size === "lg" ? "minimize" : "maximize"} size={14} /></button>
+        <button class="btn ghost icon sm term-size" type="button" title={sizeLabel} aria-label={sizeLabel}
+          onclick={() => setTerminal(true, nextTerminalSize(terminal.size))}><Icon name={terminal.size === "lg" ? "minimize" : "maximize"} size={14} /></button>
       </div>
     {/if}
   </header>
@@ -294,7 +315,8 @@
               {#if Object.keys(entry.fields).length}
                 <span class="term-fields">
                   {#each fieldPairs(entry) as pair (pair.key)}
-                    <span class="term-kv"><span class="term-k">{pair.key}</span><span class="term-eq">=</span><span class="term-v {pair.kind}">{pair.value}</span></span>
+                    <!-- Pointer only: the search field does the same from the keyboard, and a thousand lines stay out of the tab order. -->
+                    <button class="term-kv" type="button" tabindex="-1" title={t("term.filterBy")} onclick={(event) => filterBy(event, pair)}><span class="term-k">{pair.key}</span><span class="term-eq">=</span><span class="term-v {pair.kind}">{pair.value}</span></button>
                   {/each}
                 </span>
               {/if}
