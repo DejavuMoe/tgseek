@@ -328,9 +328,11 @@ describe("schedule_followup", () => {
 describe("event triggers", () => {
   test("keywords and member joins wake matching goals of the same scope, with a cooldown", async () => {
     const f = fixture((p) => {
-      // Event input comes from other members: the owner's goal runs without owner-only or ACL tools.
+      // Event input comes from other members: the owner's goal runs without owner-only, ACL, mod or task tools.
       const tools = p.tools?.map((t) => t.name) ?? [];
-      expect(tools).toContain("goal_manage");
+      expect(tools).toContain("schedule_followup");
+      expect(tools).not.toContain("goal_manage");
+      expect(tools).not.toContain("mod_restrict");
       expect(tools).not.toContain("acl_grant");
       expect(tools).not.toContain("sys_status");
       return { text: "[SKIP]" };

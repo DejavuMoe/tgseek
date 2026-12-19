@@ -24,6 +24,8 @@ export interface DurableTaskCaller {
   name: string;
   isOwner: boolean;
   caps: string[];
+  /** Scoped tools granted by limited access rules (e.g. `acl_rules.limits_json` mod tools) when the task started. */
+  tools?: { mod?: string[] };
   /** The run that started it was a goal wakeup, a scheduled job or an event: a task run again keeps these marks. */
   goalId?: string;
   jobId?: string;
@@ -127,6 +129,13 @@ function parseCaller(text: string): DurableTaskCaller {
     isOwner: raw.isOwner === true,
     caps: Array.isArray(raw.caps) ? raw.caps.filter((c): c is string => typeof c === "string") : [],
   };
+  if (raw.tools && typeof raw.tools === "object" && !Array.isArray(raw.tools)) {
+    const rawMod = (raw.tools as { mod?: unknown }).mod;
+    if (Array.isArray(rawMod)) {
+      const mod = [...new Set(rawMod.filter((name): name is string => typeof name === "string" && name.length > 0))];
+      if (mod.length) caller.tools = { mod };
+    }
+  }
   if (typeof raw.goalId === "string") caller.goalId = raw.goalId;
   if (typeof raw.jobId === "string") caller.jobId = raw.jobId;
   if (raw.untrustedInput === true) caller.untrustedInput = true;

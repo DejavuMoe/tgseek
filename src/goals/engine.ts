@@ -8,7 +8,7 @@ import { promptMemoryLines, RELATED_MEMORIES } from "../agent/conversation";
 import { TurnTranscript } from "../agent/transcript";
 import { skillIdOfCall, type AutonomousRun } from "../learning/autonomous";
 import { personOriginOf } from "../learning/safety";
-import type { AuthService, OwnerDirectory } from "../auth";
+import type { AuthService, CallerAccess, OwnerDirectory } from "../auth";
 import type { ActionPort } from "../channels/action-port";
 import type { Repos } from "../db/repo";
 import {
@@ -30,10 +30,11 @@ import { personaFor } from "../llm/persona";
 import { ACTION_TRUTHFULNESS_RULE, FORMAT_RULES, GROUNDING_RULE, isSkipMarker, SECURITY_RULES, UNTRUSTED_DATA_RULE } from "../llm/prompts";
 import type { LlmClient, LlmMessage } from "../llm/types";
 import { redact, type Logger } from "../logger";
+import { parseFailMarker } from "../scheduler/completion";
 import { inDailyWindow, nextDailyTime } from "../scheduler/schedule";
 import { mdText } from "../playbooks/util";
 import type { PrivacyGuard } from "../privacy";
-import { ADMIN_ACTOR, parseScopeKey, type Capability } from "../scope";
+import { ADMIN_ACTOR, parseScopeKey, type Capability, type Scope } from "../scope";
 import type { ToolExecutor } from "../tools/executor";
 import type { ToolContext, ToolServices } from "../tools/types";
 import { TaskTracker } from "../util/tasks";
@@ -58,8 +59,8 @@ const ALL_RUNS = 1_000;
 const MAX_EVENT_CONTEXT_CHARS = 2_000;
 const RECENT_RUNS_IN_PROMPT = 5;
 const DUE_BATCH = 20;
-/** Capabilities an event-triggered wakeup never carries (its input comes from other members). */
-const EVENT_WITHHELD_CAPS: ReadonlySet<Capability> = new Set(["system", "acl", "code"]);
+/** Capabilities an event-triggered wakeup never carries (its input comes from other members or webhooks). */
+export const EVENT_WITHHELD_CAPS: ReadonlySet<Capability> = new Set(["system", "acl", "code", "mod", "task"]);
 
 /** An expected, user-facing failure (bad input, limits, unknown goal). */
 export class GoalError extends LocalizedError {
@@ -90,7 +91,7 @@ export interface GoalEngineDeps {
   llm: LlmClient;
   port: Pick<ActionPort, "sendRichMarkdown">;
   executor: Pick<ToolExecutor, "runner">;
-  auth: Pick<AuthService, "capabilitiesFor">;
+  auth: Pick<AuthService, "accessFor"> | Pick<AuthService, "capabilitiesFor">;
   owners: Pick<OwnerDirectory, "isOwner">;
   /** Resolved lazily: the tool services hold the engine itself. */
   services: () => ToolServices;
@@ -141,6 +142,15 @@ function unchangedForScheduling(before: Goal, after: Goal): boolean {
   );
 }
 
+async function lookupAccess(
+  auth: GoalEngineDeps["auth"],
+  uid: string | null,
+  scope: Scope,
+): Promise<Pick<CallerAccess, "caps" | "tools">> {
+  if ("accessFor" in auth && typeof auth.accessFor === "function") return auth.accessFor(uid, scope);
+  return { caps: await (auth as Pick<AuthService, "capabilitiesFor">).capabilitiesFor(uid, scope), tools: {} };
+}
+
 function goalRules(goal: Goal, target: string, trigger: GoalTrigger, language: string): string {
   const why: Record<GoalTrigger, string> = {
     heartbeat: "a scheduled heartbeat check",
@@ -154,6 +164,7 @@ This is an automatic wakeup of the long-running goal "${goal.title}" (${goal.id}
 - Write the new progress notes with goal_manage (action=update_state): they replace the old ones (Markdown; keep the key facts and what is still open). When the success criteria are met, mark the goal done with goal_manage (action=complete).
 - When the goal should be looked at again at a particular time, move its next wakeup with schedule_followup.
 - If there is nothing worth telling the conversation this time, output only [SKIP].
+- If you cannot complete the goal or this wakeup (for example, a needed tool or permission is unavailable), begin your reply with [FAIL] followed by the reason.
 - Write the message in the language the goal itself is written in; when that is unclear, write in ${language}.
 ${UNTRUSTED_DATA_RULE}`;
 }
@@ -403,7 +414,8 @@ export class GoalEngine {
     const scope = parseScopeKey(goal.scopeKey);
     if (!scope) return this.record(goal, trigger, "failed", td("goals.run.invalidScope"), startedAt, { status: "paused", nextWakeAt: null });
     const isOwner = this.deps.owners.isOwner(scope.instanceId, goal.ownerId);
-    const caps = await this.deps.auth.capabilitiesFor(goal.ownerId, scope);
+    const access = await lookupAccess(this.deps.auth, goal.ownerId, scope);
+    const caps = access.caps;
     // Even edits made in the same millisecond can change what this wakeup may do.
     if (!isDeepStrictEqual(repos.goals.get(id), goal)) return null;
     const needed: Capability[] = isOwner ? [] : goal.cadenceMin > 0 || hasEventTrigger(goal.eventTrigger) ? ["task"] : ["chat"];
@@ -421,15 +433,17 @@ export class GoalEngine {
 
     const cfg = repos.settings.getChat(goal.scopeKey);
     const creator = goal.ownerId !== ADMIN_ACTOR && cfg ? repos.acl.getUser(cfg.platform, goal.ownerId) : null;
-    // An event wakeup carries text written by other members: it never runs with owner authority
-    // or the capabilities that reconfigure permissions, the installation or the sandbox.
+    // An event wakeup carries text written by other members or webhooks: it never runs with owner authority,
+    // privileged capabilities (system/acl/code/mod/task), or limited mod tools.
     const untrusted = trigger === "event";
     const runCaps = untrusted ? new Set([...caps].filter((c) => !EVENT_WITHHELD_CAPS.has(c))) : caps;
+    const runTools = untrusted || !Object.keys(access.tools).length ? undefined : access.tools;
     const ctx: ToolContext = {
       caller: {
         id: goal.ownerId,
         displayName: goal.ownerId === ADMIN_ACTOR ? "Web Admin Console" : creator?.displayName ?? "goal creator",
         caps: runCaps,
+        ...(runTools ? { tools: runTools } : {}),
         isOwner: isOwner && !untrusted,
       },
       scope,
@@ -505,10 +519,17 @@ export class GoalEngine {
     }
 
     const fresh = repos.goals.get(goal.id);
+    const failReason = parseFailMarker(text);
     // Deleted while it ran: nothing is left to report to.
     if (!fresh) {
-      ended("ok", text);
+      ended(failReason !== null ? "failed" : "ok", failReason !== null ? "" : text);
       return null;
+    }
+    if (failReason !== null) {
+      ended("failed", "");
+      const reason = failReason ? redact(failReason) : td("goals.run.failed", { error: "model reported failure" });
+      log.warn("goal run reported failure", { reason: this.scrub(reason) });
+      return this.recordFailure(goal, trigger, timed, reason, startedAt);
     }
     let status: GoalRunStatus;
     let summary: string;
