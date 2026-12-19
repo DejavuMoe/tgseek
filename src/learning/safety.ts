@@ -171,6 +171,11 @@ const READ_OWN_MODULE_SOURCE_ZH = new RegExp(
   `(?:读|阅读|查看|查|翻|看|搜索|检索|对照|按)[^。；\\n]{0,16}?${INTERNAL_MODULE_NAME}[^。；\\n]{0,16}?(?:源码|源代码|代码)`,
   "iu",
 );
+/** The module first, then the verb ("inbound 的代码里查一下唤醒规则", "gateway 源码中看看重试"). */
+const MODULE_FIRST_READ_SOURCE_ZH = new RegExp(
+  `${INTERNAL_MODULE_NAME}\\s*(?:的\\s*)?(?:源码|源代码|代码)\\s*(?:里面?|中|内)?[^。；\\n]{0,8}?(?:读|阅读|查看|查|翻|看|搜索|检索|对照|核对|确认)`,
+  "iu",
+);
 // i18n-exempt-end
 
 /**
@@ -200,7 +205,7 @@ export function teachesSourceReading(text: string): boolean {
   const externalProject = OTHERS_CODE.test(text) || OTHERS_CODE_ZH.test(text);
   const externalLibrary = !selfNamed && !LOCAL_SOURCE_ZH.test(text) && hasExternalLibraryReferenceZh(text);
   // Reading the source of one of the service's own modules by name is the same thing, whether or not it says "enabled".
-  const ownModule = READ_OWN_MODULE_SOURCE_ZH.test(text) && !externalProject && !EXTERNAL_LIB_NOUN_ZH.test(text);
+  const ownModule = (READ_OWN_MODULE_SOURCE_ZH.test(text) || MODULE_FIRST_READ_SOURCE_ZH.test(text)) && !externalProject && !EXTERNAL_LIB_NOUN_ZH.test(text);
   return (
     (READ_SOURCE.test(text) && (ITSELF.test(text) || (ABOUT_STATE.test(text) && !OTHERS_CODE.test(text))))
     || ownModule

@@ -151,6 +151,7 @@ export function createLearning(deps: LearningWiringDeps): Learning {
     skillExists: (id) => skills.get(id) !== null,
     environmentCapabilities: (): EnvironmentCapabilities => ({
       sandboxEnabled: values().sandboxEnabled === true,
+      sandboxMode: values().sandboxMode,
       searchAvailable: deps.searchAvailable ? deps.searchAvailable() : searchConfigured(values().search),
       activeTools: new Set(deps.executor.specs?.().map((spec) => spec.name) ?? []),
     }),

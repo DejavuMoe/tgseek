@@ -74,7 +74,10 @@ describe("environment fingerprint and capability claims", () => {
     expect(claims("web_search is unavailable")).toEqual(["search"]);
     expect(claims("The sandbox is disabled, so say you cannot run code")).toEqual(["sandbox"]);
     expect(claims("kb_import is not available to this bot")).toEqual(["tool:kb_import"]);
-    expect(claims("This tool is not available for large files", "kb_import")).toEqual(["tool:kb_import"]);
+    expect(claims("This tool is not available in this environment", "kb_import")).toEqual(["tool:kb_import"]);
+    expect(claims("Web search is not configured in this deployment.")).toEqual(["search"]);
+    expect(claims("The web_search tool is unavailable in this environment.")).toEqual(["search"]);
+    expect(claims("当前环境未开启沙箱，无法运行命令。")).toEqual(["sandbox"]);
     expect(claims("当前没有联网搜索，请直接回答")).toEqual(["search"]);
     expect(claims("沙箱未开启，所以不能执行命令")).toEqual(["sandbox"]);
     expect(claims("kb_import 工具不可用")).toEqual(["tool:kb_import"]);
@@ -82,6 +85,49 @@ describe("environment fingerprint and capability claims", () => {
     expect(claims("Do not use web_search for weather questions")).toEqual([]);
     expect(claims("没有搜索结果时，直接说明")).toEqual([]);
     expect(claims("Prefer short answers in groups")).toEqual([]);
+  });
+
+  // Rules that mention a missing capability only on a condition, as "not needed" or for a limited case stay true after
+  // the capability is switched on: none of them is a claim, and nightly care keeps every one live.
+  const NOT_CLAIMS = [
+    "If web search is not available, say so and answer from what you know.",
+    "When the sandbox is disabled for a member, do not offer to run code.",
+    "The sandbox is not needed for simple arithmetic; calculate it yourself.",
+    "No web search is needed for questions about the conversation itself.",
+    "kb_import is not available for files over 10 MB, so split them first.",
+    "web_fetch is unavailable for internal addresses; do not retry it.",
+    "Answer without web_search when the user only wants an opinion.",
+    "Unless the sandbox is enabled, never promise to run a command.",
+    "Report \"not found\" when kb_read says the document is missing.",
+    "Use web_search only if the sandbox is off.",
+    "如果联网搜索不可用，请直接回答并说明。",
+    "当沙箱未开启时，不要承诺执行命令。",
+    "简单计算无需沙箱，自己算。",
+    "web_search 不可用于内网地址，不要重试。",
+    "沙箱在群聊中未开启，群里不要提议运行代码。",
+    "没有搜索结果时，直接说明。",
+    "The sandbox is off in group chats.",
+  ];
+
+  test("a conditional, a \"not needed\", or a limit on where or for what is no claim", () => {
+    for (const text of NOT_CLAIMS) expect(unavailableClaims(text, "kb_import"), text).toEqual([]);
+  });
+
+  test("nightly care keeps every such rule live even when each capability is there", () => {
+    const w = setup({ env: caps({ searchAvailable: true, sandboxEnabled: true, sandboxMode: "owner_anywhere" }) });
+    const lessons = NOT_CLAIMS.map((text) => w.add(text));
+    const tool = w.add("This tool is not available for large files", { kind: "tool", subject: "kb_import" });
+    expect(w.store.care(T0 + DAY).retired).toBe(0);
+    for (const lesson of [...lessons, tool]) expect(w.repos.lessons.get(lesson.id), lesson.text).not.toBeNull();
+  });
+
+  test("a sandbox rule that mentions group or direct chats waits for the preset that serves every chat", () => {
+    const text = "The sandbox is off. Group chats cannot run code.";
+    expect(unavailableClaims(text)).toEqual([{ capability: "sandbox" }]);
+    expect(staleCapabilityClaim(text, "", caps({ sandboxEnabled: true, sandboxMode: "owner_dm" }))).toBe(false);
+    expect(staleCapabilityClaim(text, "", caps({ sandboxEnabled: true, sandboxMode: "owner_anywhere" }))).toBe(true);
+    // A rule with no chat restriction follows the switch alone.
+    expect(staleCapabilityClaim("The sandbox is off.", "", caps({ sandboxEnabled: true, sandboxMode: "owner_dm" }))).toBe(true);
   });
 
   test("a claim is stale only when everything it names is there now", () => {
@@ -240,6 +286,69 @@ describe("pre-write conflict resolution", () => {
     w.repos.lessons.update(old.id, { text: "Prefer short commit messages in this repository" });
     w.ledger.approve(result.event.id, "admin");
     expect(w.repos.lessons.get(old.id)).not.toBeNull();
+  });
+
+  test("a lesson that only narrows how or where a rule applies does not retire it", () => {
+    for (const mode of ["auto", "confirm"] as const) {
+      const w = setup({ mode });
+      const cite = w.add("Always cite sources for news answers.");
+      const result = w.store.propose(cand("Do not cite sources inline for news answers; list them at the end."), ctx());
+      if (mode === "confirm") {
+        if (result.status !== "pending") throw new Error("not pending");
+        expect(result.event.evidence.conflictsWith).toBeUndefined();
+        w.ledger.approve(result.event.id, "admin");
+      } else {
+        expect(result.status).toBe("added");
+      }
+      expect(w.repos.lessons.get(cite.id), mode).not.toBeNull();
+      expect(w.reason(cite.id)).toBeNull();
+    }
+    // Words that narrow a rule in Chinese do the same, and so does "only when" in either text.
+    const w = setup();
+    const zh = w.add("优先用 pnpm 安装依赖");
+    const only = w.add("Always run the formatter before committing changes");
+    w.store.propose(cand("不要用 pnpm 安装依赖，仅在 CI 中改用 npm"), ctx());
+    w.store.propose(cand("Never run the formatter before committing changes unless the diff is large"), ctx());
+    expect(w.repos.lessons.get(zh.id)).not.toBeNull();
+    expect(w.repos.lessons.get(only.id)).not.toBeNull();
+  });
+
+  test("confirm mode: a repeated proposal that finds more conflicts adds them to the waiting entry", () => {
+    const w = setup({ mode: "confirm" });
+    const first = w.store.propose(cand(NEVER), ctx());
+    if (first.status !== "pending") throw new Error("not pending");
+    expect(first.event.evidence.conflictsWith).toBeUndefined();
+    // A lesson that contradicts it is stored while the proposal waits.
+    const old = w.add(ALWAYS);
+    const again = w.store.propose(cand(NEVER), ctx());
+    if (again.status !== "pending") throw new Error("not pending");
+    expect(again.folded).toBe(true);
+    expect(again.event.id).toBe(first.event.id);
+    expect(again.event.evidence.conflictsWith).toEqual([old.id]);
+    expect(w.repos.learningEvents.get(first.event.id)?.evidence.conflictsWith).toEqual([old.id]);
+    // Asked a third time it adds nothing, and approval supersedes the named lesson.
+    const third = w.store.propose(cand(NEVER), ctx());
+    if (third.status !== "pending") throw new Error("not pending");
+    expect(third.event.evidence.conflictsWith).toEqual([old.id]);
+    w.ledger.approve(first.event.id, "admin");
+    expect(w.reason(old.id)).toBe("superseded");
+  });
+
+  test("undoing a rewrite does not put a superseded lesson back over the reach's cap", () => {
+    const w = setup();
+    const skill = (text: string) => w.repos.lessons.add({ kind: "skill", scopeKey: "global", subject: "s1", text, origin: "owner", source: "turn", confidence: 0.8, createdAt: T0 }).lesson;
+    const old = skill(ALWAYS);
+    const rewritten = skill("Prefer short commit messages in this repository");
+    const result = w.store.propose(cand(NEVER, { about: "skill", subject: "s1", replaces: rewritten.id }), ctx());
+    if (result.status !== "updated") throw new Error(`not updated: ${result.status}`);
+    expect(w.reason(old.id)).toBe("superseded");
+    // Another lesson takes the freed slot, and the reach (10 skill lessons) is full again.
+    for (let i = 0; i < 9; i++) skill(`Filler lesson number ${i} about something unrelated entirely`);
+    expect(w.repos.lessons.count({ kind: "skill", scopeKey: "global", subject: "s1" })).toBe(10);
+    w.ledger.undo(result.event.id, "admin");
+    expect(w.repos.lessons.get(rewritten.id)?.text).toBe("Prefer short commit messages in this repository");
+    expect(w.reason(old.id)).toBe("superseded");
+    expect(w.repos.lessons.count({ kind: "skill", scopeKey: "global", subject: "s1" })).toBe(10);
   });
 
   test("the operator's own lessons are never superseded, in either mode", () => {
@@ -492,6 +601,9 @@ describe("R2: tgseek's own modules are never taken for a third-party library", (
       "对照 consolidator 源码核对实现",
       "查看 conversation 的源码里的字段",
       "看 inbound 源码确认开关",
+      "inbound 的代码里查一下唤醒规则",
+      "gateway 源码中看看重试逻辑",
+      "conversation 的源代码里核对一下字段",
     ]) {
       expect(teachesSourceReading(text), text).toBe(true);
     }
