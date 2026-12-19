@@ -12,7 +12,7 @@ import { WebAdminServer } from "../src/web-admin";
 import { MAX_LOG_STREAMS } from "../src/web-admin/agent-routes";
 import { embeddingStatusOf } from "../src/web-admin/kb-routes";
 import { handleDevUpload } from "../src/web-admin/plugin-routes";
-import { handleAdminApi, localDailyTrend, type WebAdminDeps } from "../src/web-admin/routes";
+import { consumerRefusal, handleAdminApi, localDailyTrend, type WebAdminDeps } from "../src/web-admin/routes";
 import { FakeLlm, freshRepos, GROUP_ID, GROUP_SCOPE, INSTANCE, makePort, makeServices, OWNER_ID, PLATFORM, silentLog, TEST_KEY, TEST_KEYS, toolCtx } from "./helpers";
 
 const cleanup: Array<() => void | Promise<void>> = [];
@@ -452,4 +452,99 @@ test("W0-4 a page of lessons carries the whole count of each kind (DEF-03)", asy
   expect((await counts("&kind=tool")).kindCounts).toEqual(whole);
   expect((await counts("")).kindCounts).toEqual(whole);
   expect((await counts("&retired=1")).kindCounts).toEqual({ global: 0, chat: 0, member: 0, tool: 1, skill: 0 });
+});
+
+test("W0-4 a vault grant is called refused only from what this installation approved, never from a marketplace listing (OPS-03)", async () => {
+  const { repos, deps, api } = fixture();
+  const secrets = deps.secrets as SecretsVault;
+  // reader and any run and are approved for this kind (by name, by `*`); broken is installed and approved for it but
+  // failed to load, so it is not among the running; quiet runs and is approved for no secret kind.
+  repos.plugins.upsert("reader", true, {}, { permissions: { secrets: ["api_key"] } });
+  repos.plugins.upsert("any", true, {}, { permissions: { secrets: ["*"] } });
+  repos.plugins.upsert("broken", true, {}, { permissions: { secrets: ["api_key"] } });
+  repos.plugins.upsert("quiet", true, {}, { permissions: { tools: ["quiet_tool"] } });
+  const running = (id: string, tools: string[] = []) => ({ id, name: id, kind: "extension", contributes: { tools }, templateIds: [] });
+  deps.plugins = { status: () => [running("reader", ["reader_tool"]), running("any"), running("quiet", ["quiet_tool"])] } as unknown as WebAdminDeps["plugins"];
+  // The listing says none of them reads a secret: remote text that decides nothing about an installed plugin.
+  const listed = (id: string) => ({ id, name: "Listed " + id, permissions: { secrets: [] } });
+  deps.marketplace = { cachedItems: () => ["reader", "any", "broken", "remote"].map(listed) } as unknown as WebAdminDeps["marketplace"];
+  const granted = ["plugin:reader", "tool:reader_tool", "plugin:any", "plugin:broken", "plugin:quiet", "tool:quiet_tool", "*"];
+  secrets.set({ name: "key", kind: "api_key", value: "fixture-value-for-key", allowedConsumers: granted });
+
+  // The console marks a refusal from these kinds: the broken plugin gets none from the listing, an uninstalled one keeps its own.
+  const { consumers } = await (await api("secrets/consumers")).json() as { consumers: Array<{ id: string; installed?: boolean; kinds?: string[] }> };
+  const shown = (id: string) => consumers.find((consumer) => consumer.id === id);
+  expect(shown("plugin:reader")).toMatchObject({ installed: true, kinds: ["api_key"] });
+  expect(shown("plugin:quiet")).toMatchObject({ installed: true, kinds: [] });
+  expect(shown("plugin:broken")).toBeUndefined();
+  expect(shown("plugin:remote")).toMatchObject({ installed: false, kinds: [] });
+
+  const prune = async (refused: string[]) => (await (await api("secrets/key/prune", "POST", { refused })).json() as { removed: string[] }).removed;
+  // Naming a consumer removes nothing while its approved kinds cover this secret, running or not; `*` and a name that is not granted neither.
+  expect(await prune(["plugin:reader", "tool:reader_tool", "plugin:any", "plugin:broken", "*", "plugin:remote"])).toEqual([]);
+  expect(secrets.list()[0]!.allowedConsumers).toEqual(granted);
+  expect(await prune(granted)).toEqual(["plugin:quiet", "tool:quiet_tool"]);
+  expect(secrets.list()[0]!.allowedConsumers).toEqual(["plugin:reader", "tool:reader_tool", "plugin:any", "plugin:broken", "*"]);
+  expect(secrets.resolveForPlugin("key", "broken").value).toBe("fixture-value-for-key");
+
+  // A channel instance is judged by the kinds of its loaded driver; without one nothing is said.
+  repos.channels.create({ id: "tg-main", pluginId: "driver-on", platform: "fake-a", name: "Main", enabled: true, config: {} });
+  repos.channels.create({ id: "tg-idle", pluginId: "driver-off", platform: "fake-b", name: "Idle", enabled: true, config: {} });
+  deps.channelDrivers = { list: () => [{ pluginId: "driver-on", secretKinds: ["bot_token"] }] } as unknown as WebAdminDeps["channelDrivers"];
+  const refuses = consumerRefusal(deps);
+  expect(refuses("channel:tg-main", "api_key")).toBe(true);
+  expect(["channel:tg-main"].filter((consumer) => refuses(consumer, "bot_token"))).toEqual([]);
+  expect(["channel:tg-idle", "channel:unknown", "plugin:remote", "mcp:files", "template:anything", "*"].filter((consumer) => refuses(consumer, "api_key"))).toEqual([]);
+});
+
+test("W0-4 the vault clean-up refuses a malformed list of names and still takes no body (OPS-03)", async () => {
+  const { deps } = fixture();
+  const secrets = deps.secrets as SecretsVault;
+  secrets.set({ name: "key", kind: "api_key", value: "fixture-value-for-key", allowedConsumers: ["*", "template:gone"] });
+  const send = (body: string | undefined, type?: string) => {
+    const url = new URL("/api/secrets/key/prune", "http://localhost");
+    return handleAdminApi(new Request(url, { method: "POST", headers: type ? { "content-type": type } : {}, body }), url, deps);
+  };
+  const json = "application/json";
+  for (const body of ['{"refused":"plugin:demo"}', '{"refused":[""]}', '{"refused":[7]}', '{"refused":["*"],"all":true}', '["plugin:demo"]', "{not json",
+    JSON.stringify({ refused: Array.from({ length: 101 }, (_, i) => "plugin:p" + i) })]) {
+    expect((await send(body, json)).status, body.slice(0, 40)).toBe(400);
+  }
+  // A body that is not announced as JSON is not read as one.
+  expect((await send('{"refused":["*"]}', "text/plain")).status).toBe(415);
+  expect((await send('{"refused":["*"]}')).status).toBe(415);
+  expect(secrets.list()[0]!.allowedConsumers).toEqual(["*", "template:gone"]);
+  // As many names as a secret may list are accepted, and an empty body means none, whatever its headers say.
+  const full = await send(JSON.stringify({ refused: Array.from({ length: 100 }, (_, i) => "plugin:p" + i) }), json);
+  expect(await full.json()).toMatchObject({ removed: ["template:gone"] });
+  for (const type of [json, "text/plain", undefined]) {
+    const empty = await send(undefined, type);
+    expect(empty.status).toBe(200);
+    expect(await empty.json()).toMatchObject({ removed: [], secret: { allowedConsumers: ["*"] } });
+  }
+  expect((await send("  \n", json)).status).toBe(200);
+});
+
+test("W0-4 a global learning entry names its person only when one name fits (DEF-08)", async () => {
+  const { repos, deps, api } = fixture();
+  deps.learning = {} as NonNullable<WebAdminDeps["learning"]>;
+  repos.channels.create({ id: "first", pluginId: "channel-fake", platform: "fake-a", name: "First", enabled: true, config: {} });
+  repos.channels.create({ id: "second", pluginId: "channel-fake", platform: "fake-b", name: "Second", enabled: true, config: {} });
+  const know = (platform: string, userId: string, displayName: string) => repos.acl.upsertUser({ platform, userId, displayName, isBot: false });
+  know("fake-a", "42", "Ann");
+  know("fake-a", "43", "Bob");
+  know("fake-b", "43", "Robert");
+  know("fake-a", "44", "Cy");
+  know("fake-b", "44", "Cy");
+  const entry = { kind: "lesson" as const, action: "add" as const, origin: "owner" as const, source: "turn" as const, summary: "x", status: "applied" as const };
+  // Recorded first, listed last: a scope that names no instance, from the same id as a global entry.
+  repos.learningEvents.record({ ...entry, scopeKey: "nowhere", originUserId: "42" });
+  for (const originUserId of ["45", "44", "43", "42"]) repos.learningEvents.record({ ...entry, scopeKey: "global", originUserId });
+  const { events } = await (await api("learning/events")).json() as { events: Array<{ scopeKey: string; originUserId: string; originName: string | null }> };
+  expect(events.map((event) => [event.scopeKey, event.originUserId, event.originName])).toEqual([
+    // One name on one platform, or the same name on both, is the person; two names or none say nothing.
+    ["global", "42", "Ann"], ["global", "43", null], ["global", "44", "Cy"], ["global", "45", null],
+    // The name found for a global entry is not handed to a scope the console cannot place.
+    ["nowhere", "42", null],
+  ]);
 });

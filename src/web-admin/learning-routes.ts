@@ -131,7 +131,8 @@ async function dispatch(req: Request, url: URL, deps: LearningApiDeps): Promise<
   const nameOf = (scopeKey: string, userId: string | null): string | null => {
     if (!userId) return null;
     const instanceId = parseScopeKey(scopeKey)?.instanceId;
-    const key = `${instanceId ?? ""}\n${userId}`;
+    // `global` is no instance id, so a name looked up everywhere never shares an entry with a scope that names no instance.
+    const key = `${scopeKey === GLOBAL_SCOPE_KEY ? "global" : instanceId ?? ""}\n${userId}`;
     if (!names.has(key)) {
       const platform = instanceId ? repos.channels.platformOf(instanceId) : null;
       names.set(key, platform ? known(platform, userId) : scopeKey === GLOBAL_SCOPE_KEY ? nameAnywhere(userId) : null);
