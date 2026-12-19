@@ -15,7 +15,8 @@ import { MAX_AUTO_COOLDOWN_MS, MAX_RETRY_HINT_MS } from "./retry-hint";
 import { modelCapabilities, usageCostMicroUsd, type ModelCapabilities } from "./model-catalog";
 import { USAGE_ERROR_CLASSES, usageErrorClass, type UsageErrorClass } from "./error-class";
 import { CacheReportingBook } from "./cache-reporting";
-import { OPENCODE_GO_BASE_URLS } from "./presets";
+import { effectiveProvider } from "./presets";
+import { effectiveEndpointCaps, endpointKey, noteEndpointUnsupported } from "./endpoint-caps";
 import { isContextOverflowError } from "./tokens";
 import {
   LlmError,
@@ -349,12 +350,28 @@ export class LlmRegistry implements LlmClient {
   onFilesUnsupported?: (providerId: string) => void;
   strictLocalOnly = false;
 
-  private rememberFilesUnsupported(providerId: string): void {
-    const cache = this.filesUnsupportedUntil;
-    cache.delete(providerId);
-    cache.set(providerId, this.now() + 30 * 60_000);
-    if (cache.size > 200) cache.delete(cache.keys().next().value!);
-    this.onFilesUnsupported?.(providerId);
+  private filesSupport(provider: Provider) {
+    const key = endpointKey(provider, "files");
+    const sameRoute = () => {
+      const saved = this.repos.providers.get(provider.id);
+      return saved && endpointKey(saved, "files") === key;
+    };
+    return {
+      filesEndpointSupported: provider.endpointCaps?.files
+        ?? (sameRoute() ? this.filesEndpointSupported?.(provider.id) : undefined)
+        ?? effectiveEndpointCaps(provider).files ?? undefined,
+      onFilesUnsupported: () => {
+        if (this.onFilesUnsupported) {
+          if (sameRoute()) this.onFilesUnsupported(provider.id);
+          else noteEndpointUnsupported(this.repos, provider.id, "files", provider);
+          return;
+        }
+        const cache = this.filesUnsupportedUntil;
+        cache.delete(key);
+        cache.set(key, this.now() + 30 * 60_000);
+        if (cache.size > 200) cache.delete(cache.keys().next().value!);
+      },
+    };
   }
 
   private videoReadMode() {
@@ -474,11 +491,7 @@ export class LlmRegistry implements LlmClient {
   effectiveProvider(provider: Provider, modelId: string): Provider {
     const model = this.repos.providers.getModel(provider.id, modelId);
     if (!model || (!model.protocol && !model.baseUrl)) return provider;
-    const protocol = model.protocol ?? provider.protocol;
-    const baseUrl =
-      model.baseUrl ??
-      (model.protocol && provider.id === "opencode-go" ? OPENCODE_GO_BASE_URLS[model.protocol] : provider.baseUrl);
-    return { ...provider, protocol, baseUrl };
+    return { ...provider, ...effectiveProvider(provider, model) };
   }
 
   resolveDecisionTarget() {
@@ -866,7 +879,9 @@ export class LlmRegistry implements LlmClient {
       const signal = params.abortSignal ? AbortSignal.any([timeout, params.abortSignal]) : timeout;
       try {
         // Recheck on each attempt, including key rotation and a retry without streaming.
-        if (request.onFilesUnsupported && (this.filesUnsupportedUntil.get(target.provider.id) ?? 0) > this.now()) {
+        if (request.onFilesUnsupported && target.provider.endpointCaps?.files !== true
+          && (effectiveEndpointCaps(target.provider).files === false
+            || (this.filesUnsupportedUntil.get(endpointKey(target.provider, "files")) ?? 0) > this.now())) {
           request = { ...request, filesEndpointSupported: false };
         }
         return idle ? await adapter.stream({ ...request, signal, onActivity: idle.touch }, emit) : await adapter.generate({ ...request, signal });
@@ -940,8 +955,7 @@ export class LlmRegistry implements LlmClient {
         ...(hasAv && caps.videoIn && target.provider.protocol === "openai-responses" ? {
           openaiVideoReadMode: this.videoReadMode(),
           strictLocalOnly: this.strictLocalOnly,
-          filesEndpointSupported: this.filesEndpointSupported?.(target.provider.id),
-          onFilesUnsupported: () => this.rememberFilesUnsupported(target.provider.id),
+          ...this.filesSupport(target.provider),
           warn: (message: string) => this.log.warn(message, { provider: target.provider.id }),
         } : {}),
         sessionKey: params.sessionKey,

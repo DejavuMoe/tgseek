@@ -50,6 +50,8 @@ const OFFICIAL_SKILL_URL = /^https:\/\/raw\.githubusercontent\.com\/DejavuMoe\/t
 
 /** Retired as of this core version. */
 export const BUILTIN_RETIREMENTS: readonly Retirement[] = [
+  { id: "release-watch", kind: "plugin", reason: "merged", replacedBy: "feed-watch" },
+  { id: "rss-watch", kind: "plugin", reason: "merged", replacedBy: "feed-watch" },
   { id: "chat-notes", kind: "plugin", reason: "discontinued" },
   { id: "web-toolkit", kind: "plugin", reason: "discontinued" },
   { id: "code-review", kind: "skill", reason: "discontinued" },

@@ -48,6 +48,7 @@ export const MODEL_CATALOG: Readonly<Record<string, CatalogRow>> = {
   "gpt-6.2-astra-healthcare": [8, 40, 0.4, 1050000, 128000, "vdtresf"],
   "gpt-6.2-sol": [2, 10, 0.1, 1050000, 128000, "vdtresf"],
   "gpt-6.2-sol-healthcare": [2, 10, 0.1, 1050000, 128000, "vdtresf"],
+  "gpt-6.3-astra": [8, 40, 0.4, 1050000, 128000, "vdtresf"],
   "gemini-2.5-flash-lite": [0.1, 0.4, 0.01, 1048576, 65536, "vdtrs"],
   "gemini-3-flash-preview": [0.5, 3, 0.05, 1048576, 65536, "vdtres"],
   "gemini-3.1-pro-preview": [2, 12, 0.2, 1048576, 65536, "vdtres"],

@@ -114,12 +114,15 @@ function world() {
 describe("RetirementRegistry", () => {
   test("the compiled-in list retires the dropped official plugins and skill packs, by kind", () => {
     expect(BUILTIN_RETIREMENTS.map(({ kind, id }) => `${kind}:${id}`).sort()).toEqual([
-      ...RETIRED_PLUGINS.map((id) => `plugin:${id}`), ...RETIRED_SKILLS.map((id) => `skill:${id}`),
+      "plugin:release-watch", "plugin:rss-watch", ...RETIRED_PLUGINS.map((id) => `plugin:${id}`), ...RETIRED_SKILLS.map((id) => `skill:${id}`),
     ].sort());
     // Every compiled-in entry is one the online parser would accept too.
     expect(parseRetirements(BUILTIN_RETIREMENTS)).toEqual([...BUILTIN_RETIREMENTS]);
 
     const registry = new RetirementRegistry();
+    for (const id of ["release-watch", "rss-watch"]) {
+      expect(registry.forPlugin({ id, installed: { sourceId: "official" } })).toEqual({ reason: "merged", replacedBy: "feed-watch" });
+    }
     for (const id of RETIRED_PLUGINS) expect(registry.isRetired("plugin", id)).toBe(true);
     for (const id of RETIRED_SKILLS) expect(registry.isRetired("skill", id)).toBe(true);
     // The kind is part of the key.
@@ -195,7 +198,7 @@ describe("RetirementRegistry", () => {
     expect(registry.forPlugin({ id: "rss-watch", installed: { sourceId: "source-0123456789ab" } })).toBeNull();
 
     registry.setOnline([]);
-    expect(registry.forPlugin(official("rss-watch"))).toBeNull();
+    expect(registry.forPlugin(official("rss-watch"))).toEqual({ reason: "merged", replacedBy: "feed-watch" });
     expect(registry.isRetired("skill", "release-notes")).toBe(false);
     expect(registry.forPlugin(official("chat-notes"))).toStrictEqual(DISCONTINUED);
   });
