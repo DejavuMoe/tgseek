@@ -2,7 +2,7 @@
 
 [English](../roadmap.md) | 简体中文
 
-> **当前基线**：`master` 已发布 **`v0.6.24`**，数据库结构 `v15`（`tgseek.sqlite`；`v15` 为首帖广告审查加入 `spam_review_messages`；`v0.6.24` 没有迁移）。`@tgseek/sdk` 和 `create-tgseek-plugin` 为 `2.7.0`（§4.1）。官方插件在 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)，各插件的版本见那里的 `marketplace.json`。
+> **当前基线**：`master` 已发布 **`v0.6.25`**，数据库结构 `v16`（`tgseek.sqlite`，新增服务商与模型能力、探测记录和媒体会话）。`@tgseek/sdk` 和 `create-tgseek-plugin` 为 `2.7.0`（§4.1）。官方插件在 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)，各插件的版本见那里的 `marketplace.json`。
 >
 > **每次发版都要通过的检查**：`pnpm run build:ui` · `pnpm run typecheck` · `pnpm test` · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run release:check` · `plugins/` 下的 `bun test` 与 `build-plugins.ts --check`。
 >
@@ -448,12 +448,12 @@ DU-108 至 DU-112 和 DU-114 已经实现，并由真实进程加脚本模型和
   - `/models` 分页读取最多 5 页、2,000 个模型，取代原来的 200 个上限。
   - `UpstreamPicker` 支持搜索、筛选、折叠日期快照、多选导入、查看上游缺失项和批量移除。按决策 2A，批量探测默认只实测对话、嵌入和决策模型。
   - 可选的 `decision` 槽位通过 `DecisionClient` 调用 `POST /v1/decisions`，端点缺失时退回结构化判断。
-- [ ] **第二阶段 · `v0.6.25` · 媒体会话（追加式数据库结构 `v16`）。**
-  - `endpoint_caps_json`：服务商支持的子协议矩阵，由自动探测填写；每个模型的 `capabilities_json`。
-  - `media_sessions` 表：回复生成的图片或片段，就能在多轮对话里继续编辑它。
-  - 原生的音频与视频理解：`video_read` 的 `auto` 模式（3A）原生使用 Gemini，并自动回退。
-  - Gemini `Interactions API`，跨轮次保留 `Part.thought_signature`。
-  - `MediaJobManager`：长时间媒体任务的异步状态机；用 `Nano Banana 3` 做多轮图片编辑。
+- [x] **第二阶段 · `v0.6.25` · 媒体会话（追加式数据库结构 `v16`）。**
+  - 模型页支持探测服务商子端点、手动指定能力、查看上次模型实测结果和设置媒体限额。
+  - Gemini 和 OpenAI Responses 支持原生音视频输入。按决策 3A，`openaiVideoReadMode` 默认为 `auto`，用完清理上传文件，必要时退回沙箱 FFmpeg 预览。
+  - Gemini Interactions 与 `generateContent` 保留 `Part.thought_signature`，供后续编辑使用。
+  - `media_sessions` 让创建者能在原会话继续编辑 Nano Banana 3 图片，并可要求发送原文件。
+  - `MediaJobManager` 限制并发和每日次数，支持取消。重启后未完成的任务标记为中断，不自动重跑。
 - [ ] **第三阶段 · `v0.6.26` · SDK 与 Telegram 媒体。**
   - `OutboundMedia` 支持 ID3 标签、缩略图和流式发送，并提供带类型的 `sendChatAction`。
   - 独立的 `music` 槽位（`Lyria 4` / `3.5`，`v1beta`，最长 300 秒，可用纯器乐音频作参考，用 `sendAudio` 发送并附可折叠的歌词）。

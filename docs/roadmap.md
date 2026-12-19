@@ -2,7 +2,7 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `v0.6.24` released on `master`, schema `v15` (`tgseek.sqlite`; `v15` adds `spam_review_messages` for the first-post spam review; `v0.6.24` adds no migration). `@tgseek/sdk` and `create-tgseek-plugin` are at `2.7.0` (§4.1). The official plugins live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins); its `marketplace.json` lists their versions.
+> **Current baseline**: `v0.6.25` released on `master`, schema `v16` (`tgseek.sqlite`, provider and model capabilities, probe history and media sessions). `@tgseek/sdk` and `create-tgseek-plugin` are at `2.7.0` (§4.1). The official plugins live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins); its `marketplace.json` lists their versions.
 >
 > **Checks every release passes**: `pnpm run build:ui` · `pnpm run typecheck` · `pnpm test` · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run release:check` · in `plugins/`: `bun test` and `build-plugins.ts --check`.
 >
@@ -448,12 +448,12 @@ Confirmed by the maintainer on 2026-12-19 with decisions 1A to 5A. Three release
   - Page through `/models` for up to five pages and 2,000 models, lifting the old limit of 200.
   - Search, filter and fold dated snapshots in `UpstreamPicker`, import a selection, review missing entries and remove models in batches. Under decision 2A the default batch check runs live probes only for chat, embedding and decision models.
   - The optional `decision` slot uses `DecisionClient` for `POST /v1/decisions` and falls back to structured classification when the endpoint is missing.
-- [ ] **Phase 2 · `v0.6.25` · media sessions (additive schema `v16`).**
-  - `endpoint_caps_json`: a matrix of the sub-protocols a provider serves, filled by an automatic probe; `capabilities_json` per model.
-  - A `media_sessions` table, so a reply to a generated picture or clip edits it over several turns.
-  - Native audio and video understanding: `video_read` with an `auto` mode (3A) that uses Gemini natively and falls back automatically.
-  - The Gemini `Interactions API` with `Part.thought_signature` kept across turns.
-  - `MediaJobManager`, an asynchronous state machine for long media jobs, and multi-turn image editing with `Nano Banana 3`.
+- [x] **Phase 2 · `v0.6.25` · media sessions (additive schema `v16`).**
+  - The Models page can probe provider routes, override capabilities, show the last live model test and set media limits.
+  - Gemini and OpenAI Responses accept native audio and video. Decision 3A defaults `openaiVideoReadMode` to `auto` with Files cleanup and a sandbox FFmpeg preview fallback.
+  - Gemini Interactions and `generateContent` preserve `Part.thought_signature` for follow-up edits.
+  - `media_sessions` lets the creator continue editing a Nano Banana 3 picture in the same conversation and request the original file.
+  - `MediaJobManager` limits concurrent and daily jobs, supports cancellation and marks unfinished work interrupted on restart without replay.
 - [ ] **Phase 3 · `v0.6.26` · SDK and Telegram media.**
   - `OutboundMedia` gains ID3 tags, thumbnails and streaming, with a typed `sendChatAction`.
   - An independent `music` slot (`Lyria 4` / `3.5`, `v1beta`, up to 300 s, an instrumental audio reference, sent with `sendAudio` and collapsible lyrics).

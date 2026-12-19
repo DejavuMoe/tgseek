@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.6.25] - 2026-12-19
+
+Phase 2 adds media sessions and provider capabilities. Back up `tgseek.sqlite` before the first start. A single additive migration moves schema `v15` to `v16`. The SDK stays at `2.7.0` and `plugins/` at `a0c0bd9`.
+
+### Added
+
+- **Provider routes and model tests.** The Models page can probe sub-endpoints with `POST /api/providers/:id/probe-endpoints` without a billable generation or upload. `providers.endpoint_caps_json` records route availability. Missing routes (404, 405 or 501) allow fallback. Changing the URL or protocol clears old flags. The model drawer saves overrides in `provider_models.capabilities_json` and shows the last live test from `last_probed_at` and `last_probe_ok`.
+- **Audio and video input.** Compatible Gemini and OpenAI Responses models can read audio and video directly. Saved audio and video switches override detection. Under decision 3A, `openaiVideoReadMode` defaults to `"auto"`. It tries the Files API and hosted `video_read`, then a short sandbox FFmpeg preview if upload is unavailable. Every confirmed upload gets a cleanup attempt even on cancellation or failure. After three failed deletion attempts the service logs a warning.
+- **Image editing.** Reply to a Nano Banana 3 image to edit it again. Only its creator in the same conversation can reuse the `media_sessions` record. Gemini supports the Interactions API and preserves `Part.thought_signature` for text and image replay. A missing or disabled Interactions route falls back to `generateContent`. Request the original (`send_original`) for lossless document delivery (`sendDocument` on Telegram).
+- **Media jobs.** `MediaJobManager` locks each person's active job by conversation and media kind, enforces global concurrency and daily limits, and provides a cancel button. Restart interrupts unfinished jobs without replay. The console's media settings control video mode, concurrency and daily image, music and video limits.
+
+### Configuration Changes
+
+- `compose.yaml` has no changes.
+- `.env.example` pins the new image. For pinned deployments, update `TGSEEK_VERSION` in `.env` before pulling the image and recreating the container.
+
+```diff
+-TGSEEK_VERSION=v0.6.24
++TGSEEK_VERSION=v0.6.25
+```
+
 ## [v0.6.24] - 2026-12-19
 
 Phase 1 of provider management keeps schema `v15` and SDK `2.7.0`. Existing installations need no migration.

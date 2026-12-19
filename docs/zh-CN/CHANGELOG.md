@@ -6,6 +6,27 @@
 
 ## [Unreleased]
 
+## [v0.6.25] - 2026-12-19
+
+第二阶段新增媒体会话与服务商能力管理。首次启动前请备份 `tgseek.sqlite`。一次追加式迁移将数据库结构从 `v15` 升至 `v16`。SDK 保持 `2.7.0`，`plugins/` 保持 `a0c0bd9`。
+
+### 新增
+
+- **服务商子端点与模型实测**。模型页通过 `POST /api/providers/:id/probe-endpoints` 探测子端点，不触发计费生成，也不上传文件。`providers.endpoint_caps_json` 记录端点能力。端点缺失（404、405 或 501）时可回退，更换地址或协议时清除旧标记。模型抽屉将手动指定的能力保存到 `provider_models.capabilities_json`，并通过 `last_probed_at` 和 `last_probe_ok` 显示上次实测时间和结果。
+- **音视频输入**。兼容的 Gemini 和 OpenAI Responses 模型可直接读取音视频。手动设置的音视频开关优先于自动识别。按决策 3A，`openaiVideoReadMode` 默认为 `"auto"`，优先使用 Files API 和服务端 `video_read`，无法上传时可退回沙箱 FFmpeg 短预览。即使任务取消或失败，也会尝试清理已获得文件 ID 的上传文件。连续三次删除失败会记录警告。
+- **多轮改图**。回复 Nano Banana 3 生成的图片即可继续编辑。只有创建者能在原对话里复用 `media_sessions` 记录。Gemini 支持 Interactions API，重放文本和图片时保留 `Part.thought_signature`。端点缺失或手动关闭时可退回 `generateContent`。要求发送原图（`send_original`）时以文档无损发送（Telegram 使用 `sendDocument`）。
+- **媒体任务**。`MediaJobManager` 对同一会话内每位用户的同类任务加锁，限制全局并发和每日次数，并提供取消按钮。重启后未完成的任务标记为中断，不会重新执行。控制台的媒体设置可调整视频模式、并发数以及图片、音乐、视频的每日限额。
+
+### 配置变更
+
+- `compose.yaml` 无变更。
+- `.env.example` 固定到新镜像。固定版本部署请先更新 `.env` 里的 `TGSEEK_VERSION`，再拉取镜像并重建容器。
+
+```diff
+-TGSEEK_VERSION=v0.6.24
++TGSEEK_VERSION=v0.6.25
+```
+
 ## [v0.6.24] - 2026-12-19
 
 服务商管理第一阶段完成。数据库结构仍为 `v15`，SDK 仍为 `2.7.0`，已有部署无需迁移。
