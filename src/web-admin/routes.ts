@@ -12,7 +12,7 @@ import { localDate } from "../util/time";
 import { defaultLocale, errorParam, errorText, joinList, LocalizedError, LOCALES, msg, t, type Locale, type Msg } from "../i18n";
 import type { Learning } from "../learning/wiring";
 import type { VerifyPool } from "../features/verify-pool";
-import { collectHealthHints, dismissedHints, dismissHint, isHintId, restoreAllHints, restoreHint, RULES_FAILING_WINDOW_MS } from "../features/health";
+import { collectHealthHints, cooldownEntries, dismissedHints, dismissHint, isHintId, restoreAllHints, restoreHint, RULES_FAILING_WINDOW_MS, type HealthDeps } from "../features/health";
 import { groupRulesSchema, readGroupRules } from "../features/group-rules";
 import { purgeDepartedChat } from "../db/repo/chat-purge";
 import { ENDED_ARCHIVE_MS, FAILURE_NOTICES_OFF, jobEndedAt, MAX_JOB_REQUIREMENTS, type JobPatch, type JobRequirement, type ScheduledJob } from "../db/repo/jobs";
@@ -30,7 +30,7 @@ import { ChannelDriverError, type ChannelDriverRegistry } from "../channels/driv
 import type { ChannelManager } from "../channels/manager";
 import type { PluginManager } from "../kernel/plugin-manager";
 import type { KbSyncService } from "../kb/sync";
-import type { PluginEngine } from "../plugins/engine";
+import type { PluginEngine, PluginView } from "../plugins/engine";
 import type { PluginHooks } from "../plugins/hooks";
 import type { PluginLlmGateway } from "../plugins/host";
 import type { PluginScopes } from "../plugins/scopes";
@@ -72,6 +72,7 @@ import { SANDBOX_VIEW_AREAS, SandboxError, type SandboxRunner } from "../sandbox
 import { ToolboxError } from "../sandbox/toolbox";
 import { MAX_SNAPSHOT_NOTE, MAX_SNAPSHOTS, SnapshotError } from "../sandbox/snapshots";
 import { runtimeSettingsSchema, RuntimeSettingsError, type RuntimeSettings, type RuntimeSettingsValues } from "../settings";
+import { crossPlatformUserMismatch } from "../tools/acl";
 import { activationRefusal, MAX_JOBS_TOTAL } from "../tools/jobs";
 import { ToolError } from "../tools/types";
 import { mcpConsumer, pluginConsumer, secretWriteSchema, SecretVaultError, templateConsumer, toolConsumer, type SecretsVault } from "../secrets/vault";
@@ -115,7 +116,7 @@ export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "kbIndex" | "kbI
   /** Where each plugin is switched on (`/api/plugins/<id>/scopes`). */
   pluginScopes?: PluginScopes;
   /** Commands and event readers of running plugins, for the plugin's detail view. */
-  pluginHooks?: Pick<PluginHooks, "allCommands" | "stats">;
+  pluginHooks?: Pick<PluginHooks, "allCommands" | "stats"> & Partial<Pick<PluginHooks, "subscribedKinds">>;
   /** The daily model budget of a plugin and what it used today. */
   pluginLlm?: Pick<PluginLlmGateway, "budget">;
   /** Knowledge-base sources pulled through plugin importers (`/api/kb-sources*`). */
@@ -732,6 +733,45 @@ export function scopeNaming(repos: Pick<Repos, "acl" | "channels" | "settings">,
   return { title: repos.settings.getChat(scopeKey)?.title ?? "", scopeKind: "chat" };
 }
 
+function healthDeps(deps: WebAdminDeps): HealthDeps {
+  return {
+    repos: deps.repos,
+    search: deps.search,
+    cooldowns: () => cooldownEntries(deps.llm?.cooldowns?.() ?? []),
+    hookStats: deps.pluginHooks && (deps.pluginEngine || deps.plugins)
+      ? () => {
+        const activeIds = deps.pluginEngine
+          ? deps.pluginEngine.list().filter((p) => p.active).map((p) => p.id)
+          : (deps.plugins?.status() ?? []).filter((p) => p.active).map((p) => p.id);
+        return activeIds.map((pluginId) => ({ pluginId, stats: deps.pluginHooks!.stats(pluginId) }));
+      }
+      : undefined,
+    vaultIssues: () => {
+      if (!deps.secrets.configured) return 0;
+      const gone = consumerPresence(deps);
+      const refuses = consumerRefusal(deps);
+      let issues = 0;
+      for (const secret of deps.secrets.list()) {
+        if (secret.allowedConsumers.some((c) => gone(c) || refuses(c, secret.kind))) issues++;
+      }
+      return issues;
+    },
+  };
+}
+
+function enrichPluginView(plugin: PluginView, deps: Pick<WebAdminDeps, "repos" | "channelDrivers">): PluginView {
+  if (!plugin.active || !deps.channelDrivers) return plugin;
+  const extra: string[] = [];
+  for (const instance of deps.repos.channels.list()) {
+    if (instance.pluginId !== plugin.id) continue;
+    extra.push(...deps.channelDrivers.toolsOf(instance.id));
+  }
+  if (!extra.length) return plugin;
+  const dynamicTools = [...new Set([...(plugin.dynamicTools ?? []), ...extra])].sort();
+  const tools = [...new Set([...plugin.contributes.tools, ...dynamicTools])].sort();
+  return { ...plugin, dynamicTools, contributes: { ...plugin.contributes, tools } };
+}
+
 async function overview(deps: WebAdminDeps) {
   const { repos, runtimeInfo, fallback, llm } = deps;
   const count = (table: string) => repos.db.query<{ count: number }, []>("SELECT COUNT(*) AS count FROM " + table).get()!.count;
@@ -780,7 +820,7 @@ async function overview(deps: WebAdminDeps) {
     cooldowns: llm.cooldowns(),
     keyCooldowns: llm.keyCooldowns?.() ?? [],
     // Health hints without the dismissed ones (DU-42); `dismissedCount` / `dismissedIds`: those hidden that apply now.
-    healthHints: collectHealthHints({ repos, search: deps.search }),
+    healthHints: collectHealthHints(healthDeps(deps)),
   };
 }
 
@@ -830,16 +870,21 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       }), "MODEL_KIND", field);
     }
   };
-  const agent = await handleAgentApi(req, url, { ...deps, retiredSkill: (skill) => marketplace?.retirements.forSkill(skill) ?? null });
+  const channelManager = deps.channelManager?.withSettingsFallback?.(repos.settings) ?? deps.channelManager;
+  const agent = await handleAgentApi(req, url, { ...deps, channelManager, retiredSkill: (skill) => marketplace?.retirements.forSkill(skill) ?? null });
   if (agent) return agent;
   const memory = await handleMemoryApi(req, url, { repos, recordEpisodes: deps.recordEpisodes });
   if (memory) return memory;
   const learned = await handleLearningApi(req, url, { repos, learning: deps.learning, settings: deps.runtimeSettings ? () => deps.runtimeSettings!.values : undefined });
   if (learned) return learned;
   const { port } = deps;
+  const hintsDeps = healthDeps(deps);
   const onboarding = await handleOnboardingApi(req, url, {
     repos,
     search: deps.search,
+    cooldowns: hintsDeps.cooldowns,
+    hookStats: hintsDeps.hookStats,
+    vaultIssues: hintsDeps.vaultIssues,
     // A minimal runtime (some tests) has no owner directory at all.
     ownerDms: deps.owners?.dmScopes ? () => deps.owners.dmScopes!() : undefined,
     send: port?.sendHtml ? (scopeKey, html) => port.sendHtml!(scopeKey, html, { record: false }) : undefined,
@@ -850,6 +895,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     engine: pluginEngine,
     scopes: deps.pluginScopes,
     hooks: deps.pluginHooks,
+    channelDrivers: deps.channelDrivers,
     llm: deps.pluginLlm,
     skills: deps.skills,
     search: deps.search,
@@ -898,7 +944,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         // `retired`: the official marketplace dropped this plugin; the console suggests uninstalling it.
         // `deprecated`: its marketplace source still offers it but names a successor.
         return json({ plugins: (pluginEngine?.list() ?? []).map((plugin) => ({
-          ...plugin,
+          ...enrichPluginView(plugin, deps),
           retired: marketplace?.retirements.forPlugin(plugin) ?? null,
           deprecated: marketplace?.deprecationFor(plugin) ?? null,
         })) });
@@ -956,7 +1002,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         });
       }
       case "presets": return json({ presets: Object.values(PROVIDER_PRESETS), opencodeGoBaseUrls: OPENCODE_GO_BASE_URLS });
-      case "health-hints": return json(collectHealthHints({ repos, search: deps.search }));
+      case "health-hints": return json(collectHealthHints(healthDeps(deps)));
       case "chats": return json({
         chats: repos.settings.listChats().map(({ scopeKey, instanceId, platform, chatId, chatType, title, username, isMember, lastMessageAt, verifyEnabled, verifyTimeoutSec, profileCheckEnabled }) => ({
           scopeKey, instanceId, platform, chatId, chatType, title, username, isMember, lastMessageAt, verifyEnabled, verifyTimeoutSec, profileCheckEnabled,
@@ -966,8 +1012,19 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       case "channels": {
         // Without a channel manager (minimal runtimes): stored rows only. `config` holds plain settings; credentials live in the vault.
         const health = new Map(deps.runtimeInfo?.channels?.().channels.map((c) => [c.instanceId, c]));
+        const latestByInstance = new Map<string, number>();
+        for (const chat of repos.settings.listChats()) {
+          if (chat.lastMessageAt > (latestByInstance.get(chat.instanceId) ?? 0)) latestByInstance.set(chat.instanceId, chat.lastMessageAt);
+        }
         return json({
-          channels: repos.channels.list().map((c) => ({ ...c, health: health.get(c.id) ?? null })),
+          channels: repos.channels.list().map((c) => {
+            const raw = health.get(c.id) ?? null;
+            const fallbackAt = raw?.lastInboundAt ? null : (latestByInstance.get(c.id) ?? null);
+            const merged = raw
+              ? (fallbackAt ? { ...raw, lastInboundAt: fallbackAt } : raw)
+              : (fallbackAt ? { instanceId: c.id, platform: c.platform, running: false, lastInboundAt: fallbackAt } : null);
+            return { ...c, health: merged };
+          }),
           drivers: deps.channelDrivers?.list() ?? [],
           owners: repos.owners.list(),
         });
@@ -1059,7 +1116,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       ) });
     }
     if (!["preview", "install", "upload"].includes(id)) {
-      if (!action && method === "GET") return json({ plugin: found(engine.get(id)) });
+      if (!action && method === "GET") return json({ plugin: enrichPluginView(found(engine.get(id)), deps) });
       if (!action && method === "DELETE") {
         const body = await readOptional(req, z.strictObject({ purgeData: z.boolean().optional() }));
         const rawPurge = query.get("purgeData");
@@ -1630,7 +1687,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
   // DU-42: a hint dismissed here stays hidden in every browser and after a restart, until it is restored.
   if (resource === "health-hints" && id === "restore" && !action && method === "POST") {
     const restored = restoreAllHints(repos.settings);
-    return json({ restored, ...collectHealthHints({ repos, search: deps.search }) });
+    return json({ restored, ...collectHealthHints(healthDeps(deps)) });
   }
   if (resource === "health-hints" && id && action === "dismiss" && (method === "POST" || method === "DELETE")) {
     if (!isHintId(id)) throw new ApiError(400, msg("api.common.badId"), "INVALID_HINT_ID", "id");
@@ -1638,7 +1695,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     if (method === "POST") dismissHint(repos.settings, id);
     else restoreHint(repos.settings, id);
     const changed = method === "POST" ? !before : before;
-    return json({ id, dismissed: method === "POST", changed, ...collectHealthHints({ repos, search: deps.search }) });
+    return json({ id, dismissed: method === "POST", changed, ...collectHealthHints(healthDeps(deps)) });
   }
 
   if (resource === "llm" && id === "cooldowns" && action === "clear" && method === "POST") {
@@ -1731,7 +1788,11 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     if (id === "grant" && method === "PUT") {
       const input = await read(req, z.union([z.strictObject({ ...target, preset: z.enum(["viewer", "moderator", "automation", "admin"]) }),
         z.strictObject({ ...target, capabilities, limits: ruleLimitsSchema.optional() })]));
-      const { type, storedId } = aclSubject(input.scopeKey, input.subject, input.instanceId, input.subjectType);
+      const { type, storedId, who } = aclSubject(input.scopeKey, input.subject, input.instanceId, input.subjectType);
+      if (who.type === "user") {
+        const mismatch = crossPlatformUserMismatch(repos, who.instanceId, who.userId);
+        if (mismatch) throw new ApiError(400, msg("api.acl.crossPlatformUser", mismatch), "CROSS_PLATFORM_USER", "subject");
+      }
       if ("preset" in input) return json(repos.acl.setRule(input.scopeKey, type, storedId, presets[input.preset], ADMIN_ACTOR));
       return json(repos.acl.setRule(input.scopeKey, type, storedId, input.capabilities, ADMIN_ACTOR, checkedLimits(deps, input.capabilities, input.limits)));
     }
@@ -1750,8 +1811,12 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       capabilities: z.array(z.enum(GRANTABLE_CAPABILITIES)).min(1).optional(),
       limits: ruleLimitsSchema.optional(),
     }));
-    const { type, storedId } = aclSubject(input.scopeKey, input.subject, input.instanceId, input.subjectType);
+    const { type, storedId, who } = aclSubject(input.scopeKey, input.subject, input.instanceId, input.subjectType);
     if (method === "DELETE") return json(repos.acl.revoke(input.scopeKey, type, storedId, input.capabilities));
+    if (who.type === "user") {
+      const mismatch = crossPlatformUserMismatch(repos, who.instanceId, who.userId);
+      if (mismatch) throw new ApiError(400, msg("api.acl.crossPlatformUser", mismatch), "CROSS_PLATFORM_USER", "subject");
+    }
     const granted = validate(z.array(z.enum(GRANTABLE_CAPABILITIES)).min(1), input.capabilities);
     return json(repos.acl.grant(input.scopeKey, type, storedId, granted, ADMIN_ACTOR, checkedLimits(deps, granted, input.limits)));
   }
@@ -2072,6 +2137,16 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     if (!id && method === "POST") {
       const input = await read(req, secretWriteSchema);
       if (!secrets.configured) throw new ApiError(503, msg("api.secrets.vaultUnavailable"));
+      const existing = secrets.list().find((item) => item.name === input.name);
+      const effectiveKind = input.kind ?? existing?.kind;
+      const effectiveConsumers = input.allowedConsumers ?? existing?.allowedConsumers ?? [];
+      if (effectiveKind && effectiveConsumers.length) {
+        const refuses = consumerRefusal(deps);
+        const bad = effectiveConsumers.find((consumer) => refuses(consumer, effectiveKind));
+        if (bad) {
+          throw new ApiError(400, msg("api.vault.consumerKindRefused", { consumer: bad, kind: effectiveKind }), "CONSUMER_KIND_REFUSED", "allowedConsumers");
+        }
+      }
       try {
         return json(secrets.set(input), { status: 201 });
       } catch (err) {

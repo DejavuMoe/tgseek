@@ -473,11 +473,16 @@ export type HealthHint = { id: string } & (
   | { code: "self_service_wanted"; scopeKey: string; title: string; kind: "self_mute" | "self_kick" | "self_delete" | "self_remind"; count: number }
   | { code: "access_closed"; groups: number }
   | { code: "digest_unset" }
-  /** Scheduled jobs whose last run failed or whose result is unconfirmed. */
-  | { code: "jobs_attention"; failed: number; uncertain: number }
+  /** Scheduled jobs whose last run failed, whose result is unconfirmed, or that paused after repeated failures. */
+  | { code: "jobs_attention"; failed: number; uncertain: number; pausedFailed?: number }
   | { code: "search_off"; problem?: SearchProblem }
   /** `message` is English text from the channel plugin. */
   | { code: "channel_problem"; instanceId: string; problem: string; message: string }
+  | { code: "model_cooling"; providerId: string; modelId: string; minutesLeft: number }
+  | { code: "stale_override"; scopeKey: string; title: string; providerId: string; modelId: string }
+  | { code: "slot_kind_mismatch"; slot: MultimodalSlotName; providerId: string; modelId: string; kind: ModelKind }
+  | { code: "plugin_hooks_degraded"; pluginId: string; dropped: number; timedOut: number; failed: number }
+  | { code: "vault_consumers_issue"; count: number }
 );
 export interface OnboardingView {
   access: OnboardingGroup[];
@@ -887,6 +892,8 @@ export interface PluginView {
   permissions?: PluginPermissions | null;
   /** Templates the plugin registers while it runs. */
   templateIds?: string[];
+  /** Runtime tools registered by running channel instances of a channel-driver plugin. */
+  dynamicTools?: string[];
   /** Cordis lifecycle state and how many times it has been mounted. */
   state?: PluginState;
   generation?: number;
@@ -946,6 +953,10 @@ export interface PluginRuntimeView {
   importers: Array<{ id: string; name: string; description: string }>;
   searchProvider: string | null;
   events: PluginEventStats;
+  /** Event hook kinds the plugin currently subscribes to (`message`, `member`, `reaction`). */
+  subscribed?: Array<"message" | "member" | "reaction">;
+  /** Runtime tools contributed by running channel instances of this plugin. */
+  dynamicTools?: string[];
   /** Null when the plugin may not call a model. */
   llm: PluginLlmBudget | null;
 }

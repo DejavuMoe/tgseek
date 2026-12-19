@@ -29,6 +29,9 @@ export const TEST_MESSAGE_KEY = "onboarding_test_message_at";
 export interface OnboardingApiDeps {
   repos: HealthDeps["repos"];
   search?: Pick<SearchService, "status" | "search"> & Partial<Pick<SearchService, "pluginProviders" | "detectNative">>;
+  cooldowns?: HealthDeps["cooldowns"];
+  hookStats?: HealthDeps["hookStats"];
+  vaultIssues?: HealthDeps["vaultIssues"];
   /** The owners' private chats, on every channel instance. */
   ownerDms?: () => Scope[];
   send?: (scopeKey: string, html: string) => Promise<unknown>;
@@ -96,7 +99,14 @@ async function dispatch(req: Request, url: URL, deps: OnboardingApiDeps): Promis
   if (section === "onboarding") {
     if (action === undefined && method === "GET") {
       // Dismissed hints stay out (DU-42); `dismissedHints` says how many that apply now are hidden.
-      const { hints, dismissedCount, dismissedIds } = collectHealthHints({ repos, search: deps.search, now: deps.now });
+      const { hints, dismissedCount, dismissedIds } = collectHealthHints({
+        repos,
+        search: deps.search,
+        cooldowns: deps.cooldowns,
+        hookStats: deps.hookStats,
+        vaultIssues: deps.vaultIssues,
+        now: deps.now,
+      });
       return json({
         access: accessView(repos),
         hints,

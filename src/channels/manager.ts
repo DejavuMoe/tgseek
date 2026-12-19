@@ -16,6 +16,7 @@
  * - `/ws/channel/<instanceId>` (WebSocket upgrade) → `adapter.handleWebSocketUpgrade(req)`
  */
 import type { ChannelInstance, ChannelInstancesRepo, ProxyMode } from "../db/repo/channels";
+import type { SettingsRepo } from "../db/repo/settings";
 import { LocalizedError, msg, type Msg } from "../i18n";
 import type { Logger } from "../logger";
 import { isValidInstanceId } from "../scope";
@@ -68,6 +69,10 @@ export interface ChannelManagerDeps {
   drivers: ChannelDriverRegistry;
   repo: Pick<ChannelInstancesRepo, "get" | "list" | "create" | "update" | "delete">;
   channels: Pick<ChannelRegistry, "health">;
+  /** Optional chat settings repo used to recover `lastInboundAt` from stored `lastMessageAt` after a restart. */
+  settings?: Pick<SettingsRepo, "listChats">;
+  /** Optional override for recovering `lastInboundAt` when a running channel has not received a new message yet. */
+  lastInboundOf?: (instanceId: string) => number | null;
   log?: Pick<Logger, "info" | "warn">;
 }
 
@@ -81,8 +86,14 @@ export class ChannelManager {
     return this.deps.drivers.list();
   }
 
+  /** Returns a manager wired with stored chat-timestamp fallback when none was passed at construction. */
+  withSettingsFallback(settings: Pick<SettingsRepo, "listChats">): ChannelManager {
+    return this.deps.settings || this.deps.lastInboundOf ? this : new ChannelManager({ ...this.deps, settings });
+  }
+
   list(): ChannelInstanceView[] {
-    return this.deps.repo.list().map((row) => this.view(row));
+    const cache = this.lastInboundMap();
+    return this.deps.repo.list().map((row) => this.view(row, cache));
   }
 
   get(id: string): ChannelInstanceView | null {
@@ -189,9 +200,39 @@ export class ChannelManager {
     return this.view(this.requireRow(id));
   }
 
-  private view(row: ChannelInstance): ChannelInstanceView {
-    const health = this.deps.channels.health(row.id) ?? null;
-    const running = this.deps.drivers.isRunning(row.id) && (health?.running ?? false);
+  private lastInboundMap(): Map<string, number> | null {
+    if (this.deps.lastInboundOf || !this.deps.settings) return null;
+    const latest = new Map<string, number>();
+    for (const chat of this.deps.settings.listChats()) {
+      if (chat.lastMessageAt > 0) {
+        const prev = latest.get(chat.instanceId) ?? 0;
+        if (chat.lastMessageAt > prev) latest.set(chat.instanceId, chat.lastMessageAt);
+      }
+    }
+    return latest;
+  }
+
+  private fallbackLastInbound(instanceId: string, cache?: Map<string, number> | null): number | null {
+    if (this.deps.lastInboundOf) {
+      const at = this.deps.lastInboundOf(instanceId);
+      return at && at > 0 ? at : null;
+    }
+    if (cache) return cache.get(instanceId) ?? null;
+    if (!this.deps.settings) return null;
+    let best = 0;
+    for (const chat of this.deps.settings.listChats()) {
+      if (chat.instanceId === instanceId && chat.lastMessageAt > best) best = chat.lastMessageAt;
+    }
+    return best > 0 ? best : null;
+  }
+
+  private view(row: ChannelInstance, cache?: Map<string, number> | null): ChannelInstanceView {
+    const rawHealth = this.deps.channels.health(row.id) ?? null;
+    const running = this.deps.drivers.isRunning(row.id) && (rawHealth?.running ?? false);
+    const fallbackInbound = rawHealth?.lastInboundAt ? null : this.fallbackLastInbound(row.id, cache);
+    const health: ChannelHealth | null = rawHealth
+      ? (fallbackInbound ? { ...rawHealth, lastInboundAt: fallbackInbound } : rawHealth)
+      : (fallbackInbound ? { instanceId: row.id, platform: row.platform, running: false, lastInboundAt: fallbackInbound } : null);
     const driverAvailable = this.deps.drivers.pluginOf(row.platform) === row.pluginId;
     const stored = typeof row.status.state === "string" ? row.status.state : null;
     let state: ChannelState;
