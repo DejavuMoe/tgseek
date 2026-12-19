@@ -53,8 +53,18 @@
     return `M${x},${base}V${t + r}Q${x},${t} ${x + r},${t}H${x + barW - r}Q${x + barW},${t} ${x + barW},${t + r}V${base}Z`;
   }
 
-  /** The tooltip sits right of the hovered column, or left of it when the card edge is too close. */
-  const flip = (i: number) => PAD_X + slot * (points.length - i - 0.5) < 200;
+  /** The tooltip's own width (min-width 148 + padding 24 in .chart-tip) and its distance from the column's middle. */
+  const TIP_W = 172;
+  const TIP_OFFSET = 16;
+  /** Room for the tooltip right and left of column `i`, inside the chart's box (which a card clips). */
+  const roomRight = (i: number) => PAD_X + slot * (points.length - i - 0.5) - TIP_OFFSET;
+  const roomLeft = (i: number) => PAD_X + PAD_L + slot * (i + 0.5) - TIP_OFFSET;
+  /**
+   * The tooltip sits right of the hovered column, or left of it when there is more room there; where neither side
+   * holds its full width (a narrow card) it wraps to a narrower box on the roomier side, so it is never cut off.
+   */
+  const flip = (i: number) => roomRight(i) < TIP_W && roomLeft(i) > roomRight(i);
+  const tight = (i: number) => Math.max(roomRight(i), roomLeft(i)) < TIP_W;
 </script>
 
 <div class="chart" class:hovering={hover !== null} bind:clientWidth={boxW}>
@@ -80,7 +90,7 @@
     {#each points as point, i (i)}
       <div class="chart-col" role="presentation" onmouseenter={() => (hover = i)}>
         {#if hover === i}
-          <div class="chart-tip" class:flip={flip(i)} aria-hidden="true">
+          <div class="chart-tip" class:flip={flip(i)} class:tight={tight(i)} aria-hidden="true">
             <div class="tip-label">{point.full}</div>
             <div><span class="tip-value">{format(point.value)}</span> {unit}</div>
             <div class="tip-label">{point.sub}</div>

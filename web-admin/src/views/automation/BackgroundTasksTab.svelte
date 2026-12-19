@@ -12,6 +12,7 @@
   import { confirmAction, toast } from "../../lib/ui.svelte";
   import type { RequestTicket } from "../../lib/request-guard";
   import { pollList, tick } from "./refresh";
+  import { durableTaskKindLabel } from "../labels";
 
   const TONE: Record<BackgroundTaskStatus, "ok" | "neutral" | "warn" | "danger" | "accent"> = {
     queued: "neutral", running: "accent", done: "ok", failed: "danger", cancelled: "warn", interrupted: "warn",
@@ -115,6 +116,7 @@
                 <div class="cell">
                   <span class="cell-title"><span class="clamp-2" title={task.title}>{task.title}</span></span>
                   <span class="cell-sub"><IdText text={task.id} /></span>
+                  {#if task.kind && task.kind !== "background"}<span><Badge tone="accent">{durableTaskKindLabel(task.kind)}</Badge></span>{/if}
                 </div>
               </td>
               <td><span class="truncate job-target" title={task.scopeKey}>{chatTitle(task.scopeKey)}</span></td>

@@ -13,6 +13,7 @@
   import type { ModelRef, Provider, ReasoningEffort, Slot, SlotName } from "../../lib/types";
   import { confirmAction, toast } from "../../lib/ui.svelte";
   import { list } from "../../lib/format";
+  import { speechNotWired } from "./capabilities";
   import {
     firstFitting, fitsSlot, isEndpointSlot, isGenerationSlot, isMultimodalSlot, kindUncertain, modelKindLabel, OPTIONAL_TEXT_SLOTS, protocolLabel, servesDecisions,
     servesGeneration, SLOT_FORM_DEFAULTS, SLOT_STAND_INS, slotLabel, slotModelKind,
@@ -232,7 +233,8 @@
     {:else if picked && !picked.enabled}
       <Notice tone="warn">{t("sdrawer.providerOff", { id: picked.id })}</Notice>
     {/if}
-    {#if decision && picked && !servesDecisions(picked.protocol)}
+    <!-- Every protocol check reads the protocol the picked model is asked over (its own, else its provider's). -->
+    {#if decision && picked && !servesDecisions(pickedProtocol)}
       <Notice tone="warn">{t("sdrawer.decisionProtocol", { id: picked.id })}</Notice>
     {/if}
     {#if generates}
@@ -241,6 +243,9 @@
       {#if picked && !servesGeneration(pickedProtocol)}
         <Notice tone="warn">{t("sdrawer.generationProtocol", { id: picked.id })}</Notice>
       {/if}
+    {/if}
+    {#if slot === "tts" && pickedModel && speechNotWired(pickedModel)}
+      <Notice tone="warn">{t("sdrawer.ttsGemini", { model: modelId })}</Notice>
     {/if}
     {#if wrongKind}
       <Notice tone="warn">{t("sdrawer.wrongKind", { model: modelId, kind: modelKindLabel(wrongKind), wanted: modelKindLabel(wanted) })}</Notice>

@@ -19,7 +19,7 @@
   import { createPoller } from "../lib/poller";
   import { latest } from "../lib/request-guard";
   import type {
-    BatchProbeResult, CatalogStatus, EndpointCaps, ModelBatchRemoval, ModelKind, ModelRef, Overview, PluginMediaKind, PluginMediaProviders, Preset, Protocol, Provider, ProviderModel,
+    BatchProbeResult, CatalogStatus, EndpointView, ModelBatchRemoval, ModelKind, ModelRef, Overview, PluginMediaKind, PluginMediaProviders, Preset, Protocol, Provider, ProviderModel,
     ProvidersResponse, ProxyRouting, RuntimeSettingsValues, Slot, SlotName, TextSlotName,
   } from "../lib/types";
   import { confirmAction, toast } from "../lib/ui.svelte";
@@ -27,7 +27,7 @@
     BASE_MODEL_KINDS, fitsSlot, ISOLATED_MODEL_KINDS, isEndpointSlot, isGenerationSlot, isMultimodalSlot, kindUncertain, MODEL_KINDS, modelKindBadge, modelKindLabel, OPTIONAL_TEXT_SLOTS,
     protocolLabel, proxyModeLabel, servesDecisions, servesGeneration, slotHint, slotLabel, slotModelKind, slotNameLabel, SLOT_ROWS, usageErrorClassLabel,
   } from "./labels";
-  import { lastProbe } from "./models/capabilities";
+  import { lastProbe, MODEL_TAGS, modelTags, modelTestMode, protocolOverride, type ModelTag } from "./models/capabilities";
   import EndpointPanel from "./models/EndpointPanel.svelte";
   import { mediaSettingsOf, type MediaSettings } from "./models/media";
   import MediaDrawer from "./models/MediaDrawer.svelte";
@@ -196,8 +196,9 @@
   const optionalSlot = (name: SlotName) => isEndpointSlot(name) || OPTIONAL_TEXT_SLOTS.includes(name);
   /** The decision slot holds a model of a provider without a Decisions endpoint: nothing asks it, the text slots keep deciding. */
   const decisionIdle = (slot: Slot) => {
-    const protocol = providers.find((p) => p.id === slot.providerId)?.protocol;
-    return slot.slot === "decision" && protocol !== undefined && !servesDecisions(protocol);
+    // The protocol the model is asked over: its own when it has one (the service's slot answer), else its provider's.
+    const protocol = slot.effectiveProtocol || providers.find((p) => p.id === slot.providerId)?.protocol;
+    return slot.slot === "decision" && Boolean(protocol) && !servesDecisions(protocol!);
   };
   /** A music or video slot whose model is not asked over the Gemini protocol: it is saved, and nothing is generated. */
   const generationIdle = (slot: Slot) => isGenerationSlot(slot.slot) && Boolean(slot.effectiveProtocol) && !servesGeneration(slot.effectiveProtocol);
@@ -357,11 +358,14 @@
     if (!slot) void load();
   }
 
+  /** The dictionary key of each tag a model row may carry. */
+  const MODEL_TAG_LABELS = Object.fromEntries(MODEL_TAGS.map((tag) => [tag.key, tag.label])) as Record<ModelTag, (typeof MODEL_TAGS)[number]["label"]>;
+
   /** Providers whose sub-endpoint panel is open. */
   let endpointsOpen = $state<Record<string, boolean>>({});
   /** A manual answer or a probe changed a provider's sub-endpoints: whatever object stands for it now takes them. */
-  function setEndpoints(providerId: string, endpointCaps: EndpointCaps, effectiveEndpointCaps: EndpointCaps) {
-    providers = providers.map((item) => (item.id === providerId ? { ...item, endpointCaps, effectiveEndpointCaps } : item));
+  function setEndpoints(providerId: string, view: EndpointView) {
+    providers = providers.map((item) => (item.id === providerId ? { ...item, ...view } : item));
   }
 
   async function toggleProvider(provider: Provider, enabled: boolean) {
@@ -920,7 +924,7 @@
         </div>
         {#if endpointsOpen[provider.id]}
           <div class="catalog-tools">
-            <EndpointPanel {provider} onchange={(caps, effective) => setEndpoints(provider.id, caps, effective)} />
+            <EndpointPanel {provider} onchange={(view) => setEndpoints(provider.id, view)} />
           </div>
         {/if}
         {#if provider.models.length && healthOf(provider.id).open}
@@ -976,7 +980,9 @@
                     <td class="cell-nowrap">
                       <div class="cell">
                         <span class="fg-2" title={model.effectiveProtocol}>{protocolLabel(model.effectiveProtocol, model.effective.kind !== "chat")}</span>
-                        {#if model.protocol}<span class="cell-sub">{t("catalog.override")}</span>{/if}
+                        {#if protocolOverride(model, provider.protocol).protocol === "pinned"}<span class="cell-sub" title={t("catalog.overridePinnedTip")}>{t("catalog.overridePinned")}</span>
+                        {:else if protocolOverride(model, provider.protocol).protocol === "own"}<span class="cell-sub">{t("catalog.override")}</span>{/if}
+                        {#if protocolOverride(model, provider.protocol).endpoint}<span class="cell-sub" title={t("catalog.customEndpointTip")}>{t("catalog.customEndpoint")}</span>{/if}
                       </div>
                     </td>
                     <td class="cell-nowrap fg-2">
@@ -984,6 +990,13 @@
                         <!-- A speech, image or embedding model says what it is for; vision and the window concern chat models. -->
                         <span>{model.effective.kind !== "chat" ? modelKindLabel(model.effective.kind) : model.effectiveVision ? t("slots.vision") : t("slots.textOnly")}</span>
                         {#if ISOLATED_MODEL_KINDS.includes(model.effective.kind)}<span class="cell-sub">{t("catalog.isolated")}</span>{/if}
+                        {#if modelTags(model).length}
+                          <span class="model-tags">
+                            {#each modelTags(model) as tag (tag)}
+                              <Badge tone={tag === "notWired" ? "warn" : "neutral"} title={tag === "notWired" ? t("mtag.notWiredTip") : undefined}>{t(MODEL_TAG_LABELS[tag])}</Badge>
+                            {/each}
+                          </span>
+                        {/if}
                         {#if model.effective.kind === "chat" || model.contextWindow !== null}
                           <span class="cell-sub"><span class="meta"><span>{model.contextWindow !== null ? t("catalog.window", { n: tokensShort(model.contextWindow) }) : t("catalog.windowDefault")}</span>{#if model.maxOutputTokens !== null && model.effective.kind === "chat"}<span>{t("catalog.maxOut", { n: tokensShort(model.maxOutputTokens) })}</span>{/if}</span></span>
                         {/if}
@@ -994,7 +1007,10 @@
                     <td class="cell-actions">
                       <div class="row-actions">
                         {@render testResult(key)}
-                        <button class="btn ghost sm" type="button" disabled={running(key)} aria-label={t("probe.testNamed", { name: model.modelId })} onclick={() => runTest(key, provider.id, model.modelId)}>{t("probe.test")}</button>
+                        <!-- Only a model a live test reaches gets the button: music and video are only checked in the listing, the others have no test. -->
+                        {#if modelTestMode(model) === "live"}
+                          <button class="btn ghost sm" type="button" disabled={running(key)} aria-label={t("probe.testNamed", { name: model.modelId })} onclick={() => runTest(key, provider.id, model.modelId)}>{t("probe.test")}</button>
+                        {/if}
                         <button class="btn ghost sm" type="button" aria-label={t("common.editNamed", { name: model.modelId })} onclick={() => (overlay = openOverlay("model", { provider, model }))}>{t("common.edit")}</button>
                         <button class="btn ghost sm danger" type="button" aria-label={t("common.deleteNamed", { name: model.modelId })} onclick={() => deleteModel(provider, model)}>{t("common.delete")}</button>
                       </div>
@@ -1058,6 +1074,7 @@
   .health-bar { background: var(--bg-subtle); }
   /* The last live test of a saved model: a small round mark that stays on the line of the model's name. */
   .model-line { flex-wrap: nowrap; }
+  .model-tags { display: flex; flex-wrap: wrap; gap: 4px; }
   .probe-mark { display: inline-grid; place-items: center; flex-shrink: 0; width: 16px; height: 16px; border-radius: var(--r-full); }
   .probe-mark.ok { background: var(--ok-soft); color: var(--ok-fg); }
   .probe-mark.bad { background: var(--danger-soft); color: var(--danger-fg); }
