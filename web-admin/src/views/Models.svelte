@@ -15,9 +15,9 @@
   import { none, open as openOverlay, type Overlay } from "../lib/overlay";
   import { createPoller } from "../lib/poller";
   import { latest } from "../lib/request-guard";
-  import type { CatalogStatus, Overview, Preset, Protocol, Provider, ProviderModel, ProvidersResponse, ProxyRouting, Slot, SlotName, TextSlotName } from "../lib/types";
+  import type { CatalogStatus, ModelRef, Overview, Preset, Protocol, Provider, ProviderModel, ProvidersResponse, ProxyRouting, Slot, SlotName, TextSlotName } from "../lib/types";
   import { confirmAction, toast } from "../lib/ui.svelte";
-  import { fitsSlot, isMultimodalSlot, modelKindLabel, MULTIMODAL_SLOT_ORDER, OPTIONAL_TEXT_SLOTS, protocolLabel, proxyModeLabel, slotHint, slotLabel, slotModelKind, SLOT_ORDER, usageErrorClassLabel } from "./labels";
+  import { fitsSlot, isMultimodalSlot, kindUncertain, modelKindLabel, MULTIMODAL_SLOT_ORDER, OPTIONAL_TEXT_SLOTS, protocolLabel, proxyModeLabel, slotHint, slotLabel, slotModelKind, SLOT_ORDER, usageErrorClassLabel } from "./labels";
   import ModelDrawer from "./models/ModelDrawer.svelte";
   import ProviderDrawer from "./models/ProviderDrawer.svelte";
   import FallbackDrawer from "./models/FallbackDrawer.svelte";
@@ -165,8 +165,15 @@
     return by && by !== name ? by : null;
   };
   const unserved = (name: SlotName) => (serving as Partial<Record<TextSlotName, SlotName | null>>)[name as TextSlotName] === null;
-  const byModel = $derived([...(overview?.usage7d.byModel ?? [])].sort((a, b) => b.calls - a.calls).slice(0, 8));
+  /** The busiest models open the usage table; the rest are one click away and counted on the button (OPS-01). */
+  const USAGE_TOP = 8;
+  let allUsage = $state(false);
+  const usageRows = $derived([...(overview?.usage7d.byModel ?? [])].sort((a, b) => b.calls - a.calls));
+  const byModel = $derived(allUsage ? usageRows : usageRows.slice(0, USAGE_TOP));
   const cooling = $derived((overview?.cooldowns ?? []).filter((c) => c.until > now));
+  const coolingOf = (providerId: string, modelId: string) => cooling.find((c) => c.target === providerId + "/" + modelId) ?? null;
+  /** What the last discovery run tried and what each candidate answered. */
+  const candidates = $derived(overview?.fallback?.candidates ?? []);
   /** Providers with an API key that is resting after a refusal or a rate limit (the others of that provider still work). */
   const restingKeys = $derived((overview?.keyCooldowns ?? []).filter((c) => c.until > now));
   const restingOf = (providerId: string) => restingKeys.find((c) => c.providerId === providerId) ?? null;
@@ -182,6 +189,23 @@
   const slotKindProblem = (slot: string, providerId: string, modelId: string) => {
     const model = providers.find((p) => p.id === providerId)?.models.find((m) => m.modelId === modelId);
     return model && !fitsSlot(model, slot) ? model.effective.kind : null;
+  };
+  /** OPS-02: a speech, image or embedding slot whose listed model has no known kind. */
+  const slotKindUnknown = (slot: string, providerId: string, modelId: string) => {
+    const model = providers.find((p) => p.id === providerId)?.models.find((m) => m.modelId === modelId);
+    return Boolean(model && kindUncertain(model, slot));
+  };
+  /**
+   * OPS-01: who answers while a slot's model rests. The slot's own backups come first, in their order; a text slot
+   * then falls back to the shared chain. Null when nothing is left to ask.
+   */
+  const backupNow = (slot: Slot): ModelRef | null => {
+    const free = (ref: ModelRef) => !coolingOf(ref.providerId, ref.modelId) && !providerOff(ref.providerId);
+    const own = (slot.fallbacks ?? []).find(free);
+    const shared = overview?.fallback;
+    if (own || isMultimodalSlot(slot.slot) || !shared || shared.mode === "off") return own ?? null;
+    const chain = [...(shared.modelId ? [{ providerId: shared.providerId ?? "", modelId: shared.modelId }] : []), ...shared.backups];
+    return chain.find(free) ?? null;
   };
 
   // Cooldowns end on their own: keep the list current while one is shown.
@@ -370,12 +394,26 @@
                   <div class="cell">
                     <ModelName provider={s.providerId} model={s.modelId} strong />
                     <span class="cell-sub">
-                      <span title={s.effectiveProtocol}>{s.effectiveProtocol ? protocolLabel(s.effectiveProtocol) : "—"}</span>
+                      <span title={s.effectiveProtocol}>{s.effectiveProtocol ? protocolLabel(s.effectiveProtocol, multimodal) : "—"}</span>
                       {#if !multimodal}<span>{s.supportsVision ? t("slots.vision") : t("slots.textOnly")}</span>{/if}
                     </span>
                     {#if providerOff(s.providerId)}<span><Badge tone="warn" dot>{t("slots.providerOff")}</Badge></span>{/if}
                     {#if slotKindProblem(row.name, s.providerId, s.modelId)}{@const kind = slotKindProblem(row.name, s.providerId, s.modelId)!}
                       <span><Badge tone="warn" dot title={t("slots.wrongKindTip", { wanted: modelKindLabel(slotModelKind(row.name)) })}>{t("slots.wrongKind", { kind: modelKindLabel(kind) })}</Badge></span>
+                    {/if}
+                    {#if slotKindUnknown(row.name, s.providerId, s.modelId)}
+                      <span><Badge tone="warn" dot title={t("slots.kindUnknownTip", { wanted: modelKindLabel(slotModelKind(row.name)) })}>{t("slots.kindUnknown")}</Badge></span>
+                    {/if}
+                    {#if coolingOf(s.providerId, s.modelId)}{@const rest = coolingOf(s.providerId, s.modelId)!}{@const backup = backupNow(s)}
+                      <span class="row wrap rest" title={datetimeFull(rest.until)}>
+                        <Badge tone="warn" dot>{t("slots.cooling", { when: relative(rest.until, now) })}</Badge>
+                        {#if rest.reason}<span class="fg-2 nowrap">{usageErrorClassLabel(rest.reason)}</span>{/if}
+                      </span>
+                      {#if backup}
+                        <span class="cell-sub slot-backup"><span class="nowrap">{t("slots.backupNow")}</span><ModelName provider={backup.providerId} model={backup.modelId} /></span>
+                      {:else}
+                        <span class="cell-sub">{t("slots.noBackupNow")}</span>
+                      {/if}
                     {/if}
                     {#if standIn(row.name)}{@const by = standIn(row.name)!}<span class="cell-sub">{t("slots.servedByNow", { slot: slotLabel(by) })}</span>{/if}
                     {@render testError("slot:" + row.name)}
@@ -481,7 +519,29 @@
             </dd>
           {/if}
         </dl>
-        {#if overview.fallback?.checkedAt}<div class="card-footer fg-2" title={datetimeFull(overview.fallback.checkedAt)}>{t("fb.checkedAt", { when: relative(overview.fallback.checkedAt, now) })}</div>{/if}
+        {#if candidates.length}
+          <div class="card-body fb-candidates">
+            <details class="manual">
+              <summary>{t("fb.candidates", { n: candidates.length })}</summary>
+              <div class="manual-body">
+                <p class="field-hint">{t("fb.candidatesHint")}</p>
+                <ul class="fb-candidate-list">
+                  {#each candidates as item (item.providerId + "/" + item.modelId)}
+                    <li>
+                      <span class="row wrap">
+                        <ModelName provider={item.providerId} model={item.modelId} />
+                        {#if item.training === true}<Badge tone="warn">{t("fb.candidateTrains")}</Badge>{:else if item.training === null}<Badge outline>{t("fb.candidateTrainingUnknown")}</Badge>{/if}
+                      </span>
+                      <span class="fg-2 break-anywhere">{item.result}</span>
+                    </li>
+                  {/each}
+                </ul>
+              </div>
+            </details>
+          </div>
+        {/if}
+        <!-- Only auto-discovery checks on its own: a pinned or disabled chain keeps no "last checked" worth showing. -->
+        {#if overview.fallback?.mode === "auto" && overview.fallback.checkedAt}<div class="card-footer fg-2" title={datetimeFull(overview.fallback.checkedAt)}>{t("fb.checkedAt", { when: relative(overview.fallback.checkedAt, now) })}</div>{/if}
       {:else}
         <Empty icon="alert" title={t("common.loadFailed")} />
       {/if}
@@ -489,8 +549,9 @@
   </Section>
 
   <Section title={t("usage.title")}>
-    <div class="card table-scroll">
+    <div class="card">
       {#if overview}
+        <div class="table-scroll">
         <table class="table">
           <thead><tr><th>{t("usage.col.model")}</th><th class="num">{t("usage.col.calls")}</th><th class="num">{t("usage.col.fail")}</th><th class="num">{t("usage.col.in")}</th><th class="num">{t("usage.col.out")}</th><th class="num">{t("usage.col.latency")}</th></tr></thead>
           <tbody>
@@ -509,6 +570,14 @@
             {/each}
           </tbody>
         </table>
+        </div>
+        {#if usageRows.length > USAGE_TOP}
+          <div class="card-footer">
+            <button class="btn sm" type="button" aria-expanded={allUsage} onclick={() => (allUsage = !allUsage)}>
+              {allUsage ? t("usage.showTop", { n: USAGE_TOP }) : t("usage.showAll", { n: usageRows.length })}
+            </button>
+          </div>
+        {/if}
       {:else}
         <Empty icon="alert" title={t("common.loadFailed")} />
       {/if}
@@ -569,10 +638,19 @@
                 {#each provider.models as model (model.modelId)}
                   {@const key = "m:" + provider.id + "/" + model.modelId}
                   <tr>
-                    <td class="cell-primary"><div class="cell"><span class="cell-title"><IdText text={model.modelId} mono={false} /></span>{#if model.displayName}<span class="cell-sub">{model.displayName}</span>{/if}{@render testError(key)}</div></td>
+                    <td class="cell-primary">
+                      <div class="cell">
+                        <span class="cell-title"><IdText text={model.modelId} mono={false} /></span>
+                        {#if model.displayName}<span class="cell-sub">{model.displayName}</span>{/if}
+                        {#if coolingOf(provider.id, model.modelId)}{@const rest = coolingOf(provider.id, model.modelId)!}
+                          <span><Badge tone="warn" dot title={datetimeFull(rest.until)}>{t("slots.cooling", { when: relative(rest.until, now) })}</Badge></span>
+                        {/if}
+                        {@render testError(key)}
+                      </div>
+                    </td>
                     <td class="cell-nowrap">
                       <div class="cell">
-                        <span class="fg-2" title={model.effectiveProtocol}>{protocolLabel(model.effectiveProtocol)}</span>
+                        <span class="fg-2" title={model.effectiveProtocol}>{protocolLabel(model.effectiveProtocol, model.effective.kind !== "chat")}</span>
                         {#if model.protocol}<span class="cell-sub">{t("catalog.override")}</span>{/if}
                       </div>
                     </td>
@@ -581,7 +659,7 @@
                         <!-- A speech, image or embedding model says what it is for; vision and the window concern chat models. -->
                         <span>{model.effective.kind !== "chat" ? modelKindLabel(model.effective.kind) : model.effectiveVision ? t("slots.vision") : t("slots.textOnly")}</span>
                         {#if model.effective.kind === "chat" || model.contextWindow !== null}
-                          <span class="cell-sub"><span class="meta"><span>{model.contextWindow !== null ? t("catalog.window", { n: tokensShort(model.contextWindow) }) : t("catalog.windowDefault")}</span>{#if model.maxOutputTokens !== null}<span>{t("catalog.maxOut", { n: tokensShort(model.maxOutputTokens) })}</span>{/if}</span></span>
+                          <span class="cell-sub"><span class="meta"><span>{model.contextWindow !== null ? t("catalog.window", { n: tokensShort(model.contextWindow) }) : t("catalog.windowDefault")}</span>{#if model.maxOutputTokens !== null && model.effective.kind === "chat"}<span>{t("catalog.maxOut", { n: tokensShort(model.maxOutputTokens) })}</span>{/if}</span></span>
                         {/if}
                         {#if model.tokenRatio !== null}<span class="cell-sub" title={t("catalog.ratioHint")}>{t("catalog.ratio", { ratio: model.tokenRatio.toFixed(2) })}</span>{/if}
                       </div>
@@ -630,3 +708,11 @@
 {:else if overlay.kind === "upstream"}
   <UpstreamPicker provider={overlay.provider} onclose={closeAndReload} />
 {/if}
+
+<style>
+  /* "Answered by" and the model on one line; the model clips first. */
+  .slot-backup { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .fb-candidates { border-top: var(--hairline) solid var(--border); padding-block: 12px; }
+  .fb-candidate-list { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+  .fb-candidate-list li { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; min-width: 0; font-size: var(--text-sm); line-height: var(--lh-sm); }
+</style>

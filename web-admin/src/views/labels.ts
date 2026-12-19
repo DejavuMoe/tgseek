@@ -1,7 +1,8 @@
 /** Shared labels and tones for states that several screens show. */
+import { relative } from "../lib/format";
 import { i18n, t, type Lang } from "../lib/i18n.svelte";
 import type {
-  ChannelState, Deprecation, GoalRunStatus, GoalRunTrigger, GoalStatus, JobStatus, LearningStatus, MultimodalSlotName, Retirement, SlotName,
+  ChannelState, Deprecation, GoalRunStatus, GoalRunTrigger, GoalStatus, JobStatus, KbEmbeddingStatus, LearningStatus, MultimodalSlotName, Retirement, SlotName,
 } from "../lib/types";
 import type { ChannelInstance, EffectiveCapabilities } from "../lib/types";
 
@@ -88,8 +89,19 @@ export function fitsSlot(model: { effective: Pick<EffectiveCapabilities, "kind" 
   const { kind, kindKnown } = model.effective;
   return !kindKnown || kind === slotModelKind(slot) || (slot === "stt" && model.effectiveProtocol === "gemini" && kind === "chat");
 }
-/** Readable name of a model API protocol; an unknown id shows as it is. */
-export function protocolLabel(protocol: string): string {
+/**
+ * OPS-02: a speech, image or embedding slot holding a model whose kind nobody knows. The service lets it through
+ * (the operator may know better than the catalog), so the console says the kind is unverified instead of staying silent.
+ */
+export function kindUncertain(model: { effective: Pick<EffectiveCapabilities, "kindKnown"> }, slot: string): boolean {
+  return slotModelKind(slot) !== "chat" && !model.effective.kindKnown;
+}
+/**
+ * Readable name of a model API protocol; an unknown id shows as it is. `media`: for a speech, image or embedding
+ * model, which an OpenAI-style provider serves from endpoints of their own, not from Chat Completions.
+ */
+export function protocolLabel(protocol: string, media = false): string {
+  if (media && (protocol === "openai" || protocol === "openai-responses")) return t("proto.openaiMedia");
   switch (protocol) {
     case "openai": return t("proto.openai");
     case "openai-responses": return t("proto.openai-responses");
@@ -254,6 +266,21 @@ export function kbImporterName(importer: { pluginId: string; id: string; name: s
 }
 export function kbImporterDescription(importer: { pluginId: string; id: string; description: string }): string {
   return importer.pluginId === "core" && importer.id === "mcp-resources" ? t("kbsrc.core.mcpResourcesHint") : importer.description;
+}
+
+/** What an answer without `embeddingStatus` (an older service) still says: a model in use, or none. */
+export function kbEmbedding(status: KbEmbeddingStatus | undefined, model: string | null): KbEmbeddingStatus {
+  return status ?? { state: model ? "ready" : "unconfigured", model, coolingUntil: null };
+}
+
+/** Why semantic search is not available right now, as one sentence; "" while it is (DEF-01). */
+export function kbEmbeddingNote(status: KbEmbeddingStatus): string {
+  switch (status.state) {
+    case "ready": return "";
+    case "cooling": return status.coolingUntil ? t("kbo.embedCooling", { when: relative(status.coolingUntil) }) : t("kbo.embedCoolingNoTime");
+    case "provider_disabled": return t("kbo.embedDisabled");
+    default: return t("kbo.noEmbedding");
+  }
 }
 
 export function kbSourceLabel(kind: string): string {
@@ -433,6 +460,23 @@ export function lessonSourceLabel(source: string): string {
     case "file": return t("lsn.source.file");
     default: return source;
   }
+}
+
+const LESSON_RETIRE_CODES = ["low-confidence", "merged", "replaced", "evicted", "removed", "undone", "forgotten", "unused", "corrected", "tool-changed", "contradicts", "source-reading"];
+/**
+ * DEF-06: why a learned change happened. The service stores a few fixed English codes there (the memory flush before
+ * a compaction, a lesson's retirement, the run that taught it); anything else is prose and is shown as it is.
+ */
+export function learningReasonLabel(reason: string): string {
+  const text = reason.trim();
+  if (text === "memory flush before compaction") return t("lrn.why.flush");
+  if (text === "reflection") return t("lrn.why.reflection");
+  if (LESSON_RETIRE_CODES.includes(text)) return lessonRetireLabel(text);
+  // `<kind> run "<title>"`, cut at 200 characters, so the closing quote may be missing.
+  const run = /^(job|goal|bg) run "([\s\S]*?)"?$/.exec(text);
+  if (!run) return reason;
+  const title = run[2]!;
+  return run[1] === "job" ? t("lrn.why.job", { title }) : run[1] === "goal" ? t("lrn.why.goal", { title }) : t("lrn.why.bg", { title });
 }
 
 export function lessonRetireLabel(reason: string | null | undefined): string {

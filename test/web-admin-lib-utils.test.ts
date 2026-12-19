@@ -20,6 +20,8 @@ interface FormatModule {
   bytes(n: number): string;
   size(n: number): string;
   list(items: string[], kind?: "and" | "or"): string;
+  codeList(items: readonly string[]): string;
+  plainSummary(markdown: string): string;
   joinList(parts: (string | undefined | false)[]): string;
   count(n: number | null | undefined): string;
   minutes(total: number): string;
@@ -174,6 +176,24 @@ describe("format", () => {
     const usageTrendHourly = hours.map((d) => ({ date: d.toISOString().slice(0, 16).replace("T", " "), calls: 0, tokens: 0, latencyMs: 0 }));
     expect(format.usageHours({ usageTrendHourly })).toEqual(hours);
   });
+  test("codeList parts terms with a separator, never with a conjunction (I18N-01)", () => {
+    withLang("zh-CN", () => {
+      expect(format.codeList(["gateway.discord.gg", "media.discordapp.net"])).toBe("gateway.discord.gg、media.discordapp.net");
+      expect(format.list(["gateway.discord.gg", "media.discordapp.net"])).toContain("和");
+    });
+    withLang("en", () => expect(format.codeList(["restock", "back in stock", "notify"])).toBe("restock, back in stock, notify"));
+    expect(format.codeList(["only"])).toBe("only");
+    expect(format.codeList([])).toBe("");
+  });
+
+  test("plainSummary keeps the words of a Markdown text and drops its marks (I18N-04 #3)", () => {
+    const text = "## 结论\n\n**没有找到** `web_search` 工具，~~已完成~~ *部分* 完成。\n\n- 见 [发布页](https://example.com/a_(b))\n1. snake_case_name 保持原样\n> 引用\n\n---\n```sh\nls -la\n```";
+    expect(format.plainSummary(text)).toBe("结论 没有找到 web_search 工具，已完成 部分 完成。 见 发布页 snake_case_name 保持原样 引用 ls -la");
+    expect(format.plainSummary("2 * 3 * 4 = 24, a_b and __init__ stay")).toBe("2 * 3 * 4 = 24, a_b and init stay");
+    expect(format.plainSummary("plain text")).toBe("plain text");
+    expect(format.plainSummary("")).toBe("");
+  });
+
   test("joinList parts facts with the language's separator and leaves empty parts out", () => {
     withLang("en", () => expect(format.joinList(["a", undefined, "b", false, "", "c"])).toBe(["a", "b", "c"].join(EN["common.sep"])));
     withLang("zh-CN", () => expect(format.joinList(["a", "b"])).toBe("a" + ZH["common.sep"] + "b"));
@@ -266,6 +286,17 @@ describe("format", () => {
       expect(format.cronText("0 8 15 * *")).toBe("每月 15 日 08:00");
       expect(format.cronText("0 8 * * 1,3")).toContain("08:00");
     });
+    // I18N-04 #6: only some hours of the day, as a list of hours and ranges.
+    withLang("zh-CN", () => {
+      expect(format.cronText("*/15 23,0-7 * * *")).toBe("每 15 分钟（23、0–7 时）");
+      expect(format.cronText("0 9-18 * * *")).toBe("每小时整点（9–18 时）");
+      expect(format.cronText("30 9,18 * * *")).toBe("每小时第 30 分（9、18 时）");
+    });
+    withLang("en", () => {
+      expect(format.cronText("*/15 23,0-7 * * *")).toBe("Every 15 minutes (hours 23, 0–7)");
+      expect(format.cronText("*/15 9 * * *")).toBe("Every 15 minutes (hours 9)");
+    });
+    for (const odd of ["*/15 24 * * *", "*/15 7-7 * * *", "*/15 9-5 * * *", "*/15 */2 * * *", "0 9-18 * * 1"]) expect(format.cronText(odd)).toBe("");
     expect(format.cronText("0 8 * 1 *")).toBe("");
     expect(format.cronText("bad")).toBe("");
     expect(format.cronText("0 8 1 * 1")).toBe("");

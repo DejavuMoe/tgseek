@@ -4,12 +4,14 @@
   import Setting from "../../components/Setting.svelte";
   import Switch from "../../components/Switch.svelte";
   import { errorText, learningApi, learningUnavailable } from "../../lib/api";
+  import { sentences } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import type { LearningChatView } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
 
   /** One conversation's own learning switch: off means nothing new is learned from it; what was learned stays in use. */
-  let { scopeKey, onclose, onsaved }: { scopeKey: string; onclose: () => void; onsaved: () => void } = $props();
+  /** `scopeLabel`: the conversation as the operator knows it, named under the title (DEF-13). */
+  let { scopeKey, scopeLabel = "", onclose, onsaved }: { scopeKey: string; scopeLabel?: string; onclose: () => void; onsaved: () => void } = $props();
 
   let view = $state<LearningChatView | null>(null);
   let enabled = $state(true);
@@ -50,7 +52,7 @@
   }
 </script>
 
-<Drawer title={t("lchat.title")} subtitle={t("lchat.sub")} {dirty} {busy} {onclose}>
+<Drawer title={t("lchat.title")} subtitle={sentences(scopeLabel ? t("chat.subject", { name: scopeLabel }) : "", t("lchat.sub"))} {dirty} {busy} {onclose}>
   <form id="lchat-form" class="form" onsubmit={save}>
     {#if unavailable}
       <Notice><span>{t("lrn.unavailable")}</span></Notice>

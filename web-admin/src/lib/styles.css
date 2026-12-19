@@ -513,6 +513,7 @@ a.btn { text-decoration: none; }
 .select-value.placeholder { color: var(--fg-placeholder); }
 .select.sm .select-trigger { height: var(--h-sm); }
 .select.w-category { width: 132px; flex-shrink: 0; }
+.select.w-status { width: 176px; flex-shrink: 0; }
 /* A menu opens under the pointer and is there at once. */
 .select-menu {
   position: absolute; z-index: 30; top: calc(100% + 4px); left: 0; right: 0;

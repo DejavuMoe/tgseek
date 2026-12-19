@@ -2320,6 +2320,14 @@ test("plugin and marketplace REST contract: review, approval, install, hot upgra
   expect(vault.resolveForPlugin("shared-key", "demo").value).toBe("sk-du100-value");
   expect(() => vault.resolveForPlugin("shared-key", "from-url")).toThrow();
   expect(await json("secrets/shared-key/prune", "POST")).toMatchObject({ removed: [] });
+  // OPS-03: a consumer that exists but never reads this kind (the demo plugin declares no secret kind) is removed
+  // only when the operator names it; a name that is not refused (every template, an unknown one) removes nothing.
+  expect(await json("secrets/shared-key/prune", "POST", { refused: ["*", "plugin:ghost"] })).toMatchObject({ removed: [] });
+  expect(await json("secrets/shared-key/prune", "POST", { refused: ["plugin:demo", "*"] })).toMatchObject({
+    removed: ["plugin:demo"], secret: { allowedConsumers: ["tool:demo_version", "*"], description: "kept", headerHint: "X-Key" },
+  });
+  expect(() => vault.resolveForPlugin("shared-key", "demo")).toThrow();
+  expect((await refused("secrets/shared-key/prune", "POST", { includeRefused: true }))[0]).toBe(400);
   expect((await refused("secrets/nope/prune", "POST"))[0]).toBe(404);
   expect(await refused("plugins/compiled-test", "DELETE")).toEqual([404, "PLUGIN_NOT_INSTALLED"]);
   expect((await json<{ plugins: PluginView[] }>("plugins")).plugins.map((plugin) => plugin.id)).toEqual(["compiled-test", "demo"]);
@@ -2634,8 +2642,13 @@ describe("v0.6.0 context and session APIs", () => {
     expect(scopes.map((s) => [s.scopeKey, s.turns, s.title]).sort()).toEqual([[chat.scopeKey, 3, "Ops"], [other.scopeKey, 1, "Other"]].sort());
 
     const route = `sessions?scope=${encodeURIComponent(chat.scopeKey)}`;
-    const first = await (await browser.call(`${route}&limit=2`)).json() as { turns: Array<{ laneKey: string; events: Array<Record<string, unknown>> }>; nextBefore: number | null };
+    const first = await (await browser.call(`${route}&limit=2`)).json() as { turns: Array<{ laneKey: string; callerId: string; callerName: string | null; events: Array<Record<string, unknown>> }>; nextBefore: number | null };
     expect(first.turns.map((turn) => turn.laneKey)).toEqual(["lane-a", "lane-b"]);
+    // DEF-08: the caller is named once the people directory knows them on that channel; until then only the id is there.
+    expect(first.turns.map((turn) => [turn.callerId, turn.callerName])).toEqual([["7", null], ["7", null]]);
+    if (!repos.channels.get(INSTANCE)) repos.channels.create({ id: INSTANCE, platform: PLATFORM, pluginId: "channel-fake", name: "Main", enabled: true, config: {} });
+    repos.acl.upsertUser({ platform: PLATFORM, userId: "7", displayName: "Ann", username: "ann", isBot: false });
+    expect(((await (await browser.call(`${route}&limit=1`)).json()) as typeof first).turns[0]).toMatchObject({ callerId: "7", callerName: "Ann" });
     expect(first.turns[0]!.events.map((e) => e.kind)).toEqual(["user", "tool_call", "tool_result", "assistant"]);
     expect(first.turns[0]!.events[2]).toMatchObject({ toolName: "web_fetch_clean", content: "page body", isError: false });
     expect(first.nextBefore).toEqual(expect.any(Number));

@@ -57,6 +57,8 @@ export interface Overview {
     providerId: string | null; modelId: string | null;
     backups: Array<{ providerId: string; modelId: string }>;
     checkedAt: number | null; selectedAt: number | null; note: string;
+    /** What the last discovery run tried, in order; `result` is the probe's outcome with secrets masked. */
+    candidates?: Array<{ providerId: string; modelId: string; training: boolean | null; result: string }>;
   };
   cooldowns: Array<Cooldown & { target: string }>;
   usageByChat?: ChatSpend[];
@@ -495,7 +497,12 @@ export interface SessionEvent {
   /** A tool result: how long the tool ran. A reply: how long the whole turn took. */
   ms?: number;
 }
-export interface SessionTurn { turnId: string; laneKey: string; callerId: string; startedAt: number; events: SessionEvent[]; toolAudit?: ToolAudit | null }
+export interface SessionTurn {
+  turnId: string; laneKey: string; callerId: string;
+  /** The name the caller is known by, when the bot has seen one. */
+  callerName?: string | null;
+  startedAt: number; events: SessionEvent[]; toolAudit?: ToolAudit | null;
+}
 export type SandboxMode = "off" | "owner_dm" | "owner_anywhere";
 export type LearningMode = "auto" | "confirm" | "off";
 /** One mode per kind of learned item: never, only after an owner approves, or at once (with an undo). */
@@ -619,7 +626,11 @@ export interface Lesson {
   retiredAt: number | null; retiredReason: LessonRetireReason | null; supersededBy: number | null;
 }
 export interface LessonScope { scopeKey: string; live: number; retired: number }
-export interface LessonsResponse { lessons: Lesson[]; scopes: LessonScope[]; caps: Record<LessonKind, number>; nextBefore: number | null }
+export interface LessonsResponse {
+  lessons: Lesson[]; scopes: LessonScope[]; caps: Record<LessonKind, number>; nextBefore: number | null;
+  /** How many lessons of each reach the scope and view hold in all; a page carries only the newest. */
+  kindCounts?: Partial<Record<LessonKind, number>>;
+}
 
 export interface LearningModes {
   factLearningMode: LearnMode; lessonLearningMode: LearnMode; preferenceLearningMode: LearnMode; learningMode: LearningMode;
@@ -656,14 +667,24 @@ export interface KbDocument {
   createdAt: number; updatedAt: number; indexedAt: number | null;
 }
 export interface KbCoverage { chunks: number; embedded: number }
+/**
+ * Why semantic search works or does not: `cooling` is a model resting after a failure (asked again at
+ * `coolingUntil`), `provider_disabled` a model whose provider is switched off, `unconfigured` no model at all.
+ */
+export interface KbEmbeddingStatus {
+  state: "ready" | "cooling" | "provider_disabled" | "unconfigured";
+  model: string | null; coolingUntil: number | null;
+}
 /** A shared (`global`) document or folder (ending in `/`) one conversation may read. */
 export interface KbBinding { id?: number; path: string; scopeKey: string; createdBy?: string; createdAt?: number }
 export interface KbDocumentsResponse {
   documents: KbDocument[]; coverage: KbCoverage; embeddingModel: string | null; bindings: KbBinding[];
+  embeddingStatus?: KbEmbeddingStatus;
 }
 export interface KbOverview {
   scopes: Array<{ scopeKey: string; documents: number } & KbCoverage>;
   chunks: number; maxChunks: number | null; embeddingModel: string | null; indexing: boolean;
+  embeddingStatus?: KbEmbeddingStatus;
   /** What one conversation's knowledge base may hold; the global one is bounded by `maxChunks` alone. */
   conversationMaxChunks?: number | null;
 }

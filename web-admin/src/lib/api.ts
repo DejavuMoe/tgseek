@@ -1,7 +1,7 @@
 /** Same-origin JSON client: session cookie + CSRF header, 401 drops back to the login screen. */
 import { i18n, t, type Key } from "./i18n.svelte";
 import type {
-  KbAnswerMode, KbBinding, KbChatView, KbChunk, KbCoverage, KbDocument, KbDocumentsResponse, KbImportResult, KbOverview, KbSearchHit,
+  KbAnswerMode, KbBinding, KbChatView, KbChunk, KbCoverage, KbDocument, KbDocumentsResponse, KbEmbeddingStatus, KbImportResult, KbOverview, KbSearchHit,
   KnowledgeNote, LearningChatView, LearningEvent, LearningEventsResponse, LearningKind, LearningOverview, LearningStatus, Lesson, LessonKind,
   KbSourcesResponse, KbSourceStats, KbSourceView, LessonsResponse, PluginDevStatus, PluginRuntimeView,
 } from "./types";
@@ -267,7 +267,7 @@ export const kbApi = {
     uploadRaw<KbImportResult>("kb/import?" + query({ scope, filename: file.name, path }), file, file.type || "application/octet-stream"),
   importUrl: (scope: string, url: string, path?: string) => api<KbImportResult>("kb/import-url", "POST", { scope, url, ...(path ? { path } : {}) }),
   search: (input: { scope: string; query: string; limit?: number; threshold?: number; asOwner?: boolean; related?: boolean }) =>
-    api<{ embeddingModel: string | null; hits: KbSearchHit[] }>("kb/search", "POST", input),
+    api<{ embeddingModel: string | null; embeddingStatus?: KbEmbeddingStatus; hits: KbSearchHit[] }>("kb/search", "POST", input),
   bindings: (path?: string) => api<{ bindings: KbBinding[] }>("kb/bindings" + (path === undefined ? "" : "?" + query({ path }))),
   bind: (path: string, scope: string) => api<{ created: boolean; bindings: KbBinding[] }>("kb/bindings", "POST", { path, scope }),
   unbind: (path: string, scope: string) => api("kb/bindings?" + query({ path, scope }), "DELETE"),

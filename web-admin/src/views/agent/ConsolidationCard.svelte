@@ -1,6 +1,8 @@
 <script lang="ts" module>
   /** Id of the manual run in progress; it outlives the card, which is re-created when the operator switches chats. */
   let tracked = "";
+  /** Whether the operator left the card open; it is closed at first, so the list below it gets the room (DEF-04). */
+  let keptOpen = false;
 </script>
 
 <script lang="ts">
@@ -21,8 +23,13 @@
   /**
    * Scope statistics and the manual "tidy now" action; `scopeKey` limits both to one chat.
    * `revision`: the list below changed (added, pinned, deleted), so the statistics reload.
+   * `globalPinMax`: the card sits above the global rules (how many pinned ones apply at a time). Its closed row then
+   * counts those rules, while the figures inside stay those of every chat, which is what a run from here tidies.
    */
-  let { scopeKey, revision = 0, ondone }: { scopeKey?: string; revision?: number; ondone?: () => void } = $props();
+  let { scopeKey, globalPinMax, revision = 0, ondone }: { scopeKey?: string; globalPinMax?: number; revision?: number; ondone?: () => void } = $props();
+
+  let expanded = $state(keptOpen || tracked !== "");
+  $effect(() => { keptOpen = expanded; });
 
   let stats = $state<ScopeStats[] | null>(null);
   let statsError = $state("");
@@ -89,6 +96,14 @@
     ];
   });
 
+  /** The closed row: what this view holds, in one line. */
+  const summary = $derived.by(() => {
+    if (!stats) return statsError ? "" : t("common.loading");
+    if (globalPinMax === undefined) return t("cons.sumOne", { active: compact(totals.active), pinned: compact(totals.pinned), pending: compact(totals.unreviewed) });
+    const rules = stats.find((item) => item.scopeKey === "global");
+    return t("cons.sumGlobal", { rules: compact(rules?.active ?? 0), pinned: compact(rules?.pinned ?? 0), max: globalPinMax });
+  });
+
   const running = $derived(isRunning(cons));
   /** The run shown under the bar: the one followed, or the one that just ended. */
   const run = $derived<ConsolidationRun | null>(cons.s === "tracking" ? cons.run : cons.s === "finished" ? cons.run : null);
@@ -147,10 +162,15 @@
   }
 </script>
 
-<div class="card consolidate">
-  <div class="card-band">
+<details class="card consolidate" bind:open={expanded}>
+  <summary class="consolidate-head">
     <span class="band-title"><Icon name="sparkles" size={14} />{t("cons.title")}</span>
+    <span class="consolidate-sum">{summary}</span>
+    {#if running}<Badge tone="accent" dot>{t("cons.runningBadge")}</Badge>{/if}
+  </summary>
+  <div class="card-band">
     <span>{scopeKey ? t("cons.scopeOne") : t("cons.scopeAll")}</span>
+    {#if !scopeKey}<Badge>{t("cons.allChats")}</Badge>{/if}
   </div>
   {#if statsError}<p class="consolidate-result danger-fg" role="alert"><Icon name="alert" size={14} />{t("common.loadFailedWith", { error: statsError })}</p>{/if}
   <Stats {items} />
@@ -159,7 +179,7 @@
       options={[{ value: "deterministic", label: t("cons.mode.deterministic") }, { value: "full", label: t("cons.mode.full") }]} />
     <span class="consolidate-hint grow">{mode === "full" ? t("cons.hint.full") : t("cons.hint.deterministic")}</span>
     <button class="btn primary sm" type="button" disabled={running} onclick={start}>
-      {#if running}<span class="spin"><Icon name="loader" size={14} /></span>{t("cons.running")}{:else}<Icon name="sparkles" size={14} />{t("cons.run")}{/if}
+      {#if running}<span class="spin"><Icon name="loader" size={14} /></span>{t("cons.running")}{:else}<Icon name="sparkles" size={14} />{scopeKey ? t("cons.run") : t("cons.runAll")}{/if}
     </button>
   </div>
   {#if error}
@@ -186,4 +206,10 @@
       {/if}
     </div>
   {/if}
-</div>
+</details>
+
+<style>
+  .consolidate-head { flex-wrap: wrap; gap: 4px 12px; min-height: var(--h-lg); padding: 6px 12px 6px 20px; font-size: var(--text-sm); line-height: var(--lh-sm); color: var(--fg-2); }
+  .consolidate[open] > .consolidate-head { border-bottom: var(--hairline) solid var(--border); }
+  .consolidate-sum { flex: 1 1 200px; min-width: 0; overflow-wrap: anywhere; }
+</style>
