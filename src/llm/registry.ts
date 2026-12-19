@@ -447,8 +447,9 @@ export class LlmRegistry implements LlmClient {
     if (!slot) return null;
     const provider = this.repos.providers.get(slot.providerId);
     if (!provider?.enabled || this.repos.providers.getModel(provider.id, slot.modelId)?.enabled === false) return null;
-    const caps = this.capabilities(provider, slot.modelId);
-    return { provider, modelId: slot.modelId, timeoutMs: slot.timeoutMs, priceIn: caps.priceIn, priceCached: caps.priceCached };
+    const effective = this.effectiveProvider(provider, slot.modelId);
+    const caps = this.capabilities(effective, slot.modelId);
+    return { provider: effective, modelId: slot.modelId, timeoutMs: slot.timeoutMs, priceIn: caps.priceIn, priceCached: caps.priceCached };
   }
 
   resolve(slot: ModelSlotName): ResolvedTarget {
