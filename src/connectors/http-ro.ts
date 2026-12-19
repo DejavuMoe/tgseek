@@ -422,6 +422,12 @@ export class ReadOnlyHttpClient {
     return this.#egress().proxy !== undefined;
   }
 
+  /** Host only. Media sockets follow the same live webAndPlugins policy as plugin HTTP. */
+  mediaSocketRoute() {
+    const { proxy, unavailable, directAccess } = this.#egress();
+    return { proxy, unavailable, directAccess };
+  }
+
   /**
    * GET/HEAD a JSON resource. HTTP error statuses are returned (`ok: false`),
    * not thrown; policy, transport and size failures throw.
