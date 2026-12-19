@@ -2,7 +2,7 @@
 
 [English](../spec.md) | 简体中文
 
-* **规范版本**：`v3.6.0`——对应 tgseek `v0.6.x`，当前发布版 `v0.6.23`（见 [roadmap.md](roadmap.md)）
+* **规范版本**：`v3.6.0`——对应 tgseek `v0.6.x`，当前发布版 `v0.6.24`（见 [roadmap.md](roadmap.md)）
 * **运行时**：Bun `1.4.5` 上的 TypeScript，以 `bun build --target=bun` 打包产物（`dist/index.js`）发布；`bun:sqlite`，WAL 模式
 * **容器**：构建阶段 `jdxcode/mise:<version>-debian`（运行在 `$BUILDPLATFORM`）→ 运行阶段 `debian:13-slim`，用户 `tgseek`（`10001:10001`）
 * **发布**：`ghcr.io/dejavumoe/tgseek`（`linux/amd64`、`linux/arm64`），每个 GitHub Release 附带运行时打包产物归档
@@ -405,6 +405,9 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 ### 10.1 模型网关（`src/llm/`）
 
 - **槽位**：`chat`（对话与工具）、`guard`（验证题目）、`digest`（摘要）、`planner`（结构化推理与 Playbook 研判）、`fast`（低成本的后台工作：记忆提取与写入判断、工作记录摘要）和 `agent`（后台任务与目标），各自绑定服务商、模型、温度、最大 token 和超时，经两步探测（推理 + 工具调用）后切换。槽位的 `reasoningEffort` 是它的调用的默认值；会话可以带自己的值（`ChatConfig.reasoningEffort`，由 `/think` 设置），对话回合把它作为请求字段 `reasoningEffort` 发出，取代槽位的值。只有 `chat` 是必需的：对空槽位、或其服务商已关闭的槽位的请求，由第一个可用的替补按该槽位自己的设置处理（`SLOT_FALLBACKS`：`fast` → `digest` → `guard` → `chat`；`agent` → `planner` → `chat`；`digest` 和 `planner` → `chat`）。除 `chat` 外每个槽位都可以清除（`DELETE /api/llm/slots/<slot>`）；`GET /api/providers` 返回 `serving`，即每个文本槽位当前实际由哪个槽位应答。
+- **决策槽位**（自 `v0.6.24` 起可选）。通过 `PUT /api/llm/slots/decision` 设置服务商、模型和超时。界面不提供采样或备用模型设置。运行时优先使用单个模型的协议和基础地址。对 `openai` 和 `openai-responses`，`DecisionClient` 向 OpenAI Decisions API（基础地址为 `/v1` 时请求 `POST /v1/decisions`）发送 `model`、`input` 和具名的 `questions`（`predicate`、`choice` 或 `score`），校验 `answers` 并分别计量新输入和缓存输入。首帖广告审查、资料检查、群自助承诺检查和记忆写入判断可使用该槽位。留空时沿用原有检查。收到 HTTP 404、405 或 501 时退回结构化输出，30 分钟内跳过该服务商的原生决策接口。判定结果格式错误时不再请求第二次判断。对允许调整采样的文本模型，单次调用可用 `temperature` 零值覆盖槽位默认值。
+- **模型发现**。`GET /api/providers/<id>/models` 返回已保存模型、上游列表和缺失项 `removedSaved`。根据 Gemini 和 Anthropic 游标最多读取 5 页、2,000 个不同模型。达到任一上限时，删除前应向服务商核实缺失项。选择器按系列折叠日期快照，支持按十种类型筛选（`chat`、`decision`、`embedding`、`stt`、`tts`、`image`、`music`、`video`、`realtime`、`moderation`）。可在模型抽屉中手动覆盖类型和视觉、工具调用等能力。模型类型本身不会创建槽位。
+- **批量操作**。在 `/api/providers/<id>/models` 下，`POST …/batch` 接收 `models`，`DELETE …/batch` 接收 `modelIds`，每次最多 200 项。删除时通过 `skippedInUse` 返回槽位引用的主模型和备用模型。`POST …/probe-batch` 每次接收最多 30 个不同的 `modelIds`，并发数为 3。默认只实测对话、嵌入和决策模型。决策探测发送一道判断题，不启用替补。设置 `includeExpensive: true` 后允许执行可能收费的图片、转写和语音合成测试。音乐和视频始终只查列表。实时和审核类型返回 `unsupported`。列表中存在模型无法证明它能正常工作。
 - **结构化输出**（`structured.ts`）：`generateStructured` 要求返回 JSON 对象，用 zod 校验；答案无法解析时，带着校验错误再请求一次。记忆提取、写入判断、整理、工作记录摘要和复盘都使用它。
 - **协议**：`openai`（Chat Completions，推理模型 token 预算）、`openai-responses`（推理回放、缓存 token）、`anthropic`（工具循环中保留 thinking 块）、`gemini`。**预设**：`opencode-go`、`openai`、`openai-responses`、`anthropic`、`gemini`、`openrouter`、`deepseek`、`xai`、`groq`、`ollama`。`provider_models` 保存按模型的协议、地址和视觉能力覆盖、模型的上下文窗口和输出上限，以及学到的 token 比例（§6.8）。
 - **免费备用链**：启动时和每天扫描支持工具调用的免费模型，探测后保留最多三个备用；会用请求做训练的模型默认被排除，除非运维人员允许（`allowTraining`，默认关闭）；网络错误、超时和服务端错误会切换到备用。每个失败的模型（包括备用）各自冷却（`cooldownFor`）：供应商说了等多久就等多久（`Retry-After`，或错误文本里“resets in 2h 18m”这样的时间，再加 30 秒，最长 24 小时）；没说时，401/402/403/429 冷却 10 分钟，供应商账户不允许使用“会用请求数据训练”的模型时冷却 6 小时，其他情况 1 分钟；只是拒绝了某一次请求（400、413、422，或模型读不了的文档）不会让任何模型冷却。请求、“回答的模型能读什么”的判断和机器人的自述共用同一个顺序（`attemptOrder`）：能回答的模型按配置顺序先问；冷却不超过 10 分钟的作为最后手段，供应商给出了更晚时间的模型在此之前不再询问，除非已无其他模型可用。账户不允许使用的备用模型会在下一次自动发现时被移除，不再保留。手动模式下，运维人员可以设定一条最多 5 个模型的有序链路（控制台，或 `sys_fallback_manage` 的 `models`）；链路里新加入的模型先经过探测，探测失败则已保存的链路不变，请求按顺序依次尝试。

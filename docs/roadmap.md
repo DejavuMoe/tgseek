@@ -2,7 +2,7 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `v0.6.23` released on `master`, schema `v15` (`tgseek.sqlite`; `v15` adds `spam_review_messages` for the first-post spam review; `v0.6.23` adds no migration). `@tgseek/sdk` and `create-tgseek-plugin` are at `2.7.0` (§4.1). The official plugins live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins); its `marketplace.json` lists their versions.
+> **Current baseline**: `v0.6.24` released on `master`, schema `v15` (`tgseek.sqlite`; `v15` adds `spam_review_messages` for the first-post spam review; `v0.6.24` adds no migration). `@tgseek/sdk` and `create-tgseek-plugin` are at `2.7.0` (§4.1). The official plugins live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins); its `marketplace.json` lists their versions.
 >
 > **Checks every release passes**: `pnpm run build:ui` · `pnpm run typecheck` · `pnpm test` · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run release:check` · in `plugins/`: `bun test` and `build-plugins.ts --check`.
 >
@@ -443,11 +443,11 @@ DU-108 to DU-112 and DU-114 are built and covered by tests on real processes wit
 
 Confirmed by the maintainer on 2026-12-19 with decisions 1A to 5A. Three releases, each with its own review and regression tests; only the second one migrates.
 
-- [ ] **Phase 1 · `v0.6.24` · provider management (no migration).**
-  - Fix model classification: `familyRow`, `nameSaysVision` and the full `ModelKind`, so a model is filed under what it does.
-  - Page through `/models` and drop the 200-model cap.
-  - `UpstreamPicker`: batch import, search and filters, a collapsed view of dated snapshots, a diff of models the provider removed, and a safe batch probe (2A: a real probe by default only for text, embedding and decision models).
-  - `POST /v1/decisions` (`gpt-6-luna`) behind one `DecisionClient` that falls back gracefully when the endpoint is missing.
+- [x] **Phase 1 · `v0.6.24` · provider management (no migration).**
+  - Classify models by ten `ModelKind` values, with corrected family and vision detection and manual overrides.
+  - Page through `/models` for up to five pages and 2,000 models, lifting the old limit of 200.
+  - Search, filter and fold dated snapshots in `UpstreamPicker`, import a selection, review missing entries and remove models in batches. Under decision 2A the default batch check runs live probes only for chat, embedding and decision models.
+  - The optional `decision` slot uses `DecisionClient` for `POST /v1/decisions` and falls back to structured classification when the endpoint is missing.
 - [ ] **Phase 2 · `v0.6.25` · media sessions (additive schema `v16`).**
   - `endpoint_caps_json`: a matrix of the sub-protocols a provider serves, filled by an automatic probe; `capabilities_json` per model.
   - A `media_sessions` table, so a reply to a generated picture or clip edits it over several turns.
