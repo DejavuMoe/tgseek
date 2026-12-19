@@ -106,11 +106,22 @@ function wavDuration(bytes: Buffer): number | undefined {
     if (offset + size > end) return;
     if (id === "fmt " && bytesPerSecond === undefined) {
       if (size < 16) return;
+      let audioFormat = bytes.readUInt16LE(offset);
+      if (audioFormat === 0xfffe) {
+        if (size < 40) return;
+        const guid = bytes.toString("hex", offset + 24, offset + 40);
+        if (guid === "0100000000001000800000aa00389b71") audioFormat = 1;
+        else if (guid === "0300000000001000800000aa00389b71") audioFormat = 3;
+        else return;
+      }
       const channels = bytes.readUInt16LE(offset + 2);
       const sampleRate = bytes.readUInt32LE(offset + 4);
       const byteRate = bytes.readUInt32LE(offset + 8);
       const blockAlign = bytes.readUInt16LE(offset + 12);
-      if (!channels || !sampleRate || !blockAlign || byteRate !== sampleRate * blockAlign) return;
+      const bitsPerSample = bytes.readUInt16LE(offset + 14);
+      const supportedBits = audioFormat === 1 ? [8, 16, 24, 32] : audioFormat === 3 ? [32, 64] : [];
+      if (!supportedBits.includes(bitsPerSample) || !channels || !sampleRate
+        || blockAlign !== channels * (bitsPerSample / 8) || byteRate !== sampleRate * blockAlign) return;
       bytesPerSecond = sampleRate * blockAlign;
     }
     if (id === "data" && dataSize === undefined) dataSize = size;

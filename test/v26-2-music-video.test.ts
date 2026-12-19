@@ -192,23 +192,31 @@ test("instrumental input rejects invalid magic, mismatches, excess size and out-
   expect(seen).toHaveLength(1);
 });
 
-function wavFile(seconds: number) {
-  const size = seconds * 8000;
-  const bytes = Buffer.alloc(54 + size);
+function wavFile(seconds: number, format = 1, bits = 8, extensible = false) {
+  const blockAlign = bits / 8;
+  const size = seconds * 8000 * blockAlign;
+  const fmtSize = extensible ? 40 : 16;
+  const bytes = Buffer.alloc(30 + fmtSize + 8 + size);
   bytes.write("RIFF");
   bytes.writeUInt32LE(bytes.length - 8, 4);
   bytes.write("WAVEJUNK", 8);
   bytes.writeUInt32LE(1, 16); // One byte of metadata plus the RIFF alignment byte.
   bytes.write("fmt ", 22);
-  bytes.writeUInt32LE(16, 26);
-  bytes.writeUInt16LE(1, 30);
+  bytes.writeUInt32LE(fmtSize, 26);
+  bytes.writeUInt16LE(extensible ? 0xfffe : format, 30);
   bytes.writeUInt16LE(1, 32);
   bytes.writeUInt32LE(8000, 34);
-  bytes.writeUInt32LE(8000, 38);
-  bytes.writeUInt16LE(1, 42);
-  bytes.writeUInt16LE(8, 44);
-  bytes.write("data", 46);
-  bytes.writeUInt32LE(size, 50);
+  bytes.writeUInt32LE(8000 * blockAlign, 38);
+  bytes.writeUInt16LE(blockAlign, 42);
+  bytes.writeUInt16LE(bits, 44);
+  if (extensible) {
+    bytes.writeUInt16LE(22, 46);
+    bytes.writeUInt16LE(bits, 48);
+    bytes.writeUInt32LE(format, 54);
+    bytes.write("00001000800000aa00389b71", 58, "hex");
+  }
+  bytes.write("data", 30 + fmtSize);
+  bytes.writeUInt32LE(size, 34 + fmtSize);
   return bytes;
 }
 
@@ -279,6 +287,38 @@ test("a forged WAV byte rate cannot shrink 1000 seconds to five", async () => {
   const referenceAudio = { mimeType: "audio/wav", base64: bytes.toString("base64") };
   await expect(multimodal.generateMusic("test", { referenceAudio })).rejects.toThrow("duration");
   expect(seen).toHaveLength(0);
+});
+
+test("a forged block alignment and matching byte rate cannot shrink 8-bit mono PCM to five seconds", async () => {
+  const { multimodal, seen } = fixture();
+  const bytes = wavFile(1000);
+  bytes.writeUInt16LE(200, 42);
+  bytes.writeUInt32LE(1_600_000, 38);
+  const referenceAudio = { mimeType: "audio/wav", base64: bytes.toString("base64") };
+  await expect(multimodal.generateMusic("test", { referenceAudio })).rejects.toThrow("duration");
+  expect(seen).toHaveLength(0);
+});
+
+test("WAV rejects IMA ADPCM, invalid sample widths and unknown or incomplete extensible subformats", async () => {
+  const { multimodal, seen } = fixture();
+  const unknown = wavFile(5, 1, 16, true);
+  unknown[69] = 0;
+  for (const bytes of [wavFile(5, 0x11), wavFile(5, 1, 64), wavFile(5, 3, 16), wavFile(5, 0xfffe), unknown]) {
+    const referenceAudio = { mimeType: "audio/wav", base64: bytes.toString("base64") };
+    await expect(multimodal.generateMusic("test", { referenceAudio })).rejects.toThrow("duration");
+  }
+  expect(seen).toHaveLength(0);
+});
+
+test("standard and extensible PCM and float WAV accept five seconds at supported sample widths", async () => {
+  const { multimodal, seen } = fixture();
+  for (const extensible of [false, true]) {
+    for (const [format, bits] of [[1, 8], [1, 16], [1, 24], [1, 32], [3, 32], [3, 64]] as const) {
+      const referenceAudio = { mimeType: "audio/wav", base64: wavFile(5, format, bits, extensible).toString("base64") };
+      await multimodal.generateMusic("test", { referenceAudio });
+    }
+  }
+  expect(seen).toHaveLength(12);
 });
 
 test("the first WAV data chunk determines duration even when both precede fmt", async () => {
