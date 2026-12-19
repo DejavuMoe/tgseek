@@ -591,7 +591,7 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   // src/llm/model-catalog.ts), so nothing is inherited from the music model they are copied from.
   const EXTRA_GEMINI_MODELS = [
     { modelId: "gemini-4-live", kind: "realtime", testMode: "none" },
-    { modelId: "gemini-3.8-flash-tts", kind: "tts", testMode: "none" },
+    { modelId: "gemini-3.8-flash-tts", kind: "tts", testMode: "live" },
     { modelId: "omni-moderation-latest", kind: "moderation", testMode: "none" },
     { modelId: "gemini-3-pro-image", kind: "image", testMode: "live", vision: true, capabilities: { interactions: true, multiTurnImage: true } },
   ] as const;
@@ -2825,6 +2825,27 @@ async function verifyIcons(page: Page, width: number, browserErrors: string[]): 
     }
   }
   await page.evaluate(() => document.documentElement.removeAttribute("data-theme"));
+  // The routes alone may show one masked icon (the navigation's `users`); the open log terminal adds its `copy`
+  // button, so two icons with a mask of the same source name share one page and their scoped ids are checked.
+  const termToggle = page.locator("section.terminal button.term-toggle");
+  if (await termToggle.getAttribute("aria-expanded") !== "true") await termToggle.click();
+  await page.locator('section.terminal svg.ki[data-icon="copy"]').waitFor({ state: "attached" });
+  const scoped = await page.evaluate(() => {
+    const found: string[] = [];
+    const ids = [...document.querySelectorAll("svg [id]")].map((element) => element.id);
+    const twice = ids.filter((id, index) => ids.indexOf(id) !== index);
+    if (twice.length) found.push("duplicate SVG ids: " + [...new Set(twice)].join(", "));
+    for (const element of document.querySelectorAll("svg.ki [mask]")) {
+      const ref = /^url\(#(.+)\)$/.exec(element.getAttribute("mask") ?? "")?.[1];
+      const target = ref ? document.getElementById(ref) : null;
+      if (!target || target.tagName.toLowerCase() !== "mask" || target.closest("svg") !== element.closest("svg")) found.push("mask " + element.getAttribute("mask") + " does not resolve inside its own icon");
+    }
+    return { masked: document.querySelectorAll("svg.ki mask").length, found };
+  });
+  mostMasked = Math.max(mostMasked, scoped.masked);
+  problems.push(...scoped.found.map((problem) => "log terminal open: " + problem));
+  await termToggle.click();
+  await page.waitForFunction(() => document.querySelector("section.terminal button.term-toggle")?.getAttribute("aria-expanded") === "false");
   assert.ok(mostMasked >= 2, "At least two masked icons render on one page (scoping is exercised): " + mostMasked);
   assert.equal(problems.length, 0, "Icon problems at " + width + "px:\n" + [...new Set(problems)].join("\n"));
   return screens + " route checks in light and dark, " + icons + " icons drawn, up to " + mostMasked + " masked icons on one page, 0 duplicate SVG ids";
