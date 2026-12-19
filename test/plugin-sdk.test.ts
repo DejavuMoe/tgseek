@@ -292,7 +292,7 @@ describe("extension plugins", () => {
 
   test("unsafe declarations abort the mount and leave nothing registered", async () => {
     const cases: Array<[string, (api: PluginApi<{ n: number }>) => void, string]> = [
-      ["bad-name", (api) => { api.tool(echoTool("ok_tool")); api.tool(echoTool("sys_shadow")); }, 'no "tools" permission for sys_shadow'],
+      ["bad-name", (api) => { api.tool(echoTool("ok_tool")); api.tool(echoTool("sys_shadow")); }, "the prefix sys_ is reserved for core tools"],
       ["bad-caps", (api) => { api.tool(echoTool("ok_tool")); api.tool({ ...echoTool("no_caps"), anyOf: [] as never }); }, "anyOf"],
       ["fast-loop", (api) => { api.tool(echoTool("ok_tool")); api.every(1_000, () => {}); }, "at least 60000"],
       ["bad-playbook", (api) => { api.tool(echoTool("ok_tool")); api.playbook({ ...demoPlaybook, id: "Bad Id" }); }, "invalid playbook id"],

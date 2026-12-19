@@ -109,7 +109,8 @@ export class DraftStreamer {
       // A draft the reader stopped still gets its final message: the part that was written.
       if (this.signal.aborted && !this.stoppedByReader) return [];
       const { intervalMs: _interval, markdown: _markdown, ...send } = this.options;
-      return this.port.sendHtml(this.scopeKey, finalHtml, send);
+      // The final message names its draft, so a driver that edits the preview into it adopts exactly this one (OP-49).
+      return this.port.sendHtml(this.scopeKey, finalHtml, { ...send, draftId: this.draftId });
     })();
     return this.final;
   }

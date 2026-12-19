@@ -11,4 +11,4 @@ export * from "./contract";
 
 export { ConnectorHttpError, ConnectorTooLargeError, gapFromError, ReadOnlyViolationError } from "../connectors";
 export { formatLocal, localDate } from "../util/time";
-export { PluginBudgetError, PluginHttpError, PluginPermissionError, PluginScopeError, PluginStorageError, PluginToolError } from "./errors";
+export { PluginBudgetError, PluginHttpError, PluginLlmError, PluginPermissionError, PluginScopeError, PluginStorageError, PluginToolError } from "./errors";

@@ -16,6 +16,7 @@ import { retryAfterHeadersMs } from "./retry-hint";
 import { usageErrorClass, type UsageErrorClass } from "./error-class";
 import { LlmError } from "./types";
 import type { LlmUsage, MultimodalSlotName, ResolvedTarget } from "./types";
+import type { PluginMediaBackend, PluginMediaKind, PluginMediaProviderInfo, PluginMediaProviders } from "./plugin-media";
 
 export const MAX_TRANSCRIPTION_BYTES = 10 * 1024 * 1024;
 /** Token counts a media call reports, and for speech the characters it read aloud. */
@@ -25,7 +26,18 @@ const EMBED_RETRY_MS = 400;
 const EMBED_BATCH_MAX_ITEMS = 16;
 const EMBED_BATCH_MAX_CHARS = 24_000;
 const EMBED_BATCH_UNSUPPORTED = new Set([400, 404, 422]);
-const MAX_GENERATED_BYTES = 16 * 1024 * 1024;
+export const MAX_GENERATED_BYTES = 16 * 1024 * 1024;
+/** Longest wait for a plugin's speech, transcription or image backend (DU-31). */
+export const PLUGIN_MEDIA_TIMEOUT_MS = 60_000;
+/** Longest transcript and rewritten image prompt a plugin backend may hand back. */
+const PLUGIN_TRANSCRIPT_CHARS = 20_000;
+const PLUGIN_REVISED_PROMPT_CHARS = 4_000;
+/** The MIME types a plugin may name for each audio format; the answer always carries the canonical one. */
+const AUDIO_MIME_ALIASES: Record<"mp3" | "opus" | "wav", readonly string[]> = {
+  mp3: ["audio/mpeg", "audio/mp3"],
+  opus: ["audio/ogg", "audio/opus"],
+  wav: ["audio/wav", "audio/x-wav", "audio/wave"],
+};
 const AUDIO_FORMATS = { mp3: "audio/mpeg", opus: "audio/ogg", wav: "audio/wav" } as const;
 const AUDIO_EXTENSIONS = { mp3: "mp3", opus: "ogg", wav: "wav" } as const;
 type AudioFormat = keyof typeof AUDIO_FORMATS;
@@ -40,6 +52,45 @@ const INPUT_MIMES: Record<string, string> = {
   mp3: "audio/mpeg", mpga: "audio/mpeg", mpeg: "audio/mpeg", ogg: "audio/ogg", oga: "audio/ogg", opus: "audio/ogg",
   wav: "audio/wav", webm: "audio/webm", m4a: "audio/mp4", mp4: "audio/mp4", flac: "audio/flac", aac: "audio/aac",
 };
+
+const TYPED_ARRAY_LENGTH = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), "byteLength")!.get as (this: unknown) => number;
+
+/**
+ * The host's own copy of bytes a plugin handed back, or why they are refused. The length is read from the array itself
+ * (a proxy or a subclass cannot answer for it), and the copy is what is checked and passed on.
+ */
+function pluginBytes(bytes: unknown, limit: number): Uint8Array | "empty" | "too-large" {
+  try {
+    if (!(bytes instanceof Uint8Array)) return "empty";
+    const length = TYPED_ARRAY_LENGTH.call(bytes);
+    if (length === 0) return "empty";
+    if (length > limit) return "too-large";
+    const copy = new Uint8Array(length);
+    copy.set(bytes);
+    return copy.byteLength === length ? copy : "empty";
+  } catch {
+    return "empty";
+  }
+}
+
+/** The audio format of a file by its first bytes: an Ogg container, a RIFF/WAVE file or MPEG audio (with or without ID3). */
+export function audioFormatOf(bytes: Uint8Array): "mp3" | "opus" | "wav" | undefined {
+  const b = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (b.length >= 4 && b.toString("latin1", 0, 4) === "OggS") return "opus";
+  if (b.length >= 12 && b.toString("latin1", 0, 4) === "RIFF" && b.toString("latin1", 8, 12) === "WAVE") return "wav";
+  if (b.length >= 3 && b.toString("latin1", 0, 3) === "ID3") return "mp3";
+  if (b.length >= 2 && b[0] === 0xff && (b[1]! & 0xe0) === 0xe0) return "mp3";
+  return undefined;
+}
+
+function bareMime(value: unknown): string {
+  return typeof value === "string" ? value.toLowerCase().split(";")[0]!.trim() : "";
+}
+
+interface ChosenPlugin<K extends PluginMediaKind> {
+  pluginId: string;
+  backend: PluginMediaBackend<K>;
+}
 
 interface GeminiResult {
   candidates?: { content?: { parts?: { text?: string; thought?: boolean; inlineData?: { data?: string } }[] } }[];
@@ -136,14 +187,40 @@ export class MultimodalClient {
     private readonly llm: LlmRegistry,
     private readonly repos: Pick<Repos, "providers" | "usage">,
     private readonly log?: Pick<Logger, "warn">,
-    /** The operator's own choices: the voice a speech request uses when it names none (`ttsVoice`). */
-    private readonly defaults: { voice?: () => string } = {},
+    /**
+     * The operator's own choices: the voice a speech request uses when it names none (`ttsVoice`), and the plugin
+     * chosen for a slot (`mediaPlugins`) among the backends running plugins registered (`plugins`).
+     */
+    private readonly defaults: {
+      voice?: () => string;
+      plugins?: Pick<PluginMediaProviders, "get" | "list">;
+      pluginFor?: (kind: PluginMediaKind) => string | null | undefined;
+    } = {},
   ) {}
+
+  /** The speech, transcription or image backends running plugins offer (DU-31). */
+  listPluginProviders(kind: PluginMediaKind): PluginMediaProviderInfo[] {
+    return this.defaults.plugins?.list(kind) ?? [];
+  }
+
+  /**
+   * The plugin backend a call goes to: the one named (`plugin`, a console test of one backend) or the one the
+   * operator chose for the slot. A chosen plugin that is not running leaves the slot to its model; a named one fails.
+   */
+  private chosenPlugin<K extends PluginMediaKind>(kind: K, named?: string): ChosenPlugin<K> | undefined {
+    const pluginId = named ?? this.defaults.pluginFor?.(kind) ?? undefined;
+    if (!pluginId) return undefined;
+    const backend = this.defaults.plugins?.get(kind, pluginId);
+    if (backend) return { pluginId, backend };
+    if (named !== undefined) throw new ToolError(msg("llm.media.providerUnavailable", { slot: kind }));
+    return undefined;
+  }
 
   /** Speech models that refused Opus and answered MP3: asked for MP3 from then on. */
   private readonly mp3Only = new Set<string>();
 
   configured(slot: MultimodalSlotName): boolean {
+    if (slot !== "embedding" && this.chosenPlugin(slot)) return true;
     try {
       return this.resolve(slot) !== null;
     } catch {
@@ -164,7 +241,7 @@ export class MultimodalClient {
       const mismatch = this.wrongKind(slot, resolved);
       if (mismatch) throw new ToolError(msg("llm.media.wrongKind", { model: `${resolved.provider.id}/${resolved.modelId}`, kind: mismatch, slot }));
       target = resolved;
-    } else {
+    } else if (slot === "embedding" || !this.chosenPlugin(slot)) {
       this.require(slot);
     }
     const started = performance.now();
@@ -408,15 +485,35 @@ export class MultimodalClient {
     return raw;
   }
 
-  async transcribe(audio: Uint8Array, opts: { subject?: BudgetSubject; mime?: string; filename?: string; signal?: AbortSignal; target?: ResolvedTarget }) {
-    const primary = opts.target ?? this.resolve("stt");
-    if (!primary) return null;
+  async transcribe(audio: Uint8Array, opts: {
+    subject?: BudgetSubject; mime?: string; filename?: string; language?: string; signal?: AbortSignal; target?: ResolvedTarget;
+    /** A plugin's transcription backend to use instead of the slot (its plugin id). */
+    plugin?: string;
+  }): Promise<{ text: string; latencyMs: number; language?: string } | null> {
+    const plugin = opts.target ? undefined : this.chosenPlugin("stt", opts.plugin);
+    const primary = plugin ? null : opts.target ?? this.resolve("stt");
+    if (!plugin && !primary) return null;
     if (!audio.byteLength || audio.byteLength > MAX_TRANSCRIPTION_BYTES) throw new ToolError(msg("llm.media.audioSize"));
     const filename = opts.filename?.split(/[\\/]/).pop()?.trim().slice(-120);
     const extension = filename?.split(".").pop()?.toLowerCase() ?? "";
     const mime = opts.mime?.toLowerCase().split(";")[0]?.trim();
     const audioMime = mime?.startsWith("audio/") ? mime : Object.hasOwn(INPUT_MIMES, extension) ? INPUT_MIMES[extension]! : "audio/wav";
-    return this.withBackups("stt", primary, opts.signal, async (target) => {
+    if (plugin) {
+      const language = typeof opts.language === "string" && /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$/.test(opts.language) ? opts.language : undefined;
+      const request = {
+        bytes: Uint8Array.from(audio), mime: audioMime,
+        ...(filename ? { filename } : {}), ...(language ? { language } : {}),
+      };
+      const { value, latencyMs } = await this.viaPlugin("stt", plugin, opts, {}, (signal) => plugin.backend.call(request, signal), (raw) => {
+        const result = raw as { text?: unknown; language?: unknown } | null;
+        if (typeof result?.text !== "string") throw new ToolError(msg("llm.media.noTranscript"));
+        const heard = typeof result.language === "string" && /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})?$/.test(result.language) ? result.language : undefined;
+        // A transcript is untrusted text: registered secrets are masked before anyone reads it.
+        return { text: redact(result.text).trim().slice(0, PLUGIN_TRANSCRIPT_CHARS), ...(heard ? { language: heard } : {}) };
+      });
+      return { ...value, latencyMs };
+    }
+    return this.withBackups("stt", primary!, opts.signal, async (target) => {
       const { value: text, latencyMs } = await this.run("stt", target, opts, async (signal, usage) => {
         if (target.provider.protocol === "gemini") {
           const raw = await this.json<GeminiResult>(target, geminiEndpoint(target, "generateContent"), {
@@ -448,8 +545,14 @@ export class MultimodalClient {
    * service with its own voices; some answer MP3 only), so a request the service refuses as a request is asked again:
    * first in MP3, then with the operator's voice when the one asked for was another. The answer says which format came.
    */
-  async synthesize(text: string, opts: { subject?: BudgetSubject; voice?: string; format?: AudioFormat; signal?: AbortSignal; target?: ResolvedTarget } = {}) {
+  async synthesize(text: string, opts: {
+    subject?: BudgetSubject; voice?: string; format?: AudioFormat; speed?: number; signal?: AbortSignal; target?: ResolvedTarget;
+    /** A plugin's speech backend to use instead of the slot (its plugin id). */
+    plugin?: string;
+  } = {}): Promise<{ bytes: Uint8Array; mime: string; extension: string }> {
     const wanted = opts.format ?? "mp3";
+    const plugin = opts.target ? undefined : this.chosenPlugin("tts", opts.plugin);
+    if (plugin) return this.synthesizeWithPlugin(plugin, text, wanted, opts);
     const own = this.defaults.voice?.().trim() || DEFAULT_VOICE;
     const voices = [...new Set([opts.voice?.trim() || own, own])];
     return this.withBackups("tts", opts.target ?? this.require("tts"), opts.signal, async (target) => {
@@ -482,7 +585,13 @@ export class MultimodalClient {
     }, !!opts.target);
   }
 
-  async generateImage(prompt: string, opts: { subject?: BudgetSubject; size?: string; quality?: string; signal?: AbortSignal; target?: ResolvedTarget } = {}) {
+  async generateImage(prompt: string, opts: {
+    subject?: BudgetSubject; size?: string; quality?: string; aspectRatio?: string; signal?: AbortSignal; target?: ResolvedTarget;
+    /** A plugin's image backend to use instead of the slot (its plugin id). */
+    plugin?: string;
+  } = {}): Promise<{ bytes: Uint8Array; mime: string; revisedPrompt?: string }> {
+    const plugin = opts.target ? undefined : this.chosenPlugin("image", opts.plugin);
+    if (plugin) return this.generateImageWithPlugin(plugin, prompt, opts);
     return this.withBackups("image", opts.target ?? this.require("image"), opts.signal, async (target) => {
       const { value } = await this.run("image", target, opts, async (signal, usage) => {
         let data: string | undefined;
@@ -516,6 +625,109 @@ export class MultimodalClient {
       });
       return value;
     }, !!opts.target);
+  }
+
+  /** Speech from a plugin's backend: the voice is one it lists (else the operator's, else none), the audio is checked by its bytes. */
+  private async synthesizeWithPlugin(plugin: ChosenPlugin<"tts">, text: string, wanted: AudioFormat, opts: { subject?: BudgetSubject; voice?: string; speed?: number; signal?: AbortSignal }) {
+    const listed = plugin.backend.voices;
+    const own = this.defaults.voice?.().trim();
+    const voice = [opts.voice?.trim(), own].find((candidate): candidate is string => !!candidate && (!listed || listed.includes(candidate)));
+    const spoken = redact(text);
+    const speed = typeof opts.speed === "number" && Number.isFinite(opts.speed) && opts.speed >= 0.25 && opts.speed <= 4 ? opts.speed : undefined;
+    const request = { text: spoken, format: wanted, ...(voice ? { voice } : {}), ...(speed === undefined ? {} : { speed }) };
+    const usage: MediaUsage = { inputTokens: estimateTokens(spoken), chars: [...spoken].length };
+    const { value } = await this.viaPlugin("tts", plugin, opts, usage, (signal) => plugin.backend.call(request, signal), (raw) => {
+      const result = raw as { bytes?: unknown; mime?: unknown; format?: unknown } | null;
+      const bytes = pluginBytes(result?.bytes, MAX_GENERATED_BYTES);
+      if (bytes === "too-large") throw new ToolError(msg("llm.media.tooLarge"));
+      if (bytes === "empty") throw new ToolError(msg("llm.media.noAudio"));
+      const format = typeof result?.format === "string" && Object.hasOwn(AUDIO_FORMATS, result.format) ? result.format as AudioFormat : undefined;
+      // The format it names, the MIME type it names and the bytes themselves must all agree.
+      if (!format || audioFormatOf(bytes) !== format || !AUDIO_MIME_ALIASES[format].includes(bareMime(result?.mime))) {
+        throw new ToolError(msg("llm.media.noAudio"));
+      }
+      return { bytes, mime: AUDIO_FORMATS[format], extension: AUDIO_EXTENSIONS[format] };
+    });
+    return value;
+  }
+
+  /** An image from a plugin's backend: GIF, JPEG, PNG or WebP by its bytes, as it says, within the size cap. */
+  private async generateImageWithPlugin(plugin: ChosenPlugin<"image">, prompt: string, opts: { subject?: BudgetSubject; size?: string; aspectRatio?: string; signal?: AbortSignal }) {
+    const size = typeof opts.size === "string" && /^\d{2,5}x\d{2,5}$/.test(opts.size) ? opts.size : undefined;
+    const aspectRatio = typeof opts.aspectRatio === "string" && /^\d{1,3}:\d{1,3}$/.test(opts.aspectRatio) ? opts.aspectRatio : undefined;
+    const request = { prompt: redact(prompt), ...(size ? { size } : {}), ...(aspectRatio ? { aspectRatio } : {}) };
+    const { value } = await this.viaPlugin("image", plugin, opts, {}, (signal) => plugin.backend.call(request, signal), (raw) => {
+      const result = raw as { bytes?: unknown; mime?: unknown; revisedPrompt?: unknown } | null;
+      const bytes = pluginBytes(result?.bytes, MAX_GENERATED_BYTES);
+      if (bytes === "too-large") throw new ToolError(msg("llm.media.tooLarge"));
+      if (bytes === "empty") throw new ToolError(msg("llm.media.noImage"));
+      const mime = imageMime(bytes);
+      const named = bareMime(result?.mime) === "image/jpg" ? "image/jpeg" : bareMime(result?.mime);
+      if (!mime || named !== mime) throw new ToolError(msg("llm.media.noImage"));
+      const revisedPrompt = typeof result?.revisedPrompt === "string" && result.revisedPrompt.trim()
+        ? redact(result.revisedPrompt.trim()).slice(0, PLUGIN_REVISED_PROMPT_CHARS)
+        : undefined;
+      return { bytes, mime, ...(revisedPrompt === undefined ? {} : { revisedPrompt }) };
+    });
+    return value;
+  }
+
+  /**
+   * One call to a plugin's backend: refused where the plugin is switched off, checked against the daily budgets,
+   * bounded in time (a plugin that ignores its signal is not waited for), its answer checked by `check`, and recorded
+   * in the usage log as `plugin:<id>` with the backend's id as the model. What the plugin threw never reaches the
+   * caller: only the fixed messages of the media errors do.
+   */
+  private async viaPlugin<K extends PluginMediaKind, T>(
+    kind: K,
+    { pluginId, backend }: ChosenPlugin<K>,
+    { signal, subject = {} }: { signal?: AbortSignal; subject?: BudgetSubject },
+    usage: MediaUsage,
+    call: (signal: AbortSignal) => Promise<unknown>,
+    check: (raw: unknown) => T,
+  ): Promise<{ value: T; latencyMs: number }> {
+    if (subject.scopeKey && backend.enabledIn?.(subject.scopeKey) === false) throw new ToolError(msg("llm.media.providerUnavailable", { slot: kind }));
+    this.llm.budget?.assert(subject);
+    const started = performance.now();
+    const timeout = AbortSignal.timeout(PLUGIN_MEDIA_TIMEOUT_MS);
+    const deadline = signal ? AbortSignal.any([timeout, signal]) : timeout;
+    let ok = false;
+    let failure: UsageErrorClass = "other";
+    try {
+      let raw: unknown;
+      let onAbort: (() => void) | undefined;
+      try {
+        deadline.throwIfAborted();
+        raw = await new Promise<unknown>((resolve, reject) => {
+          onAbort = () => reject(deadline.reason);
+          deadline.addEventListener("abort", onAbort, { once: true });
+          Promise.resolve().then(() => call(deadline)).then(resolve, reject);
+        });
+        deadline.throwIfAborted();
+      } catch {
+        failure = signal?.aborted ? "cancelled" : timeout.aborted ? "timeout" : "other";
+        if (deadline.aborted) throw classed(new ToolError(msg("llm.media.timeout")), failure);
+        // A plugin's own words (an error it threw) are not passed on.
+        throw classed(new ToolError(msg("llm.media.failed", { slot: kind })), failure);
+      } finally {
+        if (onAbort) deadline.removeEventListener("abort", onAbort);
+      }
+      const value = check(raw);
+      ok = true;
+      return { value, latencyMs: Math.round(performance.now() - started) };
+    } finally {
+      try {
+        const { chars: _chars, ...tokens } = usage;
+        this.repos.usage.record({
+          slot: kind, purpose: "media", providerId: `plugin:${pluginId}`, modelId: backend.id, ok, errorClass: ok ? "" : failure,
+          scopeKey: subject.scopeKey ?? undefined, callerKey: subject.callerKey ?? undefined,
+          // A plugin's backend has no known price: its calls count against the token budgets only.
+          costMicroUsd: null, latencyMs: Math.round(performance.now() - started), ...tokens,
+        });
+      } catch {
+        // Telemetry must never change the result.
+      }
+    }
   }
 
   private async downloadImage(rawUrl: string, providerId: string, signal: AbortSignal): Promise<Uint8Array> {
