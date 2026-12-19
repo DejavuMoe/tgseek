@@ -180,6 +180,10 @@ describe("panel and dashboard source", () => {
     }
   });
 
+  test("a slot hint without slots is left out rather than worded with an empty list", () => {
+    expect(DASHBOARD).toContain('.filter((hint) => !("slots" in hint) || hint.slots.length > 0)');
+  });
+
   test("the three hints link where they are fixed", () => {
     expect(DASHBOARD).toMatch(/case "sandbox_tmp_unmanaged":[\s\S]*?navigate\("system", "sandbox\?part=files"\)/);
     expect(DASHBOARD).toMatch(/case "slot_provider_disabled":[\s\S]*?navigate\("models"\)/);

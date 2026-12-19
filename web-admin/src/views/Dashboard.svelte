@@ -345,7 +345,8 @@
   const cooling = $derived((overview?.cooldowns ?? []).filter((c) => c.until > now && !coolingHintTargets.has(c.target)));
   /** The service's health hints, then every model that is cooling down (the fallback chain itself lives under Models). */
   const attention = $derived<Attention[]>([
-    ...(onboarding?.hints ?? []).map((hint) => ({ ...hintView(hint), id: hint.id })),
+    // A slot hint that names no slot has nothing to say.
+    ...(onboarding?.hints ?? []).filter((hint) => !("slots" in hint) || hint.slots.length > 0).map((hint) => ({ ...hintView(hint), id: hint.id })),
     ...cooling.map((c) => ({
       reason: c.reason && usageErrorClassLabel(c.reason),
       text: t("dash.hint.cooldown", { model: c.target, when: relative(c.until, now) }),

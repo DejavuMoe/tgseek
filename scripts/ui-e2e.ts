@@ -264,11 +264,13 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await accessDrawer.getByRole("button", { name: zh["common.done"], exact: true }).click();
   await accessDrawer.waitFor({ state: "detached" });
 
-  // v0.6.32 hints, in the service's own shapes: each worded with its slots, each linking where it is fixed.
+  // v0.6.32 hints, in the service's own shapes: each worded with its slots, each linking where it is fixed. The service
+  // may already send some of them (the fixture's tmp/ starts unmanaged): those are replaced, so each shows exactly once.
+  const v032Hints = new Set(["sandbox_tmp_unmanaged", "slot_provider_disabled", "media_slot_failing"]);
   const unhint = await rewrite<{ hints: Array<Record<string, unknown>> }>("/api/onboarding", (body) => ({
     ...body,
     hints: [
-      ...body.hints,
+      ...body.hints.filter((hint) => !v032Hints.has(String(hint.code))),
       { id: "sandbox_tmp_unmanaged", code: "sandbox_tmp_unmanaged" },
       { id: "slot_provider_disabled", code: "slot_provider_disabled", slots: ["chat", "tts"] },
       { id: "media_slot_failing", code: "media_slot_failing", slots: [{ slot: "tts", providerId: "e2e-speech", modelId: "voice-1" }, { slot: "image", providerId: "e2e-art", modelId: "paint-2" }] },
@@ -297,7 +299,9 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await page.reload();
   await heading(zh["dash.title"]).waitFor();
   await hintsCard.getByText(zh["dash.hint.search_off"], { exact: true }).waitFor();
-  await hintsCard.getByText(zh["dash.hint.sandbox_tmp_unmanaged"], { exact: true }).waitFor({ state: "detached" });
+  // The fixture's own hints are gone; the service may still report its real tmp/ hint, so that one is not asserted.
+  await hintsCard.getByText(say(zh, "dash.hint.slot_provider_disabled", { slots: zh["slot.chat"] + sep + zh["slot.tts"] }), { exact: true }).waitFor({ state: "detached" });
+  assert.ok(!(await hintsCard.innerText()).includes("e2e-speech/voice-1"), "the injected media hint is gone");
 
   if (narrow) {
     const bar = page.locator("header.mobile-bar");
