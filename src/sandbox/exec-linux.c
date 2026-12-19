@@ -574,7 +574,6 @@ static int beneath_root(int target, int *is_root) {
     if (length <= 0) return -EPERM;
     real[length] = '\0';
     if (real[0] != '/') return -EPERM;  // a pipe, a socket, an anonymous inode
-    if (length > 10 && strcmp(real + length - 10, " (deleted)") == 0) return -ENOENT;
     for (int i = 0; i < root_count; i++) {
         const struct root *root = &roots[i];
         if (strncmp(real, root->path, root->length) != 0) continue;
@@ -585,7 +584,10 @@ static int beneath_root(int target, int *is_root) {
             .resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV,
         };
         int verified = (int)syscall(SYS_openat2, root->fd, rel, &how, sizeof how);
-        if (verified < 0) return -EPERM;
+        if (verified < 0) {
+            if (errno == ENOENT && length >= 10 && strcmp(real + length - 10, " (deleted)") == 0) return -ENOENT;
+            return -EPERM;
+        }
         struct stat a, b;
         if (fstat(target, &a) < 0 || fstat(verified, &b) < 0 || a.st_dev != b.st_dev || a.st_ino != b.st_ino) {
             close(verified);
@@ -960,20 +962,45 @@ static void handle_stop(pid_t tid, int status) {
 
 // ---- Output relay -----------------------------------------------------------------------------
 
-// The read ends are non-blocking. 0: end of output (or an error), 1: relayed data, 2: nothing yet.
-static int relay(int from, int to) {
-    char buffer[65536];
-    ssize_t got = read(from, buffer, sizeof buffer);
-    if (got < 0) return errno == EINTR || errno == EAGAIN ? 2 : 0;
-    if (got == 0) return 0;
-    for (ssize_t done = 0; done < got;) {
-        ssize_t wrote = write(to, buffer + done, (size_t)(got - done));
-        if (wrote < 0) {
-            if (errno == EINTR) continue;
-            break;  // the reader is gone: keep draining
-        }
-        done += wrote;
+static int job_log, output_error;
+
+// Keep a partially written chunk across poll rounds so backpressure never stalls supervision.
+struct pending_output {
+    char data[65536];
+    ssize_t size, offset;
+};
+static struct pending_output pending[3];
+
+static int sink(int stream) {
+    return job_log ? STDOUT_FILENO : stream; // stderr stays available for the supervisor's report.
+}
+
+static struct pollfd relay_fd(int from, int stream) {
+    if (pending[stream].size) return (struct pollfd){ .fd = sink(stream), .events = POLLOUT };
+    return (struct pollfd){ .fd = from, .events = POLLIN };
+}
+
+// 0: end of input, 1: consumed a chunk, 2: retry when ready.
+static int relay(int from, int stream) {
+    struct pending_output *p = &pending[stream];
+    if (!p->size) {
+        ssize_t got = read(from, p->data, sizeof p->data);
+        if (got < 0) return errno == EINTR || errno == EAGAIN ? 2 : 0;
+        if (!got) return 0;
+        p->size = got;
+        p->offset = 0;
     }
+    while (p->offset < p->size) {
+        ssize_t wrote = write(sink(stream), p->data + p->offset, (size_t)(p->size - p->offset));
+        if (wrote <= 0) {
+            if (wrote < 0 && errno == EINTR) continue;
+            if (wrote < 0 && errno == EAGAIN) return 2;
+            if (!output_error) output_error = wrote ? errno : EIO;
+            break; // keep draining and supervising
+        }
+        p->offset += wrote;
+    }
+    p->size = 0;
     return 1;
 }
 
@@ -1027,6 +1054,7 @@ static void parse_arguments(int argc, char **argv) {
     for (; i < argc; i++) {
         const char *arg = argv[i];
         if (strcmp(arg, "--") == 0) { i++; break; }
+        if (strcmp(arg, "--job-log") == 0) { job_log = 1; continue; }
         if (strcmp(arg, "--owner") == 0) { cfg.owner = 1; continue; }
         if (strcmp(arg, "--toolbox-writable") == 0) { cfg.toolbox_writable = 1; continue; }
         if (i + 1 >= argc) fail_usage("Sandbox launcher: missing value");
@@ -1150,8 +1178,8 @@ int main(int argc, char **argv) {
     for (;;) {
         struct pollfd fds[3] = {
             { .fd = signals, .events = POLLIN },
-            { .fd = out_open ? out[0] : -1, .events = POLLIN },
-            { .fd = err_open ? err[0] : -1, .events = POLLIN },
+            relay_fd(out_open ? out[0] : -1, STDOUT_FILENO),
+            relay_fd(err_open ? err[0] : -1, STDERR_FILENO),
         };
         poll(fds, 3, phase == KILLING ? 10 : 50);
         struct signalfd_siginfo info;
@@ -1176,8 +1204,8 @@ int main(int argc, char **argv) {
             }
         }
         // One read per stream and round, so that a flood of output never delays the tracees' stops.
-        if (fds[1].revents & (POLLIN | POLLHUP | POLLERR)) out_open = relay(out[0], STDOUT_FILENO) != 0;
-        if (fds[2].revents & (POLLIN | POLLHUP | POLLERR)) err_open = relay(err[0], STDERR_FILENO) != 0;
+        if (fds[1].revents) out_open = relay(out[0], STDOUT_FILENO) != 0;
+        if (fds[2].revents) err_open = relay(err[0], STDERR_FILENO) != 0;
 
         long long now = monotonic_ms();
         if (phase == RUNNING && now >= next_check) {
@@ -1195,6 +1223,11 @@ int main(int argc, char **argv) {
     }
     while (out_open && relay(out[0], STDOUT_FILENO) == 1) {}
     while (err_open && relay(err[0], STDERR_FILENO) == 1) {}
+    if (!output_error && (pending[STDOUT_FILENO].size || pending[STDERR_FILENO].size)) output_error = EAGAIN;
+    if (output_error) {
+        dprintf(STDERR_FILENO, "\n%s output-error=%d\n", report, output_error);
+        return 125;
+    }
     if (report[0] && limit_hit) dprintf(STDERR_FILENO, "\n%s limit=%s\n", report, limit_hit);
     // A command ended for a limit never reports success, also when its shell had already exited 0.
     if (limit_hit && WIFEXITED(main_status) && WEXITSTATUS(main_status) == 0) return 128 + SIGKILL;
