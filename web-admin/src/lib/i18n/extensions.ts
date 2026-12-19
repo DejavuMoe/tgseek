@@ -97,7 +97,7 @@ export const extensions = messages({
   "inst.config": "配置",
   "inst.configTipOn": "修改后热重载",
   "inst.configTipOff": "停用状态下也可修改，保存不会启用",
-  "inst.uninstall": "卸载删除",
+  "inst.uninstall": "卸载",
   "inst.uninstallTip": "从数据卷删除这个插件",
   "inst.disableLabel": "停用 {name}",
   "inst.enableLabel": "启用 {name}",

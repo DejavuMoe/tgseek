@@ -137,6 +137,11 @@ export const learning = messages({
   "lsn.reason.source-reading": "教读自身源码",
 
   "lsn.scope": "范围",
+  "lsn.scope.all": "全部范围",
+  "lsn.search": "搜索已加载的经验",
+  "lsn.noMatch": "没有匹配的经验",
+  "lsn.noMatchMore": "只搜索了已加载的经验，加载更多后再试。",
+  "lsn.loaded": "已加载 {n} 条",
   "lsn.global": "全局经验",
   "lsn.scopeCounts": "{live} 条在用，{retired} 条已退役",
   "lsn.loadedOf": "{loaded} / {total}",
@@ -328,6 +333,11 @@ export const learning = messages({
   "lsn.reason.source-reading": "Taught reading its own source",
 
   "lsn.scope": "Scope",
+  "lsn.scope.all": "All scopes",
+  "lsn.search": "Search loaded lessons",
+  "lsn.noMatch": "No matching lessons",
+  "lsn.noMatchMore": "Only loaded lessons are searched; load more and try again.",
+  "lsn.loaded": "Loaded: {n}",
   "lsn.global": "Global lessons",
   "lsn.scopeCounts": "{live} in use, {retired} retired",
   "lsn.loadedOf": "{loaded} / {total}",
