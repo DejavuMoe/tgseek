@@ -8,7 +8,7 @@ import { CHANGES_DIR_MAX_BYTES, listWorkspace, workspaceChanges } from "./change
 import { globalSubjectId, type Capability, type Scope } from "../scope";
 import { DEFAULT_RUNTIME_SETTINGS, SANDBOX_CODE_OUTPUT_MAX_BYTES, SANDBOX_CODE_TIMEOUT_MAX_SEC, SANDBOX_TIMEOUT_MAX_SEC, sandboxEnvKeyReserved, type RuntimeSettingsValues } from "../settings";
 import { ChatRateLimiter } from "../util/ratelimit";
-import type { SandboxRoute } from "../web/sandbox-proxy";
+import { SandboxEgress, type SandboxRoute } from "../web/sandbox-proxy";
 import { launcherInstalled, launcherPath, probeLauncher, type SandboxCapabilities } from "./launcher";
 import { GIB, ToolboxManager, toolboxEnvironment, toolboxSearchPaths, type ToolboxSummary } from "./toolbox";
 import { SkillScriptMirror, SKILLS_DIR_ENV, type ScriptSet } from "./skill-scripts";
@@ -85,7 +85,7 @@ export class SandboxError extends Error {
 
 export type SandboxSettings = Pick<RuntimeSettingsValues, "sandboxMode" | "sandboxTimeoutSec" | "sandboxMaxOutputBytes" |
   "sandboxMountEnabled" | "sandboxCodeTimeoutSec" | "sandboxCodeMaxOutputBytes" | "sandboxCodeAllowNetwork"> &
-  Partial<Pick<RuntimeSettingsValues, "sandboxEnv" | "sandboxMaxProcs" | "sandboxMaxCpuSec" | "sandboxMaxMemMiB" |
+  Partial<Pick<RuntimeSettingsValues, "sandboxCodeAllowedHosts" | "sandboxEnv" | "sandboxMaxProcs" | "sandboxMaxCpuSec" | "sandboxMaxMemMiB" |
     "sandboxCodeMaxProcs" | "sandboxCodeMaxCpuSec" | "sandboxCodeMaxMemMiB" | "sandboxToolboxMaxGiB" | "sandboxCodeDiskMiB" | "sandboxCodeExecPerMin">>;
 
 /** A workspace directory opened to create files in it (`openWriteDir`). */
@@ -132,6 +132,8 @@ export interface SandboxEnvironment extends SandboxCapabilities {
 /** Routes sandbox network access (`src/web/sandbox-proxy.ts`). Without one, network access is direct. */
 export interface SandboxEgressLike {
   resolve(): Promise<SandboxRoute>;
+  resolveMember?: SandboxEgress["resolveMember"];
+  stop?(): Promise<void>;
   peek(): SandboxRoute["mode"];
   /** Resolves once a proxy change that is still being applied has taken effect. */
   settled?(): Promise<void>;
@@ -518,8 +520,10 @@ export class SandboxRunner {
   private readonly limits: ChatRateLimiter;
   private probed: SandboxCapabilities | undefined;
   private readonly skillMirror: SkillScriptMirror;
+  private readonly egress: SandboxEgressLike;
 
   constructor(private readonly opts: SandboxRunnerOptions) {
+    this.egress = opts.egress ?? new SandboxEgress();
     this.base = path.resolve(opts.dataDir, SANDBOX_DIR);
     this.root = path.join(this.base, "owner");
     this.toolbox = path.join(this.base, SANDBOX_TOOLBOX_DIR);
@@ -612,12 +616,16 @@ export class SandboxRunner {
 
   /** The kernel's sandbox features and the network route a command gets now. */
   environment(): SandboxEnvironment {
-    return { ...this.capabilities(), network: this.opts.egress?.peek() ?? "direct" };
+    return { ...this.capabilities(), network: this.egress.peek() };
+  }
+
+  async close(): Promise<void> {
+    await this.egress.stop?.();
   }
 
   /** `environment()` once a proxy change that is still being applied has taken effect (for the console). */
   async currentEnvironment(): Promise<SandboxEnvironment> {
-    await this.opts.egress?.settled?.();
+    await this.egress.settled?.();
     return this.environment();
   }
 
@@ -780,13 +788,12 @@ export class SandboxRunner {
         throw new SandboxError(`Sandbox execution rate limit exceeded (${perMin} command${perMin === 1 ? "" : "s"} per minute for members); try again in ${Math.max(1, Math.ceil(verdict.retryAfterMs / 1000))} s.`);
       }
     }
-    const network = !member || settings.sandboxCodeAllowNetwork;
     const limits = this.commandLimits(settings, member);
 
     this.running.add(root);
     let release: (() => void) | undefined;
     try {
-      const plan = await this.plan({ command, root, mount, member, network, limits, settings, actor, isolated });
+      const plan = await this.plan({ command, root, mount, member, limits, settings, actor, isolated });
       const { argv, env, report, notice } = plan;
       release = plan.release;
       // Aborted while the command was being prepared: nothing is started.
@@ -832,16 +839,24 @@ export class SandboxRunner {
    * scripts and the limits. Shared by `exec` and `startJob`, so a long-running job is confined exactly like a command.
    */
   private async plan(p: {
-    command: string; root: string; mount?: string; member: boolean; network: boolean; limits: CommandLimits;
+    command: string; root: string; mount?: string; member: boolean; limits: CommandLimits;
     settings: SandboxSettings; actor?: SandboxActor; isolated: boolean;
   }): Promise<{ argv: string[]; env: Record<string, string>; report: string; notice?: string; release?: () => void }> {
-    let route: SandboxRoute = { mode: "direct" };
+    let route: SandboxRoute = { mode: "blocked" };
     let notice: string | undefined;
-    if (p.network && this.opts.egress) {
-      route = await this.opts.egress.resolve();
+    if (!p.member || p.settings.sandboxCodeAllowNetwork) {
+      route = await this.egress.resolve();
       if (route.mode === "blocked") notice = "Network access is off for this command: the sandbox must use the web proxy, which is not configured or not working.";
+    } else if (p.settings.sandboxCodeAllowedHosts?.length) {
+      const caps = this.capabilities();
+      if (!caps.available || caps.landlockAbi < 4 || !caps.proxyKernelEnforced) {
+        notice = "Network access is off for this command because destination limits require Landlock ABI 4+ TCP port pinning.";
+      } else {
+        route = await this.egress.resolveMember?.(() => this.opts.settings().sandboxCodeAllowedHosts ?? []) ?? route;
+        if (route.mode === "blocked") notice = "Network access is off for this command because the member proxy is unavailable.";
+      }
     }
-    const net = !p.network || route.mode === "blocked" ? "offline" : route.mode === "proxy" ? `proxy:${route.port}` : "direct";
+    const net = route.mode === "blocked" ? "offline" : route.mode === "proxy" ? `proxy:${route.port}` : "direct";
     // Scripts of the skills on in this conversation: read and execute only, under this caller's own limits (SK-2).
     const skills = this.syncSkillScripts(p.actor);
     if (skills.notice) notice = notice ? `${notice} ${skills.notice}` : skills.notice;
@@ -1010,7 +1025,7 @@ export class SandboxRunner {
     try {
       const st = fstatSync(fd);
       logStat = { dev: st.dev, ino: st.ino };
-      plan = await this.plan({ command, root, mount, member: false, network: true, limits, settings, actor, isolated });
+      plan = await this.plan({ command, root, mount, member: false, limits, settings, actor, isolated });
       if (isolated) plan.argv.splice(1, 0, "--job-log");
       try {
         proc = Bun.spawn(plan.argv, { cwd, env: plan.env, stdin: "ignore", stdout: fd, stderr: isolated ? "pipe" : fd });

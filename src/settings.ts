@@ -4,6 +4,7 @@ import type { SettingsRepo } from "./db/repo/settings";
 import { FALLBACK_LOCALE, LocalizedError, LOCALES } from "./i18n";
 import { containsRegisteredSecret, registerSecret, type LogLevel } from "./logger";
 import { parseProxyUrl, ProxyConfigError, type ProxySetting } from "./web/socks";
+import { isSandboxHostname } from "./web/sandbox-proxy";
 
 /** `kv_settings` key of the runtime settings document. */
 export const RUNTIME_SETTINGS_KEY = "runtime_settings";
@@ -178,8 +179,13 @@ export const runtimeSettingsSchema = z.strictObject({
   sandboxMountEnabled: z.boolean().default(false),
   sandboxCodeTimeoutSec: z.number().int().min(1).max(SANDBOX_CODE_TIMEOUT_MAX_SEC).default(20),
   sandboxCodeMaxOutputBytes: z.number().int().min(1).max(SANDBOX_CODE_OUTPUT_MAX_BYTES).default(32_768),
-  /** Permits network access for member commands (through the `sandbox` proxy route). Parent proxy variables are always stripped. */
+  /** Permits unrestricted member destinations through the `sandbox` route, overriding `sandboxCodeAllowedHosts`. */
   sandboxCodeAllowNetwork: z.boolean().default(false),
+  /** When full member access is off, allow only these hosts or strict subdomains (`*.example.org`). Empty or without Landlock ABI 4+ means offline. */
+  sandboxCodeAllowedHosts: z.array(z.string().trim().toLowerCase().max(253).refine(
+    (pattern) => isSandboxHostname(pattern.replace(/^\*\./, "")),
+    "expected a public DNS hostname or *.example.org",
+  )).max(100).transform((hosts) => [...new Set(hosts)]).default([]),
   /**
    * Variables added to the environment of every sandbox command, owners' and members' alike (a package
    * index, a time zone). Never a secret: a value that carries a registered secret is refused.
