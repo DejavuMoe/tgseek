@@ -130,9 +130,7 @@ test("OpenAI-compatible slots use provider auth and the multipart, speech, image
 });
 
 test("Gemini sends inline audio, parses generated images, and uses embedContent", async () => {
-  const { assign, multimodal, seen, mock } = fixture();
-  setLlmEgress(() => ({ proxy: { url: mock.url.href, respectNoProxy: false } }));
-  cleanups.push(() => setLlmEgress(null));
+  const { assign, multimodal, seen } = fixture();
   assign("stt", "models/asr", "google");
   assign("image", "visual", "google");
   assign("embedding", "vectors", "google");
