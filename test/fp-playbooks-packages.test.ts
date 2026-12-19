@@ -98,12 +98,24 @@ for (const stage of ["before", "collect", "analyze", "render", "send"]) {
 test("FP-06 reject unserializable and lossy state before sending", async () => {
   const circular = {};
   Object.assign(circular, { circular });
-  for (const nextState of [{ n: 1n }, circular, { value: undefined }, NaN, new Date()]) {
+  for (const nextState of [{ n: 1n }, circular, NaN, Infinity, new Date(), new Map(), new Set(), [undefined]]) {
     const f = fixture({ render: () => ({ outcome: "deliver", summary: "ok", nextState }) });
     expect((await f.run()).reason?.key).toBe("jobs.playbook.stateRejected");
     expect(f.sent).toEqual([]);
     expect(f.states.lastRun(f.job.id)?.status).toBe("failed");
   }
+});
+
+test("FP-06 optional object keys set to undefined commit without those keys", async () => {
+  const stateSchema = z.object({ seen: z.array(z.string()), etag: z.string().optional() });
+  const f = fixture({
+    stateSchema,
+    render: () => ({ outcome: "deliver", summary: "ok", nextState: { seen: ["a"], etag: undefined } }),
+  });
+  expect((await f.run()).status).toBe("success");
+  expect(f.sent).toEqual(["ok"]);
+  expect(f.states.getState(f.job.id)?.state).toEqual({ seen: ["a"] });
+  expect("etag" in (f.states.getState(f.job.id)?.state as Record<string, unknown>)).toBe(false);
 });
 
 test("FP-06 delivery cannot mutate the validated snapshot", async () => {
@@ -122,15 +134,42 @@ test("FP-07 a reset during delivery wins over a stale commit", async () => {
   expect(f.states.getState(f.job.id)).toBeNull();
 });
 
-test("FP-08 template parameters are transformed once", async () => {
+test("FP-07 a dry-run preview ignores concurrent state resets", async () => {
+  const f = fixture();
+  await f.run();
+  f.deps.dryRun = true;
+  f.deps.taskStates = {
+    getState: (id) => f.states.getState(id),
+    commitSuccess: () => {},
+    recordFailure: () => {},
+    recordSkipped: () => {},
+  };
+  f.deps.port.sendRichMarkdown = async () => { f.states.resetState(f.job.id); return []; };
+  expect(await f.run()).toMatchObject({ status: "success", summary: " report " });
+  expect(f.states.getState(f.job.id)).toBeNull();
+});
+
+test("FP-08 template parameters are transformed once and strip unknown keys", async () => {
   let name = "";
   const f = fixture({
     paramsSchema: z.object({ name: z.string().transform(value => "@" + value) }),
     collect: async ctx => { name = ctx.params.name; return { collected: 1, coverageGaps: [] }; },
   });
-  f.job.params = validateTemplateParams(f.def, { name: "Ada" }, { isOwner: true, vault: undefined });
+  f.job.params = validateTemplateParams(f.def, { name: "Ada", extra: "ignore" }, { isOwner: true, vault: undefined });
+  expect(f.job.params).toEqual({ name: "Ada" });
   await f.run();
   expect(name).toBe("@Ada");
+});
+
+test("FP-08 raw params stripping respects loose objects and piped object transforms", () => {
+  const piped = fixture({
+    paramsSchema: z.object({ name: z.string() }).transform(v => ({ name: "@" + v.name })),
+  });
+  expect(validateTemplateParams(piped.def, { name: "Ada", extra: 1 }, { isOwner: true, vault: undefined })).toEqual({ name: "Ada" });
+  const loose = fixture({
+    paramsSchema: z.looseObject({ name: z.string() }),
+  });
+  expect(validateTemplateParams(loose.def, { name: "Ada", extra: 1 }, { isOwner: true, vault: undefined })).toEqual({ name: "Ada", extra: 1 });
 });
 
 test("FP-08 state transforms must be stable after storage", async () => {
