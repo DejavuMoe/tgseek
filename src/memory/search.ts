@@ -21,7 +21,7 @@ import type { TaskTracker } from "../util/tasks";
 export interface MemoryEmbedder {
   model: string;
   embedBatch?(texts: readonly string[], subject?: BudgetSubject): Promise<Array<Float32Array | null>>;
-  embed: (text: string, subject?: BudgetSubject) => Promise<Float32Array | null>;
+  embed: (text: string, subject?: BudgetSubject, signal?: AbortSignal) => Promise<Float32Array | null>;
 }
 
 /** A later group in a queued page can pick up a replacement embedder without batch support. */
@@ -457,11 +457,15 @@ const RECENCY_HALF_LIFE_DAYS = 60;
 const DAY_MS = 86_400_000;
 
 export async function embedWithin(embed: MemoryEmbedder["embed"], query: string, budgetMs?: number): Promise<Float32Array | null> {
-  const request = embed(query).catch(() => null); // embedding availability never blocks lexical recall
-  if (!budgetMs) return request;
+  if (!budgetMs) return embed(query).catch(() => null); // embedding availability never blocks lexical recall
+  const controller = new AbortController();
+  const request = embed(query, undefined, controller.signal).catch(() => null); // embedding availability never blocks lexical recall
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<null>((resolve) => {
-    timer = setTimeout(() => resolve(null), budgetMs);
+    timer = setTimeout(() => {
+      controller.abort();
+      resolve(null);
+    }, budgetMs);
   });
   try {
     return await Promise.race([request, timeout]);
@@ -573,15 +577,15 @@ export class MemoryRecall {
   }
 
   /** One request per query text and model within a minute; a failed request is not kept. */
-  private embedQuery(embedder: MemoryEmbedder, query: string, subject: BudgetSubject | undefined): Promise<Float32Array | null> {
+  private embedQuery(embedder: MemoryEmbedder, query: string, subject: BudgetSubject | undefined, signal?: AbortSignal): Promise<Float32Array | null> {
     const text = this.deps.scrub(query);
     const key = `${embedder.model}\n${text}`;
     const now = Date.now();
     const hit = this.queries.get(key);
-    if (hit && now - hit.at < QUERY_MEMO_MS) return hit.request;
+    if (hit && !signal && now - hit.at < QUERY_MEMO_MS) return hit.request;
     for (const [k, v] of this.queries) if (now - v.at >= QUERY_MEMO_MS) this.queries.delete(k);
     if (this.queries.size >= QUERY_MEMO_MAX) this.queries.delete(this.queries.keys().next().value as string);
-    const request = embedder.embed(text, subject).then(
+    const request = embedder.embed(text, subject, signal).then(
       (vector) => {
         if (!vector) this.queries.delete(key);
         return vector;
@@ -602,7 +606,7 @@ export class MemoryRecall {
   async queryVector(query: string, subject?: BudgetSubject, budgetMs?: number): Promise<{ model: string; vector: Float32Array } | null> {
     const embedder = this.deps.embedder();
     if (!embedder || !query.trim()) return null;
-    const raw = await embedWithin((text) => this.embedQuery(embedder, text, subject), query, budgetMs);
+    const raw = await embedWithin((text, _subject, signal) => this.embedQuery(embedder, text, subject, signal), query, budgetMs);
     const vector = raw ? unitVector(raw) : null;
     return vector ? { model: embedder.model, vector } : null;
   }
@@ -612,7 +616,9 @@ export class MemoryRecall {
     return recallMemories(this.deps.repos, {
       ...opts,
       model: embedder?.model,
-      embed: embedder ? (query) => this.embedQuery(embedder, query, opts.subject ?? { scopeKey: opts.scopeKey }) : undefined,
+      embed: embedder
+        ? (query, _subject, signal) => this.embedQuery(embedder, query, opts.subject ?? { scopeKey: opts.scopeKey }, signal)
+        : undefined,
       cache: this.cache,
       calibrator: this.calibrator,
     });

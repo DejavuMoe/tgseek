@@ -58,6 +58,7 @@ export const KB_CORE_OWNER = "core";
 
 const SOURCE_FAILED = "KB_SOURCE_FAILED";
 const SOURCE_REMOVING = "KB_SOURCE_REMOVING";
+const SOURCE_STALE = "KB_SOURCE_STALE";
 
 export class KbSyncError extends Error {
   constructor(
@@ -388,6 +389,23 @@ export class KbSyncService {
     const { kbSources, kb } = this.deps.repos;
     const source = kbSources.get(id);
     if (!source) throw new KbSyncError("KB_SOURCE_NOT_FOUND", "This source does not exist.", 404);
+    const snapshot = {
+      pluginId: source.pluginId,
+      importerId: source.importerId,
+      configJson: JSON.stringify(source.config),
+      scopeKey: source.scopeKey,
+      folder: source.folder,
+      enabled: source.enabled,
+    };
+    const current = () => {
+      const latest = kbSources.get(id);
+      return latest !== null && latest.pluginId === snapshot.pluginId && latest.importerId === snapshot.importerId &&
+        JSON.stringify(latest.config) === snapshot.configJson && latest.scopeKey === snapshot.scopeKey &&
+        latest.folder === snapshot.folder && latest.enabled === snapshot.enabled;
+    };
+    const ensureCurrent = () => {
+      if (!current()) throw new KbSyncError(SOURCE_STALE, "The source changed while its pull was running. Try again.", 409);
+    };
     const at = this.now();
     const stats: KbSourceStats = { added: 0, updated: 0, unchanged: 0, removed: 0, skipped: 0, notes: [] };
     const note = (text: string) => {
@@ -417,6 +435,7 @@ export class KbSyncService {
         new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(new KbSyncError("KB_SOURCE_TIMEOUT", "The source did not answer in time.", 504)), { once: true })),
       ]);
       if (!result || !Array.isArray(result.documents)) throw new KbSyncError("KB_SOURCE_RESULT", "The importer returned no list of documents.", 502);
+      ensureCurrent();
       const core = registration.core;
       // A core importer names where its documents came from (`mcp:<serverId>`); a plugin's are its own.
       const createdBy = core ? core.origin(parsed.data) : `plugin:${source.pluginId}`;
@@ -482,6 +501,8 @@ export class KbSyncService {
           const { ext, mime } = formats[format as string]!;
           // `data.csv.md` is imported as `data.csv`, not `data.csv.csv`.
           const stem = kbPath.split("/").pop()!.replace(/\.md$/, "");
+          // Do not let a pull commit after its source was edited while the importer was away.
+          ensureCurrent();
           const imported = await this.deps.importer.importFile({
             scopeKey: source.scopeKey,
             bytes: text !== null ? new TextEncoder().encode(text) : bytes!,
@@ -494,12 +515,14 @@ export class KbSyncService {
             ...(sourceUrl && format === "html" ? { url: sourceUrl } : {}),
             ...(title ? { title } : {}),
           });
+          ensureCurrent();
           if (imported.replaced) stats.updated++;
           else stats.added++;
           // Plugin importers still receive the hash of the content alone.
           kbSources.putDoc(id, { path: rawPath, kbPath, hash, contentHash: createHash("sha256").update(text ?? bytes!).digest("hex") });
           // Also clean up partial runs and aliases listed as unchanged.
           for (const alias of aliases.get(kbPath) ?? []) {
+            ensureCurrent();
             if (alias.path === rawPath) continue;
             kbSources.removeDoc(id, alias.path);
             previous.delete(alias.path);
@@ -520,6 +543,7 @@ export class KbSyncService {
         }
       }
       if (complete) {
+        ensureCurrent();
         // Files this run wrote or confirmed: a document that only changed its name at the source
         // (`guide.txt` to `guide.md`) keeps its file, and only the old name is forgotten.
         const kept = new Set(taken);
@@ -536,13 +560,17 @@ export class KbSyncService {
           kbSources.removeDoc(id, path);
         }
       }
+      ensureCurrent();
       kbSources.recordRun(id, { at, ok: true, stats });
       this.deps.log.info("knowledge-base source pulled", { source: id, plugin: source.pluginId, ...stats, notes: undefined });
       return stats;
     } catch (err) {
       const message = err instanceof KbSyncError ? err.message : "The importer failed; see the log for details.";
       // Stored as a code: the console words it for its reader.
-      kbSources.recordRun(id, { at, ok: false, error: err instanceof KbSyncError ? err.code : SOURCE_FAILED, stats });
+      // A stale pull must not overwrite the status or timestamps of the newer source configuration.
+      if (!(err instanceof KbSyncError && err.code === SOURCE_STALE)) {
+        kbSources.recordRun(id, { at, ok: false, error: err instanceof KbSyncError ? err.code : SOURCE_FAILED, stats });
+      }
       this.deps.log.warn("knowledge-base source failed", { source: id, plugin: source.pluginId, err });
       throw err instanceof KbSyncError ? err : new KbSyncError(SOURCE_FAILED, message, 502);
     }
