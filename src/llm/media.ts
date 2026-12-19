@@ -1,11 +1,104 @@
 import type { InboundAttachment, InboundImage } from "../channels/types";
 import type { ModelSlotName, ProvidersRepo } from "../db/repo/providers";
 import { kindMismatch } from "./model-catalog";
-import type { LlmDocumentPart, LlmImageMime, LlmImagePart } from "./types";
+import { SANDBOX_INBOX_MAX_BYTES, type SandboxRunner, type SandboxActor } from "../sandbox/runner";
+import type { LlmAudioMime, LlmAudioPart, LlmVideoMime, LlmVideoPart, LlmDocumentPart, LlmImageMime, LlmImagePart } from "./types";
 
 /** Images one model turn may carry, wherever they come from (a message, a fetched page). */
 export const MAX_IMAGES_PER_TURN = 8;
 export const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+
+export const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
+export const MAX_VIDEO_BYTES = 20 * 1024 * 1024;
+export const MAX_VIDEOS_PER_TURN = 1;
+
+function mediaHeader(bytes: Uint8Array): Buffer {
+  return Buffer.from(bytes.buffer, bytes.byteOffset, Math.min(bytes.byteLength, 256));
+}
+
+function ebmlType(header: Buffer): string | undefined {
+  if (header.length < 8 || header.readUInt32BE() !== 0x1a45dfa3) return;
+  if (header.includes("webm")) return "webm";
+  if (header.includes("matroska")) return "matroska";
+}
+
+export function audioMime(bytes: Uint8Array): LlmAudioMime | undefined {
+  if (bytes.byteLength > MAX_AUDIO_BYTES) return;
+  const b = mediaHeader(bytes);
+  const tag = b.toString("latin1", 0, 4);
+  if (tag === "OggS") return "audio/ogg";
+  if (tag === "fLaC") return "audio/flac";
+  if (tag === "RIFF" && b.toString("latin1", 8, 12) === "WAVE") return "audio/wav";
+  if (tag.startsWith("ID3") || (b.length >= 4 && b[0] === 0xff && (b[1]! & 0xe6) === 0xe2 && (b[1]! & 0x18) !== 8)) return "audio/mpeg";
+  if (/^ftyp(?:M4A |M4B |M4P )/.test(b.toString("latin1", 4, 12))) return "audio/mp4";
+  if (ebmlType(b) === "webm") return "audio/webm";
+}
+
+export function videoMime(bytes: Uint8Array): LlmVideoMime | undefined {
+  if (bytes.byteLength > MAX_VIDEO_BYTES) return;
+  const b = mediaHeader(bytes);
+  const brand = b.toString("latin1", 4, 12);
+  if (brand === "ftypqt  ") return "video/quicktime";
+  if (/^ftyp(?:isom|iso[2-9]|mp4[12]|avc1|M4V |dash|MSNV)/.test(brand)) return "video/mp4";
+  const type = ebmlType(b);
+  if (type === "webm") return "video/webm";
+  if (type === "matroska") return "video/x-matroska";
+}
+
+const aliases: Record<string, string> = {
+  "audio/mp3": "audio/mpeg", "audio/x-wav": "audio/wav", "audio/x-m4a": "audio/mp4",
+  "audio/m4a": "audio/mp4", "audio/x-flac": "audio/flac", "application/ogg": "audio/ogg",
+  "video/mov": "video/quicktime", "video/mkv": "video/x-matroska",
+};
+
+export function matchesMediaType(declared: string | undefined, detected: string): boolean {
+  const mime = declared?.split(";")[0]?.trim().toLowerCase();
+  return !mime || mime === "application/octet-stream" || (aliases[mime] ?? mime) === detected;
+}
+
+// The caller may have no sandbox, or one without ffmpeg. Never invoke a host decoder.
+export function withVideoPreview(part: LlmVideoPart, sandbox: Pick<SandboxRunner, "stageUpload" | "exec">,
+  actor: SandboxActor, signal: AbortSignal): LlmVideoPart {
+  let pending: Promise<(LlmImagePart | LlmAudioPart)[]> | undefined;
+  async function extract(): Promise<(LlmImagePart | LlmAudioPart)[]> {
+    if (!part.base64 || signal.aborted || Buffer.byteLength(part.base64, "base64") > SANDBOX_INBOX_MAX_BYTES) return [];
+    const bytes = Buffer.from(part.base64, "base64");
+    const options = { timeoutSec: 10, maxOutputBytes: 262144, signal };
+    if ((await sandbox.exec("command -v ffmpeg", options, actor)).exitCode !== 0) return [];
+    const name = `video-${crypto.randomUUID()}.bin`;
+    const path = sandbox.stageUpload(name, bytes, actor);
+    if (path !== `.inbox/${name}`) return [];
+    const format = part.mimeType === "video/mp4" || part.mimeType === "video/quicktime" ? "mov" : "matroska";
+    const ffmpeg = `ffmpeg -nostdin -v error -protocol_whitelist file,pipe -f ${format} -i ${path}`;
+    const result = await sandbox.exec([
+      `trap 'rm -f -- ${path}' EXIT`,
+      `${ffmpeg} -an -vf 'fps=1/3:start_time=0:round=up,scale=320:320:force_original_aspect_ratio=decrease' -frames:v 3 -f image2pipe -c:v mjpeg pipe:1 | base64 -w0`,
+      "echo",
+      `${ffmpeg} -vn -t 12 -ac 1 -ar 16000 -b:a 32k -f mp3 pipe:1 | base64 -w0`,
+    ].join("\n"), options, actor).catch(() => null);
+    // A launcher failure or hard timeout may have prevented the shell's EXIT trap.
+    if (!result || result.timedOut || result.exitCode !== 0) {
+      await sandbox.exec(`rm -f -- ${path}`, { timeoutSec: 3 }, actor);
+      return [];
+    }
+    if (result.truncated) return [];
+    const [frames, sound] = result.stdout.split("\n");
+    const preview: (LlmImagePart | LlmAudioPart)[] = [];
+    const data = Buffer.from(frames ?? "", "base64");
+    let start = 0;
+    while (preview.length < 3) {
+      const end = data.indexOf("\xff\xd9", start, "latin1");
+      if (end < 0 || imageMime(data.subarray(start)) !== "image/jpeg") break;
+      preview.push({ type: "image", mimeType: "image/jpeg", base64: data.toString("base64", start, end + 2) });
+      start = end + 2;
+    }
+    if (sound && audioMime(Buffer.from(sound, "base64")) === "audio/mpeg") {
+      preview.push({ type: "audio", mimeType: "audio/mpeg", base64: sound });
+    }
+    return preview;
+  }
+  return { ...part, preview: () => pending ??= extract().catch(() => []) };
+}
 
 const IMAGE_TIMEOUT_MS = 15_000;
 const TOO_LARGE = "[note: an image is larger than 4 MB and was skipped]";

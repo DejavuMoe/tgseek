@@ -288,6 +288,8 @@ export const runtimeSettingsSchema = z.strictObject({
    * `search` rather than inside it, so a client that saves the whole search object does not drop it.
    */
   nativeSearchProviders: nativeSearchProvidersSchema.default({}),
+  /** Video handling on OpenAI Responses. Client mode keeps the original file local. */
+  openaiVideoReadMode: z.enum(["auto", "server", "client", "off"]).default("auto"),
   /** Plugins chosen to serve the speech, transcription and image slots (`plugin id` or `null`); see `mediaPluginsSchema`. */
   mediaPlugins: mediaPluginsSchema.default(() => mediaPluginsSchema.parse({})),
   /**

@@ -1,12 +1,12 @@
 import { SLOT_DEFAULTS } from "../config";
-import type { NativeSearchPolicy } from "../settings";
+import { RUNTIME_SETTINGS_KEY, runtimeSettingsSchema, type NativeSearchPolicy } from "../settings";
 import type { Repos } from "../db/repo";
 import type { ModelRef, ModelSlotName, Protocol, Provider } from "../db/repo/providers";
 import { redact, registerSecret, type Logger } from "../logger";
 import { anthropicAdapter } from "./adapters/anthropic";
 import { geminiAdapter } from "./adapters/gemini";
 import { baseHeaders, type MeteredRequest, requestJson, sessionHeaderValue } from "./adapters/http";
-import { openAiResponsesAdapter } from "./adapters/openai-responses";
+import { openAiResponsesAdapter, responsesAudioFormat } from "./adapters/openai-responses";
 import { openAiAdapter } from "./adapters/openai";
 import { guessChatSearchDialects, knownChatSearchDialect, type ChatSearchDialect } from "./search-dialects";
 import { type FallbackEvent, fallbackTargets, type ModelInfo, parseModelList } from "./fallback";
@@ -19,7 +19,9 @@ import { OPENCODE_GO_BASE_URLS } from "./presets";
 import { isContextOverflowError } from "./tokens";
 import {
   LlmError,
+  mediaNote,
   slotToTarget,
+  type LlmAudioMime,
   type LlmUsage,
   type JsonSchemaTool,
   type LlmClient,
@@ -340,6 +342,20 @@ export class LlmRegistry implements LlmClient {
   onFallback: ((e: FallbackEvent) => void) | null = null;
   /** Set at startup: the operator's switch of each provider's own web search (DU-36); absent: `auto` everywhere. */
   nativeSearchPolicy: ((providerId: string) => NativeSearchPolicy) | null = null;
+  filesEndpointSupported?: (providerId: string) => boolean | undefined;
+  onFilesUnsupported?: (providerId: string) => void;
+  strictLocalOnly = false;
+
+  private videoReadMode() {
+    try {
+      const settings = JSON.parse(this.repos.settings.get(RUNTIME_SETTINGS_KEY) ?? "{}");
+      return runtimeSettingsSchema.shape.openaiVideoReadMode.parse(settings.openaiVideoReadMode);
+    } catch {
+      // A damaged preference must never enable uploads.
+      return "off" as const;
+    }
+  }
+
   /** Set at startup: the daily budgets every slot request is held to. */
   budget: Pick<BudgetService, "assert" | "active" | "limits" | "spent"> | null = null;
   /** Models that refused a streaming request, keyed `provider/model`, with the time the memory lapses. */
@@ -423,6 +439,18 @@ export class LlmRegistry implements LlmClient {
   answersWithVision(slot: ModelSlotName, model?: ModelRef | null): boolean {
     const target = this.answering(slot, model);
     return target ? this.capabilities(target.provider, target.modelId).vision : false;
+  }
+
+  answersWithAudio(slot: ModelSlotName, model?: ModelRef | null, mime?: LlmAudioMime): boolean {
+    const target = this.answering(slot, model);
+    return !!target && this.capabilities(target.provider, target.modelId).audioIn
+      && (!mime || target.provider.protocol !== "openai-responses" || !!responsesAudioFormat(mime, target.provider.baseUrl));
+  }
+
+  answersWithVideo(slot: ModelSlotName, model?: ModelRef | null): boolean {
+    const target = this.answering(slot, model);
+    return !!target && !this.strictLocalOnly && this.capabilities(target.provider, target.modelId).videoIn
+      && (target.provider.protocol !== "openai-responses" || this.videoReadMode() !== "off");
   }
 
   /** Whether an inbound PDF can be handed to the answering model as a document. */
@@ -847,6 +875,8 @@ export class LlmRegistry implements LlmClient {
     const savedModel = this.repos.providers.getModel(target.provider.id, target.modelId);
     const caps = modelCapabilities(target.provider, target.modelId, savedModel);
     const toolsAllowed = caps.tools || (params.purpose === "probe" && params.tools?.[0] === PROBE_TOOL);
+    const hasAv = params.messages.some(m => m.role === "user" && Array.isArray(m.content)
+      && m.content.some(p => p.type === "audio" || p.type === "video"));
     const hasToolImages = params.messages.some((message) => message.role === "user" && message.toolImages);
     if (params.requireDocuments && !caps.documents) throw new LlmError("This model cannot read documents.", undefined, undefined, { kind: "unsuitable" });
     if (params.nativeSearch && caps.nativeSearch === false) throw new LlmError("Native search is disabled for this model.", undefined, undefined, { kind: "unsuitable" });
@@ -890,7 +920,14 @@ export class LlmRegistry implements LlmClient {
       const effectiveTarget = params.temperature !== undefined ? { ...target, temperature: params.temperature } : target;
       const request: Omit<MeteredRequest, "signal" | "onActivity"> = {
         target: effectiveTarget,
-        caps: { fixedSampling: caps.fixedSampling, reasoning: caps.reasoning, jsonSchema: caps.jsonSchema },
+        caps,
+        ...(hasAv && caps.videoIn && target.provider.protocol === "openai-responses" ? {
+          openaiVideoReadMode: this.videoReadMode(),
+          strictLocalOnly: this.strictLocalOnly,
+          filesEndpointSupported: this.filesEndpointSupported?.(target.provider.id),
+          onFilesUnsupported: () => this.onFilesUnsupported?.(target.provider.id),
+          warn: (message: string) => this.log.warn(message, { provider: target.provider.id }),
+        } : {}),
         sessionKey: params.sessionKey,
         messages: params.messages.map((message) => {
           if (message.role === "user" && message.toolImages && !supportsVision) {
@@ -901,13 +938,16 @@ export class LlmRegistry implements LlmClient {
             // A backup model may lack what the primary had: it is told what it cannot see, and gets the text it can read.
             const blind = !supportsVision && message.content.some((part) => part.type === "image");
             const unread = !caps.documents && message.content.some((part) => part.type === "document");
-            if (!blind && !unread) return message;
+            if (!blind && !unread && !hasAv) return message;
             if (blind) imagesDropped = true;
             const parts: LlmContentPart[] = [];
             for (const part of message.content) {
               if (part.type === "image" && blind) parts.push({ type: "text", text: NO_VISION_NOTE });
               else if (part.type === "document" && unread) parts.push({ type: "text", text: part.fallbackText || NO_DOCUMENT_NOTE });
-              else parts.push(part);
+              else if (part.type === "audio" && !caps.audioIn) parts.push(mediaNote(part));
+              else if (part.type === "video" && (!caps.videoIn || this.strictLocalOnly || (isFallback && (part.fileId || part.fileUri)))) {
+                parts.push(mediaNote(part));
+              } else parts.push(part);
             }
             return { ...message, content: parts };
           }
@@ -987,11 +1027,12 @@ export class LlmRegistry implements LlmClient {
       if (dropped) this.log.warn("model takes no tools; the request went without them", { slot: params.slot, provider: target.provider.id, model: target.modelId });
       return { ...result, latencyMs, providerTarget, ...(imagesDropped ? { imagesDropped: true } : {}), ...(isFallback ? { fallback: true } : {}), ...(dropped ? { toolsDropped: true } : {}) };
     } catch (err) {
-      if (hasToolImages && supportsVision) {
-        // A provider error can echo a rejected image payload.
+      if ((hasToolImages && supportsVision) || hasAv) {
+        // A provider error can echo a rejected payload.
+        const kind = hasAv ? "media" : "image";
         const status = err instanceof LlmError ? err.status : undefined;
         const message = isContextOverflowError(err) ? "context_length_exceeded"
-          : status === undefined ? "provider image request failed" : `upstream HTTP ${status}: image request failed`;
+          : status === undefined ? `provider ${kind} request failed` : `upstream HTTP ${status}: ${kind} request failed`;
         // What the failure says about the model outlives the replaced text.
         err = err instanceof LlmError ? new LlmError(message, status, undefined, { retryAfterMs: err.retryAfterMs, kind: err.kind }) : new Error(message);
       }

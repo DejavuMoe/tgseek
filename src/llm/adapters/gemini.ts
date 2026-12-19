@@ -1,11 +1,12 @@
 import type { Provider } from "../../db/repo/providers";
-import { LlmError, uniqueCitations, userPartsOf, type AdapterRequest, type LlmGenerateResult, type LlmMessage, type LlmToolCall, type ProtocolAdapter } from "../types";
+import { mediaNote, LlmError, uniqueCitations, userPartsOf, type AdapterRequest, type LlmGenerateResult, type LlmMessage, type LlmToolCall, type ProtocolAdapter } from "../types";
 import { baseHeaders, type MeteredRequest, responseItems, cleanSchema, eventJson, joinUrl, parseArgs, requestJson, requestStream, streamError } from "./http";
 import { openAiAdapter } from "./openai";
 
 type Part =
   | { text: string; thought?: boolean; thoughtSignature?: string }
-  | { inlineData: { mimeType: string; data: string } }
+  | { inlineData: { mimeType: string; data: string }; thoughtSignature?: string }
+  | { fileData: { mimeType: string; fileUri: string } }
   | { functionCall: { name: string; args: Record<string, unknown>; id?: string }; thoughtSignature?: string }
   | { functionResponse: { name: string; response: Record<string, unknown>; id?: string } };
 
@@ -15,6 +16,7 @@ interface Content {
 }
 
 interface GeminiPart {
+  inlineData?: { mimeType: string; data: string };
   text?: string;
   thought?: boolean;
   thoughtSignature?: string;
@@ -60,14 +62,21 @@ export function toGeminiPayload(messages: LlmMessage[]): { system: string; conte
         system.push(m.content);
         break;
       case "user": {
-        const parts = userPartsOf(m.content || "(empty message)").map((part) =>
-          part.type === "text" ? { text: part.text } : {
-            inlineData: { mimeType: part.mimeType, data: part.base64 },
-          });
+        const parts = userPartsOf(m.content || "(empty message)").map((part): Part => {
+          if (part.type === "text") return { text: part.text };
+          if (part.type === "video" && part.fileUri) return { fileData: { mimeType: part.mimeType, fileUri: part.fileUri } };
+          if (!part.base64) return { text: part.type === "video" ? mediaNote(part).text : "(empty attachment)" };
+          return { inlineData: { mimeType: part.mimeType, data: part.base64 } };
+        });
         push("user", parts.length ? parts : [{ text: "(empty message)" }]);
         break;
       }
       case "assistant": {
+        // A signature belongs to one exact part, including its position relative to tool calls.
+        if (m.providerBlocks?.length) {
+          push("model", m.providerBlocks as Part[]);
+          break;
+        }
         const parts: Part[] = [];
         if (m.content) parts.push({ text: m.content });
         for (const tc of m.toolCalls ?? []) {
@@ -160,8 +169,10 @@ function parse(raw: GeminiResponse): Omit<LlmGenerateResult, "latencyMs"> {
   }
   let text = "";
   const toolCalls: LlmToolCall[] = [];
+  const blocks: Part[] = [];
   for (const part of responseItems(candidate.content?.parts)) {
-    if (part.thought) continue;
+    const signature = typeof part.thoughtSignature === "string" ? { thoughtSignature: part.thoughtSignature } : {};
+    if (part.thought && !signature.thoughtSignature) continue;
     if (part.functionCall?.name) {
       toolCalls.push({
         id: part.functionCall.id || `fc_${toolCalls.length}_${Date.now().toString(36)}`,
@@ -169,8 +180,13 @@ function parse(raw: GeminiResponse): Omit<LlmGenerateResult, "latencyMs"> {
         argumentsJson: JSON.stringify(part.functionCall.args ?? {}),
         ...(part.thoughtSignature ? { providerData: { thoughtSignature: part.thoughtSignature } } : {}),
       });
+      const call = toolCalls.at(-1)!;
+      blocks.push({ functionCall: { name: call.name, args: part.functionCall.args ?? {}, id: call.id }, ...signature });
     } else if (typeof part.text === "string") {
-      text += part.text;
+      if (!part.thought) text += part.text;
+      blocks.push({ text: part.text, ...(part.thought ? { thought: true } : {}), ...signature });
+    } else if (part.inlineData && typeof part.inlineData.data === "string" && typeof part.inlineData.mimeType === "string") {
+      blocks.push({ inlineData: { mimeType: part.inlineData.mimeType, data: part.inlineData.data }, ...signature });
     }
   }
   // The passage a source supports is the nearest thing to a snippet that grounding gives.
@@ -187,6 +203,7 @@ function parse(raw: GeminiResponse): Omit<LlmGenerateResult, "latencyMs"> {
   return {
     text,
     toolCalls,
+    ...(blocks.some(b => "inlineData" in b || ("text" in b && b.thoughtSignature)) ? { providerBlocks: blocks } : {}),
     finishReason: candidate.finishReason === "MAX_TOKENS" ? "length" : candidate.finishReason,
     ...(citations.length ? { citations } : {}),
     usage: usageOf(raw.usageMetadata),
