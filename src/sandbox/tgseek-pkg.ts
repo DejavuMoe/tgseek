@@ -1134,25 +1134,14 @@ function untar(tar: Buffer, dest: string): void {
   mkdirSync(dest, { recursive: true });
   const seen = new Set<string>();
   const archiveModes = new Set<string>();
-  const entries = [...readTar(tar)];
-  for (const [index, e] of entries.entries()) {
+  for (const e of readTar(tar)) {
     const target = safeJoin(dest, e.name);
     if (!target) continue;
     const existing = lstatSync(target, { throwIfNoEntry: false });
     if (e.type !== "5") {
       if (seen.has(target) || existing) throw new PkgError(`Archive repeats or overwrites ${e.name}.`);
       seen.add(target);
-    } else if (existing && !existing.isDirectory()) {
-      // Package builders may emit an implied directory before a descendant of a symlink. Ignore that
-      // redundant entry when a later descendant will be skipped through the same link, but reject a
-      // standalone directory collision.
-      const hasDescendant = entries.slice(index + 1).some((later) => {
-        const laterTarget = safeJoin(dest, later.name);
-        return later.type !== "5" && laterTarget?.startsWith(`${target}${path.sep}`);
-      });
-      if (!hasDescendant) throw new PkgError(`Archive directory ${e.name} conflicts with an existing entry.`);
-      continue;
-    }
+    } else if (existing && !existing.isDirectory()) throw new PkgError(`Archive directory ${e.name} conflicts with an existing entry.`);
     // A link in a parent is ignored, preserving dpkg-style best effort for unsafe package paths.
     if (throughLink(dest, target)) continue;
     if (e.type === "5") mkdirSync(target, { recursive: true, mode: 0o755 });

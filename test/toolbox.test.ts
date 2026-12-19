@@ -581,9 +581,15 @@ describe.skipIf(!signing)("tgseek-pkg against a signed local archive", () => {
     // A hand-built data archive with a ../ member next to a harmless file
     const box = toolbox();
     const r = await run(["install", "sneaky"], env(box, {}, evil));
-    expect(r.code).toBe(0);
+    if (symlinks) {
+      expect(r.code).toBe(1);
+      expect(existsSync(path.join(box, "deb", "staging")) ? readdirSync(path.join(box, "deb", "staging")) : []).toEqual([]);
+      expect(existsSync(path.join(box, "usr/bin/sneaky"))).toBe(false);
+    } else {
+      expect(r.code).toBe(0);
+      expect(existsSync(path.join(box, "usr/bin/sneaky"))).toBe(true);
+    }
     expect(existsSync(path.join(outside, "pwned"))).toBe(false);
-    expect(existsSync(path.join(box, "usr/bin/sneaky"))).toBe(true);
     expect(existsSync(path.join(root.dir, "evil"))).toBe(false);
   });
 });

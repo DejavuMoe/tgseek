@@ -111,6 +111,8 @@ describe("v0.6.35 P1 sandbox security", () => {
       { name: "usr", type: "5" },
       { name: "usr/lib", type: "2", link: outside },
       { name: "usr/lib/", type: "5" },
+      { name: "usr/sibling", type: "0", data: Buffer.from("sibling") },
+      { name: "usr/lib/foo", type: "0", data: Buffer.from("descendant") },
     ])).toThrow(/directory.*conflicts/i);
     expect(readFileSync(outside, "utf8")).toBe("untouched");
   });
