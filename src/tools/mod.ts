@@ -31,8 +31,14 @@ export async function assertModeratable(ctx: ToolContext, targetId: string): Pro
   if (liveStatus === "owner" || liveStatus === "admin") {
     throw new ToolError("Refused: the target is this group's creator or an admin.");
   }
-  if (liveStatus === null && (await admins.isAdmin(ctx.scope, targetId))) {
-    throw new ToolError("Refused: the target is this group's creator or an admin.");
+  if (liveStatus === null) {
+    const known = await admins.knownAdmin(ctx.scope, targetId);
+    if (known === true) {
+      throw new ToolError("Refused: the target is this group's creator or an admin.");
+    }
+    if (known === null) {
+      throw new ToolError("Refused: could not verify whether the target is a group administrator.");
+    }
   }
 }
 

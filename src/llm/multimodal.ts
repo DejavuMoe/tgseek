@@ -1,4 +1,6 @@
+import { SLOT_DEFAULTS } from "../config";
 import type { Repos } from "../db/repo";
+import type { ModelKind, ModelRef } from "../db/repo/providers";
 import { msg } from "../i18n";
 import { type Logger, redact } from "../logger";
 import type { MemoryEmbedder } from "../memory/search";
@@ -9,7 +11,7 @@ import { imageMime } from "./media";
 import { authHeaders, type LlmRegistry } from "./registry";
 import { type BudgetSubject, BudgetExhaustedError } from "./budget";
 import { estimateTokens } from "./tokens";
-import { usageCostMicroUsd } from "./model-catalog";
+import { kindMismatch, usageCostMicroUsd } from "./model-catalog";
 import { retryAfterHeadersMs } from "./retry-hint";
 import { usageErrorClass, type UsageErrorClass } from "./error-class";
 import { LlmError } from "./types";
@@ -119,6 +121,12 @@ export function mediaFailureClass(err: unknown): UsageErrorClass {
   return "other";
 }
 
+export interface EmbeddingStatus {
+  state: "ready" | "cooling" | "provider_disabled" | "unconfigured";
+  model: string | null;
+  coolingUntil: number | null;
+}
+
 export class MultimodalClient {
   /** When each embedding model's failure was last logged: one line a minute says why, without flooding the log. */
   private readonly embedFailureLoggedAt = new Map<string, number>();
@@ -150,10 +158,12 @@ export class MultimodalClient {
   async probe(slot: MultimodalSlotName, signal?: AbortSignal, model?: { providerId: string; modelId: string }): Promise<{ ok: true; latencyMs: number }> {
     let target: ResolvedTarget | undefined;
     if (model) {
-      const found = this.llm.targetFor(slot, model);
-      if (!found.own) throw new ToolError(msg("llm.media.providerUnavailable", { slot }));
-      if (!speaks(slot, found.target.provider.protocol)) throw new ToolError(msg("llm.media.protocolUnsupported", { slot, protocol: found.target.provider.protocol }));
-      target = found.target;
+      const resolved = this.resolveRef(slot, model);
+      if (!resolved) throw new ToolError(msg("llm.media.providerUnavailable", { slot }));
+      if (!speaks(slot, resolved.provider.protocol)) throw new ToolError(msg("llm.media.protocolUnsupported", { slot, protocol: resolved.provider.protocol }));
+      const mismatch = this.wrongKind(slot, resolved);
+      if (mismatch) throw new ToolError(`Model "${resolved.provider.id}/${resolved.modelId}" is a ${mismatch} model and cannot serve the ${slot} slot.`);
+      target = resolved;
     } else {
       this.require(slot);
     }
@@ -191,6 +201,25 @@ export class MultimodalClient {
     return { ok: true, latencyMs: Math.round(performance.now() - started) };
   }
 
+  private wrongKind(slot: MultimodalSlotName, target: ResolvedTarget): ModelKind | null {
+    return kindMismatch(target.provider, target.modelId, this.repos.providers.getModel(target.provider.id, target.modelId), slot);
+  }
+
+  private resolveRef(slot: MultimodalSlotName, ref: ModelRef): ResolvedTarget | null {
+    const provider = this.repos.providers.get(ref.providerId);
+    if (!provider?.enabled) return null;
+    const slotRow = this.repos.providers.getSlot(slot);
+    const settings = slotRow ?? SLOT_DEFAULTS[slot];
+    return {
+      provider: this.llm.effectiveProvider(provider, ref.modelId),
+      modelId: ref.modelId,
+      temperature: settings.temperature,
+      maxTokens: settings.maxTokens,
+      timeoutMs: settings.timeoutMs,
+      reasoningEffort: slotRow?.reasoningEffort ?? null,
+    };
+  }
+
   private resolve(slot: MultimodalSlotName): ResolvedTarget | null {
     if (!this.repos.providers.getSlot(slot)) return null;
     let target: ResolvedTarget;
@@ -203,18 +232,65 @@ export class MultimodalClient {
     }
     const protocol = target.provider.protocol;
     if (!speaks(slot, protocol)) throw new ToolError(msg("llm.media.protocolUnsupported", { slot, protocol }));
+    const mismatch = this.wrongKind(slot, target);
+    if (mismatch) {
+      const backup = this.backups(slot)[0];
+      if (backup) {
+        this.log?.warn("multimodal slot model has wrong kind; using backup", {
+          slot,
+          model: `${target.provider.id}/${target.modelId}`,
+          kind: mismatch,
+          backup: `${backup.provider.id}/${backup.modelId}`,
+        });
+        return backup;
+      }
+      throw new ToolError(`Model "${target.provider.id}/${target.modelId}" is a ${mismatch} model and cannot serve the ${slot} slot.`);
+    }
     return target;
   }
 
-  /** The slot's own backup models that can be asked: their provider exists, is switched on and speaks a protocol the slot knows. */
+  /** The slot's own backup models that can be asked: their provider exists, is switched on, speaks a protocol the slot knows and matches its kind. */
   private backups(slot: MultimodalSlotName): ResolvedTarget[] {
     const out: ResolvedTarget[] = [];
     for (const ref of this.repos.providers.getSlot(slot)?.fallbacks ?? []) {
-      if (!this.repos.providers.get(ref.providerId)?.enabled) continue;
-      const { target, own } = this.llm.targetFor(slot, ref);
-      if (own && speaks(slot, target.provider.protocol)) out.push(target);
+      const target = this.resolveRef(slot, ref);
+      if (target && speaks(slot, target.provider.protocol) && !this.wrongKind(slot, target)) out.push(target);
     }
     return out;
+  }
+
+  /** Current state of the embedding slot, distinguishing a cooling model or disabled provider from an unconfigured slot. */
+  embeddingStatus(): EmbeddingStatus {
+    const slot = this.repos.providers.getSlot("embedding");
+    if (!slot) return { state: "unconfigured", model: null, coolingUntil: null };
+    let target: ResolvedTarget | null;
+    try {
+      target = this.resolve("embedding");
+    } catch {
+      const provider = this.repos.providers.get(slot.providerId);
+      if (provider && !provider.enabled) {
+        return { state: "provider_disabled", model: `${slot.providerId}/${slot.modelId}`, coolingUntil: null };
+      }
+      return { state: "unconfigured", model: null, coolingUntil: null };
+    }
+    if (!target) return { state: "unconfigured", model: null, coolingUntil: null };
+    if (!this.llm.isCooling(target)) {
+      return { state: "ready", model: `${target.provider.id}/${target.modelId}`, coolingUntil: null };
+    }
+    const backups = this.backups("embedding");
+    const readyBackup = backups.find((backup) => !this.llm.isCooling(backup));
+    if (readyBackup) {
+      return { state: "ready", model: `${readyBackup.provider.id}/${readyBackup.modelId}`, coolingUntil: null };
+    }
+    const candidates = [target, ...backups];
+    const expiries = candidates
+      .map((candidate) => this.llm.cooldownUntil(candidate))
+      .filter((until): until is number => until !== null);
+    return {
+      state: "cooling",
+      model: `${target.provider.id}/${target.modelId}`,
+      coolingUntil: expiries.length ? Math.min(...expiries) : null,
+    };
   }
 
   /** Runs `operation` on the slot's model, then on each backup while it fails. A request the caller gave up on is not tried again. */

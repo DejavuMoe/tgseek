@@ -110,11 +110,29 @@ export type LookupFn = (hostname: string) => Promise<string[]>;
 export const systemLookup: LookupFn = async (hostname) =>
   (await dnsLookup(hostname, { all: true, verbatim: true })).map((a) => a.address);
 
-const BLOCKED_HOST_SUFFIXES = [".localhost", ".local", ".internal", ".lan", ".home.arpa"];
+const BLOCKED_HOST_SUFFIXES = [
+  ".localhost",
+  ".local",
+  ".localdomain",
+  ".internal",
+  ".lan",
+  ".home.arpa",
+  ".corp",
+  ".intranet",
+];
+const BLOCKED_HOST_EXACT = new Set([
+  "localhost",
+  "localhost.localdomain",
+  "home.arpa",
+  "metadata.google.internal",
+]);
 
 export function isInternalHostname(host: string): boolean {
-  const name = host.toLowerCase().replace(/\.$/, "");
-  return name === "localhost" || name === "home.arpa" || BLOCKED_HOST_SUFFIXES.some((suffix) => name.endsWith(suffix));
+  const name = host.trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  if (!name) return true;
+  if (isIP(name)) return false;
+  if (!name.includes(".")) return true;
+  return BLOCKED_HOST_EXACT.has(name) || BLOCKED_HOST_SUFFIXES.some((suffix) => name.endsWith(suffix));
 }
 
 /**

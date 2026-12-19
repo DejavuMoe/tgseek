@@ -22,16 +22,120 @@ const MAX_ISSUES = 5;
 
 export type JsonParse<T> = { ok: true; value: T } | { ok: false; reason: string };
 
-/** The first `{` to the last `}` of a model answer, parsed; `undefined` when there is no JSON object. */
-export function extractJsonObject(text: string): unknown {
-  const start = text.indexOf("{");
-  const end = text.lastIndexOf("}");
-  if (start < 0 || end <= start) return undefined;
+const JSON_FENCE_RE = /(?:^|\r?\n)[ \t]*```json(?=[ \t\r\n{])[ \t]*\r?\n?/gi;
+const MAX_OBJECT_SCAN_ATTEMPTS = 64;
+
+function isJsonObjectValue(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function skipWhitespace(text: string, index: number): number {
+  let i = index;
+  while (i < text.length && (text[i] === " " || text[i] === "\t" || text[i] === "\n" || text[i] === "\r")) i++;
+  return i;
+}
+
+/** Whether `{` at `braceIndex` can begin a JSON object (`{"...` or `{}`). */
+function isJsonObjectStart(text: string, braceIndex: number): boolean {
+  const next = text[skipWhitespace(text, braceIndex + 1)];
+  return next === '"' || next === "}";
+}
+
+/** String-aware balanced `{ ... }` scan starting at an opening `{`; returns the closing `}` index or `-1`. */
+function scanBalancedObject(text: string, start: number): number {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i++) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === "{") {
+      depth++;
+    } else if (ch === "}") {
+      depth--;
+      if (depth === 0) return i;
+    }
+  }
+  return -1;
+}
+
+function parseObjectSlice(text: string, start: number, end: number): unknown {
   try {
-    return JSON.parse(text.slice(start, end + 1));
+    const parsed: unknown = JSON.parse(text.slice(start, end + 1));
+    return isJsonObjectValue(parsed) ? parsed : undefined;
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Extracts a single JSON object from a model answer: checks fenced ```json blocks first,
+ * then performs a string-aware balanced-brace scan. Returns `undefined` when none or more than one object is found.
+ */
+export function extractJsonObject(text: string): unknown {
+  // Fast path: the entire answer is already a single valid JSON object (avoids matching fences inside JSON string values).
+  const trimmed = text.trim();
+  if (trimmed.startsWith("{") && trimmed.endsWith("}")) {
+    const direct = parseObjectSlice(trimmed, 0, trimmed.length - 1);
+    if (direct !== undefined) return direct;
+  }
+
+  // 1. Prefer fenced ```json ... ``` blocks over braces in surrounding prose.
+  const fenced: unknown[] = [];
+  JSON_FENCE_RE.lastIndex = 0;
+  for (let match = JSON_FENCE_RE.exec(text); match !== null; match = JSON_FENCE_RE.exec(text)) {
+    const open = skipWhitespace(text, match.index + match[0].length);
+    if (text[open] !== "{" || !isJsonObjectStart(text, open)) continue;
+    const close = scanBalancedObject(text, open);
+    if (close < 0) continue;
+    const after = skipWhitespace(text, close + 1);
+    if (!text.startsWith("```", after)) continue;
+    const parsed = parseObjectSlice(text, open, close);
+    if (parsed !== undefined) {
+      fenced.push(parsed);
+      if (fenced.length > 1) return undefined;
+      JSON_FENCE_RE.lastIndex = after + 3;
+    }
+  }
+  if (fenced.length === 1) return fenced[0];
+
+  // 2. Fallback: string-aware balanced-brace scan across the full text.
+  const lastClose = text.lastIndexOf("}");
+  if (lastClose < 0) return undefined;
+  let found: unknown;
+  let count = 0;
+  let attempts = 0;
+  for (let i = text.indexOf("{"); i >= 0 && i < lastClose; ) {
+    if (!isJsonObjectStart(text, i)) {
+      i = text.indexOf("{", i + 1);
+      continue;
+    }
+    if (++attempts > MAX_OBJECT_SCAN_ATTEMPTS) break;
+    const end = scanBalancedObject(text, i);
+    if (end > i) {
+      const parsed = parseObjectSlice(text, i, end);
+      if (parsed !== undefined) {
+        count++;
+        if (count > 1) return undefined;
+        found = parsed;
+        i = text.indexOf("{", end + 1);
+        continue;
+      }
+    }
+    i = text.indexOf("{", i + 1);
+  }
+  return count === 1 ? found : undefined;
 }
 
 /** Validates the JSON object inside a model answer; the reason of a failure is safe to send back to the model. */
