@@ -7,8 +7,8 @@ import type { MemoryEmbedder } from "../memory/search";
 import { ToolError } from "../tools/types";
 import { pinPublicDestination } from "../web/ssrf";
 import { baseHeaders, joinUrl, llmFetchOptions } from "./adapters/http";
-import { imageMime, MAX_IMAGE_BYTES } from "./media";
-import { fetchGeminiMedia, requestInteraction, type InteractionInput } from "./interactions";
+import { audioMime, imageMime, MAX_AUDIO_BYTES, MAX_IMAGE_BYTES, videoMime } from "./media";
+import { fetchGeminiMedia, requestInteraction, type InteractionInput, type InteractionRequest } from "./interactions";
 import { authHeaders, type LlmRegistry } from "./registry";
 import { type BudgetSubject, BudgetExhaustedError } from "./budget";
 import { estimateTokens } from "./tokens";
@@ -30,6 +30,8 @@ const EMBED_RETRY_MS = 400;
 const EMBED_BATCH_MAX_ITEMS = 16;
 const EMBED_BATCH_MAX_CHARS = 24_000;
 const EMBED_BATCH_UNSUPPORTED = new Set([400, 404, 422]);
+export const MAX_GENERATED_MUSIC_BYTES = 32 * 1024 * 1024;
+export const MAX_GENERATED_VIDEO_BYTES = 48 * 1024 * 1024;
 export const MAX_GENERATED_BYTES = 16 * 1024 * 1024;
 /** Longest wait for a plugin's speech, transcription or image backend (DU-31). */
 export const PLUGIN_MEDIA_TIMEOUT_MS = 60_000;
@@ -138,6 +140,7 @@ function geminiEndpoint(target: ResolvedTarget, method: string): string {
 
 /** Which protocols an optional slot can be served over. */
 function speaks(slot: MultimodalSlotName, protocol: string): boolean {
+  if (slot === "music" || slot === "video") return protocol === "gemini";
   return protocol === "openai" || protocol === "openai-responses" || (protocol === "gemini" && slot !== "tts");
 }
 
@@ -187,9 +190,27 @@ export interface EmbeddingStatus {
   coolingUntil: number | null;
 }
 
+interface GenerationOptions {
+  subject?: BudgetSubject;
+  signal?: AbortSignal;
+  sessionId?: string;
+  scopeKey?: string;
+  callerId?: string | null;
+  durationSec?: number;
+}
+
+function referenceImages(refs: readonly { mimeType: string; base64: string }[]) {
+  return refs.map(({ base64, mimeType }): InteractionInput => {
+    if (typeof base64 !== "string" || base64.length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4) throw new ToolError(msg("llm.media.tooLarge"));
+    const bytes = Buffer.from(base64, "base64");
+    if (bytes.length > MAX_IMAGE_BYTES || !mimeType || imageMime(bytes) !== mimeType) throw new ToolError(msg("llm.media.noImage"));
+    return { type: "image", mime_type: mimeType, data: base64 };
+  });
+}
+
 export class MultimodalClient {
-  /** A thought signature must accompany its image. Keep at most two originals in RAM for quick replies without attachments. */
-  private readonly recentImages = new Map<string, { bytes: Uint8Array; mime: string; timer: ReturnType<typeof setTimeout> }>();
+  /** A thought signature must accompany the original output. Keep at most two originals in RAM for quick replies without attachments. */
+  private readonly recentMedia = new Map<string, { bytes: Uint8Array; mime: string; timer: ReturnType<typeof setTimeout> }>();
   /** When each embedding model's failure was last logged: one line a minute says why, without flooding the log. */
   private readonly embedFailureLoggedAt = new Map<string, number>();
   private readonly batchUnsupported = new Set<string>();
@@ -494,16 +515,16 @@ export class MultimodalClient {
 
   private async json<T>(
     target: ResolvedTarget, path: string, body: object, signal: AbortSignal, usage: Partial<LlmUsage>, limit = 1024 * 1024,
-    image?: { accepted: boolean; geminiMedia?: boolean },
+    request?: { accepted: boolean; geminiMedia?: boolean },
   ): Promise<T> {
-    const response = await this.post(target, path, body, signal, image?.geminiMedia);
+    const response = await this.post(target, path, body, signal, request?.geminiMedia);
     if (!response.ok) {
       // The body of a refusal may quote the request; the status says enough.
       await response.body?.cancel();
       throw waiting(new ToolError(msg("llm.media.httpFailed", { status: response.status })), retryAfterHeadersMs(response.headers, Date.now()));
     }
-    // Even a malformed success may have been billed. Never generate a second image on a backup.
-    if (image) image.accepted = true;
+    // Even a malformed success may have been billed. Never generate twice on a backup.
+    if (request) request.accepted = true;
     const raw = JSON.parse(new TextDecoder().decode(await readBytes(response, limit))) as T & {
       usage?: { prompt_tokens?: number; completion_tokens?: number; input_tokens?: number; output_tokens?: number;
         total_input_tokens?: number; total_output_tokens?: number; total_cached_tokens?: number };
@@ -623,16 +644,136 @@ export class MultimodalClient {
     }, !!opts.target);
   }
 
-  private rememberImage(key: string, bytes: Uint8Array, mime: string) {
+  private mediaSession(kind: "image" | "music" | "video", opts: GenerationOptions) {
+    const scopeKey = opts.subject?.scopeKey ?? opts.scopeKey;
+    const session = opts.sessionId && scopeKey ? this.repos.mediaSessions.getById(opts.sessionId, scopeKey) : null;
+    let pinned: ResolvedTarget | undefined;
+    if (opts.sessionId !== undefined) {
+      const fresh = kind === "music" ? "a fresh track" : kind === "image" ? "a fresh image" : "a fresh video";
+      if (!session || !opts.callerId || session.ownerUserId !== opts.callerId
+        || session.scopeKey !== scopeKey || session.mediaKind !== kind || (opts.scopeKey && opts.scopeKey !== scopeKey)) {
+        throw new ToolError(`This ${kind} session is missing or expired in this conversation. Generate ${fresh}.`);
+      }
+      const original = this.resolveRef(kind, session);
+      // Operators can assign an unlisted model directly to the slot without a provider_models row.
+      const slot = this.repos.providers.getSlot(kind);
+      const assigned = slot && [slot, ...slot.fallbacks].some((ref) =>
+        ref.providerId === session.providerId && ref.modelId === session.modelId);
+      if (!original || this.wrongKind(kind, original)
+        || (!assigned && !this.repos.providers.getModel(session.providerId, session.modelId))) {
+        throw new ToolError(`The original provider or ${kind} model is disabled or unavailable. Generate ${fresh}.`);
+      }
+      if (original.provider.protocol !== "gemini" || !["interactions", "generateContent"].includes(session.transport)) {
+        throw new ToolError(`This ${kind} provider does not support editing. Generate ${fresh}.`);
+      }
+      pinned = original;
+    }
+    return { scopeKey, session, pinned };
+  }
+
+  private rememberMedia(key: string, bytes: Uint8Array, mime: string) {
     const drop = (id: string) => {
-      clearTimeout(this.recentImages.get(id)?.timer);
-      this.recentImages.delete(id);
+      clearTimeout(this.recentMedia.get(id)?.timer);
+      this.recentMedia.delete(id);
     };
     drop(key);
-    if (this.recentImages.size >= 2) drop(this.recentImages.keys().next().value!);
-    const timer = setTimeout(() => this.recentImages.delete(key), 10 * 60_000);
+    if (this.recentMedia.size >= 2) drop(this.recentMedia.keys().next().value!);
+    const timer = setTimeout(() => this.recentMedia.delete(key), 10 * 60_000);
     timer.unref();
-    this.recentImages.set(key, { bytes, mime, timer });
+    this.recentMedia.set(key, { bytes, mime, timer });
+  }
+
+  async generateMusic(prompt: string, opts: GenerationOptions & {
+    lyrics?: string; instrumental?: boolean;
+    referenceAudio?: { base64: string; mimeType: string; durationSec?: number };
+  } = {}) {
+    const input: InteractionInput[] = [];
+    const audio = opts.referenceAudio;
+    if (audio) {
+      if (audio.durationSec !== undefined && (!Number.isFinite(audio.durationSec) || audio.durationSec < 3 || audio.durationSec > 300)) {
+        throw new ToolError("The instrumental reference must be 3 to 300 seconds long.");
+      }
+      if (audio.base64.length > Math.ceil(MAX_AUDIO_BYTES / 3) * 4) throw new ToolError("Reference audio exceeds 10 MiB.");
+      const mime = audioMime(Buffer.from(audio.base64, "base64"));
+      if ((mime !== "audio/mpeg" && mime !== "audio/wav") || audio.mimeType !== mime) {
+        throw new ToolError("Provide instrumental MP3 or WAV audio up to 10 MiB.");
+      }
+      input.push({ type: "audio", mime_type: mime, data: audio.base64 });
+    }
+    const text = [prompt, opts.durationSec && `Duration: ${opts.durationSec} seconds.`,
+      opts.instrumental && "Instrumental only, no vocals.", opts.lyrics && `Lyrics:\n${opts.lyrics}`].filter(Boolean).join("\n");
+    input.push({ type: "text", text });
+    const { revisedPrompt, ...result } = await this.generateTrackOrVideo("music", opts, { input, response_modalities: ["text", "audio"] });
+    return { ...result, lyrics: revisedPrompt };
+  }
+
+  async generateVideo(prompt: string, opts: GenerationOptions & {
+    resolution?: "360p" | "720p" | "1080p" | "4K"; aspectRatio?: "16:9" | "9:16" | "1:1";
+    referenceImages?: readonly { mimeType: string; base64: string }[]; firstFrameIndex?: number; lastFrameIndex?: number;
+  } = {}) {
+    const refs = opts.referenceImages ?? [];
+    if (refs.length > 6) throw new ToolError("Use at most six reference images.");
+    const { firstFrameIndex: first, lastFrameIndex: last } = opts;
+    for (const index of [first, last]) {
+      if (index !== undefined && (!Number.isInteger(index) || index < 0 || index >= refs.length)) {
+        throw new ToolError("Frame index is outside the supplied reference images (counting from zero).");
+      }
+    }
+    if (first !== undefined && first === last) throw new ToolError("Choose different first and last frame indices.");
+    // Omni takes keyframes in input order. Identify them explicitly when mixing in other references.
+    const images = referenceImages(refs);
+    const input = images.filter((_, index) => index !== first && index !== last);
+    if (first !== undefined) input.unshift(images[first]!);
+    if (last !== undefined) input.push(images[last]!);
+    const text = [first !== undefined && "Use the first image as the first frame.",
+      last !== undefined && "Use the last image as the last frame.", prompt].filter(Boolean).join("\n");
+    input.push({ type: "text", text });
+    return this.generateTrackOrVideo("video", opts, {
+      input, response_modalities: ["video"],
+      videoConfig: { duration: opts.durationSec === undefined ? undefined : `${opts.durationSec}s`,
+        resolution: opts.resolution, aspect_ratio: opts.aspectRatio },
+    });
+  }
+
+  private async generateTrackOrVideo(kind: "music" | "video", opts: GenerationOptions, request: InteractionRequest) {
+    const { scopeKey, session, pinned } = this.mediaSession(kind, opts);
+    const music = kind === "music";
+    const [min, max] = music ? [30, 300] as const : [3, 15] as const;
+    if (opts.durationSec !== undefined && (!Number.isInteger(opts.durationSec) || opts.durationSec < min || opts.durationSec > max)) {
+      throw new ToolError(`Choose a duration of ${min} to ${max} whole seconds.`);
+    }
+    if (session && !music && (!session.interactionId || session.transport !== "interactions")) {
+      throw new ToolError("This video has no interaction to continue. Generate a fresh video.");
+    }
+    const maxBytes = music ? MAX_GENERATED_MUSIC_BYTES : MAX_GENERATED_VIDEO_BYTES;
+    const limit = Math.ceil(maxBytes / 3) * 4 + 256 * 1024;
+    const state = { accepted: false, geminiMedia: true };
+    return this.withBackups(kind, pinned ?? this.require(kind), opts.signal, async (target) => {
+      const providerId = target.provider.id;
+      const modelId = target.modelId;
+      const key = (signature: string) => JSON.stringify([kind, scopeKey, opts.callerId, providerId, modelId, signature]);
+      const { value } = await this.run(kind, target, opts, async (signal, usage) => {
+        const cached = music && session?.thoughtSignature && this.recentMedia.get(key(session.thoughtSignature));
+        const { bytes, revisedPrompt, transport, interactionId, thoughtSignature } = await requestInteraction(this.repos, target, {
+          ...request, previous_interaction_id: session?.interactionId ?? undefined,
+        }, (path, body) => this.json(target, path, body, signal, usage, limit, state), session ? {
+          media: cached ? { type: "audio", mime_type: cached.mime, data: Buffer.from(cached.bytes).toString("base64") } : undefined,
+          thoughtSignature: session.thoughtSignature ?? undefined,
+        } : undefined);
+        if (!bytes) throw new ToolError(msg("llm.media.noData"));
+        if (bytes.length > maxBytes) throw new ToolError(msg("llm.media.tooLarge"));
+        // The inbound sniffers have smaller file limits. Only the header is needed after the output size check.
+        const header = bytes.subarray(0, 256);
+        const mime = music ? audioMime(header) : videoMime(header);
+        const allowed = music ? ["audio/mpeg", "audio/wav", "audio/ogg", "audio/mp4"] : ["video/mp4", "video/webm", "video/quicktime"];
+        if (!mime || !allowed.includes(mime)) {
+          throw new ToolError(music ? "Expected MP3, WAV, OGG or M4A audio." : "Expected MP4, WebM or MOV video.");
+        }
+        return { bytes, mime, revisedPrompt, transport, interactionId, thoughtSignature, providerId, modelId };
+      });
+      if (music && scopeKey && value.thoughtSignature) this.rememberMedia(key(value.thoughtSignature), value.bytes, value.mime);
+      return value;
+    }, !!pinned, () => state.accepted);
   }
 
   async generateImage(prompt: string, opts: {
@@ -646,36 +787,11 @@ export class MultimodalClient {
     bytes: Uint8Array; mime: string; revisedPrompt?: string; interactionId?: string; thoughtSignature?: string;
     transport: string; providerId: string; modelId: string;
   }> {
-    const scopeKey = opts.subject?.scopeKey ?? opts.scopeKey;
-    const session = opts.sessionId && scopeKey ? this.repos.mediaSessions.getById(opts.sessionId, scopeKey) : null;
-    let pinned = opts.target;
-    if (opts.sessionId !== undefined) {
-      if (!session || !opts.callerId || session.ownerUserId !== opts.callerId
-        || session.mediaKind !== "image" || (opts.scopeKey && opts.scopeKey !== scopeKey)) {
-        throw new ToolError("This image session is missing or expired in this conversation. Generate a fresh image.");
-      }
-      const original = this.resolveRef("image", session);
-      // Operators can assign an unlisted model directly to the slot without a provider_models row.
-      const slot = this.repos.providers.getSlot("image");
-      const assigned = slot && [slot, ...slot.fallbacks].some((ref) =>
-        ref.providerId === session.providerId && ref.modelId === session.modelId);
-      if (!original || this.wrongKind("image", original)
-        || (!assigned && !this.repos.providers.getModel(session.providerId, session.modelId))) {
-        throw new ToolError("The original provider or image model is disabled or unavailable. Generate a fresh image.");
-      }
-      if (original.provider.protocol !== "gemini" || !["interactions", "generateContent"].includes(session.transport)) {
-        throw new ToolError("This image provider does not support editing. Generate a fresh image.");
-      }
-      pinned = original;
-    }
+    const { scopeKey, session, pinned: original } = this.mediaSession("image", opts);
+    const pinned = original ?? opts.target;
     const refs = opts.referenceImages ?? [];
     if (refs.length > 4) throw new ToolError("Use at most four reference images.");
-    const images = refs.map(({ base64, mimeType }): InteractionInput => {
-      if (typeof base64 !== "string" || base64.length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4) throw new ToolError(msg("llm.media.tooLarge"));
-      const bytes = Buffer.from(base64, "base64");
-      if (bytes.length > MAX_IMAGE_BYTES || !mimeType || imageMime(bytes) !== mimeType) throw new ToolError(msg("llm.media.noImage"));
-      return { type: "image", mime_type: mimeType, data: base64 };
-    });
+    const images = referenceImages(refs);
     const plugin = pinned ? undefined : this.chosenPlugin("image", opts.plugin);
     if (plugin) {
       const result = await this.generateImageWithPlugin(plugin, prompt, opts);
@@ -684,7 +800,7 @@ export class MultimodalClient {
     const request = { accepted: false, geminiMedia: false };
     return this.withBackups("image", pinned ?? this.require("image"), opts.signal, async (target) => {
       const imageKey = (id?: string | null, signature?: string | null) =>
-        JSON.stringify([scopeKey, target.provider.id, target.modelId, id, signature]);
+        JSON.stringify(["image", scopeKey, opts.callerId, target.provider.id, target.modelId, id, signature]);
       const { value } = await this.run("image", target, opts, async (signal, usage) => {
         let data: string | undefined;
         let revisedPrompt: string | undefined;
@@ -697,7 +813,7 @@ export class MultimodalClient {
         request.geminiMedia = gemini && !/^imagen-/i.test(target.modelId.replace(/^models\//, ""));
         if (request.geminiMedia) {
           // Only the original model output can carry its signature. All attachments are user input.
-          const cached = session && this.recentImages.get(imageKey(session.interactionId, session.thoughtSignature));
+          const cached = session && this.recentMedia.get(imageKey(session.interactionId, session.thoughtSignature));
           const result = await requestInteraction(this.repos, target, {
             input: [{ type: "text", text: prompt }, ...images],
             response_modalities: ["text", "image"],
@@ -705,7 +821,7 @@ export class MultimodalClient {
             imageConfig: opts.resolution || opts.aspectRatio ? { image_size: opts.resolution, aspect_ratio: opts.aspectRatio } : undefined,
           }, (path, body) => this.json(target, path, body, signal, usage, limit, request),
           session ? {
-            image: cached ? { type: "image", mime_type: cached.mime, data: Buffer.from(cached.bytes).toString("base64") } : undefined,
+            media: cached ? { type: "image", mime_type: cached.mime, data: Buffer.from(cached.bytes).toString("base64") } : undefined,
             thoughtSignature: session.thoughtSignature ?? undefined,
           } : undefined);
           ({ bytes, revisedPrompt, transport, interactionId, thoughtSignature } = result);
@@ -732,7 +848,7 @@ export class MultimodalClient {
         return { bytes, mime, revisedPrompt, transport, interactionId, thoughtSignature, providerId: target.provider.id, modelId: target.modelId };
       });
       if (scopeKey && (value.interactionId || value.thoughtSignature)) {
-        this.rememberImage(imageKey(value.interactionId, value.thoughtSignature), value.bytes, value.mime);
+        this.rememberMedia(imageKey(value.interactionId, value.thoughtSignature), value.bytes, value.mime);
       }
       return value;
     }, !!pinned, () => request.accepted);

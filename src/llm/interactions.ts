@@ -14,6 +14,7 @@ export interface InteractionRequest {
   response_modalities: ("text" | "image" | "audio" | "video")[];
   generation_config?: Record<string, unknown>;
   previous_interaction_id?: string;
+  videoConfig?: { duration?: string; resolution?: string; aspect_ratio?: string };
   imageConfig?: { image_size?: "1K" | "2K" | "4K"; aspect_ratio?: string };
 }
 
@@ -80,37 +81,47 @@ function extract(parts: Part[], interactionId?: string) {
 export async function requestInteraction(
   repos: Pick<Repos, "providers">, { provider, modelId }: ResolvedTarget, request: InteractionRequest,
   post: (path: string, body: object) => Promise<MediaResponse>,
-  replay?: { image?: InteractionInput; thoughtSignature?: string },
+  replay?: { media?: InteractionInput; thoughtSignature?: string },
 ) {
   const model = modelId.replace(/^models\//, "");
-  const { imageConfig, input, response_modalities, generation_config, previous_interaction_id } = request;
+  const { imageConfig, videoConfig, input, response_modalities, generation_config, previous_interaction_id } = request;
+  const video = response_modalities.includes("video");
+  const music = response_modalities.includes("audio");
   if ((!replay || previous_interaction_id) && effectiveEndpointCaps(provider).interactions !== false) {
-    // Google's 2026-05-20 revision moved image options into response_format. Compatible gateways still use modalities.
+    // Native Gemini uses response_format. Compatible gateways still use modalities.
     const format = native(provider) ? {
-      response_format: response_modalities.map((type) => type === "image" ? { type, ...imageConfig } : { type }),
+      response_format: video ? { type: "video", ...videoConfig }
+        : music ? { type: "audio", mime_type: "audio/mpeg" }
+        : response_modalities.map((type) => type === "image" ? { type, ...imageConfig } : { type }),
       generation_config,
     } : {
       response_modalities,
-      generation_config: imageConfig ? { ...generation_config, image_config: imageConfig } : generation_config,
+      generation_config: videoConfig ? { ...generation_config, video_config: videoConfig }
+        : imageConfig ? { ...generation_config, image_config: imageConfig } : generation_config,
     };
     try {
       const raw = await post("interactions", { model, input, ...format, previous_interaction_id });
       const parts = raw.steps?.flatMap((step) => step.type === "model_output" ? step.content ?? [] : []) ?? raw.outputs ?? [];
       return { transport: "interactions", usage: raw.usage, ...extract(parts, raw.interaction_id ?? raw.id) } as const;
     } catch (err) {
-      if (!(err instanceof ToolError) || err.msg?.key !== "llm.media.httpFailed"
+      if (video || !(err instanceof ToolError) || err.msg?.key !== "llm.media.httpFailed"
         || ![404, 405, 501].includes(Number(err.msg.params?.status))) throw err;
-      noteEndpointUnsupported(repos, provider.id, "interactions");
+      // A music model can be missing on Interactions while the same provider still serves Omni.
+      if (!music) noteEndpointUnsupported(repos, provider.id, "interactions");
     }
   }
-  if ((previous_interaction_id || replay) && !replay?.image && !input.some((item) => item.type === "image")) {
+  if (video) throw new ToolError("Video generation requires a provider with Interactions support.");
+  if (music && (previous_interaction_id || replay) && !replay?.media) {
+    throw new ToolError("The original audio is no longer available for this edit. Generate a fresh track.");
+  }
+  if (!music && (previous_interaction_id || replay) && !replay?.media && !input.some((item) => item.type === "image")) {
     throw new ToolError("Reply with the original image attached to continue editing on this provider.");
   }
   const part = (item: InteractionInput) => item.type === "text" ? { text: item.text }
     : { inlineData: { mimeType: item.mime_type, data: item.data } };
   const raw = await post(`models/${encodeURIComponent(model)}:generateContent`, {
     contents: [
-      ...(replay?.image ? [{ role: "model", parts: [{ ...part(replay.image), thoughtSignature: replay.thoughtSignature }] }] : []),
+      ...(replay?.media ? [{ role: "model", parts: [{ ...part(replay.media), thoughtSignature: replay.thoughtSignature }] }] : []),
       { role: "user", parts: input.map(part) },
     ],
     generationConfig: {

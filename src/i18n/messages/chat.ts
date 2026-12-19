@@ -4,6 +4,8 @@ import { messages } from "../define";
 export const chat = messages(
   {
     "chat.turn.thinking": "<i>思考中…</i>",
+    "media.job.music": "正在生成音乐，请稍候…",
+    "media.job.video": "正在生成视频，请稍候…",
     "media.job.running": "正在生成媒体，请稍候…",
     "media.job.cancel": "取消生成",
     "media.job.cancelled": "已取消生成。",
@@ -172,6 +174,8 @@ export const chat = messages(
   },
   {
     "chat.turn.thinking": "<i>Thinking…</i>",
+    "media.job.music": "Generating music…",
+    "media.job.video": "Generating video…",
     "media.job.running": "Generating media…",
     "media.job.cancel": "Cancel generation",
     "media.job.cancelled": "Generation cancelled.",
