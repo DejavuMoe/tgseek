@@ -27,7 +27,7 @@ export type LessonRetireReason = (typeof LESSON_RETIRE_REASONS)[number];
 
 export const MAX_LESSON_CHARS = 300;
 /** Live lessons one reach may hold; beyond it the least useful one is retired. */
-export const LESSON_CAPS: Record<LessonKind, number> = { global: 200, chat: 100, member: 30, tool: 10, skill: 10 };
+export const LESSON_CAPS: Record<LessonKind, number> = { global: 200, chat: 100, member: 30, tool: 20, skill: 10 };
 /** A retired lesson can be restored for this long, then it is deleted. */
 export const LESSON_RETIRED_RETENTION_MS = 90 * 86_400_000;
 const GLOBAL = "global";
@@ -190,9 +190,9 @@ export class LessonsRepo {
   }
 
   /**
-   * Stores a lesson. At the reach's cap the least useful live lesson (lowest
-   * confidence, then least used, then oldest) is retired first; its id is
-   * returned so the caller can record it.
+   * Stores a lesson. At the reach's cap the least useful live lesson (least used,
+   * oldest last-used, then lowest confidence, then oldest) is retired first; its id
+   * is returned so the caller can record it.
    */
   add(l: NewLesson): { lesson: Lesson; evicted: Lesson | null } {
     return this.db.transaction(() => this.insert(l)).immediate();
@@ -210,7 +210,7 @@ export class LessonsRepo {
         .query<Row, Record<string, string>>(
           `SELECT * FROM lessons WHERE kind = $kind AND scope_key = $scope AND subject = $subject AND retired_at IS NULL
              AND source NOT IN ('admin', 'file')
-           ORDER BY confidence ASC, use_count ASC, created_at ASC LIMIT 1`,
+           ORDER BY use_count ASC, COALESCE(last_used_at, 0) ASC, confidence ASC, created_at ASC, id ASC LIMIT 1`,
         )
         .get({ kind: reach.kind, scope: reach.scopeKey, subject: reach.subject });
       if (!victim || !this.retire(victim.id, "evicted", { at: now })) throw new LessonCapacityError("all lesson slots are protected");

@@ -62,19 +62,19 @@ describe("nightly care: what stopped helping is retired", () => {
     expect(w.repos.lessons.get(old.id)).not.toBeNull();
   });
 
-  test("a lesson corrected at least twice and more often than praised is retired; restored, it starts afresh", () => {
+  test("a lesson corrected at least three times and more than twice as often as praised is retired; restored, it starts afresh", () => {
     const w = world();
     const wrong = w.add("global", "global", "Always answer with a table");
     const mixed = w.add("global", "global", "Put the summary first");
-    const once = w.add("global", "global", "Link the issue number");
-    w.repos.lessons.recordFeedback([wrong.id, mixed.id], -1);
-    w.repos.lessons.recordFeedback([wrong.id, mixed.id, once.id], -1);
+    const twice = w.add("global", "global", "Link the issue number");
+    for (let i = 0; i < 3; i++) w.repos.lessons.recordFeedback([wrong.id, mixed.id], -1);
+    for (let i = 0; i < 2; i++) w.repos.lessons.recordFeedback([twice.id], -1);
     w.repos.lessons.recordFeedback([mixed.id], 1);
     w.repos.lessons.recordFeedback([mixed.id], 1);
     expect(w.lessons.care(T0 + DAY).retired).toBe(1);
     expect(w.retiredReason(wrong.id)).toBe("corrected");
     expect(w.repos.lessons.get(mixed.id)).not.toBeNull();
-    expect(w.repos.lessons.get(once.id)).not.toBeNull();
+    expect(w.repos.lessons.get(twice.id)).not.toBeNull();
 
     const event = w.repos.learningEvents.list({ kind: "lesson" }).find((e) => e.targetId === String(wrong.id))!;
     w.learning.ledger.undo(event.id, OWNER_ID);

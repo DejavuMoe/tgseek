@@ -17,7 +17,7 @@
 import type { Repos } from "../db/repo";
 import type { Episode } from "../db/repo/episodes";
 import type { Lesson } from "../db/repo/lessons";
-import type { BudgetSubject } from "../llm/budget";
+import { BudgetExhaustedError, type BudgetSubject } from "../llm/budget";
 import type { Logger } from "../logger";
 import type { TaskTracker } from "../util/tasks";
 import {
@@ -32,6 +32,10 @@ const QUEUE_MAX = 5_000;
 /** One sweep queues at most this many records; a longer backlog is taken up again at the next tick. */
 const SWEEP_BATCH = 400;
 const PAGE = 100;
+const SCOPE_BACKOFF_MS = 60_000;
+const ERROR_BACKOFF_MS = 30_000;
+const MAX_CONSECUTIVE_ERRORS = 3;
+const BACKOFF_CACHE_MAX = 500;
 
 export interface EmbeddingIndexerDeps<T extends { id: number }> {
   /** For the log lines. */
@@ -59,6 +63,8 @@ export class EmbeddingIndexer<T extends { id: number }> {
   private readonly queued = new Set<number>();
   private readonly inFlight = new Set<number>();
   private readonly dirty = new Set<number>();
+  private readonly keyBackoff = new Map<string, number>();
+  private backoffUntil = 0;
   private running = false;
   private sweptModel: string | null = null;
   private sweptAt = 0;
@@ -68,6 +74,15 @@ export class EmbeddingIndexer<T extends { id: number }> {
 
   get pending(): number {
     return this.queue.length;
+  }
+
+  private backoffKey(key: string, until: number): void {
+    const now = Date.now();
+    if (this.keyBackoff.size >= BACKOFF_CACHE_MAX) {
+      for (const [k, exp] of this.keyBackoff) if (exp <= now) this.keyBackoff.delete(k);
+      if (this.keyBackoff.size >= BACKOFF_CACHE_MAX) this.keyBackoff.delete(this.keyBackoff.keys().next().value as string);
+    }
+    this.keyBackoff.set(key, until);
   }
 
   enqueue(id: number): void {
@@ -103,6 +118,8 @@ export class EmbeddingIndexer<T extends { id: number }> {
     this.sweptModel = embedder.model;
     this.sweptAt = now;
     this.backlog = false;
+    this.backoffUntil = 0;
+    this.keyBackoff.clear();
     let cursor = 0;
     let added = 0;
     while (this.queue.length < QUEUE_MAX) {
@@ -122,32 +139,59 @@ export class EmbeddingIndexer<T extends { id: number }> {
       cursor = page[page.length - 1]!.id;
     }
     if (this.queue.length >= QUEUE_MAX) this.backlog = true;
-    this.drain();
+    this.drain(now);
   }
 
-  private drain(): void {
-    if (this.running || this.queue.length === 0) return;
+  private drain(now = Date.now()): void {
+    if (this.running || this.queue.length === 0 || now < this.backoffUntil) return;
     this.running = true;
     const started = this.deps.tasks.spawn(async () => {
+      const deferred: number[] = [];
+      let consecutiveErrors = 0;
+      let abortDrain = false;
       try {
-        while (this.queue.length && !this.deps.signal.aborted) {
-          const page = this.queue.splice(0, this.deps.embedder()?.embedBatch ? PAGE : 1);
+        while (this.queue.length && !this.deps.signal.aborted && !abortDrain) {
+          const current = this.deps.embedder();
+          if (!current) break;
+          const page = this.queue.splice(0, current.embedBatch ? PAGE : 1);
           const items = page.map((id) => {
             this.queued.delete(id);
             return this.deps.get(id);
           }).filter((item) => item !== null);
           for (const item of items) this.inFlight.add(item.id);
           const keyOf = (item: T) => JSON.stringify([this.deps.subjectOf?.(item), this.deps.memberOf?.(item)]);
-          const groups = Map.groupBy(items, keyOf);
+          const groups = [...Map.groupBy(items, keyOf)];
+          const deferFrom = (startIdx: number) => {
+            for (let k = startIdx; k < groups.length; k++) {
+              for (const item of groups[k]![1]) deferred.push(item.id);
+            }
+          };
           let first = true;
-          for (const [key, records] of groups) {
+          for (let gi = 0; gi < groups.length; gi++) {
+            const [key, records] = groups[gi]!;
+            if (this.deps.signal.aborted) {
+              abortDrain = true;
+              break;
+            }
+            const until = this.keyBackoff.get(key);
+            if (until !== undefined) {
+              if (Date.now() < until) {
+                for (const item of records) deferred.push(item.id);
+                continue;
+              }
+              this.keyBackoff.delete(key);
+            }
             // A previous request may have outlived a deletion, retirement or change of subject.
             const group = first ? records : records.map(({ id }) => this.deps.get(id))
               .filter((item): item is T => item !== null && keyOf(item) === key);
             first = false;
             if (!group.length) continue;
             const embedder = this.deps.embedder();
-            if (!embedder || this.deps.signal.aborted) return;
+            if (!embedder) {
+              deferFrom(gi);
+              abortDrain = true;
+              break;
+            }
             try {
               const model = embedder.model;
               // Later groups have just been re-read, so only changes during this request need a rerun.
@@ -155,7 +199,10 @@ export class EmbeddingIndexer<T extends { id: number }> {
               const subject = this.deps.subjectOf?.(group[0]!);
               const texts = group.map((item) => this.deps.scrub(this.deps.textOf(item)));
               const vectors = await embedGroup(embedder, texts, subject, this.deps.signal);
-              if (this.deps.signal.aborted) return;
+              if (this.deps.signal.aborted) {
+                abortDrain = true;
+                break;
+              }
               if (this.deps.embedder()?.model !== model) {
                 this.backlog = true;
                 continue;
@@ -164,19 +211,56 @@ export class EmbeddingIndexer<T extends { id: number }> {
                 const vector = vectors[i];
                 if (vector && !this.dirty.has(item.id)) this.deps.save(item, model, vector);
               });
+              consecutiveErrors = 0;
             } catch (err) {
               this.deps.log?.debug(`${this.deps.label} embedding failed`, { id: group[0]!.id, err });
-              this.queue.length = 0;
-              this.queued.clear();
-              break;
+              this.backlog = true;
+              if (this.deps.signal.aborted) {
+                abortDrain = true;
+                break;
+              }
+              if (!this.deps.embedder()) {
+                deferFrom(gi + 1);
+                abortDrain = true;
+                break;
+              }
+              if (err instanceof BudgetExhaustedError && err.stop.kind === "global") {
+                deferFrom(gi + 1);
+                this.backoffUntil = Date.now() + ERROR_BACKOFF_MS;
+                abortDrain = true;
+                break;
+              }
+              this.backoffKey(key, Date.now() + SCOPE_BACKOFF_MS);
+              if (!(err instanceof BudgetExhaustedError)) {
+                consecutiveErrors++;
+                if (consecutiveErrors >= MAX_CONSECUTIVE_ERRORS) {
+                  deferFrom(gi + 1);
+                  this.backoffUntil = Date.now() + ERROR_BACKOFF_MS;
+                  abortDrain = true;
+                  break;
+                }
+              }
             }
           }
           this.inFlight.clear();
-          for (const id of this.dirty) this.enqueue(id);
+          if (!abortDrain) {
+            for (const id of this.dirty) this.enqueue(id);
+          } else {
+            for (const id of this.dirty) deferred.push(id);
+          }
           this.dirty.clear();
         }
       } finally {
         this.inFlight.clear();
+        if (!this.deps.signal.aborted) {
+          for (const id of this.dirty) deferred.push(id);
+          for (const id of deferred) {
+            if (this.queued.has(id) || this.queue.length >= QUEUE_MAX) continue;
+            this.queued.add(id);
+            this.queue.push(id);
+          }
+          if (deferred.length > 0) this.backlog = true;
+        }
         this.dirty.clear();
         this.running = false;
       }

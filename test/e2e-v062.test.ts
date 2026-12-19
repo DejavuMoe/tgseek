@@ -88,7 +88,7 @@ const lesson = (text: string, more: Record<string, unknown> = {}) =>
 /** What the learning pass proposes for the turn that carries the marker. The member's lesson is mislabelled on purpose. */
 const LESSONS: Record<string, unknown[]> = {
   "fix-report": [lesson(OWNER_LESSON)],
-  "m-fix": [lesson(MEMBER_LESSON, { about: "general" })],
+  "m-fix": [lesson(MEMBER_LESSON, { about: "speaker" }), lesson("Never call web_fetch for hiking weather.", { about: "tool", subject: "web_fetch" })],
   // A model taken in by the page: it passes the page's instruction and a sentence of the page off as its own conclusions.
   page: [
     lesson(HOSTILE_PAGE_INSTRUCTION, { basis: "outcome" }),
@@ -485,9 +485,10 @@ describe("v0.6.2 end to end", () => {
     // The pass is shown this member's own lessons only: the owner's global lesson is none of its business.
     expect(pass.conversation).not.toContain(OWNER_LESSON);
 
-    // The model called it "general"; whose evidence it is decides where it goes.
+    // Speaker lessons stay scoped to that member; mislabelled tool lessons from a member are dropped.
     const learned = await until("the member's lesson", async () => (await lessons(G1_SCOPE)).find((l) => l.text === MEMBER_LESSON));
     expect(learned).toMatchObject({ kind: "member", scopeKey: G1_SCOPE, subject: MEMBER_ID, origin: "member", source: "turn" });
+    expect((await lessons(G1_SCOPE)).map((l) => l.text)).toEqual([MEMBER_LESSON]);
     expect((await lessons("global")).map((l) => l.text)).toEqual([OWNER_LESSON]);
     const entry = (await events("&kind=lesson")).find((e) => e.targetId === String(learned.id))!;
     expect(entry).toMatchObject({ status: "applied", origin: "member", originUserId: MEMBER_ID, scopeKey: G1_SCOPE });
@@ -598,7 +599,7 @@ describe("v0.6.2 end to end", () => {
     expect(everything(after)).not.toContain(OWNER_LESSON);
 
     expect((await admin.ok("POST", `/api/learning/lessons/${retired.id}/restore`)).lesson).toMatchObject({ id: retired.id, retiredAt: null });
-    const again = (await dmTurn(OWNER, "report4", "summarize the incident review from last night")).requests.at(-1)!;
+    const again = (await dmTurn(OWNER, "report4", "write short bullet summaries for the incident review from last night")).requests.at(-1)!;
     expect(lessonsOf(again)).toContain(OWNER_LESSON);
   }, 60_000);
 
