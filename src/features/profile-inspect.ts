@@ -101,7 +101,7 @@ function clip(value: string | undefined, max: number): string | null {
   return v.length > max ? `${v.slice(0, max - 1)}…` : v;
 }
 
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
+export function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error("timeout")), ms);

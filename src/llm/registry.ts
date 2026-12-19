@@ -872,12 +872,14 @@ export class LlmRegistry implements LlmClient {
       }
     };
     try {
+      let imagesDropped = false;
       const request: Omit<MeteredRequest, "signal" | "onActivity"> = {
         target,
         caps: { fixedSampling: caps.fixedSampling, reasoning: caps.reasoning, jsonSchema: caps.jsonSchema },
         sessionKey: params.sessionKey,
         messages: params.messages.map((message) => {
           if (message.role === "user" && message.toolImages && !supportsVision) {
+            imagesDropped = true;
             return { role: "user", content: "[The current model has no vision, so the images the tool downloaded cannot be viewed.]" };
           }
           if (message.role === "user" && typeof message.content !== "string") {
@@ -885,6 +887,7 @@ export class LlmRegistry implements LlmClient {
             const blind = !supportsVision && message.content.some((part) => part.type === "image");
             const unread = !caps.documents && message.content.some((part) => part.type === "document");
             if (!blind && !unread) return message;
+            if (blind) imagesDropped = true;
             const parts: LlmContentPart[] = [];
             for (const part of message.content) {
               if (part.type === "image" && blind) parts.push({ type: "text", text: NO_VISION_NOTE });
@@ -967,7 +970,7 @@ export class LlmRegistry implements LlmClient {
       });
       const dropped = !toolsAllowed && (params.tools?.length ?? 0) > 0;
       if (dropped) this.log.warn("model takes no tools; the request went without them", { slot: params.slot, provider: target.provider.id, model: target.modelId });
-      return { ...result, latencyMs, providerTarget, ...(isFallback ? { fallback: true } : {}), ...(dropped ? { toolsDropped: true } : {}) };
+      return { ...result, latencyMs, providerTarget, ...(imagesDropped ? { imagesDropped: true } : {}), ...(isFallback ? { fallback: true } : {}), ...(dropped ? { toolsDropped: true } : {}) };
     } catch (err) {
       if (hasToolImages && supportsVision) {
         // A provider error can echo a rejected image payload.

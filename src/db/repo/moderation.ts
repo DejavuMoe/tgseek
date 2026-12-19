@@ -4,9 +4,9 @@ import type { Db } from "../client";
 export interface ModerationAction {
   id: number;
   scopeKey: string;
-  /** The rule that acted: `flood`, `lock`, `blocklist`, `sender_chat`, `service`, `unpin`, `raid`, `call_admins`. */
+  /** The rule that acted: `flood`, `lock`, `blocklist`, `sender_chat`, `service`, `unpin`, `raid`, `call_admins`, `spam`. */
   rule: string;
-  /** `delete`, `mute`, `ban`, `unpin`, `notice`. */
+  /** `delete`, `mute`, `ban`, `unpin`, `notice`, `review`. */
   action: string;
   /** The member or the chat acted on; null for an action on no one (a service message, a call for the admins). */
   targetId: string | null;
@@ -14,7 +14,7 @@ export interface ModerationAction {
   messageId: string | null;
   /** Which part of the rule: the kind of a lock, the entry of the blocklist, the kind of a service message. */
   detail: string;
-  /** `done`, `failed`, or `skipped` (the member could not be confirmed as no administrator). */
+  /** `done`, `failed`, or `skipped` (no action warranted or unable to confirm). */
   outcome: string;
   /** Why it failed, redacted and short. */
   error: string;
@@ -78,6 +78,14 @@ export class ModerationRepo {
   /** False when the conversation is not known. */
   saveRulesJson(scopeKey: string, json: string): boolean {
     return this.db.query("UPDATE chat_configs SET rules_json = ?, updated_at = ? WHERE scope_key = ?").run(json, Date.now(), scopeKey).changes > 0;
+  }
+
+  /** The primary key rejects redelivery. Deleting a post never reopens a slot. */
+  claimSpamReview(scopeKey: string, senderId: string, messageId: string): boolean {
+    return this.db.query(`
+      INSERT OR IGNORE INTO spam_review_messages (scope_key, sender_id, message_id)
+      SELECT ?1, ?2, ?3 WHERE (SELECT COUNT(*) FROM spam_review_messages WHERE scope_key = ?1 AND sender_id = ?2) < 3
+    `).run(scopeKey, senderId, messageId).changes === 1;
   }
 
   record(action: NewModerationAction, now = Date.now()): number {

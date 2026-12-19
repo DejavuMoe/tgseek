@@ -10,6 +10,7 @@ import type { InboundMemberEvent, InboundMessage, InboundSender, InboundService 
 import {
   commandForOtherBot, DEFAULT_GROUP_RULES, GroupRuleEngine, groupRulesSchema, hasLink, readGroupRules,
 } from "../src/features/group-rules";
+import type { BudgetGate } from "../src/llm/budget";
 import type { LlmRegistry } from "../src/llm/registry";
 import { createToolExecutor } from "../src/tools";
 import { modRuleLog } from "../src/tools/mod";
@@ -21,14 +22,14 @@ import {
 const ALICE = sender("7", { name: "Alice", username: "alice" });
 const BOB = sender("8", { name: "Bob" });
 
-function harness(rules: z.input<typeof groupRulesSchema>, opts: { quiz?: (userId: string) => "pending" | "none" | Promise<"pending" | "none"> } = {}) {
+function harness(rules: z.input<typeof groupRulesSchema>, opts: { budget?: BudgetGate; reply?: ConstructorParameters<typeof FakeLlm>[0]; quiz?: (userId: string) => "pending" | "none" | Promise<"pending" | "none"> } = {}) {
   const repos = freshRepos();
   const { port, fake, channels } = makePort(repos);
   const admins = new AdminCache(channels, silentLog);
   const owners = new OwnerDirectory(repos.owners);
   addOwner(repos);
   const auth = new AuthService(repos.acl, admins, owners);
-  const llm = new FakeLlm(() => ({ text: "answer" }));
+  const llm = new FakeLlm(opts.reply ?? (() => ({ text: "answer" })));
   const tasks = new TaskTracker();
   const executor = createToolExecutor(silentLog);
   const services = makeServices(repos, port, { llm: llm as unknown as LlmRegistry, admins, channels, tools: executor });
@@ -48,6 +49,7 @@ function harness(rules: z.input<typeof groupRulesSchema>, opts: { quiz?: (userId
       handleAnswer: async () => undefined,
     },
     rules: engine,
+    budget: opts.budget,
     compactor: null,
   });
   repos.settings.ensureChat({ instanceId: INSTANCE, platform: PLATFORM, chatId: GROUP_ID, chatType: "group", title: "Test Group" });
@@ -457,5 +459,150 @@ describe("calling the admins and the moderator's log", () => {
     expect(out).toContain("untrusted data");
     expect(out).toContain("\"detail\":\"links\"");
     expect(out).not.toContain("elsewhere");
+  });
+});
+
+describe("first posts spam review", () => {
+  const post = (over: Partial<InboundMessage> = {}) => groupMsg("微信收米 日赚6ooo", { mentionsSelf: false, ...over });
+  const ad = { text: '{"kind":"direct","confidence":0.97}' };
+  const setup = (spamReview: "off" | "log" | "delete" | "ban", reply: ConstructorParameters<typeof FakeLlm>[0] = () => ad) => {
+    const h = harness({}, { reply });
+    h.repos.settings.updateChatConfig(GROUP_SCOPE, { spamReview, engagement: "strict", randomReplyProb: 0, wakeKeywords: [] });
+    return h;
+  };
+
+  test("no wake, no tools, no access grant needed. Only the configured action on the live sender", async () => {
+    for (const mode of ["off", "log", "delete", "ban"] as const) {
+      const h = setup(mode);
+      h.repos.db.run("DELETE FROM acl_rules");
+      const m = post();
+      await h.send(m);
+      expect(h.fake.sent).toHaveLength(0);
+      expect(h.llm.calls).toHaveLength(mode === "off" ? 0 : 1);
+      if (mode !== "off") {
+        expect(h.llm.calls[0]).toMatchObject({ purpose: "verify", scopeKey: GROUP_SCOPE, callerKey: INSTANCE + ":user:7", jsonMode: true });
+        expect(h.llm.calls[0]?.tools).toBeUndefined();
+      }
+      const remove = mode === "delete" || mode === "ban";
+      expect(h.fake.callsOf("deleteMessage").map((c) => c.args)).toEqual(remove ? [[GROUP_ID, m.messageId]] : []);
+      expect(h.fake.callsOf("ban").map((c) => c.args)).toEqual(mode === "ban" ? [[GROUP_ID, ALICE.id, { revokeMessages: false }]] : []);
+      expect(h.repos.messages.get(GROUP_SCOPE, m.messageId) === null).toBe(remove);
+      expect(h.records().map((r) => r.action)).toEqual(["review", "delete", "ban"].slice(0, ["off", "log", "delete", "ban"].indexOf(mode)));
+      expect(JSON.stringify(h.records())).not.toContain(m.text);
+    }
+  });
+
+  test("first three count deleted posts, retained history and topics, independently per member and group", async () => {
+    const h = setup("delete");
+    const m = post();
+    await h.send(m);
+    await h.send(m);
+    await h.send(post({ threadId: "2" }));
+    await h.send(post());
+    await h.send(post({ text: "https://example.com" }));
+    expect(h.llm.calls).toHaveLength(3);
+    await h.send(post({ sender: BOB }));
+    expect(h.llm.calls).toHaveLength(4);
+    expect(h.repos.moderation.claimSpamReview(GROUP_SCOPE, ALICE.id, "another")).toBe(false);
+    expect(h.repos.moderation.claimSpamReview("other:chat:2", ALICE.id, "another")).toBe(true);
+    const old = setup("off");
+    for (let i = 0; i < 3; i++) await old.send(post());
+    old.repos.settings.updateChatConfig(GROUP_SCOPE, { spamReview: "ban" });
+    old.repos.db.run("DELETE FROM messages");
+    await old.send(post());
+    expect(old.llm.calls).toHaveLength(0);
+  });
+
+  test("a spent budget stops the review before profile or model work. Fixed rules still count", async () => {
+    const h = harness({ locks: { links: true } }, { budget: {
+      admit: () => ({ kind: "chat", subject: GROUP_SCOPE, limit: { usd: 0, tokens: 50 }, spent: { tokens: 50, costMicroUsd: 0 } }),
+      report: () => {},
+    } });
+    h.repos.settings.updateChatConfig(GROUP_SCOPE, { spamReview: "ban", randomReplyProb: 0 });
+    await h.send(post({ text: "https://example.com" }));
+    for (let i = 0; i < 3; i++) await h.send(post());
+    expect(h.records().map((r) => r.detail)).toEqual(["links", "budget", "budget"]);
+    expect(h.fake.callsOf("getUserProfile")).toHaveLength(0);
+    expect(h.llm.calls).toHaveLength(0);
+    expect(h.fake.callsOf("ban")).toHaveLength(0);
+  });
+
+  test("a fixed rule with an inconclusive role check never passes a stale post on for review", async () => {
+    const h = harness({ locks: { links: true } }, { reply: () => ad });
+    h.repos.settings.updateChatConfig(GROUP_SCOPE, { spamReview: "ban", randomReplyProb: 0 });
+    h.fake.handlers.getMember = () => null;
+    h.fake.handlers.listAdministrators = () => { throw new Error("offline"); };
+    await h.send(post({ text: "https://example.com" }));
+    expect(h.fake.callsOf("getMember")).toHaveLength(1);
+    expect(h.llm.calls).toHaveLength(0);
+    expect(h.records()).toMatchObject([{ rule: "lock", outcome: "skipped" }]);
+  });
+
+  test("a static sticker and profile reach the vision model together. Neither is copied into the record", async () => {
+    const h = setup("log", () => ({ text: '{"kind":"funnel","confidence":0.99}' }));
+    Object.assign(h.llm, { answersWithVision: () => true });
+    const image = { mime: "image/png" as const, load: async () => new Uint8Array([137,80,78,71,13,10,26,10]) };
+    h.fake.profiles.set(ALICE.id, { userId: ALICE.id, avatar: image, bio: "example recruitment" });
+    await h.send(post({ text: "", kind: "media", images: [image] }));
+    const content = JSON.stringify(h.llm.calls[0]?.messages);
+    expect(content).toContain("example recruitment");
+    expect(content.match(/image\/png/g)).toHaveLength(2);
+    expect(h.records()).toMatchObject([{ action: "review", detail: "funnel 0.990" }]);
+    expect(JSON.stringify(h.records())).not.toContain("example recruitment");
+  });
+
+  test("protected, unidentified or unconfirmed accounts and edited messages never reach the reviewer", async () => {
+    const h = setup("ban");
+    h.fake.memberStatus.set(ALICE.id, "admin");
+    for (const sender_ of [ALICE, sender(OWNER_ID), sender("a", { isBot: true }), sender("b", { kind: "anonymous_member" }), sender("c", { kind: "anonymous_admin" }), sender("d", { kind: "chat" })]) {
+      await h.send(post({ sender: sender_ }));
+    }
+    h.fake.handlers.getMember = () => null;
+    await h.send(post({ sender: BOB }));
+    await h.send(post({ sender: BOB, isEdit: true }));
+    expect(h.llm.calls).toHaveLength(0);
+    expect(h.fake.callsOf("deleteMessage")).toHaveLength(0);
+  });
+
+  test("uncertain, malformed or unsupported verdicts cannot delete or ban", async () => {
+    for (const text of ["oops", '{"kind":"none","confidence":1}', '{"kind":"direct","confidence":0.9499}', '{"kind":"direct","confidence":2}', '{"kind":"direct","confidence":1,"target":"8"}', '{"kind":"funnel","confidence":1}']) {
+      const h = setup("ban", () => ({ text }));
+      await h.send(post());
+      expect(h.fake.callsOf("deleteMessage")).toHaveLength(0);
+      expect(h.fake.callsOf("ban")).toHaveLength(0);
+    }
+  });
+
+  test("missing image evidence, limited directory or failed deletion never allow a ban", async () => {
+    for (const reason of ["fallback", "directory", "delete"]) {
+      const h = setup("ban", () => ({ ...ad, imagesDropped: reason === "fallback" }));
+      Object.assign(h.llm, { answersWithVision: () => true });
+      if (reason === "directory") delete h.fake.port.directory!.getUserProfile;
+      if (reason === "delete") h.fake.handlers.deleteMessage = () => false;
+      await h.send(post({ images: [{ mime: "image/png", load: async () => new Uint8Array([137,80,78,71,13,10,26,10]) }] }));
+      expect(h.fake.callsOf("deleteMessage")).toHaveLength(reason === "delete" ? 1 : 0);
+      expect(h.fake.callsOf("ban")).toHaveLength(0);
+    }
+  });
+
+  test("an edit, promotion or mode change while waiting cancels enforcement", async () => {
+    for (const change of ["edit", "promote", "disable", "toggle", "rejoin"]) {
+      const m = post();
+      const h = setup("ban", async () => {
+        if (change === "edit") await h.pipeline.handle({ type: "message", message: { ...m, isEdit: true, text: "hello" } });
+        if (change === "promote") h.fake.memberStatus.set(ALICE.id, "admin");
+        if (change === "disable" || change === "toggle") h.repos.settings.updateChatConfig(GROUP_SCOPE, { spamReview: "off" });
+        if (change === "toggle") h.repos.settings.updateChatConfig(GROUP_SCOPE, { spamReview: "ban" });
+        if (change === "rejoin") {
+          await h.joining(ALICE, { kind: "left" });
+          await h.joining(ALICE);
+        }
+        return ad;
+      });
+      await h.send(m);
+      expect(h.llm.calls).toHaveLength(1);
+      expect(h.fake.callsOf("deleteMessage")).toHaveLength(0);
+      expect(h.fake.callsOf("ban")).toHaveLength(0);
+    }
   });
 });

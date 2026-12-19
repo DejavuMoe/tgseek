@@ -54,6 +54,7 @@ function conversationOf(ctx: ToolContext) {
     locale: chatLocale(repos.settings, scopeKey),
     ...(group
       ? {
+          spamReview: chat?.spamReview ?? "off",
           wakeMode: chat?.engagement ?? "follow",
           accessLevel: chatAccess(repos.acl, scopeKey),
           selfServiceEnabled: Boolean(chat && (chat.selfMuteMaxSec > 0 || chat.selfKick || chat.selfDeleteMaxMin > 0 || chat.selfRemind)),
