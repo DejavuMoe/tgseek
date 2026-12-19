@@ -21,7 +21,7 @@ import type { TaskRunRecord } from "../db/repo/task-states";
 import { JobRepairError, type JobReviewer, type StoredRepair } from "../scheduler/review";
 import { mayHavePosted } from "../scheduler/completion";
 import { MEMORY_CATEGORIES } from "../db/repo/memories";
-import { maskedModel, maskedUrl, ProviderUrlKeyError, MAX_EXTRA_API_KEYS, MAX_SLOT_FALLBACKS, MODEL_SLOTS, MULTIMODAL_SLOTS, PROTOCOLS, REASONING_EFFORTS, TEXT_MODEL_SLOTS, MODEL_KINDS, type ModelKind, type ModelMeta, type ModelSlotName, type Provider } from "../db/repo/providers";
+import { EMPTY_MODEL_META, maskedModel, maskedUrl, ProviderUrlKeyError, MAX_EXTRA_API_KEYS, MAX_SLOT_FALLBACKS, MODEL_SLOTS, MULTIMODAL_SLOTS, PROTOCOLS, REASONING_EFFORTS, TEXT_MODEL_SLOTS, MODEL_KINDS, type ModelKind, type ModelMeta, type ModelSlotName, type Provider } from "../db/repo/providers";
 import type { ApprovalKind } from "../agent/approvals";
 import { chatBudget, CONTEXT_BUDGET_PRESETS, DEFAULT_CONTEXT_BUDGET } from "../agent/context";
 import { SPAM_REVIEW_MODES, ENGAGEMENT_MODES, FOLLOWUP_WINDOW_MAX_SEC, FOLLOWUP_WINDOW_MIN_SEC, SELF_DELETE_LIMIT_MIN, BUSY_MODES, SELF_MUTE_LIMIT_SEC, STREAMING_MODES, VOICE_REPLY_MODES, type ChatConfig } from "../db/repo/settings";
@@ -978,6 +978,126 @@ const KIND_NAMES = {
   chat: "api.kind.chat", embedding: "api.kind.embedding", stt: "api.kind.stt", tts: "api.kind.tts", image: "api.kind.image",
 } as const satisfies Record<ModelKind, string>;
 
+// ---- v0.6.24 V24-3: a provider's own model listing, batch import and removal, the batch health check ----
+
+/** The most models one listing answers with; a longer one is cut and says so (`truncated`). */
+const UPSTREAM_LIST_MAX = 2_000;
+/** Models one batch import or removal names. */
+const MODEL_BATCH_MAX = 200;
+/** Models one health check names, how many are asked at a time, and how long one may take. */
+const PROBE_BATCH_MAX = 30;
+const PROBE_BATCH_CONCURRENCY = 3;
+const PROBE_BATCH_TIMEOUT_MS = 45_000;
+/** The whole check ends here, inside the 150 s a slow route is given (`SLOW_ROUTES`): what is not done by then says `timeout`. */
+const PROBE_BATCH_DEADLINE_MS = 140_000;
+/** A window below this is not a chat model's (an embedding model's input limit): it is listed, never stored. */
+const MIN_STORED_WINDOW = 1_000;
+
+/**
+ * Every kind a listing is labelled with. A row stores the kinds of `MODEL_KINDS`; a kind beyond those is still told
+ * apart here, so the console can say what a model is for, and is stored as soon as `MODEL_KINDS` carries it.
+ */
+const LISTED_KINDS: readonly string[] = [...new Set<string>([...MODEL_KINDS, "chat", "decision", "embedding", "stt", "tts", "image", "music", "video", "realtime", "moderation"])];
+const storableKind = (kind: string | null | undefined): ModelKind | null =>
+  kind && (MODEL_KINDS as readonly string[]).includes(kind) ? (kind as ModelKind) : null;
+/** Kinds whose live test produces or reads media and is billed for it: tested live only when the operator asks. */
+const EXPENSIVE_KINDS: readonly string[] = ["image", "music", "video", "tts", "stt"];
+/** Kinds no slot serves and no test here reaches. */
+const UNTESTED_KINDS: readonly string[] = ["realtime", "moderation"];
+/** What some listings call a kind (`type`), beside the kind names themselves. */
+const TYPE_KINDS: Readonly<Record<string, string>> = {
+  embeddings: "embedding", transcribe: "stt", transcription: "stt", "speech-to-text": "stt", "text-to-speech": "tts",
+  images: "image", "image-generation": "image", "text-to-image": "image", "text-to-video": "video", "video-generation": "video",
+};
+
+/** A kind beyond the ones `mediaKindOf` reads from a name; null when the name says none of them. */
+function extendedKindOf(modelId: string): string | null {
+  const id = modelId.toLowerCase();
+  if (/(?:^|[^a-z])realtime(?:[^a-z]|$)/.test(id)) return "realtime";
+  if (/moderation/.test(id)) return "moderation";
+  if (/(?:^|[^a-z])(?:sora|veo|kling)(?:[^a-z]|$)|text-?to-?video|video-generation|(?:^|[^a-z0-9])[ti]2v(?:[^a-z0-9]|$)/.test(id)) return "video";
+  if (/(?:^|[^a-z])(?:music|musicgen|lyria|suno)(?:[^a-z]|$)|text-?to-?music/.test(id)) return "music";
+  return null;
+}
+
+/**
+ * What a model is for, as the console labels it: the operator's word, else what the listing calls it, else its name,
+ * else a chat model. `kindKnown` is false only for that last assumption.
+ */
+function listedKind(
+  provider: { id: string; protocol: string },
+  modelId: string,
+  row?: Parameters<typeof modelCapabilities>[2],
+  listingType?: string | null,
+): { kind: string; kindKnown: boolean } {
+  if (row?.kind) return { kind: row.kind, kindKnown: true };
+  const said = listingType?.trim().toLowerCase() ?? "";
+  const typed = Object.hasOwn(TYPE_KINDS, said) ? TYPE_KINDS[said]! : LISTED_KINDS.includes(said) ? said : null;
+  // A listing that files everything under "chat" does not outweigh a name that says speech or images.
+  if (typed && typed !== "chat") return { kind: typed, kindKnown: true };
+  const caps = modelCapabilities(provider, modelId, row);
+  if (caps.kind !== "chat") return { kind: caps.kind, kindKnown: true };
+  const named = extendedKindOf(modelId);
+  if (named) return { kind: named, kindKnown: true };
+  return { kind: "chat", kindKnown: typed === "chat" || caps.kindKnown };
+}
+
+/**
+ * A dated snapshot and the model it is a snapshot of: `gpt-5.1-2025-11-13`, `claude-3-5-sonnet-20241022`,
+ * `tts-1-hd-1106`, `claude-3-5-sonnet@20240620`. `snapshotTag` is null for a name that ends in no date.
+ */
+function snapshotOf(modelId: string): { baseId: string; snapshotTag: string | null } {
+  const day = (month: string, date: string) => Number(month) >= 1 && Number(month) <= 12 && Number(date) >= 1 && Number(date) <= 31;
+  const year = (value: string) => Number(value) >= 2015 && Number(value) <= 2099;
+  const full = /^(.+?)(?:@(\d{4})(\d{2})(\d{2})|-(\d{4})-(\d{2})-(\d{2})|-(\d{4})(\d{2})(\d{2}))$/.exec(modelId);
+  if (full) {
+    const [y, m, d] = full[2] ? [full[2], full[3]!, full[4]!] : full[5] ? [full[5], full[6]!, full[7]!] : [full[8]!, full[9]!, full[10]!];
+    if (year(y) && day(m, d)) return { baseId: full[1]!, snapshotTag: modelId.slice(full[1]!.length + 1) };
+  }
+  const short = /^(.+)-(\d{2})(\d{2})$/.exec(modelId);
+  if (short && day(short[2]!, short[3]!)) return { baseId: short[1]!, snapshotTag: short[2]! + short[3]! };
+  return { baseId: modelId, snapshotTag: null };
+}
+
+const uniqueIds = (ids: readonly string[]) => new Set(ids).size === ids.length;
+const listedWindow = z.number().int().min(1).max(100_000_000).nullable().optional();
+const listedFlag = z.boolean().nullable().optional();
+const listedPrice = z.number().min(0).max(100_000).nullable().optional();
+/** One model of a batch import: what the listing said about it, nothing the operator has to type. */
+const batchModelInput = z.strictObject({
+  modelId: z.string().trim().min(1).max(128),
+  displayName: z.string().trim().max(128).optional(),
+  kind: z.string().trim().toLowerCase().refine((value) => LISTED_KINDS.includes(value)).nullable().optional(),
+  supportsVision: listedFlag,
+  contextWindow: listedWindow,
+  maxOutputTokens: z.number().int().min(1).max(10_000_000).nullable().optional(),
+  meta: z.strictObject({
+    supportsTools: listedFlag, supportsStreaming: listedFlag, supportsDocuments: listedFlag, supportsReasoning: listedFlag,
+    supportsJsonSchema: listedFlag, nativeSearch: listedFlag, priceIn: listedPrice, priceOut: listedPrice, priceCached: listedPrice,
+  }).optional(),
+  /** `provider` (the default): read from the listing, so it never replaces what the row already states. */
+  metaSource: z.enum(["manual", "provider"]).optional(),
+});
+const modelBatchInput = z.strictObject({
+  models: z.array(batchModelInput).min(1).max(MODEL_BATCH_MAX).refine((models) => uniqueIds(models.map((model) => model.modelId))),
+});
+const modelIdsInput = (max: number) => z.strictObject({
+  modelIds: z.array(z.string().trim().min(1).max(128)).min(1).max(max).refine(uniqueIds),
+});
+
+/** One model of the batch health check. `reason` is a code the console words; `detail` is the provider's own answer, masked. */
+interface BatchProbeResult {
+  modelId: string;
+  kind: string;
+  ok: boolean;
+  /** `live`: a real request; `presence`: no request that is billed; `unsupported`: nothing here tests this kind. */
+  mode: "live" | "presence" | "unsupported";
+  latencyMs: number;
+  skippedExpensive?: true;
+  reason?: "provider_disabled" | "not_listed" | "listing_failed" | "unverified" | "no_live_probe" | "unsupported_kind" | "timeout";
+  detail?: string;
+}
+
 async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Response> {
   const { repos, llm, jobs, secrets, pluginEngine, marketplace } = deps;
   const locale = requestLocale(req);
@@ -1030,7 +1150,8 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
   const llmSlots = section === "llm" && first === "slots";
   const [resource, rawId, action, extra] = llmSlots ? ["slots", second, third, rest[0]] : [section, first, second, third];
   const restoreSnapshot = resource === "sandbox" && rawId === "snapshots" && extra === "restore" && !rest.length && req.method === "POST";
-  if ((extra !== undefined && !restoreSnapshot) || rawId === "" || action === "") throw new ApiError(404, msg("api.common.pageNotFound"));
+  const modelBatch = resource === "providers" && action === "models" && (extra === "batch" || extra === "probe-batch") && !rest.length;
+  if ((extra !== undefined && !restoreSnapshot && !modelBatch) || rawId === "" || action === "") throw new ApiError(404, msg("api.common.pageNotFound"));
   let id: string | undefined;
   try {
     id = rawId === undefined ? undefined : decodeURIComponent(rawId);
@@ -1123,6 +1244,8 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
           serving: Object.fromEntries(TEXT_MODEL_SLOTS.map((slot) => [slot, llm.servingSlot?.(slot) ?? null])),
           // The plugin backends a media slot may be handed to (`mediaPlugins`): ids and names, never a credential.
           pluginMediaProviders: pluginMediaProviders(deps),
+          // The kinds a model row can state: the console offers these and no other.
+          modelKinds: MODEL_KINDS,
         });
       }
       case "presets": return json({ presets: Object.values(PROVIDER_PRESETS), opencodeGoBaseUrls: OPENCODE_GO_BASE_URLS });
@@ -1829,7 +1952,157 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         })),
       });
     }
-    if (id && action === "models") {
+    // V24-3: several models of one listing saved in one request. Read from the listing, so a value the row already
+    // states is kept; the row says where its values came from (`metaSource`).
+    if (id && action === "models" && extra === "batch" && method === "POST") {
+      const provider = found(repos.providers.get(id));
+      const input = await read(req, modelBatchInput);
+      const added: string[] = [];
+      const updated: string[] = [];
+      repos.db.transaction(() => {
+        for (const item of input.models) {
+          const existing = repos.providers.getModel(id, item.modelId);
+          const kind = storableKind(item.kind);
+          const meta: Partial<ModelMeta> = { ...item.meta, ...(kind ? { kind } : {}) };
+          const contextWindow = item.contextWindow != null && item.contextWindow >= MIN_STORED_WINDOW ? item.contextWindow : undefined;
+          const maxOutputTokens = item.maxOutputTokens ?? undefined;
+          const source = item.metaSource ?? "provider";
+          if (existing && source === "provider") {
+            // Nothing was stated on the row before: everything it holds after this came from the listing.
+            const blank = existing.supportsVision === null && existing.contextWindow === null && existing.maxOutputTokens === null
+              && (Object.keys(EMPTY_MODEL_META) as (keyof ModelMeta)[]).every((key) => existing[key] === null);
+            repos.providers.fillModelMeta(id, item.modelId, meta, "provider", { contextWindow: contextWindow ?? null, maxOutputTokens: maxOutputTokens ?? null });
+            const current = repos.providers.getModel(id, item.modelId)!;
+            const supportsVision = current.supportsVision ?? item.supportsVision ?? null;
+            const displayName = item.displayName ?? current.displayName;
+            if (blank || supportsVision !== current.supportsVision || displayName !== current.displayName) {
+              repos.providers.upsertModel({ ...current, supportsVision, displayName, metaSource: blank ? "provider" : current.metaSource });
+            }
+            updated.push(item.modelId);
+            continue;
+          }
+          repos.providers.upsertModel({
+            providerId: id,
+            modelId: item.modelId,
+            displayName: item.displayName ?? existing?.displayName ?? "",
+            protocol: existing?.protocol ?? null,
+            baseUrl: existing?.baseUrl ?? null,
+            supportsVision: item.supportsVision !== undefined ? item.supportsVision : (existing?.supportsVision ?? null),
+            enabled: existing?.enabled ?? true,
+            contextWindow,
+            maxOutputTokens,
+            ...meta,
+            metaSource: source,
+          });
+          (existing ? updated : added).push(item.modelId);
+        }
+      })();
+      llm.clearCooldown(id);
+      const saved = input.models.flatMap((item) => {
+        const row = repos.providers.getModel(id, item.modelId);
+        return row ? [maskedModel(provider, row)] : [];
+      });
+      return json({ added, updated, saved });
+    }
+    // V24-3: several saved models removed in one request. A model a slot still names (as its model or a backup)
+    // stays, and the answer says which slots hold it.
+    if (id && action === "models" && extra === "batch" && method === "DELETE") {
+      found(repos.providers.get(id));
+      const { modelIds } = await read(req, modelIdsInput(MODEL_BATCH_MAX));
+      const slots = repos.providers.listSlots();
+      const deleted: string[] = [];
+      const skippedInUse: Array<{ modelId: string; slots: string[] }> = [];
+      repos.db.transaction(() => {
+        for (const modelId of modelIds) {
+          const users = slots
+            .filter((slot) => [{ providerId: slot.providerId, modelId: slot.modelId }, ...slot.fallbacks].some((ref) => ref.providerId === id && ref.modelId === modelId))
+            .map((slot) => slot.slot);
+          if (users.length) skippedInUse.push({ modelId, slots: users });
+          else if (repos.providers.deleteModel(id, modelId)) deleted.push(modelId);
+        }
+      })();
+      if (deleted.length) llm.clearCooldown(id);
+      return json({ deleted, skippedInUse });
+    }
+    // V24-3 (decision 2A): a health check of several models, three at a time. A text or embedding model gets one
+    // real request. A model whose test would generate or read media is only checked for presence (the provider is
+    // on and lists it) unless the operator asked for the billed test too.
+    if (id && action === "models" && extra === "probe-batch" && method === "POST") {
+      const provider = found(repos.providers.get(id));
+      const { modelIds, includeExpensive } = await read(req, modelIdsInput(PROBE_BATCH_MAX).extend({ includeExpensive: z.boolean().optional() }));
+      const masked = (err: unknown) => redact(errorText(err, locale)).slice(0, 300);
+      const deadline = Date.now() + PROBE_BATCH_DEADLINE_MS;
+      /** The provider's listing, asked once for the whole batch and only when a presence check needs it. */
+      let listing: Promise<{ ids: Set<string> | null; error?: string }> | undefined;
+      const listed = () => (listing ??= (async () => {
+        try {
+          const signal = AbortSignal.any([req.signal, AbortSignal.timeout(15_000)]);
+          const ids = llm.listModelInfo ? (await llm.listModelInfo(provider, signal)).map((m) => m.id) : llm.listModels ? await llm.listModels(provider, signal) : null;
+          // An empty listing proves nothing about one model.
+          return { ids: ids?.length ? new Set(ids) : null };
+        } catch (err) {
+          return { ids: null, error: masked(err) };
+        }
+      })());
+      const probeOne = async (modelId: string): Promise<BatchProbeResult> => {
+        const row = repos.providers.getModel(id, modelId);
+        const { kind } = listedKind(provider, modelId, row);
+        const started = performance.now();
+        const took = () => Math.round(performance.now() - started);
+        if (UNTESTED_KINDS.includes(kind)) return { modelId, kind, ok: false, mode: "unsupported", latencyMs: 0, reason: "unsupported_kind" };
+        /** A test of this kind is billed for media, and the operator did not ask for it. */
+        const billed = EXPENSIVE_KINDS.includes(kind) && !includeExpensive;
+        /** No billed request: the provider is on and lists the model. */
+        const presence = async (note?: BatchProbeResult["reason"]): Promise<BatchProbeResult> => {
+          const answer = (ok: boolean, reason?: BatchProbeResult["reason"], detail?: string): BatchProbeResult => ({
+            modelId, kind, ok, mode: "presence", latencyMs: took(),
+            ...(billed ? { skippedExpensive: true as const } : {}), ...(reason ? { reason } : {}), ...(detail ? { detail } : {}),
+          });
+          if (!provider.enabled) return answer(false, "provider_disabled");
+          const { ids, error } = await listed();
+          if (error) return answer(false, "listing_failed", error);
+          if (!ids) return answer(true, "unverified");
+          return ids.has(modelId) ? answer(true, note) : answer(false, "not_listed");
+        };
+        const media = deps.multimodal ? MULTIMODAL_SLOTS.find((slot) => slot === kind) : undefined;
+        const text = kind === "chat" || (TEXT_MODEL_SLOTS as readonly string[]).includes(kind);
+        // No test of this kind exists here (music, video, a kind no slot takes yet): its presence is what can be said.
+        const untested = !media && !text;
+        const left = Math.min(PROBE_BATCH_TIMEOUT_MS, deadline - Date.now());
+        if (left <= 0) return { modelId, kind, ok: false, mode: billed || untested ? "presence" : "live", latencyMs: 0, reason: "timeout" };
+        if (billed) return presence();
+        if (untested) return presence("no_live_probe");
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const timeout = new Promise<"timeout">((resolve) => { timer = setTimeout(() => resolve("timeout"), left); });
+        const live = (async (): Promise<BatchProbeResult> => {
+          if (media) {
+            const signal = AbortSignal.any([req.signal, AbortSignal.timeout(left)]);
+            const { latencyMs } = await deps.multimodal!.probe(media, signal, { providerId: id, modelId });
+            return { modelId, kind, ok: true, mode: "live", latencyMs };
+          }
+          const report = await llm.probe(id, modelId, { timeoutMs: Math.min(20_000, left) });
+          const failed = report.steps.find((step) => !step.ok);
+          return {
+            modelId, kind, ok: report.ok, mode: "live", latencyMs: report.steps.reduce((sum, step) => sum + (step.latencyMs || 0), 0),
+            ...(!report.ok && failed?.detail ? { detail: redact(failed.detail).slice(0, 300) } : {}),
+          };
+        })().catch((err): BatchProbeResult => ({ modelId, kind, ok: false, mode: "live", latencyMs: took(), detail: masked(err) }));
+        try {
+          const result = await Promise.race([live, timeout]);
+          return result === "timeout" ? { modelId, kind, ok: false, mode: "live", latencyMs: took(), reason: "timeout" } : result;
+        } finally {
+          clearTimeout(timer);
+        }
+      };
+      const results = new Array<BatchProbeResult>(modelIds.length);
+      let next = 0;
+      await Promise.all(Array.from({ length: Math.min(PROBE_BATCH_CONCURRENCY, modelIds.length) }, async () => {
+        for (let index = next++; index < modelIds.length; index = next++) results[index] = await probeOne(modelIds[index]!);
+      }));
+      if (results.some((result) => result.ok && result.mode === "live")) llm.clearCooldown(id);
+      return json({ results });
+    }
+    if (id && action === "models" && extra === undefined) {
       const provider = found(repos.providers.get(id));
       if (method === "GET") {
         const currentProvider = () => {
@@ -1839,31 +2112,47 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
           }
           return current;
         };
-        let upstream: Array<{ id: string; supportsVision: boolean; contextWindow?: number | null; maxOutputTokens?: number | null; meta?: Partial<ModelMeta> }> = [];
+        /** One listed model, labelled for the picker. `visionStated`: the listing itself said whether it reads images. */
+        const describe = (m: { id: string; type?: string | null; vision?: boolean | null; contextWindow?: number | null; maxOutputTokens?: number | null; meta?: Partial<ModelMeta> }) => {
+          const { kind, kindKnown } = listedKind(provider, m.id, null, m.type);
+          const visionStated = typeof m.vision === "boolean";
+          return {
+            id: m.id,
+            kind,
+            kindKnown,
+            // The listing's own word wins. Without it only evidence counts (the catalog, or a name that says so), never
+            // a provider's default: the picker shows the mark only where it is true. A model that is not a text model
+            // reads no images as far as anybody said.
+            supportsVision: visionStated ? m.vision === true : (kind === "chat" || kind === "decision") && modelSupportsVision("", m.id),
+            visionStated,
+            contextWindow: m.contextWindow ?? null,
+            maxOutputTokens: m.maxOutputTokens ?? null,
+            ...(m.meta && Object.keys(m.meta).length ? { meta: m.meta } : {}),
+            ...snapshotOf(m.id),
+          };
+        };
+        let upstream: Array<ReturnType<typeof describe>> = [];
         let upstreamError: string | undefined;
-        const providerHint = Object.hasOwn(PROVIDER_PRESETS, provider.id) ? provider.id : provider.protocol;
+        /** Every id the provider listed, cut or not; null while no listing arrived. */
+        let listedIds: Set<string> | null = null;
+        let totalCount = 0;
         try {
           if (llm.listModelInfo) {
             const list = await llm.listModelInfo(provider, req.signal);
-            upstream = list.slice(0, 200).map((m) => ({
-              id: m.id,
-              supportsVision: modelSupportsVision(providerHint, m.id),
-              contextWindow: m.contextWindow ?? null,
-              maxOutputTokens: m.maxOutputTokens ?? null,
-              ...(m.meta && Object.keys(m.meta).length ? { meta: m.meta } : {}),
-            }));
+            upstream = list.slice(0, UPSTREAM_LIST_MAX).map(describe);
+            totalCount = list.length;
             currentProvider();
             const listed = new Map(list.map((m) => [m.id, m]));
+            listedIds = new Set(listed.keys());
             for (const row of repos.providers.listModels(id)) {
               const info = listed.get(row.modelId);
               if (info) repos.providers.fillModelMeta(id, row.modelId, info.meta ?? {}, "provider", info);
             }
           } else if (llm.listModels) {
             const ids = await llm.listModels(provider, req.signal);
-            upstream = ids.slice(0, 200).map((modelId) => ({
-              id: modelId,
-              supportsVision: modelSupportsVision(providerHint, modelId),
-            }));
+            upstream = ids.slice(0, UPSTREAM_LIST_MAX).map((modelId) => describe({ id: modelId }));
+            listedIds = new Set(ids);
+            totalCount = ids.length;
           } else {
             upstreamError = t(locale, "api.providers.listUnsupported");
           }
@@ -1872,8 +2161,17 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
           upstreamError = redact(errorText(err, locale)).slice(0, 200);
         }
         const current = currentProvider();
-        const saved = repos.providers.listModels(id).map((m) => maskedModel(current, m));
-        return json({ saved, upstream, ...(upstreamError ? { upstreamError } : {}) });
+        const rows = repos.providers.listModels(id);
+        const truncated = totalCount > UPSTREAM_LIST_MAX;
+        // Saved models the provider no longer lists. Only a whole listing can tell (an empty one is no listing at
+        // all): nothing is removed here, the console asks the operator.
+        const removedSaved = listedIds && totalCount > 0 && !upstreamError && !truncated
+          ? rows.filter((row) => !listedIds!.has(row.modelId)).map((row) => row.modelId)
+          : [];
+        return json({
+          saved: rows.map((m) => maskedModel(current, m)), upstream, totalCount, truncated, removedSaved,
+          ...(upstreamError ? { upstreamError } : {}),
+        });
       }
       if (method === "POST") {
         const input = await read(req, providerModelInput);
