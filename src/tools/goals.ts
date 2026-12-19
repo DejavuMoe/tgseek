@@ -117,12 +117,22 @@ const goalManage = defineTool({
       .describe("Daily window (HH:MM, the service's time zone, may wrap midnight) in which the goal wakes on its own; outside it a timed wakeup waits for the window and events do not wake it. null removes the window"),
     state_md: z.string().max(MAX_GOAL_STATE_BYTES).optional().describe("The complete progress notes to write with update_state"),
   }),
-  anyOf: ["task", "system"],
+  anyOf: ["chat", "task", "system"],
   scopes: ["dm", "chat"],
   phase: 1,
   maxResultChars: 32_000,
-  visible: (ctx) => !!ctx.services.goals,
+  visible: (ctx) => !!ctx.services.goals && (ctx.caller.isOwner || ctx.caller.caps.has("task") || ctx.caller.caps.has("system") || Boolean(ctx.goalId)),
   async execute(args, ctx) {
+    const hasTaskPrivilege = ctx.caller.isOwner || ctx.caller.caps.has("task") || ctx.caller.caps.has("system");
+    if (!hasTaskPrivilege) {
+      if (!ctx.goalId) throw new ToolError("You do not have permission to manage goals.");
+      if (args.action !== "get" && args.action !== "update_state" && args.action !== "complete") {
+        throw new ToolError("During this wakeup, only get, update_state, and complete on the current goal are allowed.");
+      }
+      if (args.goal_id !== undefined && args.goal_id !== ctx.goalId) {
+        throw new ToolError("You can only update the current goal during this wakeup.");
+      }
+    }
     const goals = engine(ctx);
     const { repos } = ctx.services;
     const now = Date.now();
