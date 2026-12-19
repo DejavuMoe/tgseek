@@ -261,7 +261,10 @@ function perMillion(v: unknown, perToken: boolean): number | null {
 function listingMeta(m: Obj): Partial<ModelMeta> | undefined {
   const meta: Partial<ModelMeta> = {};
   const methods = m.supportedGenerationMethods;
-  if (Array.isArray(methods) && (methods.includes("embedContent") || methods.includes("batchEmbedContents"))) meta.kind = "embedding";
+  if (Array.isArray(methods) && (methods.includes("embedContent") || methods.includes("batchEmbedContents"))
+    && !methods.includes("generateContent") && !methods.includes("streamGenerateContent")) {
+    meta.kind = "embedding";
+  }
   const set = <K extends keyof ModelMeta>(key: K, value: ModelMeta[K] | null | undefined) => {
     if (value !== null && value !== undefined) meta[key] = value;
   };

@@ -18,11 +18,11 @@ test("specialized models never inherit chat tools, PDF input or a provider's vis
     ["realtime", false, ["gpt-live-1.1", "gpt-live-1.2", "gpt-realtime-mini", "gemini-live-voice"]],
     ["tts", false, ["tts-1-hd-1106", "tts-1", "gpt-4o-mini-tts", "gpt-5.4-tts"]],
     ["embedding", false, ["text-embedding-3-large", "vendor/bge-m3"]],
-    ["decision", true, ["gpt-6-luna", "openai/gpt-6-luna-2026-11-11"]],
+    ["decision", true, ["gpt-6-luna", "openai/gpt-6-luna-2026-11-11", "gpt-6-luna@20250101"]],
     ["decision", false, ["vendor/reranker-v2"]],
-    ["music", false, ["lyria-4", "lyria-3.5", "lyria-3-clip-preview"]],
+    ["music", false, ["lyria-4", "lyria-3.5", "lyria-3-clip-preview", "lyria@20250101"]],
     ["video", true, ["gemini-omni-1.2-flash"]],
-    ["video", false, ["veo-3", "sora-2"]],
+    ["video", false, ["veo-3", "sora-2", "veo@20250101"]],
     ["image", true, ["gemini-nano-banana-3", "gpt-image-1"]],
     ["image", false, ["imagen-4"]],
     ["moderation", false, ["omni-moderation-latest", "text-moderation-stable"]],
@@ -41,6 +41,16 @@ test("specialized models never inherit chat tools, PDF input or a provider's vis
   for (const id of ["gpt-4o-audio-preview", "gpt-5.4-audio", "gpt-5.4-text-only"]) {
     expect(modelCapabilities(openai, id)).toMatchObject({ vision: false, documents: false });
   }
+});
+
+test("Gemini embedding methods only imply an embedding model without chat generation", () => {
+  const models = parseModelList({ models: [
+    { name: "models/mixed", supportedGenerationMethods: ["generateContent", "embedContent"] },
+    { name: "models/stream", supportedGenerationMethods: ["batchEmbedContents", "streamGenerateContent"] },
+    { name: "models/vectors", supportedGenerationMethods: ["embedContent"] },
+    { name: "models/batch", supportedGenerationMethods: ["batchEmbedContents"] },
+  ] });
+  expect(models.map((m) => m.meta?.kind)).toEqual([undefined, undefined, "embedding", "embedding"]);
 });
 
 test("manual settings win over listing metadata, which wins over guesses", () => {
