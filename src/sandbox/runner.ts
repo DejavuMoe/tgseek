@@ -69,6 +69,14 @@ const JOB_DIAG_MAX_BYTES = 4_096;
 const PROTECTED_FILE = /^(?:\.secret_key$|tgseek\.sqlite)/i;
 const PROTECTED_STORAGE_PATH = /(^|[\\/])data[\\/](?:plugins|skills|memory)([\\/]|$)/i;
 const PROTECTED_COMMAND_RE = /\.secret_key|tgseek\.sqlite/i;
+/**
+ * Narrower command check used only under confirmed Linux Landlock confinement (ABI >= 1), where kernel
+ * rules already deny access to private data outside the workspace: keeps blocking path and redirection
+ * targets naming the master key or database without falsely blocking harmless text mentions in comments,
+ * `echo`, or `grep` over user notes.
+ */
+const PROTECTED_PATH_COMMAND_RE =
+  /(?:[\\/]|<[<>]?\s*|>>?\s*|\b(?:if|of)=)['"]?(?:\.secret_key(?=$|[^A-Za-z0-9_-])|tgseek\.sqlite)/i;
 
 export class SandboxError extends Error {
   override name = "SandboxError";
@@ -328,6 +336,7 @@ function childEnv(root: string, toolbox: string, extra: Record<string, string> =
       env[name.toLowerCase()] = proxy;
     }
     env.NODE_USE_ENV_PROXY = "1";
+    env.NODE_NO_WARNINGS = "1";
   }
   if (process.platform === "win32") {
     env.PATH = process.env.PATH ?? "";
@@ -509,6 +518,16 @@ export class SandboxRunner {
     return this.opts.launcher ?? "/usr/local/bin/tgseek-sandbox-exec";
   }
 
+  /** True when the Linux Landlock launcher is installed and confirmed active (Landlock ABI >= 1). */
+  private get isolated(): boolean {
+    return (this.opts.platform ?? process.platform) === "linux" && existsSync(this.launcher) && this.capabilities().available;
+  }
+
+  private isProtectedCommand(command: string): boolean {
+    if (!PROTECTED_COMMAND_RE.test(command)) return false;
+    return this.isolated ? PROTECTED_PATH_COMMAND_RE.test(command) : true;
+  }
+
   /** What the launcher reports about this kernel; asked once. A launcher that cannot answer means "nothing confirmed". */
   capabilities(): SandboxCapabilities {
     if (this.probed) return this.probed;
@@ -632,11 +651,11 @@ export class SandboxRunner {
     }
   }
 
-  private prepare(actor?: SandboxActor): string {
+  private prepare(actor?: SandboxActor, opts?: { readOnly?: boolean }): string {
     if (!this.canUse(actor)) throw new SandboxError("The sandbox is disabled for this caller or conversation.");
     const root = this.workspace(actor);
     if (root === this.root && this.snapshots.busy) throw new SandboxError("A workspace snapshot operation is running.");
-    if (this.running.has(root)) throw new SandboxError("The sandbox workspace already has a running command.");
+    if (!opts?.readOnly && this.running.has(root)) throw new SandboxError("The sandbox workspace already has a running command.");
     return this.ensureRoot(actor);
   }
 
@@ -669,7 +688,7 @@ export class SandboxRunner {
     opts.signal?.throwIfAborted();
     const root = this.prepare(actor);
     if (typeof command !== "string" || !command.trim()) throw new SandboxError("Empty command.");
-    if (PROTECTED_COMMAND_RE.test(command)) throw new SandboxError("The command names a protected file (master key or database).");
+    if (this.isProtectedCommand(command)) throw new SandboxError("The command names a protected file (master key or database).");
     const mount = this.mount(actor);
     const { file: cwd } = this.target(root, opts.cwd ?? ".", mount);
     if (!existsSync(cwd) || !statSync(cwd).isDirectory()) throw new SandboxError(`Working directory does not exist: ${opts.cwd ?? "."}`);
@@ -891,7 +910,7 @@ export class SandboxRunner {
     if (this.memberId(actor) !== null) throw new SandboxError("Long-running jobs are for owners only.");
     if (!JOB_ID_RE.test(opts.jobId)) throw new SandboxError("Invalid job id.");
     if (typeof command !== "string" || !command.trim()) throw new SandboxError("Empty command.");
-    if (PROTECTED_COMMAND_RE.test(command)) throw new SandboxError("The command names a protected file (master key or database).");
+    if (this.isProtectedCommand(command)) throw new SandboxError("The command names a protected file (master key or database).");
     const root = this.ensureRoot(actor);
     const mount = this.mount(actor);
     const { file: cwd } = this.target(root, opts.cwd ?? ".", mount);
@@ -1253,7 +1272,7 @@ export class SandboxRunner {
   }
 
   readFile(relPath: string, maxBytes = SANDBOX_MAX_READ_BYTES, actor?: SandboxActor) {
-    const { file, display } = this.target(this.prepare(actor), relPath, this.mount(actor));
+    const { file, display } = this.target(this.prepare(actor, { readOnly: true }), relPath, this.mount(actor));
     if (!existsSync(file)) throw new SandboxError(`File not found: ${relPath}`);
     const limit = clamp(maxBytes, 1, SANDBOX_MAX_OUTPUT_LIMIT);
     const { bytes, size } = this.readBytes(file, limit);
@@ -1271,7 +1290,7 @@ export class SandboxRunner {
    */
   readRange(relPath: string, range: { offset?: number; length?: number; tail?: number }, actor?: SandboxActor,
     resume?: (file: string, identity: string, size: number) => { offset: number; reason?: string; save(next: number): void }) {
-    const root = this.prepare(actor);
+    const root = this.prepare(actor, { readOnly: true });
     const { file, display } = this.target(root, relPath, this.mount(actor));
     if (!existsSync(file)) throw new SandboxError(`File not found: ${relPath}`);
     const { size, dev, ino } = statSync(file);
@@ -1375,7 +1394,7 @@ export class SandboxRunner {
    * returned as they are.
    */
   readArtifact(relPath: string, actor?: SandboxActor): { name: string; bytes: Uint8Array; text: boolean } {
-    const { file } = this.target(this.prepare(actor), relPath, this.mount(actor));
+    const { file } = this.target(this.prepare(actor, { readOnly: true }), relPath, this.mount(actor));
     return this.artifactAt(file, this.memberId(actor) === null ? OWNER_ARTIFACT_BYTES : MAX_ARTIFACT_BYTES);
   }
 
@@ -1463,7 +1482,7 @@ export class SandboxRunner {
   }
 
   listFiles(relPath = ".", maxEntries = SANDBOX_MAX_LIST_ENTRIES, actor?: SandboxActor): { path: string; entries: SandboxEntry[]; truncated: boolean } {
-    const { file: dir, display } = this.target(this.prepare(actor), relPath, this.mount(actor));
+    const { file: dir, display } = this.target(this.prepare(actor, { readOnly: true }), relPath, this.mount(actor));
     const st = statSync(dir, { throwIfNoEntry: false });
     if (!st) throw new SandboxError(`Directory not found: ${relPath}`);
     if (!st.isDirectory()) throw new SandboxError(`Not a directory: ${relPath}`);
