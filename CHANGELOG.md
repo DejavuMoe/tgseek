@@ -6,6 +6,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.6.19] - 2026-12-19
+
+### Fixed
+
+- **Formatting, connectors, advisories and the key file** (FP-03 to FP-04, FP-09 to FP-14, FP-22 to FP-25):
+  - The first-boot key file is published atomically and never overwrites one that already exists: it is linked into place (`linkSync`), with an `O_CREAT | O_EXCL` fallback on file systems without hard links, a bounded retry for a concurrent reader and an `fsync` of the directory on POSIX.
+  - Advisory lookups check the whole deduplicated CVE list against CISA KEV, so `inKev` stays accurate when NVD caps or fails; CVEs found through GHSA are merged into the NVD and KEV checks, and the shared KEV download no longer follows one caller's cancellation.
+  - `http-ro` applies its request timeout and the caller's `AbortSignal` to every DNS and SSRF lookup hop; `github.ts` decodes truncated Base64 UTF-8 without trailing replacement characters.
+  - HTML chunking stays strictly within `maxLen` with balanced tags and intact entities and surrogate pairs, and degrades an oversized tag pair cleanly. `completeMarkdown` scans code spans and fences before checking for a partial tag. Short tables keep the address of a link. A late `"stopped"` never overrides a local `abort()` in `DraftStreamer`. `ActionTokenStore` validates and stores a token before caching it and enforces `maxTokens`, preferring tokens it can recover from the database. `spokenText` removes raw `<pre>` blocks.
+- **Playbooks, the SDK build tool and the scaffold templates** (FP-01 to FP-02, FP-05 to FP-08, FP-15 to FP-21, FP-26 to FP-28):
+  - `PlaybookRunner` falls back to the summary when the Markdown report is blank and needs a real delivery id before it commits (a dry-run preview is unchanged). Array and scalar JSON states round-trip faithfully. Cancellation is checked before every stage and delivery. A new state is checked for JSON serializability and round-trip stability before the report is sent: optional keys that are `undefined` in a plain object are allowed, lossy or non-JSON values are refused. Raw parameters are parsed once (no double Zod `.transform()`) and unknown keys are stripped. The **Run again** button reports `runNow() === false`.
+  - **Behaviour change**: resetting the state of a playbook job while it runs answers `409 RUN_BUSY`, and a run that was reset meanwhile no longer brings its old state back.
+  - `tgseek-plugin dev` refuses an `--outdir` inside the watched `src` directory (use another directory or `--once`). An upload's receipt must carry `plugin.id` and `sha256`, and the 262,144-byte manifest cap is checked before an existing bundle is replaced.
+  - `create-tgseek-plugin` refuses a reserved host id (`isValidPluginId`) before writing a file. Templates: `kb-importer` names each document by its readable path plus a hash of its full address, so addresses that sanitize to the same name no longer collide, and a duplicate path marks the run incomplete; `tool` evicts by UTF-8 bytes within the host's limits; `observer-llm` recounts from a snapshot and serializes per chat; `channel-driver` answers `400` for a missing or invalid `sender.id`; `command-event` escapes the greeting with a replacer function.
+- **Scheduler, goals and repositories** (SD-01 to SD-04, SD-07 to SD-17, SD-25, SD-30):
+  - Marking, running and closing a one-time job happens in one SQLite transaction, so a crash never replays it; the mark is scoped to the run that set it (`runStartedFor`), so a replacement schedule saved meanwhile is kept, and a cron job changed to a one-time job during its run is reconciled. A curfew `lockChat` that lands after the job was paused is undone at once. A repair keeps the cap of eight required tools and fingerprints the instruction it applied, so undo works. `web_push` checks the live scope before it records an item as seen, moving a playbook job resets its `task_states` in the same transaction, and a local timestamp must have seconds `:00` to `:59`.
+  - A goal's `eventTrigger` edit no longer moves its timed wake, a pending one-shot retry survives a pause and resume, daylight-saving folds and gaps are scanned accurately, webhook goals are paged and filtered past the first 500 rows, and a goal update is written together with its `goal_runs` row.
+  - Repositories: a delayed message that arrives after a deleted summary anchor is clamped (SD-16), lexical knowledge-base search is no longer capped at 200 bindings (SD-17), and the learning ledger pages by resolution with a `(resolved_at, id)` cursor (SD-25).
+- **Sandbox, launcher and toolbox** (SD-05 to SD-06, SD-18 to SD-24, SD-26 to SD-29, SD-31 to SD-32):
+  - `exec-linux.c` keeps a permanent write error of the output relay (`ENOSPC`, `EIO`) without dropping supervision or the launcher's setup diagnostics, and allows mode and timestamp changes on a live file literally named `"* (deleted)"` after verifying its inode from the root, while still refusing a descriptor that is really unlinked.
+  - `tgseek-pkg` and `ToolboxManager` lock the toolbox across processes (stale PIDs are cleaned up outside Linux too), replay the staged rollback journal only inside the Landlock-confined sandbox, never from the service, filter virtual-provider versions, promote an already installed automatic dependency even when the archive has a newer version, and unlink an npm `bin/*` entry only after checking its target.
+  - A snapshot restore recovers after a crash; a job generation guard keeps a foreground command's changes from being attributed to a job; skill scripts live in refcounted, immutable directories per revision; group job listings are filtered in SQL past 100 jobs install-wide; a duplicate `.inbox/` upload is detected before the quota check; upload file names are limited to 255 UTF-8 bytes; AVIF files are recognized; MIME lookups are safe against prototype keys.
+- **Packages**: `@tgseek/sdk` and `create-tgseek-plugin` move to `2.5.1` (the build tool and template fixes above; no change to the SDK contract). Plugins built with `2.5.0` keep working unchanged.
+
+### Configuration Changes
+
+- `compose.yaml` has no changes. Schema stays at `v14` and the `plugins/` revision stays `ab9ab08`. No new runtime setting.
+- `.env.example` pins the new image. For pinned deployments update `TGSEEK_VERSION` in `.env` before pulling the image and recreating the container.
+
+```diff
+-TGSEEK_VERSION=v0.6.18
++TGSEEK_VERSION=v0.6.19
+```
+
 ## [v0.6.18] - 2026-12-19
 
 ### Fixed
