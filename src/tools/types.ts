@@ -25,6 +25,7 @@ import type { ProfileStore } from "../memory/profile";
 import type { MemoryEmbedder, MemoryRecall } from "../memory/search";
 import type { SemanticRecall } from "../memory/semantic";
 import type { PlaybookRegistry } from "../playbooks/types";
+import type { SkillManager } from "../skills/manager";
 import type { JobControl } from "../scheduler/jobs";
 import type { JobReviewer } from "../scheduler/review";
 import type { ToolAvailability } from "./executor";
@@ -57,6 +58,7 @@ export interface ToolServices {
   /** Capability lookup for scopes other than the current one (channels, job targets). */
   auth: Pick<AuthService, "capabilitiesFor" | "accessFor" | "boundFor">;
   jobs: JobControl;
+  skills?: Pick<SkillManager, "activeFor">;
   /** Reviews a job against what its creator holds now (`job_manage` action=check, DU-111); absent hides the check. */
   jobReview?: Pick<JobReviewer, "review">;
   digest: Pick<DigestService, "generate">;

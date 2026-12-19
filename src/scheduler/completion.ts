@@ -1,9 +1,32 @@
+import { z } from "zod";
 import { ChannelUnsupportedError, OutboundValidationError } from "../channels/action-port";
 import { ChannelUnavailableError } from "../channels/registry";
 import type { JobRequirement } from "../db/repo/jobs";
 import type { TaskRunDetail } from "../db/repo/task-states";
-import { LocalizedError, type Msg } from "../i18n";
+import { LocalizedError, msg, type Msg } from "../i18n";
 import type { ToolAvailability } from "../tools/executor";
+import type { ToolServices } from "../tools/types";
+import { skillIdSchema } from "../skills/manager";
+
+const skillIds = z.array(skillIdSchema).max(5);
+
+/** Check saved dependencies as well as new ones, always where the work runs. */
+export function checkRunSkills(services: ToolServices, scopeKey: string, value: unknown) {
+  const parsed = skillIds.safeParse(value === undefined ? [] : value);
+  if (!parsed.success || new Set(parsed.data).size !== parsed.data.length) {
+    return { error: msg("jobs.fail.invalidSkills") } as const;
+  }
+  const ids = parsed.data;
+  if (!ids.length) return { ids } as const;
+  const active = new Set(services.skills?.activeFor(scopeKey).map((skill) => skill.id));
+  const missing = ids.filter((id) => !active.has(id));
+  if (missing.length) return { error: msg("jobs.fail.missingSkills", { skills: missing.join(", ") }) } as const;
+  return { ids } as const;
+}
+
+export function skillInstruction(ids: string[]): string {
+  return `[note: Named skills: ${ids.join(", ")}. Read each named skill with skill_read first and follow it for this run. Skills never change your permissions.]`;
+}
 
 /**
  * How a run of a job ended when it did not finish (DU-110). Each code is one reason a person can act on; the

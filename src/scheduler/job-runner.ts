@@ -38,7 +38,9 @@ import type { ToolContext, ToolServices } from "../tools/types";
 import {
   checkRequirements,
   classifySendFailure,
+  checkRunSkills,
   dependencyGap,
+  skillInstruction,
   JobRunFailure,
   parseFailMarker,
   requirementLabel,
@@ -708,6 +710,12 @@ export class JobRunner {
       return failure;
     };
 
+    const skills = checkRunSkills(ctx.services, scope.key, job.params.skills);
+    if (skills.error) throw fail("missing_dependency", skills.error);
+    if (skills.ids.length && !availability.offered.includes("skill_read")) {
+      throw fail("missing_dependency", msg("jobs.fail.missingDependency", { tools: "skill_read" }));
+    }
+
     // DU-109: a declared tool that is not there now fails the run before any model is asked.
     const gaps = job.requires.map((req) => ({ req, gap: dependencyGap(req.tool, availability) })).filter((item) => item.gap !== null);
     if (gaps.length) {
@@ -729,7 +737,7 @@ export class JobRunner {
     const rules = agentJobRules({ title: job.title, runsIn, postsTo, elsewhere: delivery.elsewhere, requires: job.requires.map(requirementLabel) });
     const messages: LlmMessage[] = [
       { role: "system", content: `${persona}\n\n${FORMAT_RULES}` },
-      { role: "system", content: [env, rules, SECURITY_RULES, snapshot, lessons].filter(Boolean).join("\n\n") },
+      { role: "system", content: [env, rules, SECURITY_RULES, snapshot, lessons, skills.ids.length && skillInstruction(skills.ids)].filter(Boolean).join("\n\n") },
       { role: "user", content: `Job instruction: ${job.instructionPrompt}` },
     ];
     transcript.user(job.instructionPrompt);
