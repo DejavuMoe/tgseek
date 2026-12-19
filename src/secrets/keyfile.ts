@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes, timingSafeEqual } from "node:crypto";
-import { chmodSync, closeSync, existsSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, fsyncSync, linkSync, lstatSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { registerSecret, type Logger } from "../logger";
 
@@ -7,6 +7,10 @@ import { registerSecret, type Logger } from "../logger";
 export const KEY_FILE_NAME = ".secret_key";
 const KEY_FILE_MODE = 0o600;
 const KEY_HEX_RE = /^[0-9a-f]{64}$/i;
+const PARTIAL_KEY_RE = /^[0-9a-f]{0,63}$/i;
+const NO_HARDLINK_CODES = new Set(["EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EXDEV"]);
+const KEY_RACE_RETRY_MS = 10;
+const KEY_RACE_RETRY_ATTEMPTS = 50;
 const HKDF_SALT = "tgseek-master-key-v1";
 /** `kv_settings` key holding a fingerprint of the master key the database was written with. */
 export const KEY_CHECK_SETTING = "secret_key_check";
@@ -52,26 +56,106 @@ export function deriveMasterKeys(masterHex: string): MasterKeys {
   }
 }
 
-/** Writes a new key with mode 0600 through a temporary file and an atomic rename. */
-function createKeyFile(path: string, dataDir: string): string {
-  const hex = randomBytes(32).toString("hex");
-  const tmp = join(dataDir, `${KEY_FILE_NAME}.${randomBytes(6).toString("hex")}.tmp`);
+function writeKeyToFd(fd: number, targetPath: string, hex: string): void {
+  writeFileSync(fd, `${hex}\n`);
+  chmodSync(targetPath, KEY_FILE_MODE);
+  fsyncSync(fd);
+}
+
+/** Fallback when the filesystem lacks hard links: O_CREAT|O_EXCL never overwrites a concurrent winner. */
+function createKeyFileExclusive(path: string, hex: string): boolean {
+  let fd: number;
+  try {
+    fd = openSync(path, "wx", KEY_FILE_MODE);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw err;
+  }
+  let ok = false;
+  try {
+    writeKeyToFd(fd, path, hex);
+    ok = true;
+  } finally {
+    closeSync(fd);
+    if (!ok) {
+      try {
+        rmSync(path, { force: true });
+      } catch {
+        // Best-effort cleanup of an incomplete file we exclusively created.
+      }
+    }
+  }
+  return true;
+}
+
+/** Best-effort directory fsync so the new key entry survives a power loss right after first boot. */
+function fsyncDir(dir: string): void {
+  if (process.platform === "win32") return;
   let fd: number | undefined;
   try {
-    fd = openSync(tmp, "wx", KEY_FILE_MODE);
-    writeSync(fd, `${hex}\n`);
+    fd = openSync(dir, "r");
     fsyncSync(fd);
-    closeSync(fd);
-    fd = undefined;
-    // The umask can only narrow the mode; make it exact before the file becomes visible.
-    chmodSync(tmp, KEY_FILE_MODE);
-    if (existsSync(path)) throw new KeyfileError(`${path} appeared while it was being created; refusing to overwrite it.`);
-    renameSync(tmp, path);
+  } catch {
+    // Some filesystems (e.g. network mounts) do not support fsync on directories.
+  } finally {
+    if (fd !== undefined) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close errors during best-effort dir sync.
+      }
+    }
+  }
+}
+
+/** Publish only a complete file. A hard link cannot replace a concurrent winner. */
+function createKeyFile(path: string, dataDir: string): string | undefined {
+  const hex = randomBytes(32).toString("hex");
+  const tmp = join(dataDir, `${KEY_FILE_NAME}.${randomBytes(6).toString("hex")}.tmp`);
+  try {
+    const fd = openSync(tmp, "wx", KEY_FILE_MODE);
+    try {
+      try {
+        writeKeyToFd(fd, tmp, hex);
+      } finally {
+        closeSync(fd);
+      }
+      try {
+        linkSync(tmp, path);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code === "EEXIST") return undefined;
+        if (code && NO_HARDLINK_CODES.has(code)) {
+          if (!createKeyFileExclusive(path, hex)) return undefined;
+        } else {
+          throw err;
+        }
+      }
+    } finally {
+      try {
+        rmSync(tmp, { force: true });
+      } catch {
+        // Best-effort temp cleanup: never fail startup after publishing or mask an earlier error.
+      }
+    }
   } catch (err) {
-    if (fd !== undefined) closeSync(fd);
-    rmSync(tmp, { force: true });
-    if (err instanceof KeyfileError) throw err;
     throw new KeyfileError(`Could not create ${path}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  fsyncDir(dataDir);
+  return hex;
+}
+
+function readKeyFile(path: string, raced: boolean): string {
+  const attempts = raced ? KEY_RACE_RETRY_ATTEMPTS : 1;
+  let hex = "";
+  for (let i = 0; i < attempts; i++) {
+    try {
+      hex = readFileSync(path, "utf8").trim();
+    } catch (err) {
+      throw new KeyfileError(`Could not read ${path}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    if (KEY_HEX_RE.test(hex) || !PARTIAL_KEY_RE.test(hex) || i + 1 >= attempts) return hex;
+    Bun.sleepSync(KEY_RACE_RETRY_MS);
   }
   return hex;
 }
@@ -89,7 +173,8 @@ function createKeyFile(path: string, dataDir: string): string {
 export function loadOrCreateMasterKey(dataDir: string, options: LoadMasterKeyOptions): { keys: MasterKeys; created: boolean } {
   const path = join(dataDir, KEY_FILE_NAME);
   const { log } = options;
-  const stat = lstatSync(path, { throwIfNoEntry: false });
+  let stat = lstatSync(path, { throwIfNoEntry: false });
+  let raced = false;
 
   if (!stat) {
     if (options.hasEncryptedData) {
@@ -99,12 +184,16 @@ export function loadOrCreateMasterKey(dataDir: string, options: LoadMasterKeyOpt
       );
     }
     const hex = createKeyFile(path, dataDir);
-    registerSecret(hex);
-    log?.info("generated master key file", { path, mode: "0600" });
-    return { keys: deriveMasterKeys(hex), created: true };
+    if (hex !== undefined) {
+      registerSecret(hex);
+      log?.info("generated master key file", { path, mode: "0600" });
+      return { keys: deriveMasterKeys(hex), created: true };
+    }
+    raced = true;
+    stat = lstatSync(path, { throwIfNoEntry: false });
   }
 
-  if (!stat.isFile()) throw new KeyfileError(`${path} must be a regular file.`);
+  if (!stat?.isFile()) throw new KeyfileError(`${path} must be a regular file.`);
   if (process.platform !== "win32" && (stat.mode & 0o077) !== 0) {
     try {
       chmodSync(path, KEY_FILE_MODE);
@@ -120,12 +209,7 @@ export function loadOrCreateMasterKey(dataDir: string, options: LoadMasterKeyOpt
     });
   }
 
-  let hex: string;
-  try {
-    hex = readFileSync(path, "utf8").trim();
-  } catch (err) {
-    throw new KeyfileError(`Could not read ${path}: ${err instanceof Error ? err.message : String(err)}`);
-  }
+  const hex = readKeyFile(path, raced);
   if (!KEY_HEX_RE.test(hex)) {
     throw new KeyfileError(
       `${path} is corrupt (expected 64 hexadecimal characters). Restore it from a backup` +

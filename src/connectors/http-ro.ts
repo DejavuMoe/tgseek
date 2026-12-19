@@ -361,6 +361,19 @@ function numHeader(h: Headers, name: string): number | undefined {
   return Number.isFinite(n) ? n : undefined;
 }
 
+/** Limit a wait even when the underlying operation cannot itself be canceled. */
+export async function waitForConnector<T>(signal: AbortSignal, start: () => Promise<T>): Promise<T> {
+  signal.throwIfAborted();
+  const aborted = Promise.withResolvers<never>();
+  const cancel = () => aborted.reject(signal.reason);
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    return await Promise.race([start(), aborted.promise]);
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
+}
+
 export class ReadOnlyHttpClient {
   readonly #lookup: LookupFn;
   readonly #isAllowedIp: (ip: string) => boolean;
@@ -396,7 +409,8 @@ export class ReadOnlyHttpClient {
   }
 
   async assertPublicDestination(url: string): Promise<void> {
-    await assertPublicUrl(new URL(url), this.#lookup, this.#isAllowedIp, !this.#egress().remoteDns);
+    await waitForConnector(AbortSignal.timeout(this.#timeoutMs), () =>
+      assertPublicUrl(new URL(url), this.#lookup, this.#isAllowedIp, !this.#egress().remoteDns));
   }
 
   async getBytes(input: Pick<RequestJsonInput, "url" | "headers" | "byOwner" | "maxBytes" | "signal" | "credential" | "allowRedirect"> & { httpsOnly?: boolean }) {
@@ -572,7 +586,12 @@ export class ReadOnlyHttpClient {
     let method = req.method;
     for (let hop = 0; ; hop++) {
       if (req.httpsOnly && url.protocol !== "https:") throw new ReadOnlyViolationError("HTTPS is required");
-      await assertPublicUrl(url, this.#lookup, this.#isAllowedIp, !egress.remoteDns);
+      try {
+        await waitForConnector(abort, () => assertPublicUrl(url, this.#lookup, this.#isAllowedIp, !egress.remoteDns));
+      } catch (err) {
+        if (abort.aborted) throw new ConnectorError(msg("net.request.canceledHost", { host: url.host }));
+        throw err;
+      }
       let res: Response;
       try {
         res = await this.#fetchImpl(url, {
