@@ -134,7 +134,7 @@ export interface ModelCapabilities {
  * sends a chat request to a speech or an embedding model says nothing about it. Null: a text model as far as the name tells.
  */
 export function mediaKindOf(modelId: string): Exclude<ModelKind, "chat"> | null {
-  const id = modelSnapshotInfo(modelId).baseId.toLowerCase();
+  const id = classificationId(modelId);
   if (/(?:^|[^a-z])(?:realtime|live)(?:[^a-z]|$)/.test(id)) return "realtime";
   if (/moderation/.test(id)) return "moderation";
   if (/(?:^|[-_/:])(?:gpt-6-luna|luna|rerank(?:er)?)(?:$|[-_.:])/.test(id)) return "decision";
@@ -192,13 +192,20 @@ export function catalogId(modelId: string): string {
 }
 
 const DATE_SUFFIX = /-(?:\d{8}|\d{4}-\d{2}-\d{2})$/;
+const PROVIDER_TAG = /:[a-z0-9._-]+$/i;
 
 /** Keep the provider prefix and spelling intact when grouping dated releases. */
 export function modelSnapshotInfo(modelId: string): { baseId: string; snapshotTag: string | null } {
-  const suffix = modelId.match(/(?:[-@]\d{8}|-\d{4}-\d{2}-\d{2}|-(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))$/)?.[0];
+  const tag = modelId.match(PROVIDER_TAG)?.[0] ?? "";
+  const name = modelId.slice(0, modelId.length - tag.length);
+  const suffix = name.match(/(?:[-@]\d{8}|-\d{4}-\d{2}-\d{2}|-(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))$/)?.[0];
   // 1024 is a common dimension even though it also looks like October 24.
-  if (!suffix || suffix === "-1024" || suffix === modelId) return { baseId: modelId, snapshotTag: null };
-  return { baseId: modelId.slice(0, -suffix.length), snapshotTag: suffix.slice(1) };
+  if (!suffix || suffix === "-1024" || suffix === name) return { baseId: modelId, snapshotTag: null };
+  return { baseId: name.slice(0, -suffix.length) + tag, snapshotTag: suffix.slice(1) };
+}
+
+function classificationId(modelId: string): string {
+  return modelSnapshotInfo(modelId).baseId.replace(PROVIDER_TAG, "").toLowerCase();
 }
 
 /** The catalog row of this exact model (a snapshot date is ignored); undefined for a model the catalog does not list. */
@@ -265,8 +272,8 @@ export function modelCapabilities(
   const family = exact ?? (kind === "chat" ? familyRow(modelId) : undefined);
   const vision = row?.supportsVision ?? listedVision ?? (
     kind === "chat" ? has(family, "v") ?? nameSaysVision(visionHint(provider), modelId)
-    : kind === "decision" ? /(?:^|[-_/:])gpt-6-luna(?:$|[-_.:])/i.test(modelSnapshotInfo(modelId).baseId)
-    : (kind === "image" || kind === "video") && /nano-?banana|gemini-omni|gpt-image/i.test(modelId)
+    : kind === "decision" ? /(?:^|[-_/:])gpt-6-luna(?:$|[-_.:])/.test(classificationId(modelId))
+    : (kind === "image" || kind === "video") && /nano-?banana|gemini-omni|gpt-image/.test(classificationId(modelId))
   );
   return {
     vision,

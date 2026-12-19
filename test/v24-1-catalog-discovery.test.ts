@@ -16,11 +16,12 @@ test("specialized models never inherit chat tools, PDF input or a provider's vis
   for (const [kind, vision, ids] of [
     ["stt", false, ["gpt-4o-transcribe-diarize", "gpt-4o-mini-transcribe", "whisper-1", "granite-speech"]],
     ["realtime", false, ["gpt-live-1.1", "gpt-live-1.2", "gpt-realtime-mini", "gemini-live-voice"]],
-    ["tts", false, ["tts-1-hd-1106", "tts-1", "gpt-4o-mini-tts", "gpt-5.4-tts"]],
+    ["tts", false, ["tts-1-hd-1106", "tts-1-hd-1106:free", "tts-1", "gpt-4o-mini-tts", "gpt-5.4-tts"]],
     ["embedding", false, ["text-embedding-3-large", "vendor/bge-m3"]],
     ["decision", true, ["gpt-6-luna", "openai/gpt-6-luna-2026-11-11", "gpt-6-luna@20250101"]],
+    ["decision", true, ["gpt-6-luna@20250101:free", "gpt-6-luna-2025-11-13:free", "gpt-6-luna:free"]],
     ["decision", false, ["vendor/reranker-v2"]],
-    ["music", false, ["lyria-4", "lyria-3.5", "lyria-3-clip-preview", "lyria@20250101"]],
+    ["music", false, ["lyria-4", "lyria-3.5", "lyria-3-clip-preview", "lyria@20250101", "lyria-4@20260101:free"]],
     ["video", true, ["gemini-omni-1.2-flash"]],
     ["video", false, ["veo-3", "sora-2", "veo@20250101"]],
     ["image", true, ["gemini-nano-banana-3", "gpt-image-1"]],
@@ -38,6 +39,8 @@ test("specialized models never inherit chat tools, PDF input or a provider's vis
   }
   expect(modelCapabilities(openai, "gpt-6-luna").jsonSchema).toBe(true);
   expect(modelCapabilities(openai, "gpt-5.1-2025-11-13")).toMatchObject({ kind: "chat", vision: true });
+  expect(modelCapabilities(openai, "gpt-5-2025-08-07:free")).toMatchObject({ kind: "chat", vision: true });
+  expect(modelCapabilities(openai, "gpt-5:live")).toMatchObject({ kind: "chat" });
   for (const id of ["gpt-4o-audio-preview", "gpt-5.4-audio", "gpt-5.4-text-only"]) {
     expect(modelCapabilities(openai, id)).toMatchObject({ vision: false, documents: false });
   }
@@ -51,6 +54,19 @@ test("Gemini embedding methods only imply an embedding model without chat genera
     { name: "models/batch", supportedGenerationMethods: ["batchEmbedContents"] },
   ] });
   expect(models.map((m) => m.meta?.kind)).toEqual([undefined, undefined, "embedding", "embedding"]);
+});
+
+test("Gemini generation overrides embedding names only and keeps chat candidates eligible", () => {
+  const { provider } = fixture("gemini", () => new Response(null, { status: 404 }));
+  const models = parseModelList({ models: [
+    { name: "models/gemini-embed-chat-0-0", supportedGenerationMethods: ["generateContent", "embedContent"] },
+    { name: "models/gemini-embed-stream", supportedGenerationMethods: ["streamGenerateContent"] },
+    { name: "models/gemini-2.5-flash-image", supportedGenerationMethods: ["generateContent"] },
+  ] });
+  expect(models.map((m) => m.meta?.kind)).toEqual(["chat", "chat", undefined]);
+  expect(models.map((m) => modelCapabilities(provider, m.id, m.meta).kind)).toEqual(["chat", "chat", "image"]);
+  const candidates = models.map((model) => ({ provider, model: { ...model, free: true } }));
+  expect(rankCandidates(candidates, true).map((c) => c.model.id)).toEqual(["gemini-embed-chat-0-0", "gemini-embed-stream"]);
 });
 
 test("manual settings win over listing metadata, which wins over guesses", () => {
@@ -74,8 +90,13 @@ test("snapshot grouping preserves prefixes and does not split dimensions or inva
     ["Vertex/Claude@20241022", "Vertex/Claude", "20241022"],
     ["tts-1-hd-1106", "tts-1-hd", "1106"],
     ["gpt-4-0613", "gpt-4", "0613"],
+    ["gpt-6-luna@20250101:free", "gpt-6-luna:free", "20250101"],
+    ["gpt-6-luna-2025-11-13:free", "gpt-6-luna:free", "2025-11-13"],
+    ["gpt-5-2025-08-07:free", "gpt-5:free", "2025-08-07"],
+    ["vendor/model-20250101:beta", "vendor/model:beta", "20250101"],
+    ["tts-1-hd-1106:exacto", "tts-1-hd:exacto", "1106"],
   ] as const) expect(modelSnapshotInfo(id)).toEqual({ baseId, snapshotTag });
-  for (const id of ["model-3072", "model-1599", "model-1024", "model-0100", "model-1232", "lyria-3.5"]) {
+  for (const id of ["model-3072", "model-1599", "model-1024", "model-0100", "model-1232", "lyria-3.5", "gpt-6-luna:free", "model:beta-1106"]) {
     expect(modelSnapshotInfo(id)).toEqual({ baseId: id, snapshotTag: null });
   }
 });

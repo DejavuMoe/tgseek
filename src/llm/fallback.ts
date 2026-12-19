@@ -258,12 +258,16 @@ function perMillion(v: unknown, perToken: boolean): number | null {
 }
 
 /** What a provider's own listing says about a model: OpenRouter, OpenCode and Anthropic publish it; most others do not. */
-function listingMeta(m: Obj): Partial<ModelMeta> | undefined {
+function listingMeta(m: Obj, id: string): Partial<ModelMeta> | undefined {
   const meta: Partial<ModelMeta> = {};
   const methods = m.supportedGenerationMethods;
-  if (Array.isArray(methods) && (methods.includes("embedContent") || methods.includes("batchEmbedContents"))
-    && !methods.includes("generateContent") && !methods.includes("streamGenerateContent")) {
-    meta.kind = "embedding";
+  if (Array.isArray(methods)) {
+    if (methods.includes("generateContent") || methods.includes("streamGenerateContent")) {
+      // Image and other media models can also use generateContent.
+      if (mediaKindOf(id) === "embedding") meta.kind = "chat";
+    } else if (methods.includes("embedContent") || methods.includes("batchEmbedContents")) {
+      meta.kind = "embedding";
+    }
   }
   const set = <K extends keyof ModelMeta>(key: K, value: ModelMeta[K] | null | undefined) => {
     if (value !== null && value !== undefined) meta[key] = value;
@@ -327,7 +331,7 @@ export function parseModelList(raw: unknown, seen = new Set<string>(), limit = I
       ),
       beta: ["beta", "alpha", "preview"].includes(status),
       apis: isObj(item.api) ? Object.keys(item.api) : [],
-      meta: listingMeta(item),
+      meta: listingMeta(item, id),
       vision: listingVision(item),
     });
   }
