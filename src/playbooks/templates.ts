@@ -169,6 +169,19 @@ export function autofillSecrets(view: TemplateView, raw: Record<string, unknown>
   return out;
 }
 
+function stripUnknownRawParams(schema: z.ZodType, raw: Record<string, unknown>): Record<string, unknown> {
+  let inner: unknown = schema;
+  while (inner instanceof z.ZodPipe) inner = inner.def.in;
+  if (!(inner instanceof z.ZodObject) || inner.def.catchall) return { ...raw };
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(inner.shape)) {
+    if (Object.hasOwn(raw, key)) {
+      Object.defineProperty(out, key, { value: raw[key], enumerable: true, writable: true, configurable: true });
+    }
+  }
+  return out;
+}
+
 /**
  * Validates a template's params. Binding a vault secret is owner-only, and the
  * secret must exist and be authorized for this template.
@@ -209,5 +222,6 @@ export function validateTemplateParams(
       }
     }
   }
-  return params;
+  // The runner parses the stored input on every run, including defaults and transforms.
+  return stripUnknownRawParams(def.paramsSchema, raw);
 }

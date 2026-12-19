@@ -9,8 +9,8 @@
  * file (`--token-file`), never from the command line, so it does not end up in
  * the shell history.
  */
-import { existsSync, readFileSync, watch } from "node:fs";
-import { relative, resolve } from "node:path";
+import { existsSync, readFileSync, realpathSync, watch } from "node:fs";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { SDK_VERSION } from "../../../src/sdk/contract/manifest";
 import { buildPlugin, PluginBuildError, uploadPlugin, type BuildPluginOptions, type BuildPluginResult } from "./build-plugin";
 
@@ -117,6 +117,17 @@ async function dev(flags: Args["flags"]): Promise<number> {
   if (typeof url !== "string") throw new PluginBuildError("dev needs --url <console address>, such as http://127.0.0.1:8787.");
   const token = devToken(flags);
   const options = buildOptions(flags);
+  const watched = resolve(process.cwd(), "src");
+  if (!flags.get("once")) {
+    if (!existsSync(watched)) throw new PluginBuildError("dev watches the src directory of the project; it does not exist here.");
+    // Follow existing symlinks even when the final output directory is new.
+    let parent = resolve(options.outdir ?? "dist");
+    while (!existsSync(parent) && dirname(parent) !== parent) parent = dirname(parent);
+    const path = relative(realpathSync(watched), realpathSync(parent));
+    if (!isAbsolute(path) && path !== ".." && !path.startsWith(".." + sep)) {
+      throw new PluginBuildError("dev watches src. Choose an --outdir outside src or use --once.");
+    }
+  }
   const attempt = async () => {
     try {
       return await buildAndUpload(options, url, token);
@@ -128,8 +139,6 @@ async function dev(flags: Args["flags"]): Promise<number> {
   const first = await attempt();
   if (flags.get("once")) return first ? 0 : 1;
 
-  const watched = resolve(process.cwd(), "src");
-  if (!existsSync(watched)) throw new PluginBuildError("dev watches the src directory of the project; it does not exist here.");
   console.log(`watching ${relative(process.cwd(), watched) || "."} (Ctrl+C to stop)`);
   let timer: ReturnType<typeof setTimeout> | undefined;
   let running = false;

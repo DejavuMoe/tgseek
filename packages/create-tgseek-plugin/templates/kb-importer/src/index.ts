@@ -16,11 +16,13 @@ const sourceSchema = z.object({
   urls: z.array(z.string().url().startsWith("https://")).min(1).max(50).describe("Pages to import, one address each"),
 });
 
-/** `https://docs.example.com/guide/install` → `guide/install.html`. */
+/** Keep a readable path and distinguish URLs that sanitize to the same name. */
 function pathOf(address: string): string {
   const url = new URL(address);
   const name = url.pathname.replace(/\/+$/, "").replace(/^\/+/, "").replace(/[^A-Za-z0-9._\-/]/g, "-") || "index";
-  return /\.[a-z0-9]{1,5}$/i.test(name) ? name : `${name}.html`;
+  const extension = /\.[a-z0-9]{1,5}$/i.exec(name)?.[0] ?? "";
+  const stem = name.slice(0, name.length - extension.length);
+  return `${stem}-${sha256Hex(url.href).slice(0, 12)}${extension || ".html"}`;
 }
 
 export default definePlugin({
@@ -45,10 +47,17 @@ export default definePlugin({
       fetch: async (source, ctx) => {
         const documents = [];
         const unchanged = [];
+        const seen = new Set<string>();
         let complete = true;
         for (const address of source.urls) {
           if (ctx.signal.aborted) break;
           const path = pathOf(address);
+          if (seen.has(path)) {
+            complete = false;
+            ctx.log.warn("duplicate document path", { path });
+            continue;
+          }
+          seen.add(path);
           try {
             const page = await ctx.http.getText(address, { signal: ctx.signal });
             if (!page.ok) throw new Error(`HTTP ${page.status}`);

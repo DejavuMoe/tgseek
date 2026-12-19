@@ -40,3 +40,12 @@ test("the plugin does nothing in a group it was not switched on for", async () =
   const host = await createTestHost(plugin);
   expect(await host.member({ kind: "joined" })).toEqual([]);
 });
+
+test("FP-27 welcome and preview treat replacement patterns literally", async () => {
+  const host = await createTestHost(plugin, { enabledIn: [TEST_CHAT], config: { defaultText: "Hi {name}!" } });
+  const user = { id: "7", name: "$& $$ $'" };
+  const expected = "Hi " + user.name + "!";
+  const [message] = await host.command("/welcome", { caller: { ...user, capabilities: ["mod"] } });
+  expect((await host.member({ kind: "joined", user }))[0]?.markdown).toBe(expected);
+  expect((await host.press(message!, "preview", { user }))[0]?.markdown).toBe(expected);
+});

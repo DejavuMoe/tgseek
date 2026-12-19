@@ -47,3 +47,28 @@ test("the plugin sees nothing where it is not switched on", async () => {
   expect(host.storage("test:chat:2").get("since")).toBeUndefined();
   await expect(host.command("/recap", { scopeKey: "test:chat:2" })).rejects.toThrow(PluginScopeError);
 });
+
+test("FP-17 recaps keep arrivals during generation and reject overlapping work", async () => {
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<string>();
+  const host = await createTestHost(plugin, { enabledIn: [TEST_CHAT], llm: () => { started.resolve(); return finish.promise; } });
+  await talk(host);
+  const first = host.command("/recap");
+  await started.promise;
+  await host.message({ text: "later" });
+  const second = host.command("/recap");
+  finish.resolve("result");
+  const replies = await first;
+  expect((await second)[0]?.markdown).toContain("already running");
+  expect(host.llmCalls).toHaveLength(1);
+  expect(replies.some(reply => reply.markdown.includes("3 new"))).toBe(true);
+  expect(host.storage(TEST_CHAT).get("since")).toBe(1);
+});
+
+test("FP-17 a refused reply keeps the counter", async () => {
+  const host = await createTestHost(plugin, { enabledIn: [TEST_CHAT], llm: () => { host.disable(TEST_CHAT); return "summary"; } });
+  await talk(host);
+  await host.command("/recap");
+  host.enable(TEST_CHAT);
+  expect(host.storage(TEST_CHAT).get("since")).toBe(3);
+});

@@ -36,6 +36,7 @@ export default definePlugin({
     messages: z.number().int().min(5).max(50).default(30).describe("How many recent messages a recap covers"),
   }),
   setup(api) {
+    const running = new Set<string>();
     // Keep an observer cheap: it runs for every message and has a few seconds at most.
     api.on("message", (message, ctx) => {
       // Commands are not conversation.
@@ -50,6 +51,9 @@ export default definePlugin({
       anyOf: ["chat"],
       scopes: ["chat"],
       async handler(ctx) {
+        const scope = ctx.chat.scopeKey;
+        if (running.has(scope)) throw new PluginToolError("A recap is already running here.");
+        const fresh = ctx.storage.get<number>(SINCE) ?? 0;
         const transcript = api.history
           .recent(ctx.chat.scopeKey, api.config.messages)
           .filter((message) => !message.sender.isBot && message.text.trim() && !message.text.startsWith("/"))
@@ -58,6 +62,7 @@ export default definePlugin({
           await ctx.reply("There is not enough to recap yet.");
           return;
         }
+        running.add(scope);
         try {
           const result = await api.llm.generate({
             purpose: "recap",
@@ -66,12 +71,14 @@ export default definePlugin({
             scopeKey: ctx.chat.scopeKey,
             signal: ctx.signal,
           });
-          const fresh = ctx.storage.get<number>(SINCE) ?? 0;
-          ctx.storage.set(SINCE, 0);
-          await ctx.reply(`**Recap** (${fresh} new since the last one)\n\n${result.text.trim()}`);
+          if (await ctx.reply(`**Recap** (${fresh} new since the last one)\n\n${result.text.trim()}`)) {
+            ctx.storage.set(SINCE, Math.max(0, (ctx.storage.get<number>(SINCE) ?? 0) - fresh));
+          }
         } catch (err) {
           if (err instanceof PluginBudgetError) throw new PluginToolError("Today's model budget for recaps is used up. Try again tomorrow.");
           throw err;
+        } finally {
+          running.delete(scope);
         }
       },
     });

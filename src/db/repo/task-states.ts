@@ -1,11 +1,10 @@
 import type { Db } from "../client";
-import type { JobState } from "./jobs";
 
 export interface TaskStateRecord {
   jobId: string;
   playbookId: string;
   schemaVersion: number;
-  state: JobState;
+  state: unknown;
   lastSuccessfulRunAt: number | null;
   updatedAt: number;
 }
@@ -46,7 +45,7 @@ export interface TaskRunRecord {
   status: TaskRunStatus;
   summary: string;
   coverageGaps: unknown[];
-  prevState: JobState | null;
+  prevState: unknown;
   error: string | null;
   /** Why the run ended as it did (`done`, `required_step_missing`, `delivery_uncertain`, …); empty for older rows. */
   outcome: string;
@@ -62,7 +61,7 @@ export interface CommitSuccessInput {
   jobId: string;
   playbookId: string;
   schemaVersion: number;
-  nextState: JobState;
+  nextState: unknown;
   lastSuccessfulRunAt: number;
   run: Omit<RunInput, "jobId" | "summary" | "coverageGaps"> &
     Pick<TaskRunRecord, "summary" | "coverageGaps"> & { status: "success" };
@@ -83,11 +82,6 @@ function parseJson(raw: string): unknown {
   }
 }
 
-function parseState(raw: string): JobState {
-  const value = parseJson(raw);
-  return value && typeof value === "object" && !Array.isArray(value) ? value as JobState : {};
-}
-
 export class TaskStatesRepo {
   constructor(private readonly db: Db) {}
 
@@ -98,7 +92,7 @@ export class TaskStatesRepo {
     ).get(jobId);
     if (!row) return null;
     const { stateJson, ...state } = row;
-    return { ...state, state: parseState(stateJson) };
+    return { ...state, state: parseJson(stateJson) };
   }
 
   commitSuccess({ jobId, playbookId, schemaVersion, nextState, lastSuccessfulRunAt, run }: CommitSuccessInput): void {
@@ -155,7 +149,7 @@ export class TaskStatesRepo {
       const gaps = parseJson(gapsJson);
       const detail = parseJson(detailJson);
       return {
-        ...run, coverageGaps: Array.isArray(gaps) ? gaps : [], prevState: prevStateJson === null ? null : parseState(prevStateJson),
+        ...run, coverageGaps: Array.isArray(gaps) ? gaps : [], prevState: prevStateJson === null ? null : parseJson(prevStateJson),
         detail: detail && typeof detail === "object" && !Array.isArray(detail) ? detail as TaskRunDetail : {},
       };
     });
