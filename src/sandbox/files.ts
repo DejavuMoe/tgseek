@@ -20,6 +20,10 @@ type Item = { rel: string; st: Stats };
 type Counts = { deletedCount: number; failedCount: number; freedBytes: number };
 type Failure = { path: string; reason: string };
 type Mode = "expired" | "all";
+export type TemporaryPruneResult =
+  | { status: "busy" }
+  | { status: "skipped" }
+  | { status: "pruned"; deletedFiles: number; freedBytes: number };
 
 export class FileOperationError extends Error {
   constructor(readonly code: "invalid" | "busy" | "conflict" | "audit" | "io") { super(code); }
@@ -528,9 +532,11 @@ export class SandboxFiles {
   }
 
   async pruneTemporary(now: number) {
-    if (!this.opts.days() || this.busy || this.opts.busy()) return null;
+    if (this.busy || this.opts.busy()) return { status: "busy" } as const;
+    if (!this.opts.days()) return { status: "skipped" } as const;
     const meta = this.read();
-    if (!meta) return null;
-    return this.change(() => this.cleanup(meta, "expired", false, now, "scheduler"));
+    if (!meta) return { status: "skipped" } as const;
+    const result = await this.change(() => this.cleanup(meta, "expired", false, now, "scheduler"));
+    return { status: "pruned", deletedFiles: result.deletedFiles, freedBytes: result.freedBytes } as const;
   }
 }
