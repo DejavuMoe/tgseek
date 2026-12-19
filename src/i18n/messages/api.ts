@@ -57,6 +57,7 @@ export const api = messages(
     "api.acl.limitsWithoutCapability": "限制只能加在同时授予的能力上（{capability}）。",
     "api.acl.limitsUnknownTool": "这些不是该能力包含的工具：{tools}。",
     "api.acl.limitsBoundWithoutTool": "所选工具里没有受“{bound}”约束的工具。",
+    "api.acl.crossPlatformUser": "用户编号属于 {userPlatform} 平台，不能授权到 {targetPlatform} 平台的作用域。",
     "api.plugins.hashRequired": "批准安装时需要带上已审阅的权限摘要（permissionsHash）。",
     "api.plugins.multipartRequired": "请以 multipart/form-data 上传 manifest.json 和 .mjs 文件。",
     "api.plugins.partsRequired": "需要同时上传 manifest.json 和 .mjs 文件。",
@@ -122,6 +123,7 @@ export const api = messages(
     "api.jobs.running": "这项一次性任务正在运行，运行结束前不能移到其他会话。",
     "api.secrets.vaultUnavailable": "凭据保险箱不可用。",
     "api.secrets.notFound": "找不到这条凭据。",
+    "api.vault.consumerKindRefused": "{consumer} 不接受 {kind} 类型的凭据，无法保存这项授权。",
 
     "api.background.notFound": "未找到此后台任务。",
     "api.background.finished": "此后台任务已经结束。",
@@ -230,6 +232,7 @@ export const api = messages(
     "api.acl.limitsWithoutCapability": "A limit can only be set on a capability that is granted with it ({capability}).",
     "api.acl.limitsUnknownTool": "These are not tools of that capability: {tools}.",
     "api.acl.limitsBoundWithoutTool": "None of the chosen tools is bounded by \"{bound}\".",
+    "api.acl.crossPlatformUser": "User id belongs to platform {userPlatform} and cannot be granted in a {targetPlatform} scope.",
     "api.plugins.hashRequired": "Approving an installation needs the hash of the reviewed permissions (permissionsHash).",
     "api.plugins.multipartRequired": "Upload manifest.json and the .mjs file as multipart/form-data.",
     "api.plugins.partsRequired": "Upload both manifest.json and the .mjs file.",
@@ -295,6 +298,7 @@ export const api = messages(
     "api.jobs.running": "This one-time job is running now: it cannot move to another conversation until that run ends.",
     "api.secrets.vaultUnavailable": "The secrets vault is not available.",
     "api.secrets.notFound": "This credential could not be found.",
+    "api.vault.consumerKindRefused": "{consumer} does not accept secrets of kind {kind}.",
 
     "api.background.notFound": "This background task could not be found.",
     "api.background.finished": "This background task has already finished.",

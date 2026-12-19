@@ -26,6 +26,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 
+import type { ChannelDriverRegistry } from "../channels/drivers";
 import type { Repos } from "../db/repo";
 import { errorText, LocalizedError, msg, t, type Msg } from "../i18n";
 import {
@@ -61,10 +62,11 @@ export const DEV_TOKEN_KEY = "plugin_dev_token";
 const DEV_TOKEN_PREFIX = "tgdev_";
 
 export interface PluginRuntimeApiDeps {
-  repos: Pick<Repos, "settings"> & Partial<Pick<Repos, "plugins">>;
+  repos: Pick<Repos, "settings"> & Partial<Pick<Repos, "plugins" | "channels">>;
   engine?: Pick<PluginEngine, "get">;
   scopes?: PluginScopes;
-  hooks?: Pick<PluginHooks, "allCommands" | "stats">;
+  hooks?: Pick<PluginHooks, "allCommands" | "stats"> & Partial<Pick<PluginHooks, "subscribedKinds">>;
+  channelDrivers?: Pick<ChannelDriverRegistry, "toolsOf">;
   llm?: Pick<PluginLlmGateway, "budget">;
   skills?: Pick<SkillManager, "pluginSkillViews">;
   search?: Partial<Pick<SearchService, "pluginProviders">>;
@@ -134,6 +136,16 @@ function installedPlugin(pluginId: string, deps: PluginRuntimeApiDeps) {
   return plugin;
 }
 
+function dynamicToolsFor(pluginId: string, deps: PluginRuntimeApiDeps): string[] {
+  if (!deps.channelDrivers || !deps.repos.channels) return [];
+  const out = new Set<string>();
+  for (const instance of deps.repos.channels.list()) {
+    if (instance.pluginId !== pluginId) continue;
+    for (const tool of deps.channelDrivers.toolsOf(instance.id)) out.add(tool);
+  }
+  return [...out].sort();
+}
+
 function runtimeView(pluginId: string, deps: PluginRuntimeApiDeps) {
   const plugin = installedPlugin(pluginId, deps);
   const permissions = plugin.permissions;
@@ -145,6 +157,7 @@ function runtimeView(pluginId: string, deps: PluginRuntimeApiDeps) {
   const optIn = permissions ? needsConversationOptIn(permissions) : false;
   const usesModel = permissions?.automation.includes("llm") ?? false;
   const stored = deps.repos.plugins?.get(pluginId)?.llmDailyTokens ?? null;
+  const dynamicTools = plugin.active ? [...new Set([...(plugin.dynamicTools ?? []), ...dynamicToolsFor(pluginId, deps)])].sort() : [];
   return {
     running: plugin.active,
     conversations: {
@@ -162,6 +175,8 @@ function runtimeView(pluginId: string, deps: PluginRuntimeApiDeps) {
     importers: (deps.kbSync?.importerViews() ?? []).filter((importer) => importer.pluginId === pluginId).map(({ id, name, description }) => ({ id, name, description })),
     searchProvider: deps.search?.pluginProviders?.().find((provider) => provider.pluginId === pluginId)?.name ?? null,
     events: deps.hooks?.stats(pluginId) ?? { delivered: 0, failed: 0, timedOut: 0, dropped: 0 },
+    subscribed: deps.hooks?.subscribedKinds?.(pluginId) ?? [],
+    dynamicTools,
     llm: usesModel && deps.llm
       ? { ...deps.llm.budget(pluginId), custom: stored !== null, defaultLimit: DEFAULT_PLUGIN_LLM_DAILY_TOKENS, max: PLUGIN_LLM_BUDGET_MAX }
       : null,
