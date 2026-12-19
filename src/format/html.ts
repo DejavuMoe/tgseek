@@ -283,24 +283,43 @@ interface Atom {
 }
 
 /** Tokenizes already-sanitized HTML (only normalized tags remain). */
-function sanitizedAtoms(html: string, maxAtom: number): Atom[] {
+function sanitizedAtoms(html: string, limit: number, countVisible: boolean): Atom[] {
   const atoms: Atom[] = [];
+  const maxAtom = Math.max(12, Math.floor(limit / 4));
+  const wrappers: Atom[] = [];
+  let budget = limit;
+  // Remove an opening tag and suppress its matching closer if even one text unit cannot fit.
+  const makeRoom = (size: number) => {
+    if (size > limit) throw new RangeError("HTML limit cannot fit one text unit");
+    for (let i = wrappers.length - 1; budget < size && i >= 0; i--) {
+      const atom = wrappers[i]!;
+      if (!atom.open) continue;
+      budget += atom.html.length + atom.open.name.length + 3;
+      atom.html = "";
+      delete atom.open;
+    }
+  };
   const pushText = (text: string) => {
     // Split into lines (keeping the newline), then into words, then hard-split.
     for (const line of text.split(/(?<=\n)/)) {
       const endsPara = line.endsWith("\n");
-      const pieces = line.length > maxAtom ? line.split(/(?<= )/) : [line];
+      const pieces = line.length > Math.min(maxAtom, budget) ? line.split(/(?<= )/) : [line];
       for (const piece of pieces) {
-        let rest = piece;
-        while (rest.length > maxAtom) {
-          let cut = maxAtom;
-          const amp = rest.lastIndexOf("&", cut);
-          if (amp > cut - 10 && rest.indexOf(";", amp) >= cut) cut = amp; // don't cut an entity
-          const code = rest.charCodeAt(cut - 1);
-          if (code >= 0xd800 && code <= 0xdbff) cut -= 1; // don't split a surrogate pair
-          atoms.push({ html: rest.slice(0, cut), breakScore: 0 });
-          rest = rest.slice(cut);
+        let start = 0;
+        if (piece.length > Math.min(maxAtom, budget)) {
+          let size = 0;
+          for (const m of piece.matchAll(/&(?:lt|gt|amp|quot|#\d{1,7}|#x[\da-fA-F]{1,6});|./gsu)) {
+            const units = countVisible && m[0].startsWith("&") ? unescapeHtml(m[0]).length : m[0].length;
+            makeRoom(units);
+            if (size + units > Math.min(maxAtom, budget)) {
+              atoms.push({ html: piece.slice(start, m.index), breakScore: 0 });
+              start = m.index;
+              size = 0;
+            }
+            size += units;
+          }
         }
+        const rest = piece.slice(start);
         if (rest) atoms.push({ html: rest, breakScore: rest.endsWith(" ") ? 1 : 0 });
       }
       const lastAtom = atoms[atoms.length - 1];
@@ -312,9 +331,25 @@ function sanitizedAtoms(html: string, maxAtom: number): Atom[] {
     if (m.index > last) pushText(html.slice(last, m.index));
     last = m.index + m[0].length;
     if (m[1]) {
-      atoms.push({ html: m[0], breakScore: 0 });
-    } else if (m[2] === "/") atoms.push({ html: m[0], close: m[3], breakScore: 0 });
-    else atoms.push({ html: m[0], open: { name: m[3] ?? "", raw: m[0] }, breakScore: 0 });
+      const fallback = htmlToPlain(m[0]);
+      if ((countVisible ? fallback.length : m[0].length) > budget) pushText(escapeHtml(fallback));
+      else atoms.push({ html: m[0], breakScore: 0 });
+    } else if (m[2] === "/") {
+      const tag = wrappers.pop()?.open;
+      if (!tag) continue;
+      if (!countVisible) budget += tag.raw.length + m[0].length;
+      atoms.push({ html: m[0], close: m[3], breakScore: 0 });
+    } else {
+      const name = m[3]!;
+      const cost = countVisible ? 0 : m[0].length + name.length + 3;
+      const atom: Atom = { html: m[0], open: { name, raw: m[0] }, breakScore: 0 };
+      wrappers.push(atom);
+      if (cost >= budget) delete atom.open;
+      else {
+        budget -= cost;
+        atoms.push(atom);
+      }
+    }
   }
   if (last < html.length) pushText(html.slice(last));
   // Promote a line break followed by an empty line to a paragraph break.
@@ -339,7 +374,7 @@ function closers(stack: readonly OpenTag[]): string {
 export function splitHtml(html: string, limit = DEFAULT_MESSAGE_LIMIT, countVisible = false): string[] {
   const length = countVisible ? (value: string) => htmlToPlain(value).length : (value: string) => value.length;
   if (length(html) <= limit) return html.trim() ? [html] : [];
-  const atoms = sanitizedAtoms(html, Math.max(12, Math.floor(limit / 4)));
+  const atoms = sanitizedAtoms(html, limit, countVisible);
   const chunks: string[] = [];
   let stack: OpenTag[] = [];
   let i = 0;
@@ -378,18 +413,9 @@ export function splitHtml(html: string, limit = DEFAULT_MESSAGE_LIMIT, countVisi
       if (cut && length(prefix + cut.body) >= limit * 0.3) pick = cut;
     }
     if (!pick && lastFit) pick = lastFit;
-    if (!pick) {
-      const atom = atoms[i] as Atom;
-      // An oversized atomic entity keeps its fallback text instead of splitting the entity.
-      if (!atom.open && !atom.close && atom.html.startsWith("<tg-")) {
-        atoms.splice(i, 1, ...sanitizedAtoms(escapeHtml(htmlToPlain(atom.html)), Math.max(12, Math.floor(limit / 4))));
-        continue;
-      }
-      // Pathological nesting depth: the reopened prefix alone leaves no room.
-      pick = { end: i, body: atom.open || atom.close ? "" : atom.html, stack: [...stack] };
-    }
+    if (!pick) throw new RangeError("HTML limit cannot fit one atom");
     const chunk = prefix + pick.body + closers(pick.stack);
-    if (htmlToPlain(chunk).trim()) chunks.push(chunk.trim());
+    if (htmlToPlain(chunk).trim()) chunks.push(chunk.replace(/^\n+|\n+$/g, ""));
     stack = pick.stack;
     i = pick.end + 1;
   }

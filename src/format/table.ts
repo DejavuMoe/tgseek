@@ -1,4 +1,4 @@
-import { escapeHtml, htmlToPlain, sanitizeHtml } from "./html";
+import { escapeHtml, htmlToPlain, htmlToPlainWithLinks, sanitizeHtml } from "./html";
 import type { TableNode } from "./markdown-ast";
 
 const WIDE = /[\u1100-\u115f\u2329\u232a\u2e80-\u303e\u3040-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe10-\ufe19\ufe30-\ufe6f\uff01-\uff60\uffe0-\uffe6\u{16fe0}-\u{18dff}\u{1aff0}-\u{1b2ff}\u{20000}-\u{3fffd}]/u;
@@ -68,7 +68,7 @@ export function renderTable(table: TableNode, renderCell: (cell: string) => stri
   }
 
   const plain = [header, ...allRows].map((row) => row.map((cell) =>
-    htmlToPlain(sanitizeHtml(renderCell(cell), { markdown: false })).replace(/\s+/g, " "),
+    htmlToPlainWithLinks(sanitizeHtml(renderCell(cell), { markdown: false })).replace(/\s+/g, " "),
   ));
   const widths: number[] = [];
   for (const row of plain) {
