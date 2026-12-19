@@ -58,12 +58,14 @@ export class OwnerDirectory {
   }
 }
 
-interface AdminEntry {
+export interface AdminEntry {
   ids: Set<string>;
   creatorId: string | null;
   fetchedAt: number;
   /** The platform listed the administrators; false when it cannot or the listing failed with nothing cached. */
   listed: boolean;
+  /** True when listing administrators failed (threw) with no valid cache entry to serve. */
+  fetchFailed: boolean;
 }
 
 /**
@@ -116,7 +118,11 @@ export class AdminCache {
 
   private async fetch(chat: ChatRef, key: string, stale: AdminEntry | undefined): Promise<AdminEntry> {
     try {
-      const directory = this.channels.findPort(chat.instanceId)?.directory;
+      const port = this.channels.findPort(chat.instanceId);
+      if (!port) {
+        return { ids: new Set(), creatorId: null, fetchedAt: 0, listed: false, fetchFailed: false };
+      }
+      const directory = port.directory;
       // A channel that cannot list administrators has none as far as RBAC is concerned.
       const listed = typeof directory?.listAdministrators === "function";
       const admins = listed ? await directory!.listAdministrators!(chat.chatId) : [];
@@ -125,13 +131,14 @@ export class AdminCache {
         creatorId: admins.find((a) => a.status === "owner")?.id ?? null,
         fetchedAt: Date.now(),
         listed,
+        fetchFailed: false,
       };
       this.cache.set(key, entry);
       return entry;
     } catch (err) {
       this.log.warn("listing chat administrators failed", { ...chat, err });
-      // Serve stale data on failure; fail closed (no admins) when there is none.
-      return stale ?? { ids: new Set(), creatorId: null, fetchedAt: 0, listed: false };
+      // Serve valid stale data on failure; fail closed (no admins, fetchFailed=true) when there is none.
+      return stale?.listed ? stale : { ids: new Set(), creatorId: null, fetchedAt: 0, listed: false, fetchFailed: true };
     }
   }
 }
