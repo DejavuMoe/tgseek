@@ -18,6 +18,14 @@ On Telegram, where the driver supports it, remove selected service messages, del
 
 If the bot cannot confirm that an ordinary sender is a member rather than an admin, it skips the action. A confirmed anonymous member (`anonymous_member`) can have messages deleted, even for flooding, but cannot be muted by these rules. An anonymous admin is exempt.
 
+## Check first posts for spam
+
+Choose **Check first posts for spam → Log only** in the selected group. Review the **Rule log** before allowing deletion or permanent bans. The setting starts off. The bot must receive ordinary group messages and be able to check live member roles. Automatic actions also require a driver with public profile lookup, such as Telegram. A ban requires successful deletion first. The platform may also erase earlier posts when banning.
+
+Each member gets three posts across all topics in this group. Existing history counts. Deleting a reviewed post or restarting does not reset the count. Edits cancel a pending review and never start another. Later posts are outside this check, even with links. No wake words or permission to chat with the assistant are needed. Fixed group rules still run first.
+
+The guard model (chat if unset) receives the post, links and available public profile, plus the first picture or static sticker and avatar when vision is available. Each check uses the model budget. Only clear advertising at 0.95 confidence or higher qualifies. A profile funnel needs both an avatar and a bio. The score is a model estimate. Check for mistakes. Reviews do not change rules or train the model. A busy service (8 reviews in progress or 30 per minute in one group), missing evidence or a failed check can leave a post unreviewed without extending the three-post window.
+
 ## Check newcomers
 
 Enable join verification for the group and choose a timeout. A member who has already joined is restricted and answers in the group. Someone requesting entry answers privately and is admitted on success. Two wrong answers or a timeout lead to removal or a declined request. Pending checks survive a restart.

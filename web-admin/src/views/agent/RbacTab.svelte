@@ -216,16 +216,23 @@
     return { value, error: valid ? "" : t("ver.timeoutRange", { min: TIMEOUT.min, max: TIMEOUT.max }), changed: !valid || value !== storedTimeout(chat) };
   }
 
-  async function saveVerify(chat: Chat, patch: { enabled?: boolean; timeoutSec?: number; profileCheckEnabled?: boolean }) {
+  const spamOptions = $derived<SelectOption<NonNullable<Chat["spamReview"]>>[]>([
+    { value: "off", label: t("ver.spam.off") },
+    { value: "log", label: t("ver.spam.log") },
+    { value: "delete", label: t("ver.spam.delete") },
+    { value: "ban", label: t("ver.spam.ban") },
+  ]);
+  async function saveVerify(chat: Chat, patch: { enabled?: boolean; timeoutSec?: number; profileCheckEnabled?: boolean; spamReview?: Chat["spamReview"] }) {
     if (verifying[chat.scopeKey]) return;
     verifying[chat.scopeKey] = true;
     try {
-      const saved = await api<{ verifyEnabled: boolean; verifyTimeoutSec: number; profileCheckEnabled: boolean }>("chats/" + enc(chat.scopeKey) + "/verification", "PUT", patch);
+      const saved = await api<Pick<Chat, "verifyEnabled" | "verifyTimeoutSec" | "profileCheckEnabled" | "spamReview">>("chats/" + enc(chat.scopeKey) + "/verification", "PUT", patch);
       chat.verifyEnabled = saved.verifyEnabled;
       chat.verifyTimeoutSec = saved.verifyTimeoutSec;
       chat.profileCheckEnabled = saved.profileCheckEnabled;
+      chat.spamReview = saved.spamReview;
       if (patch.timeoutSec !== undefined) delete drafts[chat.scopeKey];
-      toast(t("ver.saved"));
+      toast(t(patch.spamReview ? "ver.spam.saved" : "ver.saved"));
     } catch (err) {
       toast(errorText(err), "danger");
     } finally {
@@ -335,10 +342,17 @@
     </div>
   </div>
   {#if isGroup}
+    {@const group = groups.find((chat) => chat.scopeKey === scopeKey)}
     <div class="card settings">
       <Setting title={t("gacc.label")} description={t("gacc.rbacDesc")}>
         <GroupAccess {scopeKey} access={groupAccess} name={scopeName} onsaved={() => void load().then(() => matrixVersion++)} />
       </Setting>
+      {#if group}
+        <Setting title={t("ver.spam")} description={t("ver.spam.hint")}>
+          <Select label={t("ver.spam")} options={spamOptions} value={group.spamReview ?? "off"}
+            disabled={verifying[scopeKey]} controlled onchange={(spamReview) => { void saveVerify(group, { spamReview }); return false; }} />
+        </Setting>
+      {/if}
     </div>
     {#key scopeKey}<GroupSelfService {scopeKey} bind:locked={selfLocked} /><GroupRules {scopeKey} bind:locked={rulesLocked} />{/key}
   {/if}
@@ -389,6 +403,7 @@
 </Section>
 
 <style>
+  .card.settings { overflow: visible; }
   /* The scope picker is the matrix's main control, so it carries a visible label. */
   .rbac-scope { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; }
   .rbac-scope-label { font-size: var(--text); font-weight: 500; color: var(--fg-2); white-space: nowrap; }

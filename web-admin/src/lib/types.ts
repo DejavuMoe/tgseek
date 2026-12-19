@@ -529,6 +529,7 @@ export interface Chat {
   verifyEnabled?: boolean; verifyTimeoutSec?: number;
   /** Inspect a newcomer's avatar and bio for ads before the quiz (default off). */
   profileCheckEnabled?: boolean;
+  spamReview?: "off" | "log" | "delete" | "ban";
 }
 export interface ModLimits { only?: string[]; maxMuteSec?: number; deleteWindowMin?: number }
 export interface AclRule {

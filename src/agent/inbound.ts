@@ -33,6 +33,7 @@ import type { ModelRef } from "../db/repo/providers";
 import type { StoredAttachment, StoredMessage } from "../db/repo/messages";
 import type { ChatConfig } from "../db/repo/settings";
 import { spokenText } from "../format/spoken";
+import { SpamReview } from "../features/spam-review";
 import type { VerificationService } from "../features/verify";
 import { anyRuleOn, removesMessage, type GroupRuleEngine } from "../features/group-rules";
 import type { ActionTokenStore } from "../format/action-tokens";
@@ -720,6 +721,7 @@ export class InboundPipeline {
   private readonly rateNoticeUntil = new Map<string, number>();
   /** Members who joined and still answer the quiz: who they are, until they pass or leave. */
   private readonly pendingJoins = new Map<string, { name: string; at: number }>();
+  private readonly spamReview: SpamReview;
   private readonly typing: TypingKeeper;
   private readonly compactor: Pick<ContextCompactor, "beforeTurn" | "schedule"> | null;
   /** A turn remains active through delivery, even after it can no longer be stopped. */
@@ -730,6 +732,7 @@ export class InboundPipeline {
   constructor(private readonly deps: InboundDeps) {
     const { port, repos, log } = deps;
     this.now = deps.now ?? Date.now;
+    this.spamReview = new SpamReview(deps);
     this.typing = new TypingKeeper((scopeKey, threadId) => port.sendTyping(scopeKey, threadId), TYPING_INTERVAL_MS, deps.shutdown);
     this.compactor =
       deps.compactor === undefined
@@ -812,6 +815,7 @@ export class InboundPipeline {
           return;
         }
       }
+      if (msg.isEdit) this.spamReview.cancel(scope.key, msg.messageId);
       recordInbound(repos, msg);
     } catch (err) {
       log.error("recording inbound message failed", { instanceId: msg.instanceId, chatId: msg.chatId, messageId: msg.messageId, err });
@@ -828,6 +832,9 @@ export class InboundPipeline {
     }
     // A plugin that reads messages gets what was stored, after it was stored: it cannot hold a message back.
     if (!msg.isEdit) this.emitMessage(scope.key, msg);
+    // Reserve before fixed rules remove anything. A failed review must never disable those rules or ordinary chat.
+    let review = scope.type === "chat" && !msg.isEdit && isPerson(sender) && !sender.isBot && msg.kind !== "channel_post"
+      && !msg.automaticForward ? this.spamReview.claim(scope, msg) : null;
     // The group's rules (DU-92), decided by code. What they remove or silence wakes no one; the rest goes on. Only
     // whether the sender administers the group is waited for (briefly); deleting, muting and notices run on their own.
     if (scope.type === "chat" && this.deps.rules) {
@@ -836,6 +843,8 @@ export class InboundPipeline {
       const chat = { scopeKey: scope.key, instanceId: msg.instanceId, chatId: msg.chatId };
       const hits = anyRuleOn(rules) ? engine.inspect(chat, msg, rules) : [];
       if (hits.some(removesMessage)) {
+        // A fixed rule owns this post, including when the role check times out.
+        review = null;
         const { silenced, done } = await engine.enforce(chat, msg, hits, rules);
         this.background(() => done, "group rules");
         if (silenced) {
@@ -845,6 +854,10 @@ export class InboundPipeline {
       } else if (hits.length) {
         this.background(async () => (await engine.enforce(chat, msg, hits, rules)).done, "group rules");
       }
+    }
+    if (review) {
+      const chat = review;
+      this.background(() => this.spamReview.run(scope, msg, chat), "spam review");
     }
     // Edits refresh the archive only; channels and non-person senders never wake the bot.
     if (msg.isEdit || msg.chatType === "channel") return;
@@ -2078,6 +2091,9 @@ export class InboundPipeline {
       title: ev.chatTitle,
       username: ev.chatUsername ?? null,
     };
+    if (ev.chatType === "group" && (ev.kind === "left" || ev.kind === "joined" || ev.kind === "self_removed" || ev.adminChanged)) {
+      this.spamReview.cancelMember(scopeForChat(ev.instanceId, ev.chatId, ev.chatType).key, ev.kind === "self_removed" ? undefined : ev.user.id);
+    }
     if (ev.adminChanged || ev.kind === "self_added" || ev.kind === "self_removed") {
       admins.invalidate(ref);
       if (ev.chatType === "group") this.deps.rules?.forgetRoles(scopeForChat(ev.instanceId, ev.chatId, ev.chatType).key);

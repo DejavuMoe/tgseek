@@ -1170,6 +1170,12 @@ export const MIGRATIONS: readonly Migration[] = [
   { version: 12, name: "daily-use", sql: "SELECT 1;", apply: applyV12 },
   { version: 13, name: "accounting", sql: "SELECT 1;", apply: applyV13 },
   { version: 14, name: "scheduled-integrity", sql: "SELECT 1;", apply: applyV14 },
+  { version: 15, name: "spam-review", sql: `
+    CREATE TABLE IF NOT EXISTS spam_review_messages (
+      scope_key TEXT NOT NULL, sender_id TEXT NOT NULL, message_id TEXT NOT NULL,
+      PRIMARY KEY (scope_key, sender_id, message_id)
+    ) WITHOUT ROWID;
+  ` },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;
