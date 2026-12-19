@@ -239,3 +239,99 @@ export function gonePaths(result: { deleted?: string[]; moved?: Array<{ from: st
 export function touches(path: string, gone: readonly string[]): boolean {
   return gone.some((item) => path === item || path.startsWith(item + "/"));
 }
+
+/**
+ * Sandbox → Files → Management log (v0.6.32): `GET /api/sandbox/files/audit` answers the newest records first, two per
+ * operation (`pending` before it runs, then its result) sharing one `opId`. The console shows one row per operation:
+ * the result when there is one, else the pending record as an operation that never reported back. A record carries
+ * hashes of paths only; no row ever shows one.
+ */
+export interface AuditEntry {
+  opId: string; ts: number; phase?: string; actor: string; action: string; area?: string; count: number;
+  pathHashes?: string[]; outcome: string; deletedCount: number; failedCount: number; freedBytes: number;
+}
+export type AuditActor = "admin" | "scheduler" | "unknown";
+export type AuditAction = "delete" | "move" | "cleanTemp" | "cleanExpired" | "adoptTmp" | "unknown";
+export type AuditOutcome = "ok" | "partial" | "conflict" | "error" | "pending" | "unknown";
+export interface AuditRow {
+  key: string; ts: number; actor: AuditActor; action: AuditAction; outcome: AuditOutcome;
+  count: number; deletedCount: number; failedCount: number; freedBytes: number;
+}
+/** How many records the panel asks for: up to fifteen operations. */
+export const AUDIT_LIMIT = 30;
+
+const num = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+
+export function auditActor(actor: unknown): AuditActor {
+  return actor === "admin" || actor === "scheduler" ? actor : "unknown";
+}
+
+/** The scheduler only ever removes expired files; an operator's clean-up may have been either kind (the record does not say). */
+export function auditAction(action: unknown, actor: AuditActor): AuditAction {
+  switch (action) {
+    case "delete": return "delete";
+    case "move": return "move";
+    case "adopt-tmp": return "adoptTmp";
+    case "clean-temp": return actor === "scheduler" ? "cleanExpired" : "cleanTemp";
+    default: return "unknown";
+  }
+}
+
+export function auditOutcome(outcome: unknown): AuditOutcome {
+  switch (outcome) {
+    case "success": case "ok": return "ok";
+    case "partial": return "partial";
+    case "conflict": return "conflict";
+    case "failed": case "error": return "error";
+    case "pending": return "pending";
+    default: return "unknown";
+  }
+}
+
+/** One row per operation, newest first; a malformed record is skipped, never shown raw. */
+export function auditRows(entries: readonly unknown[] | null | undefined): AuditRow[] {
+  const groups = new Map<string, { pending?: Record<string, unknown>; result?: Record<string, unknown>; order: number }>();
+  (entries ?? []).forEach((value, i) => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return;
+    const raw = value as Record<string, unknown>;
+    const key = typeof raw.opId === "string" && raw.opId ? raw.opId : "#" + i;
+    const group = groups.get(key) ?? { order: i };
+    if (raw.outcome === "pending") group.pending ??= raw;
+    else group.result ??= raw;
+    groups.set(key, group);
+  });
+  const rows: Array<AuditRow & { order: number }> = [];
+  for (const [key, { pending, result, order }] of groups) {
+    const raw = (result ?? pending)!;
+    const actor = auditActor(raw.actor);
+    rows.push({
+      key, order, ts: num(raw.ts) || num(pending?.ts), actor, action: auditAction(raw.action, actor),
+      outcome: result ? auditOutcome(result.outcome) : "pending",
+      count: num(raw.count), deletedCount: num(raw.deletedCount), failedCount: num(raw.failedCount), freedBytes: num(raw.freedBytes),
+    });
+  }
+  return rows.sort((a, b) => b.ts - a.ts || a.order - b.order).map(({ order: _order, ...row }) => row);
+}
+
+/** The facts a row's summary words: what was removed or moved, what failed, what was freed. Zero parts are left out. */
+export type AuditPart = { kind: "deleted" | "moved" | "items" | "failed"; n: number } | { kind: "freed"; bytes: number };
+
+export function auditSummary(row: AuditRow): AuditPart[] {
+  const parts: AuditPart[] = [];
+  if (row.action === "delete" || row.action === "cleanTemp" || row.action === "cleanExpired") {
+    if (row.outcome !== "pending") parts.push({ kind: "deleted", n: row.deletedCount });
+    else if (row.count > 0) parts.push({ kind: "items", n: row.count });
+  } else if (row.action === "move") {
+    if (row.count > 0) parts.push(row.outcome === "pending" ? { kind: "items", n: row.count } : { kind: "moved", n: Math.max(0, row.count - row.failedCount) });
+  } else if (row.action === "unknown" && row.count > 0) {
+    parts.push({ kind: "items", n: row.count });
+  }
+  if (row.failedCount > 0 && row.outcome !== "pending") parts.push({ kind: "failed", n: row.failedCount });
+  if (row.freedBytes > 0) parts.push({ kind: "freed", bytes: row.freedBytes });
+  return parts;
+}
+
+/** The badge tone of an outcome. */
+export function auditTone(outcome: AuditOutcome): "ok" | "warn" | "danger" | "neutral" {
+  return outcome === "ok" ? "ok" : outcome === "partial" || outcome === "conflict" ? "warn" : outcome === "error" ? "danger" : "neutral";
+}

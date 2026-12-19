@@ -603,6 +603,12 @@ export type HealthHint = { id: string } & (
   | { code: "slot_kind_mismatch"; slot: MultimodalSlotName; providerId: string; modelId: string; kind: ModelKind }
   | { code: "plugin_hooks_degraded"; pluginId: string; dropped: number; timedOut: number; failed: number }
   | { code: "vault_consumers_issue"; count: number }
+  /** v0.6.32: the owner workspace has a `tmp/` folder the sandbox does not manage (no clean-up after the retention period). */
+  | { code: "sandbox_tmp_unmanaged"; fileCount?: number; totalBytes?: number }
+  /** v0.6.32: a slot is assigned a model whose provider is switched off. */
+  | { code: "slot_provider_disabled"; slot: string; providerId: string; modelId?: string }
+  /** v0.6.32: a media slot's recent calls fail. `message`, when sent, is the service's own text, shown as it is. */
+  | { code: "media_slot_failing"; slot: string; providerId?: string; modelId?: string; failures?: number; message?: string }
 );
 export interface OnboardingView {
   access: OnboardingGroup[];

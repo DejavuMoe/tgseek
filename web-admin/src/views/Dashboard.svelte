@@ -23,7 +23,7 @@
   import { documentVisibility, navigate, toast } from "../lib/ui.svelte";
   import GroupAccessDrawer from "./agent/GroupAccessDrawer.svelte";
   import LearningWeekCard from "./agent/LearningWeekCard.svelte";
-  import { CHANNEL_TONE, channelError, channelStateLabel, jobStatusLabel, modelKindLabel, searchProblemLabel, slotLabel, usageErrorClassLabel, usagePurposeLabel } from "./labels";
+  import { CHANNEL_TONE, channelError, channelStateLabel, jobStatusLabel, modelKindLabel, searchProblemLabel, slotLabel, slotNameLabel, usageErrorClassLabel, usagePurposeLabel } from "./labels";
 
   type Range = "24h" | "7d";
   type Metric = "tokens" | "calls" | "cost";
@@ -314,6 +314,30 @@
           text: t("dash.hint.vault_consumers_issue", { n: hint.count }),
           cta: t("dash.hint.vault_consumers_issueCta"), go: () => navigate("system", "vault"),
         };
+      case "sandbox_tmp_unmanaged":
+        return {
+          text: t("dash.hint.sandbox_tmp_unmanaged"),
+          cta: t("dash.hint.sandbox_tmp_unmanagedCta"), go: () => navigate("system", "sandbox?part=files"),
+        };
+      case "slot_provider_disabled":
+        return {
+          text: t("dash.hint.slot_provider_disabled", { slot: slotNameLabel(hint.slot), provider: hint.providerId }),
+          cta: t("dash.hint.slot_provider_disabledCta"), go: () => navigate("models"),
+        };
+      case "media_slot_failing": {
+        const model = hint.providerId && hint.modelId ? hint.providerId + "/" + hint.modelId : "";
+        const base = model && hint.failures
+          ? t("dash.hint.media_slot_failing", { slot: slotNameLabel(hint.slot), model, n: hint.failures })
+          : t("dash.hint.media_slot_failingAny", { slot: slotNameLabel(hint.slot) });
+        // Like a channel problem, the service's own text (if any) follows as it is.
+        return { text: hint.message ? base + " " + hint.message : base, cta: t("dash.hint.media_slot_failingCta"), go: () => navigate("models") };
+      }
+      default: {
+        // A hint from a newer service: its code is shown rather than nothing.
+        const unknown = hint as { code?: unknown; message?: unknown };
+        const text = typeof unknown.message === "string" && unknown.message ? unknown.message : String(unknown.code ?? "");
+        return { text, cta: "", go: () => {} };
+      }
     }
   }
   const coolingHintTargets = $derived(
@@ -583,7 +607,7 @@
                   {@const id = item.id}
                   <button class="btn ghost sm" type="button" disabled={changingHints.has(null) || changingHints.has(id)} onclick={() => changeHints(id)}>{t("dash.hint.dismiss")}</button>
                 {/if}
-                <button class="btn sm" type="button" onclick={item.go}>{item.cta}<Icon name="arrow-right" size={14} /></button>
+                {#if item.cta}<button class="btn sm" type="button" onclick={item.go}>{item.cta}<Icon name="arrow-right" size={14} /></button>{/if}
               </div>
             </div>
           {/each}
