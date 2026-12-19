@@ -329,7 +329,7 @@ describe("DU-31 plugin media providers", () => {
     expect(transcript!.language).toBe("en");
     expect(seen[1]).toMatchObject({ mime: "audio/ogg", filename: "memo.ogg" });
 
-    const image = await w.multimodal.generateImage(`draw ${SECRET}`, { size: "1024x1024" });
+    const image = await w.multimodal.generateImage(`draw ${SECRET}`, { size: "1024x1024", subject: { scopeKey: GROUP_SCOPE } });
     expect(image.mime).toBe("image/png");
     expect(image.revisedPrompt).not.toContain(SECRET);
     expect((seen[2] as { prompt: string }).prompt).not.toContain(SECRET);
@@ -350,7 +350,7 @@ describe("DU-31 plugin media providers", () => {
     await w.manager.enable(MEDIA_PLUGIN);
     const ttsFails = async (answer: unknown, key: string) => {
       tts = answer;
-      const err = await w.multimodal.synthesize("hello").catch((e: unknown) => e) as ToolError;
+      const err = await w.multimodal.synthesize("hello", { subject: { scopeKey: GROUP_SCOPE } }).catch((e: unknown) => e) as ToolError;
       expect(err).toBeInstanceOf(ToolError);
       expect(err.msg?.key as string | undefined).toBe(key);
     };
@@ -362,11 +362,11 @@ describe("DU-31 plugin media providers", () => {
     await ttsFails({ bytes: MP3, mime: "audio/mpeg", format: "flac" }, "llm.media.noAudio");
     await ttsFails("not an object", "llm.media.noAudio");
     tts = { bytes: OGG, mime: "audio/opus", format: "opus" };
-    expect(await w.multimodal.synthesize("hello", { format: "opus" })).toMatchObject({ mime: "audio/ogg", extension: "ogg" });
+    expect(await w.multimodal.synthesize("hello", { format: "opus", subject: { scopeKey: GROUP_SCOPE } })).toMatchObject({ mime: "audio/ogg", extension: "ogg" });
 
     const imageFails = async (answer: unknown, key: string) => {
       image = answer;
-      const err = await w.multimodal.generateImage("a cat").catch((e: unknown) => e) as ToolError;
+      const err = await w.multimodal.generateImage("a cat", { subject: { scopeKey: GROUP_SCOPE } }).catch((e: unknown) => e) as ToolError;
       expect(err.msg?.key as string | undefined).toBe(key);
     };
     await imageFails({ bytes: new Uint8Array(MAX_GENERATED_BYTES + 1), mime: "image/png" }, "llm.media.tooLarge");
@@ -374,12 +374,12 @@ describe("DU-31 plugin media providers", () => {
     await imageFails({ bytes: PNG, mime: "image/jpeg" }, "llm.media.noImage");
     await imageFails({ bytes: "AAAA", mime: "image/png" }, "llm.media.noImage");
 
-    const err = await w.multimodal.transcribe(OGG, { mime: "audio/ogg" }).catch((e: unknown) => e) as ToolError;
+    const err = await w.multimodal.transcribe(OGG, { mime: "audio/ogg", subject: { scopeKey: GROUP_SCOPE } }).catch((e: unknown) => e) as ToolError;
     expect(err.msg?.key).toBe("llm.media.noTranscript");
     // A plugin's own exception never reaches the caller, only the fixed message of the slot.
     const failing = mediaWorld({ stt: () => { throw new Error(`backend exploded: ${SECRET}`); } });
     await failing.manager.enable(MEDIA_PLUGIN);
-    const thrown = await failing.multimodal.transcribe(OGG, { mime: "audio/ogg" }).catch((e: unknown) => e) as ToolError;
+    const thrown = await failing.multimodal.transcribe(OGG, { mime: "audio/ogg", subject: { scopeKey: GROUP_SCOPE } }).catch((e: unknown) => e) as ToolError;
     expect(thrown.msg?.key).toBe("llm.media.failed");
     expect(thrown.message).not.toContain(SECRET);
     expect(failing.usage()).toEqual([expect.objectContaining({ slot: "stt", ok: 0, error_class: "other", provider_id: `plugin:${MEDIA_PLUGIN}` })]);
@@ -418,7 +418,7 @@ describe("DU-31 plugin media providers", () => {
     const w = mediaWorld({ image: () => new Promise((resolve) => { release = resolve; }) });
     await w.manager.enable(MEDIA_PLUGIN);
     const controller = new AbortController();
-    const pending = w.multimodal.generateImage("a slow cat", { signal: controller.signal }).catch((e: unknown) => e);
+    const pending = w.multimodal.generateImage("a slow cat", { signal: controller.signal, subject: { scopeKey: GROUP_SCOPE } }).catch((e: unknown) => e);
     await Bun.sleep(10);
     controller.abort();
     const err = await pending as ToolError;
