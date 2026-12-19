@@ -37,6 +37,8 @@ Everything the operator changes in the Web Admin Console after the service is up
 | `sandboxCodeMaxProcs` | integer (8 to 512) | `64` | Processes and threads one member command may have at once. |
 | `sandboxCodeMaxCpuSec` | integer (5 to 600) | `60` | CPU time of one member command, in seconds. |
 | `sandboxCodeMaxMemMiB` | integer (256 to 4096) | `512` | Private memory of one member command, in MiB. |
+| `sandboxCodeDiskMiB` | integer (10 to 1024) | `50` | Disk quota of one member workspace, in MiB: everything a member's commands and writes keep there together. It is also the largest file one member command may write. |
+| `sandboxCodeExecPerMin` | integer (1 to 120) | `12` | Commands one member may start with `sandbox_exec` within any 60 seconds; owners are never throttled. |
 | `learningMode` | `"auto"` \| `"confirm"` \| `"off"` | `"auto"` | How skill changes written by the agent or the reflection job land: `auto` applies them at once (with a revision and a revert button), `confirm` keeps them as drafts until the owner approves. |
 | `autoExtractEnabled` | boolean | `true` | Post-turn extraction of facts and preferences into memory. Kept for clients that predate `factLearningMode`: false is the same as `off`. |
 | `factLearningMode` | `"off"` \| `"confirm"` \| `"auto"` | `"auto"` | Facts and profile entries picked up after a turn. While it is not `off`, one small `fast` call per turn also tells whether the message corrects or praises the turn before it. |
@@ -64,6 +66,10 @@ Everything the operator changes in the Web Admin Console after the service is up
 | `search.maxResults` | integer (1 to 10) | `5` |  |
 | `search.access` | `"all"` \| `"owner"` | `"all"` |  |
 | `nativeSearchProviders` | object | `{}` | Per-provider switch of the provider's own web search (provider id -> `auto` / `on` / `off`, DU-36). Kept beside `search` rather than inside it, so a client that saves the whole search object does not drop it. |
+| `mediaPlugins` | group | | Plugins chosen to serve the speech, transcription and image slots (`plugin id` or `null`). |
+| `mediaPlugins.tts` | string \| null | `null` |  |
+| `mediaPlugins.stt` | string \| null | `null` |  |
+| `mediaPlugins.image` | string \| null | `null` |  |
 | `pluginDevMode` | boolean | `false` | Plugin development mode: another build of an installed plugin may be uploaded with the development token, without a new approval, while it asks for exactly the permissions the operator approved. Off by default. |
 | `budgetDailyUsd` | number (0 to 100000) | `0` | What all model use may cost per local day, in US dollars (0 = no limit). When it is used up nothing but an exempt owner's own requests reaches a model until the next day. A model without a known price counts only against the tokens. |
 | `budgetDailyTokens` | integer (0 to 10000000000) | `0` | Tokens all model use may spend per local day (0 = no limit). |

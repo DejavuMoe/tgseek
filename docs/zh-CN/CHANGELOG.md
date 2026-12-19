@@ -6,23 +6,51 @@
 
 ## [Unreleased]
 
+## [v0.6.21] - 2026-12-19
+
+四个经排查的批次（W2-1 至 W2-4），每批都有独立复核和回归测试，同时发布 `@tgseek/sdk` 和 `create-tgseek-plugin` `2.6.0`，并更新官方通道插件。
+
 ### 新增
 
-- **自动运行的 `job_finish`。** 定时智能体任务、目标唤醒和后台任务可以用 `job_finish` 工具（`done`、`skip` 或 `fail`，附原因或摘要）结束运行，代替 `[SKIP]` / `[FAIL]` 标记。`fail` 总会把运行记为失败，即使回复看起来正常；`skip` 什么都不发，若运行自己的工具已经发过，仍记为由工具完成；`done` 绝不能顶替必需工具（没调用必需工具的运行照样失败）。这个工具只存在于自动运行中：聊天回合从不提供，任务也不能被赋予它。不调用它的运行和以前一样。
-- **控制台运行设置中的成员沙盒配额。** `sandboxCodeDiskMiB`（一个成员工作区的磁盘配额，10–1024 MiB，默认 50；也是一条成员命令能写出的最大文件）和 `sandboxCodeExecPerMin`（一个成员在任意 60 秒内能启动的命令数，1–120，默认 12）取代了固定的 50 MiB 和每分钟六条命令。所有者从不限速。
+- **`context_inspect`：助手查看自己的处境**（W2-1）。一个只读工具报告可信会话（会话类型、语言、谁可以对话、自助功能和群规则是否开启）、调用者及其拥有的权限、这里提供或扣下了哪些工具（所有者在群里还能看到只在其私聊中可用的工具），以及运行环境：模型、搜索、技能、这里开启的插件、沙盒和可选模型槽位（非所有者只能看到槽位是否可用）。`system` 区块（版本、通道状态、模型槽位、冷却、健康提示数量）与 `sys_status` 一样只在所有者自己的私聊中提供。所有内容都取自可信上下文，从不取自模型输出。
+- **由插件提供语音合成、语音转写和图片后端**（DU-31，W2-4）。借助 `@tgseek/sdk` `2.6.0`，插件可以注册 `tts`、`stt` 或 `image` 后端（`api.ttsProvider`、`api.sttProvider`、`api.imageProvider`，各需自己的权限 `provider:tts` / `provider:stt` / `provider:image`，等级 `standard`）。运营者用新的运行时设置 `mediaPlugins`（`{ tts, stt, image }`，每项是插件 id 或 `null`，默认全为 `null`）为每个槽位选择服务的插件。核心会遮盖输入中已登记的密钥，检查返回内容的大小、格式和 MIME 类型，把调用限制在 60 秒内，并以 `plugin:<id>` 记录用量。下一步计划官方 Edge TTS 插件。
+- **`@tgseek/sdk` 和 `create-tgseek-plugin` `2.6.0`**（W2-4），六个模板全部更新：
+  - `RESERVED_TOOL_PREFIXES`（`sys_`、`mod_`、`acl_`、`sandbox_`、`self_`、`memory_`、`kb_`、`skill_`、`job_`、`goal_`、`session_`、`chat_`、`context_`、`media_`）和 `isValidPluginToolName`：插件工具或通道驱动的原生工具不能再使用核心工具族的名字。清单检查、`api.tool`、原生工具和模拟宿主都会拒绝。
+  - `PluginLlmError`（属于 `PluginToolError`）：插件模型调用除插件自身额度外的每一种失败，带有类型化的 `errorClass`、`retryable` 和 `status`；消息只由这些内容组成，绝不含提供方的原文。`PluginBudgetError` 不变。
+  - `OutboundOptions.draftId`（OP-49）：流式回答定稿时，第一条消息会指明它定稿的草稿，驱动因此采用正是那份预览。`ChannelCapabilities` 接受可选标志 `supportsStreamingDrafts`、`supportsReactions` 和 `supportsPolls`。
+  - 用 `2.5.x` 构建的插件无需改动即可继续使用。使用新媒体提供方的插件需要核心 `0.6.21`。
+- **自动运行的 `job_finish`**（W2-2）。定时智能体任务、目标唤醒和后台任务可以用 `job_finish` 工具（`done`、`skip` 或 `fail`，附原因或摘要）结束运行，代替 `[SKIP]` / `[FAIL]` 标记。`fail` 总会把运行记为失败，即使回复看起来正常；`skip` 什么都不发，若运行自己的工具已经发过，仍记为由工具完成；`done` 绝不能顶替必需工具（没调用必需工具的运行照样失败）。这个工具只存在于自动运行中：聊天回合从不提供，任务也不能被赋予它。不调用它的运行和以前一样。
+- **控制台运行设置中的成员沙盒配额**（W2-2）。`sandboxCodeDiskMiB`（一个成员工作区的磁盘配额，10–1024 MiB，默认 50；也是一条成员命令能写出的最大文件）和 `sandboxCodeExecPerMin`（一个成员在任意 60 秒内能启动的命令数，1–120，默认 12）取代了固定的 50 MiB 和每分钟六条命令。所有者从不限速。
 
 ### 变更
 
-- **成员命令频率。** 默认改为每个成员每分钟 12 条命令（原来是六条）；如需旧值，请把 `sandboxCodeExecPerMin` 设为 6。
+- **成员命令频率**（W2-2）。默认改为每个成员每分钟 12 条命令（原来是六条）；如需旧值，请把 `sandboxCodeExecPerMin` 设为 6。
 - **经验会注意环境变化**（W2-3）：夜间维护会把“没有联网搜索”“沙箱未开启”“`kb_import` 不可用”这类声明某项能力缺失的通用或工具经验，在服务报告该能力已可用（有可用的搜索后端、沙箱已开启、工具已注册）后以 `env-changed` 退役，可撤销；运营者自己写的经验不受影响，被人恢复的经验不会再次被判定。
 - **与现有经验相反的新经验**（W2-3）：纠正或明确请求会取代同一范围内与之相反的经验（“总是用 X”对“不要用 X”），记入同一条台账记录，撤销时恢复旧经验并退役新经验；`confirm` 模式下待定记录会列出与之冲突的经验（`conflictsWith`），批准时一并退役。由工作结果学到的经验只会取代置信度不高于自己的经验。运营者的经验永远不会被取代。
 - **学习台账的证据**（W2-3）：`GET /api/learning/events` 在每条记录的 `evidence` 中增加 `origin`、`toolNames`、`errorClasses`、`conflictsWith`、`signalCount` 和 `confidence`，取自记录本身及其关联的追踪、工具记录和本轮结果：只有名称、状态和数量，绝不含成员的原话。
+- **`web_fetch_clean` 无损读取 JSON 页面**（W2-1）。JSON 或 `+json` 页面在分页前被缩进排版，但不会被解析后重新生成，所以 64 位 id、`-0`、`1e400` 和重复的键都按服务器发来的样子交给模型；被截断或无法解析的文字按原样保留，二进制类型仍被拒绝。
+- **概览显示通道的实时状态**（W2-1）。概览带上每个通道的实时状态，正在重连的通道不再算作运行中。保存的状态带有 `since`，即同一状态连续上报的起点，所以每次重试都重新上报的驱动不会再掩盖一直坏着的通道：只有本进程运行着它的驱动、且重连超过宽限期时，正在重连的通道才算健康问题。`sys_status`、上手引导提示和 `context_inspect` 按同样的方式计算。
 
 ### 修复
 
-- **沙盒命令不再生成 core 文件。** Linux 启动器为每条命令（所有者和成员都一样）把 core 文件大小设为 0（软、硬限制都是），崩溃的运行时不会再在 `<DATA_DIR>/sandbox` 里留下数 GiB 的 `core` 文件。
-- **发进沙盒的文件不会被引出工作区。** 把上传保存到 `.inbox/` 和写工作区文件时，现在逐级打开目录且不跟随链接，并通过该目录的描述符创建文件（Linux 上经 `/proc/self/fd` 核对），所以同时把 `.inbox` 或上级目录换成链接的命令只会让保存失败，而不会写到工作区之外。
-- **复核小项**（W2-3）：展示给模型的经验总长不超过 12,000 个字符（复核、学习环节、对话轮次）；向量扫描在服务商故障期间的周期性检查中保留退避；压缩摘要在最小输入下仍被输出上限截断时会被拒绝并记录 `compaction_truncated_at_floor` 警告，而不是被并入；阅读服务自身模块（`gateway`、`model-catalog`、`executor` 等）的源码不再被当成阅读第三方库。
+- **共用的模型设置**（W2-1，R3 的后续）：控制台的模型列表和知识库索引键用同一条规则确定实际生效的服务商；可选媒体槽位无法服务时以代码报告原因（`unconfigured`、`provider_disabled`、`cooling`、`unsupported_kind`）。
+- **测试**（W2-1）：测试辅助函数的消息 id 从 100000 开始，不会再和模拟通道自己的 id 撞上（CI 在 id 500 处的偶发失败）。
+- **沙盒命令不再生成 core 文件**（W2-2）。Linux 启动器为每条命令（所有者和成员都一样）把 core 文件大小设为 0（软、硬限制都是），崩溃的运行时不会再在 `<DATA_DIR>/sandbox` 里留下数 GiB 的 `core` 文件。
+- **发进沙盒的文件不会被引出工作区**（W2-2，W0-1 的后续）。把上传保存到 `.inbox/` 和写工作区文件时，现在逐级打开目录且不跟随链接，并通过该目录的描述符创建文件（Linux 上经 `/proc/self/fd` 核对），所以同时把 `.inbox` 或上级目录换成链接的命令只会让保存失败，而不会写到工作区之外。
+- **复核小项**（W2-3，W0-2、R1 和 R2 的后续）：展示给模型的经验总长不超过 12,000 个字符（复核、学习环节、对话轮次）；向量扫描在服务商故障期间的周期性检查中保留退避；压缩摘要在最小输入下仍被输出上限截断时会被拒绝并记录 `compaction_truncated_at_floor` 警告，而不是被并入；阅读服务自身模块（`gateway`、`model-catalog`、`executor` 等）的源码不再被当成阅读第三方库。
+- **官方插件**（`plugins/` 从 `ab9ab08` 到 `d772740`）。请在**插件 → 已安装**中更新：
+  - **`channel-weixin` `2.1.0`**：修复实时轮询——腾讯 iLink 省略取值为零的 `ret` / `errcode`（proto3），导致每次 `getupdates` 都报“missing iLink success receipt”；现在只有其中之一存在且不为零时才算错误，无法读取、为空和格式错误的回复仍被拒绝。同时与官方 iLink 客户端 `2.4.10` 对齐：64 位消息 id 保持精确，`scaned_but_redirect` 和 `baseurl` 切换到经过校验的地区主机，`longpolling_timeout_ms` 决定下一次轮询，`iLink-App-Id` / `iLink-App-ClientVersion` 请求头，引用消息（`ref_msg`）成为 `replyTo`（格式错误的引用只会被丢弃，绝不丢消息），直接的 CDN 地址，尽力而为的 `notifystart` / `notifystop`，等待扫码、重连或过期时 `isRunning()` 为 false。**它的网络权限改为 `*.weixin.qq.com`**，所以更新时需要重新批准。
+  - **`channel-discord` `2.2.2`、`channel-slack` `2.2.2` 和 `channel-feishu` `2.2.1`**：只有草稿 id 与 `OutboundOptions.draftId` 一致时，才把流式预览采用为最终消息（OP-49），不论最终文字是什么样；在旧核心上仍使用文字前缀判断，所以它们的 `minCoreVersion` 不变。
+
+### 配置变更
+
+- `compose.yaml` 无变更。数据库结构仍为 `v14`，`@tgseek/sdk` 和 `create-tgseek-plugin` 升到 `2.6.0`，`plugins/` 版本从 `ab9ab08` 到 `d772740`。新增运行时设置 `sandboxCodeDiskMiB`、`sandboxCodeExecPerMin` 和 `mediaPlugins`，在控制台中修改；默认值无需任何操作（成员命令频率从每分钟六条提高到 12 条）。
+- `.env.example` 更新镜像标签。固定版本的部署请先更新 `.env` 中的 `TGSEEK_VERSION`，再拉取镜像并重建容器。
+
+```diff
+-TGSEEK_VERSION=v0.6.20
++TGSEEK_VERSION=v0.6.21
+```
 
 ## [v0.6.20] - 2026-12-19
 
