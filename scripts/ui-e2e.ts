@@ -897,25 +897,32 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await tab(zh["sys.tabs"], zh["sys.tab.vault"]);
   await tableRows.getByText(SECRET_NAME, { exact: true }).waitFor();
   await check("System / Vault", 1);
-  // A grant to a plugin that is not installed is marked, and cleaned up only when the operator asks (DU-100).
-  // The viewports share one service: the first cleans up, the others see the result.
+  // Two grants nobody can use are marked, and cleaned up only when the operator asks: one to a plugin that is not
+  // installed (DU-100), one to the loopback channel, whose plugin declares no secret kinds and so never reads this
+  // one (OPS-03). The viewports share one service: every one sees the marks, and the last one cleans up.
   const goneRow = tableRows.filter({ hasText: GONE_SECRET_NAME });
-  if (width === 1440) {
-    await goneRow.getByText(zh["vault.gone"], { exact: true }).waitFor();
-    await goneRow.scrollIntoViewIfNeeded();
-    await check("System / Vault grant to a removed plugin", 1);
+  await goneRow.getByText(zh["vault.gone"], { exact: true }).waitFor();
+  await goneRow.getByText(CHANNEL_NAMES[0]!).waitFor();
+  await goneRow.getByText(zh["vault.kindRefused"], { exact: true }).waitFor();
+  await goneRow.scrollIntoViewIfNeeded();
+  await check("System / Vault grants nobody can use", 1);
+  if (width === 390) {
     await goneRow.getByRole("button", { name: zh["vault.pruneNamed"].replace("{name}", GONE_SECRET_NAME), exact: true }).click();
     const pruneDialog = page.getByRole("alertdialog");
+    // The dialog names both, each with its reason.
     await pruneDialog.getByText(GONE_PLUGIN_ID).waitFor();
+    await pruneDialog.getByText(CHANNEL_NAMES[0]!).waitFor();
+    await check("Vault clean-up confirmation");
     await pruneDialog.getByRole("button", { name: zh["vault.pruneConfirm"], exact: true }).click();
     await pruneDialog.waitFor({ state: "detached" });
     await goneRow.getByText(zh["vault.gone"], { exact: true }).waitFor({ state: "detached" });
+    await goneRow.getByText(zh["vault.kindRefused"], { exact: true }).waitFor({ state: "detached" });
+    // The secret itself stays, with nobody left to read it.
+    await goneRow.getByText(GONE_SECRET_NAME, { exact: true }).waitFor();
+    assert.equal(await goneRow.getByText(GONE_PLUGIN_ID).count(), 0, "the removed plugin's grant is gone after the clean-up");
+    assert.equal(await goneRow.getByText(CHANNEL_NAMES[0]!).count(), 0, "the grant the channel never reads is gone after the clean-up");
+    await goneRow.getByText(zh["vault.unassigned"], { exact: true }).waitFor();
   }
-  await goneRow.getByText(GONE_SECRET_NAME, { exact: true }).waitFor();
-  assert.equal(await goneRow.getByText(GONE_PLUGIN_ID).count(), 0, "the removed plugin's grant is gone after the clean-up");
-  // The other grant stays. The loopback channel's plugin declares no secret kinds, so it is marked as one that will not read it.
-  await goneRow.getByText(CHANNEL_NAMES[0]!).waitFor();
-  await goneRow.getByText(zh["vault.kindRefused"], { exact: true }).waitFor();
   if (width === 1440) {
     // The drawer says why: the chosen kind is not one the channel declares.
     await goneRow.getByRole("button", { name: zh["common.editNamed"].replace("{name}", GONE_SECRET_NAME), exact: true }).click();

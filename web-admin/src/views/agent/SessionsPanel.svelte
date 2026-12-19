@@ -4,7 +4,7 @@
   import Icon from "../../components/Icon.svelte";
   import Notice from "../../components/Notice.svelte";
   import { api, enc, errorText } from "../../lib/api";
-  import { count, datetime, datetimeFull, ms } from "../../lib/format";
+  import { count, datetime, datetimeFull, joinList, ms } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import type { SessionEvent, SessionTurn } from "../../lib/types";
   import ToolAuditView from "../automation/ToolAuditView.svelte";
@@ -92,7 +92,8 @@
         <span class="row wrap">
           <span class="band-title tnum" title={datetimeFull(turn.startedAt)}>{datetime(turn.startedAt)}</span>
           {#if lane}<Badge tone="accent">{lane}</Badge>{/if}
-          <span class="fg-2 mono break-anywhere" title={turn.laneKey}>{turn.callerId || turn.laneKey}</span>
+          {#if turn.callerName}<span class="fg-2 break-anywhere" title={joinList([turn.callerId ?? "", turn.laneKey])}>{turn.callerName}</span>
+          {:else}<span class="fg-2 mono break-anywhere" title={turn.laneKey}>{turn.callerId || turn.laneKey}</span>{/if}
         </span>
         {#if reply?.ms !== undefined}<span class="fg-2 tnum sess-took" title={t("sess.tookTip")}>{t("sess.took", { time: ms(reply.ms) })}</span>
         {:else if !reply}<span class="fg-2 sess-took">{t("sess.noReply")}</span>{/if}

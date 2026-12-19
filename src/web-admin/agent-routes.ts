@@ -38,7 +38,7 @@ import { SANDBOX_RUN_KINDS, SANDBOX_RUN_ORIGINS, SANDBOX_RUN_STATUSES, type Sand
 import type { SandboxJobManager } from "../sandbox/jobs";
 
 export interface AgentApiDeps {
-  repos: Pick<Repos, "settings"> & Partial<Pick<Repos, "sessionEvents" | "kb" | "sandboxRuns">>;
+  repos: Pick<Repos, "settings"> & Partial<Pick<Repos, "sessionEvents" | "kb" | "sandboxRuns" | "providers" | "acl" | "channels">>;
   channelManager?: ChannelManager;
   skills?: SkillManager;
   mcp?: McpManager;
@@ -52,6 +52,10 @@ export interface AgentApiDeps {
   kbImport?: KbApiDeps["importer"];
   /** The embedding model in use right now, or null. */
   embeddingModel?: () => string | null;
+  /** The media gateway's own account of the embedding slot, where it gives one (DEF-01). */
+  multimodal?: { embeddingStatus?: KbApiDeps["embeddingStatus"] };
+  /** The models resting after a failure: why an embedding slot that is set up serves nothing right now. */
+  llm?: { cooldowns?: KbApiDeps["cooldowns"] };
   kbMaxChunks?: () => number;
   /** Whether an installed skill is an official pack the marketplace no longer maintains. */
   retiredSkill?: (skill: { id: string; sourceUrl: string | null }) => RetirementNotice | null;
@@ -145,17 +149,20 @@ async function dispatch(req: Request, url: URL, deps: AgentApiDeps): Promise<Res
       if (rest.length === 1 && rest[0] === "traces" && method === "GET") return traces(url, need(deps.reflection));
       return null;
     case "sessions":
-      if (rest.length === 0 && method === "GET") return sessions(url, need(deps.repos.sessionEvents), deps.repos.settings, (deps.repos as Partial<Pick<Repos, "toolAudits">>).toolAudits);
+      if (rest.length === 0 && method === "GET") return sessions(url, need(deps.repos.sessionEvents), deps.repos.settings, (deps.repos as Partial<Pick<Repos, "toolAudits">>).toolAudits, deps.repos);
       return null;
     case "skills": return skills(req, method, rest, need(deps.skills), deps.retiredSkill);
     case "skill-drafts": return skillDrafts(req, url, rest, need(deps.skills));
     case "kb":
       return handleKbApi(req, url, rest, {
         kb: need(deps.kb),
-        repos: { settings: deps.repos.settings, kb: need(deps.repos.kb) },
+        repos: { settings: deps.repos.settings, kb: need(deps.repos.kb), providers: deps.repos.providers },
         index: deps.kbIndex,
         importer: deps.kbImport,
         embeddingModel: deps.embeddingModel,
+        // Called on their owners: both are methods of live services.
+        embeddingStatus: deps.multimodal?.embeddingStatus ? () => deps.multimodal!.embeddingStatus!() : undefined,
+        cooldowns: deps.llm?.cooldowns ? () => deps.llm!.cooldowns!() : undefined,
         maxChunks: deps.kbMaxChunks,
       });
     case "background-tasks": {
@@ -332,7 +339,13 @@ const sessionQuery = z.object({
  * event id of a turn. Stored content was redacted when it was written; secrets registered
  * since are masked again here.
  */
-function sessions(url: URL, repo: SessionEventsRepo, settings: Pick<Repos["settings"], "getChat">, audits?: Pick<Repos["toolAudits"], "forTurns">): Response {
+function sessions(
+  url: URL,
+  repo: SessionEventsRepo,
+  settings: Pick<Repos["settings"], "getChat">,
+  audits?: Pick<Repos["toolAudits"], "forTurns">,
+  people: Partial<Pick<Repos, "acl" | "channels">> = {},
+): Response {
   const q = validate(sessionQuery, {
     scope: url.searchParams.get("scope") ?? undefined,
     limit: url.searchParams.get("limit") ?? undefined,
@@ -346,11 +359,24 @@ function sessions(url: URL, repo: SessionEventsRepo, settings: Pick<Repos["setti
   const oldest = turns.length ? Math.min(...turns.map((turn) => turn.events.at(-1)!.id)) : null;
   // Each turn's tool record (DU-112): which tools it had, why others were missing, what it called. Names and codes only.
   const records = audits?.forTurns(turns.map((turn) => turn.turnId));
+  // The name a caller is known by on this conversation's platform, as the episodes give it, so the console need not show a bare id.
+  const instanceId = parseScopeKey(q.scope)?.instanceId;
+  const platform = instanceId ? people.channels?.platformOf(instanceId) ?? null : null;
+  const names = new Map<string, string | null>();
+  const nameOf = (callerId: string | null): string | null => {
+    if (!callerId || !platform || !people.acl) return null;
+    if (!names.has(callerId)) {
+      const user = people.acl.getUser(platform, callerId);
+      names.set(callerId, user?.displayName || (user?.username ? `@${user.username}` : null));
+    }
+    return names.get(callerId) ?? null;
+  };
   return json({
     turns: turns.map((turn) => ({
       turnId: turn.turnId,
       laneKey: turn.laneKey,
       callerId: turn.callerId,
+      callerName: nameOf(turn.callerId),
       startedAt: turn.startedAt,
       events: turn.events.map((e) => ({
         id: e.id,

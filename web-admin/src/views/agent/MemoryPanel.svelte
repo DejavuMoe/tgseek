@@ -135,7 +135,7 @@
   }
 </script>
 
-<ConsolidationCard scopeKey={isGlobal ? undefined : scope} {revision} ondone={() => { void load(); void loadRetiredCount(); }} />
+<ConsolidationCard scopeKey={isGlobal ? undefined : scope} globalPinMax={isGlobal ? pinLimit : undefined} {revision} ondone={() => { void load(); void loadRetiredCount(); }} />
 
 <div class="toolbar">
   <Select class="w-category" size="sm" label={t("mem.category")} bind:value={category}

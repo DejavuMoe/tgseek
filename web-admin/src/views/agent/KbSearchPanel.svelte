@@ -9,7 +9,8 @@
   import Notice from "../../components/Notice.svelte";
   import { errorText, kbApi } from "../../lib/api";
   import { t } from "../../lib/i18n.svelte";
-  import type { KbSearchHit } from "../../lib/types";
+  import type { KbEmbeddingStatus, KbSearchHit } from "../../lib/types";
+  import { kbEmbedding, kbEmbeddingNote } from "../labels";
 
   /**
    * The test box: what a question would find in this knowledge base, with the scores behind the order.
@@ -25,7 +26,9 @@
   let asOwner = $state(untrack(() => scope === "global"));
   let busy = $state(false);
   let error = $state("");
-  let result = $state<{ query: string; embeddingModel: string | null; hits: KbSearchHit[] } | null>(null);
+  let result = $state<{ query: string; embeddingModel: string | null; embeddingStatus?: KbEmbeddingStatus; hits: KbSearchHit[] } | null>(null);
+  /** Why this answer matched words only, when it did: a resting model is named as such, with the way to the Models page. */
+  const embedding = $derived(result ? kbEmbedding(result.embeddingStatus, result.embeddingModel) : null);
   const queryError = $derived(query.length > MAX ? t("kbs.queryLong") : "");
 
   async function search(event: SubmitEvent) {
@@ -65,7 +68,13 @@
 
   {#if error}<Notice tone="danger"><span>{error}</span></Notice>{/if}
   {#if result}
-    {#if !result.embeddingModel}<p class="panel-note"><Icon name="info" size={14} />{t("kbo.noEmbedding")}</p>{/if}
+    {#if embedding && embedding.state !== "ready"}
+      <p class="panel-note">
+        <Icon name={embedding.state === "unconfigured" ? "info" : "alert"} size={14} />
+        <span class="grow">{kbEmbeddingNote(embedding)}</span>
+        {#if embedding.state !== "unconfigured"}<a href="#/models">{t("kbo.openModels")}</a>{/if}
+      </p>
+    {/if}
     <div class="card kbs-result">
       {#if result.hits.length}
         <div class="card-band"><span>{t("kbs.hits", { n: result.hits.length })}</span></div>

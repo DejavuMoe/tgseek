@@ -29,14 +29,57 @@ const CHUNK_PAGE = 50;
 /** Longest passage text sent to the console for one search hit. */
 const HIT_TEXT_CHARS = 1_200;
 
+/**
+ * Why semantic search works or does not, so the console can tell an embedding model that is resting from one that
+ * was never set up (DEF-01). `model` is `provider/model`; `coolingUntil` is when the first resting model is asked again.
+ */
+export interface EmbeddingStatusView {
+  state: "ready" | "cooling" | "provider_disabled" | "unconfigured";
+  model: string | null;
+  coolingUntil: number | null;
+}
+
 export interface KbApiDeps {
   kb: KnowledgeBase;
-  repos: Pick<Repos, "kb" | "settings">;
+  repos: Pick<Repos, "kb" | "settings"> & Partial<Pick<Repos, "providers">>;
   index?: Pick<KbIndex, "readableFor" | "search" | "syncScope" | "tick">;
   importer?: Pick<KbImporter, "importFile" | "importUrl">;
   /** The embedding model in use right now, or null. */
   embeddingModel?: () => string | null;
+  /** The gateway's own account of the embedding slot, where it gives one. */
+  embeddingStatus?: () => EmbeddingStatusView;
+  /** Models resting after a failure, as `provider/model`: read when the gateway gives no account of its own. */
+  cooldowns?: () => ReadonlyArray<{ target: string; until: number }>;
   maxChunks?: () => number;
+}
+
+/**
+ * The state of the embedding slot. The gateway's account is used as it is. Without one the same facts are read here:
+ * a model in use is ready; otherwise the slot, its provider and the resting models say why none is.
+ */
+export function embeddingStatusOf(deps: Pick<KbApiDeps, "embeddingModel" | "embeddingStatus" | "cooldowns"> & { repos: Partial<Pick<Repos, "providers">> }): EmbeddingStatusView {
+  const own = deps.embeddingStatus?.();
+  if (own) return { state: own.state, model: own.model, coolingUntil: own.coolingUntil };
+  const slot = deps.repos.providers?.getSlot("embedding") ?? null;
+  const assigned = slot ? `${slot.providerId}/${slot.modelId}` : null;
+  const key = deps.embeddingModel?.() ?? null;
+  if (key) {
+    // The index key of the model in use names its provider first and its model last; a backup may be the one serving.
+    let serving = assigned;
+    try {
+      const parts: unknown = JSON.parse(key);
+      if (Array.isArray(parts) && typeof parts[0] === "string" && typeof parts.at(-1) === "string") serving = `${parts[0]}/${parts.at(-1)}`;
+    } catch {
+      // An index key in another shape still means a model is in use.
+    }
+    return { state: "ready", model: serving, coolingUntil: null };
+  }
+  if (!slot) return { state: "unconfigured", model: null, coolingUntil: null };
+  const provider = deps.repos.providers?.get(slot.providerId);
+  if (provider && !provider.enabled) return { state: "provider_disabled", model: assigned, coolingUntil: null };
+  const resting = deps.cooldowns?.().find((rest) => rest.target === assigned && rest.until > Date.now());
+  if (resting) return { state: "cooling", model: assigned, coolingUntil: resting.until };
+  return { state: "unconfigured", model: null, coolingUntil: null };
 }
 
 /** A failure of these routes; its message is worded for the console's language when the answer is sent. */
@@ -115,6 +158,7 @@ async function dispatch(req: Request, url: URL, rest: string[], deps: KbApiDeps)
   const method = req.method;
   const query = (key: string) => url.searchParams.get(key);
   const model = () => deps.embeddingModel?.() ?? null;
+  const embeddingStatus = () => embeddingStatusOf(deps);
 
   if (rest.length === 0 && method === "GET") {
     return json({ notes: kb.list(validate(scopeInput, query("scope"), "scope")) });
@@ -152,6 +196,7 @@ async function dispatch(req: Request, url: URL, rest: string[], deps: KbApiDeps)
         // What one conversation's knowledge base may hold (DU-83); `global` is bounded by `maxChunks` alone.
         conversationMaxChunks: maxChunks === null ? null : kbConversationShare(maxChunks),
         embeddingModel,
+        embeddingStatus: embeddingStatus(),
         indexing: deps.index !== undefined,
       });
     }
@@ -165,6 +210,7 @@ async function dispatch(req: Request, url: URL, rest: string[], deps: KbApiDeps)
         documents: repos.kb.listDocuments(scope).map(documentView),
         coverage: repos.kb.coverage(scope, model()),
         embeddingModel: model(),
+        embeddingStatus: embeddingStatus(),
         bindings: scope === KB_GLOBAL_SCOPE ? repos.kb.listBindings() : repos.kb.boundPaths(scope).map((path) => ({ path, scopeKey: scope })),
       });
     }
@@ -250,6 +296,7 @@ async function dispatch(req: Request, url: URL, rest: string[], deps: KbApiDeps)
       });
       return json({
         embeddingModel: model(),
+        embeddingStatus: embeddingStatus(),
         hits: hits.map((hit) => ({
           chunkId: hit.chunk.id,
           scopeKey: hit.chunk.scopeKey,

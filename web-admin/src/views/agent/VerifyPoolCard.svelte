@@ -108,7 +108,9 @@
               <td class="cell-nowrap">
                 {#if library.pausedUntil > Date.now()}
                   <Badge tone="warn">{t("vpool.pausedUntil", { time: datetime(library.pausedUntil) })}</Badge>
-                {:else if library.size < library.target && library.modelReady}
+                {:else if !library.modelReady}
+                  <Badge tone="warn" title={t("vpool.builtInTip")}>{t("vpool.builtIn")}</Badge>
+                {:else if library.size < library.target}
                   <Badge tone="accent">{t("vpool.filling")}</Badge>
                 {:else}
                   <Badge tone="ok">{t("vpool.ready")}</Badge>

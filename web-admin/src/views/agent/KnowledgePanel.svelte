@@ -13,9 +13,9 @@
   import { t } from "../../lib/i18n.svelte";
   import { closedNote, dirty as noteDirty, mayReindex, noteBusy, noteGen, noteReducer, type NoteEditor, type NoteEvent } from "../../lib/note-editor";
   import { latest } from "../../lib/request-guard";
-  import type { KbBinding, KbChunk, KbCoverage, KbDocument, KbOverview, KnowledgeNote } from "../../lib/types";
+  import type { KbBinding, KbChunk, KbCoverage, KbDocument, KbEmbeddingStatus, KbOverview, KnowledgeNote } from "../../lib/types";
   import { confirmAction, confirmDiscard, markUnsaved, toast } from "../../lib/ui.svelte";
-  import { kbSourceLabel } from "../labels";
+  import { kbEmbedding, kbEmbeddingNote, kbSourceLabel } from "../labels";
   import KbImportDrawer from "./KbImportDrawer.svelte";
   import { kbImports } from "./kb-imports.svelte";
   import { editorKeys } from "./scopes";
@@ -36,6 +36,7 @@
     documents: KbDocument[];
     coverage: KbCoverage | null;
     embeddingModel: string | null;
+    embeddingStatus?: KbEmbeddingStatus;
     bindings: KbBinding[];
     overview: KbOverview | null;
   }
@@ -45,7 +46,8 @@
   const notes = $derived(data?.notes ?? []);
   const documents = $derived(data?.documents ?? []);
   const coverage = $derived(data?.coverage ?? null);
-  const embeddingModel = $derived(data?.embeddingModel ?? null);
+  /** Why semantic search works or does not: a model that is resting is not a model that was never set up (DEF-01). */
+  const embedding = $derived(kbEmbedding(data?.embeddingStatus ?? data?.overview?.embeddingStatus, data?.embeddingModel ?? null));
   const bindings = $derived(data?.bindings ?? []);
   const overview = $derived(data?.overview ?? null);
   const listed = $derived(data !== null);
@@ -120,6 +122,7 @@
         documents: docs ? docs.documents : (before?.documents ?? []),
         coverage: docs ? docs.coverage : (before?.coverage ?? null),
         embeddingModel: docs ? docs.embeddingModel : (before?.embeddingModel ?? null),
+        embeddingStatus: docs ? docs.embeddingStatus : before?.embeddingStatus,
         bindings: docs ? docs.bindings : (before?.bindings ?? []),
         overview: totals,
       }, Date.now());
@@ -183,9 +186,15 @@
           dot: used >= 0.9 ? "warn" : undefined,
           sub: overview?.maxChunks ? t("kbo.passagesUsed", { p: percent(overview.chunks, overview.maxChunks) }) : t("kbo.passagesAll"),
         },
-      embeddingModel
-        ? { label: t("kbo.semantic"), value: chunks ? percent(embedded, chunks) : "—", sub: t("kbo.semanticSub", { embedded: count(embedded), chunks: count(chunks) }), title: embeddingModel }
-        : { label: t("kbo.semantic"), value: "—", sub: t("kbo.noEmbedding") },
+      embedding.state === "ready"
+        ? { label: t("kbo.semantic"), value: chunks ? percent(embedded, chunks) : "—", sub: t("kbo.semanticSub", { embedded: count(embedded), chunks: count(chunks) }), title: embedding.model ?? undefined }
+        : embedding.state === "unconfigured"
+          ? { label: t("kbo.semantic"), value: "—", sub: t("kbo.noEmbedding") }
+          : {
+            label: t("kbo.semantic"), value: "—", dot: "warn", title: embedding.model ?? undefined,
+            sub: embedding.state === "provider_disabled" ? t("kbo.semanticDisabled")
+              : embedding.coolingUntil ? t("kbo.semanticCooling", { when: relative(embedding.coolingUntil) }) : t("kbo.semanticCoolingNoTime"),
+          },
     ];
   });
   const nearLimit = $derived.by(() => {
@@ -333,8 +342,11 @@
     <Stats items={stats} />
     <div class="kb-overview-bar">
       <span class="panel-note grow">
-        {#if overview && !overview.indexing}{t("kbo.indexOff")}{:else if embeddingModel}{t("kbo.semanticOn")}{:else}{t("kbo.wordsOnly")}{/if}
+        {#if overview && !overview.indexing}{t("kbo.indexOff")}{:else if embedding.state === "ready"}{t("kbo.semanticOn")}{:else if embedding.state === "unconfigured"}{t("kbo.wordsOnly")}{:else}{kbEmbeddingNote(embedding)}{/if}
       </span>
+      {#if embedding.state === "cooling" || embedding.state === "provider_disabled"}
+        <a class="btn sm" href="#/models">{t("kbo.openModels")}<Icon name="arrow-right" size={14} /></a>
+      {/if}
       <button class="btn sm" type="button" disabled={reindexing || busy || overview?.indexing === false} onclick={reindex} title={t("kbo.reindexTip")}>
         <span class:spin={reindexing}><Icon name={reindexing ? "loader" : "refresh"} size={14} /></span>{reindexing ? t("kbo.reindexing") : t("kbo.reindex")}
       </button>
@@ -462,7 +474,7 @@
   .kb-layout { display: grid; grid-template-columns: minmax(160px, 1fr) minmax(0, 3fr); gap: 16px; }
   .kb-layout > .stack { align-content: start; }
   /* The names line up with the buttons above: a row's own inset is taken back. */
-  .kb-files { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; max-height: 28rem; overflow-y: auto; margin-inline: -8px; }
+  .kb-files { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; max-height: 28rem; overflow-y: auto; }
   /* Two lines (path + status, size and date): the shared rail item is a fixed 34px row, so it grows here. */
   .kb-file { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; height: auto; min-height: 34px; padding-block: 6px; text-align: left; }
   .kb-file .meta { display: flex; flex-wrap: wrap; gap: 0 8px; margin-left: 0; white-space: normal; overflow-wrap: anywhere; }

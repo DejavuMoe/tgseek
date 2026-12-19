@@ -13,7 +13,7 @@
   import type { ModelRef, Provider, ReasoningEffort, Slot, SlotName } from "../../lib/types";
   import { confirmAction, toast } from "../../lib/ui.svelte";
   import { list } from "../../lib/format";
-  import { isMultimodalSlot, modelKindLabel, OPTIONAL_TEXT_SLOTS, fitsSlot, protocolLabel, SLOT_STAND_INS, slotLabel, slotModelKind } from "../labels";
+  import { isMultimodalSlot, kindUncertain, modelKindLabel, OPTIONAL_TEXT_SLOTS, fitsSlot, protocolLabel, SLOT_STAND_INS, slotLabel, slotModelKind } from "../labels";
 
   let { slot, current, providers, onclose, onsaved, onchanged }: {
     slot: SlotName; current: Slot | null; providers: Provider[]; onclose: () => void; onsaved: () => void;
@@ -112,6 +112,8 @@
     .filter((m) => fitsSlot(m, slot) || (providerId === current?.providerId && m.modelId === current?.modelId)));
   const pickedModel = $derived(providers.find((p) => p.id === providerId)?.models.find((m) => m.modelId === modelId));
   const wrongKind = $derived(pickedModel && !fitsSlot(pickedModel, slot) ? pickedModel.effective.kind : null);
+  /** OPS-02: the service takes a model of unknown kind on a speech, image or embedding slot; the drawer says it is unverified. */
+  const kindUnknown = $derived(Boolean(pickedModel && kindUncertain(pickedModel, slot)));
   const modelId = $derived(choice === CUSTOM || catalog.length === 0 ? custom.trim() : choice);
   const picked = $derived(providers.find((p) => p.id === providerId));
   /** Only chat-style slots and speech-to-text take a temperature and an output limit. */
@@ -230,11 +232,13 @@
     {/if}
     {#if wrongKind}
       <Notice tone="warn">{t("sdrawer.wrongKind", { model: modelId, kind: modelKindLabel(wrongKind), wanted: modelKindLabel(wanted) })}</Notice>
+    {:else if kindUnknown}
+      <Notice tone="warn">{t("sdrawer.kindUnknown", { model: modelId, wanted: modelKindLabel(wanted) })}</Notice>
     {/if}
     <div class="form-grid">
       <Field label={t("sdrawer.provider")}>
         <Select label={t("sdrawer.provider")} value={providerId} onchange={changeProvider} placeholder={t("sdrawer.pickProvider")}
-          options={providers.map((p) => ({ value: p.id, label: p.id, hint: p.enabled ? protocolLabel(p.protocol) : t("sdrawer.disabled"), disabled: !p.enabled && p.id !== current?.providerId }))} />
+          options={providers.map((p) => ({ value: p.id, label: p.id, hint: p.enabled ? protocolLabel(p.protocol, multimodal) : t("sdrawer.disabled"), disabled: !p.enabled && p.id !== current?.providerId }))} />
       </Field>
       {#if catalog.length}
         <Field label={t("sdrawer.model")}>
@@ -306,7 +310,7 @@
         <div class="form-grid">
           <Field label={t("sdrawer.backupProvider")}>
             <Select label={t("sdrawer.backupProvider")} value={backupProvider} onchange={changeBackupProvider} placeholder={t("sdrawer.pickProvider")}
-              options={usable.map((p) => ({ value: p.id, label: p.id, hint: protocolLabel(p.protocol) }))} />
+              options={usable.map((p) => ({ value: p.id, label: p.id, hint: protocolLabel(p.protocol, multimodal) }))} />
           </Field>
           {#if backupCatalog.length}
             <Field label={t("sdrawer.backupModel")}>

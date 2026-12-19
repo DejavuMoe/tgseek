@@ -13,7 +13,7 @@
   import { confirmAction, toast } from "../../lib/ui.svelte";
   import {
     LEARNING_KINDS, LEARNING_STATUS_TONE, LEARNING_STATUSES, learningActionLabel, learningKindLabel, learningOriginHint, learningOriginLabel,
-    learningSourceLabel, learningStatusLabel,
+    learningSourceLabel, learningStatusLabel, learningReasonLabel,
   } from "../labels";
   import { learningScopeName } from "./scopes";
 
@@ -209,7 +209,7 @@
                   <dt>{t("lrn.after")}</dt><dd class="pre-wrap">{after}</dd>
                 </dl>
               {/if}
-              {#if event.evidence?.reason}<span class="fg-2 break-anywhere lrn-why">{t("lrn.why", { reason: event.evidence.reason })}</span>{/if}
+              {#if event.evidence?.reason}<span class="fg-2 break-anywhere lrn-why">{t("lrn.why", { reason: learningReasonLabel(event.evidence.reason) })}</span>{/if}
               <span class="list-meta">
                 <span class="meta"><span title={learningOriginHint(event.origin)}>{learningOriginLabel(event.origin)}</span>{#if event.originName || event.originUserId}<span class="break-anywhere" title={event.originUserId ?? undefined}>{event.originName || event.originUserId}</span>{/if}</span>
                 <span class="break-anywhere" title={event.scopeKey}>{scopeName(event)}</span>
