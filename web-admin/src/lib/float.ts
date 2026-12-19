@@ -85,13 +85,15 @@ export function canFloat(): boolean {
 }
 
 const px = (value: number) => (Math.round(value * 100) / 100) + "px";
+/** Every number of a placement is finite: NaN or Infinity never reaches the stylesheet. */
+const finite = (placement: FloatPlacement) => [placement.top, placement.left, placement.width, placement.maxHeight].every(Number.isFinite);
 /** An element id the console made itself: letters, digits and dashes only, so it needs no escaping. */
 const SAFE_ID = /^[A-Za-z][\w-]*$/;
 
 /** Puts the panel with id `id` where `placement` says. Only numbers and the id are written. */
 export function setFloatGeometry(id: string, placement: FloatPlacement): boolean {
   const target = ownSheet();
-  if (!target || !SAFE_ID.test(id)) return false;
+  if (!target || !SAFE_ID.test(id) || !finite(placement)) return false;
   rules.set(id, "#" + id + "{top:" + px(placement.top) + ";left:" + px(placement.left) + ";width:" + px(placement.width) + ";max-height:" + px(placement.maxHeight) + "}");
   target.replaceSync([...rules.values()].join("\n"));
   return true;

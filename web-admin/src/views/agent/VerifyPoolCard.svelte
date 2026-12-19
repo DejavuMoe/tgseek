@@ -43,14 +43,18 @@
   let alive = true;
   let pollTimer: ReturnType<typeof setTimeout> | undefined;
   let pollUntil = 0;
+  /** Whether the card should still look again: mounted, inside the minute, and some library still filling up. */
+  const keepPolling = () => alive && Date.now() < pollUntil && poolFilling(libraries, Date.now());
   /** While a library fills up after a request, the card looks again every few seconds, for a minute at most. */
   function poll() {
     clearTimeout(pollTimer);
     pollTimer = undefined;
-    if (!alive || Date.now() > pollUntil || !poolFilling(libraries, Date.now())) return;
+    if (!keepPolling()) return;
     pollTimer = setTimeout(async () => {
       pollTimer = undefined;
-      if (!alive || pending) { poll(); return; }
+      // Asked again when the timer fires: the minute may be over, or a request or a refresh may have filled it meanwhile.
+      if (!keepPolling()) return;
+      if (pending) { poll(); return; }
       const mine = ++counter;
       try {
         apply(mine, (await api<{ libraries: Library[] }>("verification/pool")).libraries);

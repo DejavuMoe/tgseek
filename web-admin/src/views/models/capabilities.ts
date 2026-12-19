@@ -136,9 +136,10 @@ export function modelTestMode(model: { testMode?: string | null; effectiveProtoc
   const kind: ModelKind = model.effective.kind;
   if (kind === "music" || kind === "video") return "presence";
   if (kind === "realtime" || kind === "moderation") return "none";
-  if (kind === "tts" && model.effectiveProtocol === "gemini") return "none";
-  if (kind === "decision" && model.effectiveProtocol !== "openai" && model.effectiveProtocol !== "openai-responses") return "none";
-  return "live";
+  // The same rule as the service's `modelTestMode` (src/llm/model-catalog.ts), for an answer that does not carry it.
+  const protocol = model.effectiveProtocol;
+  if (kind === "chat" || protocol === "openai" || protocol === "openai-responses") return "live";
+  return protocol === "gemini" && kind !== "tts" && kind !== "decision" ? "live" : "none";
 }
 
 /** A Gemini text-to-speech model: listed by the provider, not wired in tgseek (no slot can make it speak). */

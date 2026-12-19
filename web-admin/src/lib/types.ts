@@ -117,10 +117,26 @@ export type ProviderEndpoint = "responses" | "decisions" | "interactions" | "fil
 /** The stored answers: true or false pins one, null or a missing key leaves it to the service. */
 export type EndpointCaps = Partial<Record<ProviderEndpoint | "chatCompletions", boolean | null>>;
 /** `POST /api/providers/<id>/probe-endpoints`: the stored and effective answers after it, and what stayed undecided. */
-export interface EndpointProbeReport {
-  caps: EndpointCaps; effective: EndpointCaps;
-  /** What the probe found, apart from the pins (v0.6.27; missing before). */
-  detected?: EndpointCaps;
+/**
+ * The sub-endpoint fields of a provider as the service sends them (`endpointView` in src/web-admin/routes.ts, v0.6.27):
+ * the operator's pins (a cleared pin is left out), fresh probe observations, the sub-endpoints of the protocol, those a
+ * probe can ask, and what applies now. Each is missing on an older service.
+ */
+export interface EndpointView {
+  endpointCaps?: EndpointCaps;
+  detectedEndpointCaps?: EndpointCaps;
+  applicableEndpointCaps?: readonly string[] | Partial<Record<string, boolean | null>>;
+  probeableEndpointCaps?: readonly string[];
+  effectiveEndpointCaps?: EndpointCaps;
+}
+/**
+ * `POST /api/providers/<id>/probe-endpoints`: the provider's endpoint fields after the probe, what the probe itself
+ * answered (`probed`) and what stayed undecided. `caps` and `effective` repeat the pins and what applies, as an older
+ * service named them.
+ */
+export interface EndpointProbeReport extends EndpointView {
+  probed?: EndpointCaps;
+  caps?: EndpointCaps; effective?: EndpointCaps;
   /** Fixed English reasons from the service, by endpoint; never a provider's own text. */
   errors: Partial<Record<ProviderEndpoint | "chatCompletions", string>>;
 }
@@ -197,6 +213,8 @@ export interface Provider {
   detectedEndpointCaps?: EndpointCaps;
   /** The sub-endpoints that mean anything on this provider's protocol (v0.6.27; missing before: the console's own table). */
   applicableEndpointCaps?: readonly string[] | Partial<Record<string, boolean | null>>;
+  /** The sub-endpoints a probe can ask on this protocol (v0.6.27). */
+  probeableEndpointCaps?: readonly string[];
 }
 export interface Slot {
   slot: SlotName; providerId: string; modelId: string;

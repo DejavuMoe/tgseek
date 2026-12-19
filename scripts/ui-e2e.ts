@@ -428,23 +428,31 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   const [unpinned] = await Promise.all([providerSaved(), pin("decisions", auto).click()]);
   assert.deepEqual(unpinned.request().postDataJSON(), { endpointCaps: { decisions: null } });
   const unpinnedCaps = await unpinned.json() as { endpointCaps: Record<string, unknown>; effectiveEndpointCaps: Record<string, unknown> };
-  assert.deepEqual([unpinnedCaps.endpointCaps.decisions, unpinnedCaps.effectiveEndpointCaps.decisions], [null, null], "Auto clears the pin");
+  // A cleared pin is left out of the pins; nothing else decides it, so nothing applies.
+  assert.deepEqual(["decisions" in unpinnedCaps.endpointCaps, unpinnedCaps.effectiveEndpointCaps.decisions], [false, null], "Auto clears the pin");
   await endpointCell("decisions").getByText(zh["ep.state.auto"], { exact: true }).waitFor();
   // The probe. What the fixture's provider would answer says little, and a real probe would leave its findings for
-  // the next width, so the answer is given here in the service's own shape: one route found missing, one refused
-  // for the key, and one reason that is not one of the service's four sentences, which the page must not repeat.
+  // the next width, so the answer is given here in the service's own shape (`endpointView` plus `probed` and
+  // `errors`): one route found missing, one refused for the key, and one reason that is not one of the service's four
+  // sentences, which the page must not repeat. What a probe sees is an observation, never a pin.
   const UPSTREAM_TEXT = "upstream said sk-not-a-real-key-0042";
   const endpointProbe = (url: URL) => url.pathname === "/api/providers/opencode-go/probe-endpoints";
   const probeMethods: string[] = [];
   const answerEndpointProbe = async (route: Route) => {
     probeMethods.push(route.request().method() + " " + (route.request().postData() ?? ""));
+    const pins = { responses: true, files: false };
+    const effective = {
+      chatCompletions: true, models: true, responses: true, decisions: false, files: false,
+      audioSpeech: null, audioTranscriptions: null, images: null, embeddings: null,
+    };
     await route.fulfill({ json: {
-      caps: { responses: true, files: false, decisions: false, models: true },
-      effective: {
-        chatCompletions: true, models: true, responses: true, decisions: false, interactions: null, files: false,
-        audioSpeech: null, audioTranscriptions: null, images: null, embeddings: null,
-      },
+      endpointCaps: pins, detectedEndpointCaps: { models: true, responses: true, decisions: false },
+      applicableEndpointCaps: ["models", "chatCompletions", "responses", "decisions", "files", "audioSpeech", "audioTranscriptions", "images", "embeddings"],
+      probeableEndpointCaps: ["models", "responses", "decisions", "files"],
+      effectiveEndpointCaps: effective,
+      probed: { models: true, responses: true, decisions: false },
       errors: { embeddings: "Authentication or permission denied (HTTP 401)", files: UPSTREAM_TEXT },
+      caps: pins, effective,
     } });
   };
   await page.route(endpointProbe, answerEndpointProbe);
@@ -452,8 +460,11 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await endpoints.getByText(say(zh, "ep.doneSome", { n: 2 }), { exact: true }).waitFor();
   await page.unroute(endpointProbe, answerEndpointProbe);
   assert.deepEqual(probeMethods, ["POST "], "A probe is one request without a body");
-  // The answers apply at once: the route that is missing shows as unsupported and pinned off.
-  assert.equal((await endpointStates())[2], "decisions:off:" + off, "A probe's answer shows without a reload");
+  // The answers apply at once: the route that is missing shows as unsupported, still on Auto, marked as detected.
+  assert.equal((await endpointStates())[2], "decisions:off:" + auto, "A probe's answer shows without a reload and pins nothing");
+  await endpointCell("decisions").getByText(zh["ep.source.detected"], { exact: true }).waitFor();
+  assert.equal(await endpointCell("decisions").getAttribute("data-source"), "detected");
+  assert.equal(await endpointCell("responses").getAttribute("data-source"), "pinned", "A pin stays a pin after a probe");
   await endpointCell("embeddings").getByText(say(zh, "ep.err.auth", { status: 401 }), { exact: true }).waitFor();
   await endpointCell("files").getByText(zh["ep.err.unknown"], { exact: true }).waitFor();
   assert.equal(await page.getByText(UPSTREAM_TEXT).count(), 0, "A reason the console does not know is never shown as it came");
@@ -466,13 +477,19 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   const answerReset = async (route: Route) => {
     if (route.request().method() !== "PUT") return route.continue();
     resetBodies.push(route.request().postDataJSON());
-    await route.fulfill({ json: { endpointCaps: {}, effectiveEndpointCaps: { chatCompletions: true, models: true, responses: null, decisions: null, interactions: null, files: null, audioSpeech: null, audioTranscriptions: null, images: null, embeddings: null } } });
+    await route.fulfill({ json: {
+      endpointCaps: {}, detectedEndpointCaps: { models: true, responses: true, decisions: false },
+      applicableEndpointCaps: ["models", "chatCompletions", "responses", "decisions", "files", "audioSpeech", "audioTranscriptions", "images", "embeddings"],
+      probeableEndpointCaps: ["models", "responses", "decisions", "files"],
+      effectiveEndpointCaps: { chatCompletions: true, models: true, responses: true, decisions: false, files: null, audioSpeech: null, audioTranscriptions: null, images: null, embeddings: null },
+    } });
   };
   await page.route(providerPut, answerReset);
   await endpoints.getByRole("button", { name: zh["ep.reset"], exact: true }).click();
   await endpoints.getByRole("button", { name: zh["ep.reset"], exact: true }).waitFor({ state: "detached" });
   await page.unroute(providerPut, answerReset);
-  assert.deepEqual(resetBodies, [{ endpointCaps: { responses: null, files: null, decisions: null, models: null } }], "Reset sends null for each pinned key");
+  assert.deepEqual(resetBodies, [{ endpointCaps: { responses: null, files: null } }], "Reset sends null for each pinned key");
+  assert.equal(await endpointCell("responses").getAttribute("data-source"), "detected", "Unpinned, a probed answer shows as detected");
   assert.deepEqual((await endpointStates()).map((state) => state.split(":")[2]), Array(9).fill(auto), "Every pin is Auto again");
 
   // Media settings: how a video reaches a model and the limits on generating media, in a drawer of their own.
@@ -559,11 +576,13 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   // v0.6.27 Track 3: the Gemini provider lists its own sub-endpoints only, and a row no live test reaches has no Test
   // button (music and video are checked in the listing; realtime, moderation and Gemini speech have no test). The
   // fixture's Gemini provider holds a music and a video model; four more are added to the service's answer here.
+  // Each states its kind and the test mode the service gives that kind on the Gemini protocol (`modelTestMode` in
+  // src/llm/model-catalog.ts), so nothing is inherited from the music model they are copied from.
   const EXTRA_GEMINI_MODELS = [
-    { modelId: "gemini-4-live", kind: "realtime" },
-    { modelId: "gemini-3.8-flash-tts", kind: "tts" },
-    { modelId: "omni-moderation-latest", kind: "moderation" },
-    { modelId: "gemini-3-pro-image", kind: "image", vision: true, capabilities: { interactions: true, multiTurnImage: true } },
+    { modelId: "gemini-4-live", kind: "realtime", testMode: "none" },
+    { modelId: "gemini-3.8-flash-tts", kind: "tts", testMode: "none" },
+    { modelId: "omni-moderation-latest", kind: "moderation", testMode: "none" },
+    { modelId: "gemini-3-pro-image", kind: "image", testMode: "live", vision: true, capabilities: { interactions: true, multiTurnImage: true } },
   ] as const;
   type ProviderBody = { providers: Array<{ id: string; models: Array<Record<string, unknown> & { effective: Record<string, unknown> }> }> };
   const withGeminiModels = await rewrite<ProviderBody>("/api/providers", (body) => ({
@@ -572,6 +591,7 @@ async function verifyViewport(page: Page, width: number, height: number, browser
       ...provider,
       models: [...provider.models, ...EXTRA_GEMINI_MODELS.map((extra) => ({
         ...provider.models[0]!, modelId: extra.modelId, displayName: "", lastProbedAt: null, lastProbeOk: null, cooldown: null, usage7d: null,
+        kind: extra.kind, testMode: extra.testMode,
         capabilities: "capabilities" in extra ? extra.capabilities : {},
         effective: { ...provider.models[0]!.effective, kind: extra.kind, kindKnown: true, vision: "vision" in extra && extra.vision },
       }))],
