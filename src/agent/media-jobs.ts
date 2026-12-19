@@ -1,6 +1,8 @@
+import type { ChatAction } from "../channels/types";
 import type { Repos } from "../db/repo";
 import type { ActionTokenStore } from "../format/action-tokens";
 import { t } from "../i18n";
+import { DEFAULT_RUNTIME_SETTINGS } from "../settings";
 import { ANONYMOUS_ADMIN_ACTOR, toolBudget, ToolError, type ToolContext } from "../tools/types";
 import { localDate } from "../util/time";
 
@@ -18,9 +20,10 @@ export function mediaSessionReplyAnnotation(
 ) {
   if (!replyToMessageId || !callerId) return null;
   const session = repos.mediaSessions.getByMessage(scopeKey, replyToMessageId);
-  if (!session || session.ownerUserId !== callerId || session.mediaKind !== "image"
+  if (!session || session.ownerUserId !== callerId || !["image", "music", "video"].includes(session.mediaKind)
     || !["generateContent", "interactions"].includes(session.transport)) return null;
-  return `[Reply to a generated image. For an edit, call media_generate_image with session_id=${session.id}.]`;
+  const subject = session.mediaKind === "image" ? "a generated image" : session.mediaKind === "music" ? "generated music" : "a generated video";
+  return `[Reply to ${subject}. For an edit, call media_generate_${session.mediaKind} with session_id=${session.id}.]`;
 }
 
 const managers = new WeakMap<Repos, MediaJobManager>();
@@ -56,21 +59,25 @@ export class MediaJobManager {
     };
   }
 
-  async run<T, R>(ctx: ToolContext, kind: MediaKind, generate: (signal: AbortSignal) => Promise<T>, deliver: (media: T) => Promise<R>): Promise<R> {
+  async run<T, R>(
+    ctx: ToolContext, kind: MediaKind, generate: (signal: AbortSignal) => Promise<T>, deliver: (media: T) => Promise<R>,
+    chatAction?: ChatAction,
+  ): Promise<R> {
     const { scope, caller, services } = ctx;
     const { repos, port, llm } = services;
-    const settings = services.runtimeSettings?.values;
+    const settings = services.runtimeSettings?.values ?? DEFAULT_RUNTIME_SETTINGS;
     const { concurrency } = this.options;
-    const maxActive = typeof concurrency === "function" ? concurrency() : concurrency ?? settings?.mediaConcurrency ?? 2;
-    const key = JSON.stringify([scope.key, caller.id, kind]);
-    if (this.active.has(key)) throw new ToolError("You already have a media job of this kind running here. Do not retry.");
+    const maxActive = typeof concurrency === "function" ? concurrency() : concurrency ?? settings.mediaConcurrency;
+    // One music or video generation per member across groups, independent of the existing image lock.
+    const key = kind === "image" ? JSON.stringify([scope.key, caller.id, kind]) : JSON.stringify([scope.instanceId, caller.id]);
+    if (this.active.has(key)) throw new ToolError("You already have a media job running. Do not retry.");
     if (this.active.size >= maxActive) throw new ToolError("All media slots are busy. Try later.");
     ctx.limits?.signal?.throwIfAborted();
     const subject = toolBudget(ctx);
     llm.budget?.assert(subject);
     const day = localDate(Date.now(), services.timeZone);
-    const limit = this.options.dailyLimit?.(kind) ?? settings?.[mediaLimitKeys[kind]] ?? 0;
-    const exempt = subject.exempt && (this.options.ownersExempt ?? settings?.budgetOwnersExempt ?? true);
+    const limit = this.options.dailyLimit?.(kind) ?? settings[mediaLimitKeys[kind]];
+    const exempt = subject.exempt && (this.options.ownersExempt ?? settings.budgetOwnersExempt);
     if (!exempt && limit > 0) {
       // Reserve pending calls across chats. Failed delivery still consumes the upstream generation.
       const count = repos.db.query<{ n: number }, (string | null)[]>(`
@@ -96,6 +103,7 @@ export class MediaJobManager {
     });
     const job = { id, controller, ctx, delivering: false };
     this.active.set(key, job);
+    let refresh: ReturnType<typeof setInterval> | undefined;
     let card: string | undefined;
     let token: string | undefined;
     let outcome: "failed" | "cancelled" | "delivered" = "failed";
@@ -104,7 +112,7 @@ export class MediaJobManager {
         kind: MEDIA_CANCEL_ACTION, scopeKey: scope.key, requiredCaps: [], payload: { id },
         createdBy: caller.id ?? ANONYMOUS_ADMIN_ACTOR,
       });
-      [card] = await port.sendHtml(scope.key, t(locale, "media.job.running"), {
+      [card] = await port.sendHtml(scope.key, t(locale, kind === "image" ? "media.job.running" : `media.job.${kind}`), {
         record: false, threadId: ctx.turn?.threadId,
         buttons: token ? [[{ text: t(locale, "media.job.cancel"), data: token }]] : undefined,
       });
@@ -112,6 +120,13 @@ export class MediaJobManager {
       signal.throwIfAborted();
       steps.push("running");
       repos.durableTasks.updateStatus(id, "running", { startedAt: Date.now(), steps });
+      if (chatAction) {
+        const send = () => {
+          if (!signal.aborted) void port.sendChatAction(scope.key, chatAction, ctx.turn?.threadId);
+        };
+        send();
+        refresh = setInterval(send, 4_500);
+      }
       const media = await generate(signal);
       steps.push("postprocessing");
       repos.durableTasks.update(id, { steps, payload: { ...payload, generated: true } });
@@ -129,6 +144,7 @@ export class MediaJobManager {
       if (job.delivering) throw new ToolError("Media was generated but delivery could not be confirmed. Do not regenerate or retry automatically.");
       throw err;
     } finally {
+      if (refresh) clearInterval(refresh);
       this.active.delete(key);
       steps.push(outcome);
       try {

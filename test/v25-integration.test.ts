@@ -155,6 +155,8 @@ test("a reply to a generated image supplies the session hint and passes the refe
     configured: (slot) => slot === "image",
     transcribe: async () => { throw new Error("unexpected transcription"); },
     synthesize: async () => { throw new Error("unexpected speech"); },
+    generateMusic: async () => { throw new Error("unexpected music request"); },
+    generateVideo: async () => { throw new Error("unexpected video request"); },
     generateImage: async (_, opts) => {
       received = opts?.referenceImages;
       return { ...source, bytes: image, mime: "image/gif" };

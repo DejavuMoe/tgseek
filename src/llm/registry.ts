@@ -296,6 +296,8 @@ export const SLOT_FALLBACKS: Readonly<Record<ModelSlotName, readonly ModelSlotNa
   stt: [],
   tts: [],
   image: [],
+  music: [],
+  video: [],
   embedding: [],
 };
 

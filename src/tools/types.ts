@@ -101,7 +101,7 @@ export interface ToolServices {
   approvals?: Pick<ApprovalService, "submit" | "takeRequestSlot" | "supportsButtons">;
   /** Persistent goals and follow-ups (`goal_manage`, `schedule_followup`); absent disables both tools. */
   goals?: GoalEngine;
-  multimodal?: Pick<MultimodalClient, "configured" | "transcribe" | "synthesize" | "generateImage">;
+  multimodal?: Pick<MultimodalClient, "configured" | "transcribe" | "synthesize" | "generateImage" | "generateMusic" | "generateVideo">;
   runtimeSettings?: Pick<RuntimeSettings, "values" | "update">;
   /**
    * The ids of the active plugins switched on in a conversation (`context_inspect`), answered by the plugin host

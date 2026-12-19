@@ -689,7 +689,7 @@ export type ChannelToolSpec<S extends z.ZodObject = z.ZodObject> = PluginToolSpe
 export type ChannelMessagePort = Pick<
   ChannelPort,
   | "identity" | "send" | "edit" | "deleteMessage" | "sendDocument" | "sendTyping" | "messageLink" | "directory"
-  | "sendMedia" | "react" | "sendPoll" | "stopPoll" | "setCommands"
+  | "sendChatAction" | "sendMedia" | "react" | "sendPoll" | "stopPoll" | "setCommands"
 >;
 /** Ephemeral streaming previews (the core shows "typing…" without it). */
 export interface ChannelStreamPort {

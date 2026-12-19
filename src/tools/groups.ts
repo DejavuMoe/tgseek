@@ -34,7 +34,7 @@ const GROUP_NOTES: Record<Exclude<CoreToolGroup, "core">, string> = {
   admin: "model providers, the persona, runtime settings, secrets, access rules, skills, plugins",
   automation: "scheduled jobs, goals, background tasks, digests, posts to a channel",
   history: "look up chats, query or export stored message history",
-  media: "polls, image and speech generation, the images of a web page",
+  media: "polls, image, speech, music and video generation, the images of a web page",
   sandbox: "run commands and work with files in the sandbox",
 };
 
@@ -78,6 +78,8 @@ const BY_NAME: Readonly<Record<string, CoreToolGroup>> = {
   chat_history_query: "history",
   chat_history_export: "history",
   chat_send_poll: "media",
+  media_generate_music: "media",
+  media_generate_video: "media",
   media_generate_image: "media",
   media_generate_speech: "media",
   web_inspect_images: "media",
@@ -209,7 +211,7 @@ const TOPIC_WORDS: Readonly<Record<Exclude<CoreToolGroup, "core">, RegExp>> = {
   admin: /\b(?:settings?|persona|providers?|plugins?|skills?|access rules?)\b|设置|人设|插件|技能|权限规则|設定|プラグイン/iu,
   automation: /\b(?:schedul\w*|cron|jobs?|reminders?|goals?|background tasks?|digest|publish|post (?:it )?to (?:the )?channel)\b|定时|计划任务|提醒|目标|后台任务|摘要|日报|早报|发布|频道|スケジュール|リマインダー/iu,
   history: /\b(?:chat history|message history|chat logs?|export)\b|聊天记录|历史记录|消息记录|导出|履歴/iu,
-  media: /\b(?:images?|pictures?|photos?|draw|polls?|voice|speech|audio)\b|图片|图像|画一?张|投票|语音|朗读|画像|音声/iu,
+  media: /\b(?:images?|pictures?|photos?|draw|polls?|voice|speech|audio|music|songs?|videos?|clips?)\b|图片|图像|画一?张|投票|音乐|歌曲|作曲|视频|影片|语音|朗读|画像|音声/iu,
 };
 // i18n-exempt-end
 

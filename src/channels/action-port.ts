@@ -5,12 +5,14 @@ import { completeMarkdown } from "../format/partial";
 import type { TableOptions } from "../format/table";
 import { compileMarkdown } from "../format/renderer";
 import { chatLocale, td, type Locale } from "../i18n";
+import { imageMime } from "../llm/media";
 import type { Logger } from "../logger";
 import type { PrivacyGuard } from "../privacy";
 import { scopeFromKey, type Scope } from "../scope";
 import { formatOutboundChunks } from "./format";
 import { ChannelUnavailableError, type ChannelRegistry } from "./registry";
 import {
+  CHAT_ACTIONS,
   ChannelFormatError,
   OUTBOUND_MEDIA_KINDS,
   type ButtonRows,
@@ -19,6 +21,7 @@ import {
   type ChannelIdentity,
   type ChannelModeration,
   type ChannelPort,
+  type ChatAction,
   type OutboundMedia,
   type OutboundMessage,
   type OutboundPoll,
@@ -421,10 +424,24 @@ export class ActionPort {
     const filename = media.filename?.trim();
     if (!filename) throw new OutboundValidationError("media needs a file name");
     const caption = media.caption ? this.scrub(scopeKey, media.caption) : undefined;
+    const outbound = { ...media, filename, caption };
+    if (outbound.thumbnail !== undefined) {
+      if (!(outbound.thumbnail instanceof Uint8Array) || outbound.thumbnail.byteLength > 200 * 1024) {
+        throw new OutboundValidationError("thumbnail must be a byte array of at most 200 KiB");
+      }
+      const mime = imageMime(outbound.thumbnail);
+      if (mime !== "image/jpeg" && mime !== "image/png") throw new OutboundValidationError("thumbnail must be JPEG or PNG");
+    }
     const sendOpts = { replyTo: opts.replyTo, threadId: opts.threadId, silent: opts.silent, buttons: opts.buttons };
     let id: string;
     if (port.sendMedia) {
-      id = await port.sendMedia(scope.chatId, { ...media, filename, caption }, sendOpts);
+      for (const key of ["title", "performer"] as const) {
+        const value = outbound[key];
+        const clean = value && this.scrub(scopeKey, value.replace(/\p{Cc}/gu, "")).trim();
+        if (clean) outbound[key] = Array.from(clean).slice(0, 128).join("").trimEnd();
+        else delete outbound[key];
+      }
+      id = await port.sendMedia(scope.chatId, outbound, sendOpts);
     } else if (media.kind === "document" && port.sendDocument) {
       id = await port.sendDocument(scope.chatId, { name: filename, bytes: media.bytes }, caption, sendOpts);
     } else {
@@ -502,6 +519,17 @@ export class ActionPort {
       await this.channels.findPort(instanceId)?.answerAction?.(actionId, text, alert);
     } catch (err) {
       this.log.debug("answerAction failed", { instanceId, err });
+    }
+  }
+
+  async sendChatAction(scopeKey: string, action: ChatAction, threadId?: string): Promise<void> {
+    if (!CHAT_ACTIONS.includes(action)) return;
+    try {
+      const { scope, port } = this.target(scopeKey);
+      if (port.sendChatAction) await port.sendChatAction(scope.chatId, action, threadId);
+      else await port.sendTyping?.(scope.chatId, threadId);
+    } catch (err) {
+      this.log.debug("sendChatAction failed", { action, err });
     }
   }
 

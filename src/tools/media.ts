@@ -7,7 +7,9 @@
 import { z } from "zod";
 import { mediaJobsFor } from "../agent/media-jobs";
 import { ChannelUnsupportedError, OutboundValidationError, POLL_LIMITS } from "../channels/action-port";
-import { ANONYMOUS_ADMIN_ACTOR, defineTool, idArg, toolBudget, ToolError } from "./types";
+import type { MediaSessionInput } from "../db/repo/media-sessions";
+import { escapeHtml } from "../format/html";
+import { ANONYMOUS_ADMIN_ACTOR, type ToolContext, defineTool, idArg, toolBudget, ToolError } from "./types";
 
 /** Expected delivery problems become messages the model can act on. */
 async function delivered<T>(work: () => Promise<T>): Promise<T> {
@@ -90,6 +92,115 @@ export const chatSendPoll = defineTool({
   },
 });
 
+function saveSession(
+  ctx: ToolContext, mediaKind: "image" | "music" | "video", messageId: string, parentId: string | undefined,
+  { providerId, modelId, transport, interactionId, thoughtSignature }: Pick<MediaSessionInput, "providerId" | "modelId" | "transport" | "interactionId" | "thoughtSignature">,
+  meta: MediaSessionInput["meta"],
+) {
+  try {
+    const session = ctx.services.repos.mediaSessions.create({
+      scopeKey: ctx.scope.key, ownerUserId: ctx.caller.id ?? ANONYMOUS_ADMIN_ACTOR, messageId, mediaKind,
+      providerId, modelId, transport, interactionId, thoughtSignature, parentId: parentId ?? null, meta,
+    });
+    return { ok: true, messageId, session_id: session.id };
+  } catch {
+    ctx.log.warn("delivered media session could not be saved", { mediaKind });
+    return { ok: true, messageId };
+  }
+}
+
+function canGenerate(ctx: ToolContext, kind: "music" | "video") {
+  const { caller, scope, services } = ctx;
+  const flag = kind === "music" ? "allowMemberMusic" : "allowMemberVideo";
+  return (caller.isOwner || (scope.type === "chat" && caller.caps.has("chat") && services.repos.settings.getChat(scope.key)?.[flag] === true))
+    && services.multimodal?.configured(kind, scope.key) === true
+    && services.port.supports(scope.key, "sendMedia", kind === "music" ? "audio" : "video");
+}
+
+export const mediaGenerateMusic = defineTool({
+  name: "media_generate_music",
+  activity: "media",
+  description: "Generate music here or refine your own track with session_id. Use only instrumental audio references (MP3/WAV, 3–300 seconds). Never name or imitate real recording artists. Never retry automatically.",
+  schema: z.object({
+    prompt: z.string().trim().min(1).max(4000),
+    title: z.string().trim().max(120).optional(),
+    lyrics: z.string().trim().max(4000).optional(),
+    instrumental: z.boolean().optional(),
+    duration_sec: z.number().int().min(30).max(300).optional(),
+    session_id: idArg("session_id").optional(),
+    use_reference_audio: z.boolean().optional(),
+  }),
+  anyOf: ["chat"],
+  scopes: ["chat", "dm"],
+  phase: 3,
+  visible: (ctx) => canGenerate(ctx, "music"),
+  async execute(args, ctx) {
+    const { multimodal, port, privacy, repos } = ctx.services;
+    if (!multimodal || !canGenerate(ctx, "music")) throw new ToolError("Music generation is unavailable to you here.");
+    const referenceAudio = args.use_reference_audio ? ctx.turn?.audio?.[0] : undefined;
+    if (args.use_reference_audio && !referenceAudio) throw new ToolError("Attach an instrumental MP3 or WAV reference first.");
+    const scopeKey = ctx.scope.key;
+    const threadId = ctx.turn?.threadId;
+    return mediaJobsFor(repos).run(ctx, "music", (signal) => multimodal.generateMusic(privacy.forModel(args.prompt, false), {
+      signal, subject: toolBudget(ctx), scopeKey, callerId: ctx.caller.id, sessionId: args.session_id,
+      referenceAudio, durationSec: args.duration_sec, instrumental: args.instrumental,
+      lyrics: args.lyrics && privacy.forModel(args.lyrics, false),
+    }), async (media) => {
+      const { bytes, mime, lyrics } = media;
+      const extension = mime === "audio/mpeg" ? "mp3" : mime === "audio/mp4" ? "m4a" : mime.split("/")[1];
+      const messageId = await port.sendMedia(scopeKey, {
+        kind: "audio", bytes, mime, filename: `music.${extension}`, title: args.title, performer: "Lyria", caption: args.title,
+      }, { threadId, replyTo: ctx.turn?.triggerMessageId });
+      const result = saveSession(ctx, "music", messageId, args.session_id, media, { sizeBytes: bytes.length, mimeType: mime });
+      if (lyrics?.trim()) {
+        const clean = escapeHtml(privacy.forModel(lyrics.trim(), false));
+        await port.sendHtml(scopeKey, `<blockquote expandable>${clean}</blockquote>`, { threadId, replyTo: messageId, markdown: false })
+          .catch(() => ctx.log.warn("could not send lyrics for delivered music"));
+      }
+      return result;
+    }, "upload_audio");
+  },
+});
+
+export const mediaGenerateVideo = defineTool({
+  name: "media_generate_video",
+  activity: "media",
+  description: "Generate a video with up to six attached images or edit or extend your own video with session_id. Frame indices start at zero. Never retry automatically.",
+  schema: z.object({
+    prompt: z.string().trim().min(1).max(4000),
+    duration_sec: z.number().int().min(3).max(15).optional(),
+    resolution: z.enum(["360p", "720p", "1080p", "4K"]).optional(),
+    aspect_ratio: z.enum(["16:9", "9:16", "1:1"]).optional(),
+    first_frame_index: z.number().int().min(0).max(5).optional(),
+    last_frame_index: z.number().int().min(0).max(5).optional(),
+    session_id: idArg("session_id").optional(),
+    caption: z.string().trim().max(1000).optional(),
+  }),
+  anyOf: ["chat"],
+  scopes: ["chat", "dm"],
+  phase: 3,
+  visible: (ctx) => canGenerate(ctx, "video"),
+  async execute(args, ctx) {
+    const { multimodal, port, privacy, repos } = ctx.services;
+    if (!multimodal || !canGenerate(ctx, "video")) throw new ToolError("Video generation is unavailable to you here.");
+    const scopeKey = ctx.scope.key;
+    return mediaJobsFor(repos).run(ctx, "video", (signal) => multimodal.generateVideo(privacy.forModel(args.prompt, false), {
+      signal, subject: toolBudget(ctx), scopeKey, callerId: ctx.caller.id, sessionId: args.session_id,
+      referenceImages: ctx.turn?.images, durationSec: args.duration_sec, resolution: args.resolution,
+      aspectRatio: args.aspect_ratio, firstFrameIndex: args.first_frame_index, lastFrameIndex: args.last_frame_index,
+    }), async (media) => {
+      const { bytes, mime } = media;
+      const extension = mime === "video/quicktime" ? "mov" : mime.split("/")[1];
+      const messageId = await port.sendMedia(scopeKey, {
+        kind: "video", bytes, mime, filename: `video.${extension}`, caption: args.caption, durationSec: args.duration_sec,
+      }, { threadId: ctx.turn?.threadId, replyTo: ctx.turn?.triggerMessageId });
+      return saveSession(ctx, "video", messageId, args.session_id, media, {
+        sizeBytes: bytes.length, mimeType: mime, resolution: args.resolution, aspectRatio: args.aspect_ratio,
+      });
+    }, "upload_video");
+  },
+});
+
 export const mediaGenerateImage = defineTool({
   name: "media_generate_image",
   activity: "media",
@@ -118,22 +229,14 @@ export const mediaGenerateImage = defineTool({
     return mediaJobsFor(repos).run(ctx, "image", (signal) => multimodal.generateImage(privacy.forModel(args.prompt, false), {
       signal, subject: toolBudget(ctx), scopeKey, callerId: ctx.caller.id, sessionId: args.session_id, referenceImages,
       resolution: args.resolution, aspectRatio: args.aspect_ratio,
-    }), async ({ bytes, mime, providerId, modelId, transport, interactionId, thoughtSignature }) => {
+    }), async (media) => {
+      const { bytes, mime } = media;
       const extension = mime === "image/jpeg" ? "jpg" : mime.split("/")[1];
       const messageId = await port.sendMedia(scopeKey, { kind, bytes, mime, filename: `image.${extension}`, caption: args.caption },
         { threadId: ctx.turn?.threadId, replyTo: ctx.turn?.triggerMessageId });
-      try {
-        const session = repos.mediaSessions.create({
-          scopeKey, ownerUserId: ctx.caller.id ?? ANONYMOUS_ADMIN_ACTOR, messageId, mediaKind: "image",
-          providerId, modelId, transport, interactionId, thoughtSignature, parentId: args.session_id ?? null,
-          meta: { sizeBytes: bytes.length, mimeType: mime, resolution: args.resolution, aspectRatio: args.aspect_ratio },
-        });
-        return { ok: true, messageId, session_id: session.id };
-      } catch {
-        ctx.log.warn("delivered image session could not be saved");
-        return { ok: true, messageId };
-      }
-    });
+      return saveSession(ctx, "image", messageId, args.session_id, media,
+        { sizeBytes: bytes.length, mimeType: mime, resolution: args.resolution, aspectRatio: args.aspect_ratio });
+    }, "upload_photo");
   },
 });
 
@@ -165,4 +268,4 @@ export const mediaGenerateSpeech = defineTool({
   },
 });
 
-export const MEDIA_TOOLS = [chatReact, chatSendPoll, mediaGenerateImage, mediaGenerateSpeech];
+export const MEDIA_TOOLS = [chatReact, chatSendPoll, mediaGenerateImage, mediaGenerateSpeech, mediaGenerateMusic, mediaGenerateVideo];

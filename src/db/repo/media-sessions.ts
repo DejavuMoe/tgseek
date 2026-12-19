@@ -9,7 +9,7 @@ const metadata = z.object({
   height: z.int().positive().optional(),
   durationMs: z.int().nonnegative().optional(),
   sizeBytes: z.int().nonnegative().optional(),
-  mimeType: z.string().regex(/^(?:image\/(?:png|jpeg|webp|gif)|audio\/(?:mpeg|wav|ogg|webm)|video\/(?:mp4|webm))$/).optional(),
+  mimeType: z.string().regex(/^(?:image\/(?:png|jpeg|webp|gif)|audio\/(?:mpeg|wav|ogg|webm|mp4)|video\/(?:mp4|webm|quicktime))$/).optional(),
   aspectRatio: z.string().regex(/^\d{1,5}:\d{1,5}$/).optional(),
   resolution: z.string().regex(/^(?:\d{1,5}x\d{1,5}|\d{1,4}[Kkp])$/).optional(),
 });
