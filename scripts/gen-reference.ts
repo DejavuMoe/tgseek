@@ -159,7 +159,7 @@ function toolsPage(): string {
   const grouped = new Map<string, ToolSpec[]>();
   const groupOf = (spec: ToolSpec) =>
     TOOL_SECTIONS.find(([, members]) => members.some((member) => member.name === spec.name))?.[0]
-    ?? (spec.name.startsWith("sandbox_") ? "Sandbox" : spec.name.startsWith("skill_") ? "Skills" : spec.name === "plugin_scope" ? "Plugins" : "Secrets");
+    ?? (spec.name === "mod_request" ? "Moderation" : spec.name.startsWith("sandbox_") ? "Sandbox" : spec.name.startsWith("skill_") ? "Skills" : spec.name === "plugin_scope" ? "Plugins" : "Secrets");
   for (const spec of specs) grouped.set(groupOf(spec), [...(grouped.get(groupOf(spec)) ?? []), spec]);
   const where = (spec: ToolSpec) => (spec.ownerDmOnly ? "the owner's direct chat" : spec.scopes.map((scope) => WHERE[scope] ?? scope).join(", "));
   const sections = [...grouped].map(([group, members]) => `## ${group}

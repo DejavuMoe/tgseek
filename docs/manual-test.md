@@ -42,8 +42,8 @@ Run this checklist on a VPS after deploying `v0.6.x`. Quoted phrases (*"…"*) a
 | 1.1 | `docker compose up -d`, then `docker compose logs tgseek` | `tgseek starting`, `generated master key file`, one `ADMIN_AUTH_TOKEN: <token>` banner, `database ready` (`schemaTo: 15`), `web admin listening`, `tgseek ready` with `"channels":0` and `"providers":0`. No JSON line contains the token. |
 | 1.2 ⚠️ | `docker compose exec tgseek id`; `docker inspect -f '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}}' tgseek` | `uid=10001(tgseek) gid=10001(tgseek)`; `true [ALL] [no-new-privileges:true]`. |
 | 1.3 ⚠️ | `ls -l ./data` | `tgseek.sqlite` and `.secret_key` (`-rw-------`, 64 hex characters), owned by `10001`. |
-| 1.4 | `curl -s http://127.0.0.1:8787/api/healthz`; `docker inspect -f '{{.State.Health.Status}}' tgseek` | `{"ok":true,"version":"v0.6.21","setupRequired":true}`; `healthy` after the start period. |
-| 1.5 | `docker compose exec tgseek bun run /app/dist/index.js --version` | `v0.6.21 (<commit>)`. |
+| 1.4 | `curl -s http://127.0.0.1:8787/api/healthz`; `docker inspect -f '{{.State.Health.Status}}' tgseek` | `{"ok":true,"version":"v0.6.22","setupRequired":true}`; `healthy` after the start period. |
+| 1.5 | `docker compose exec tgseek bun run /app/dist/index.js --version` | `v0.6.22 (<commit>)`. |
 
 ---
 
@@ -146,6 +146,8 @@ Run this checklist on a VPS after deploying `v0.6.x`. Quoted phrases (*"…"*) a
 | 8.7 | Moderator asks the bot: *"what did the rules do today?"*; then asks it to switch the link lock off | It lists the records of this group only (`mod_rule_log`); it says the rules are changed in the console and changes nothing. |
 | 8.8 | Telegram (`channel-telegram` `2.7.0`): remove service messages of kind joined and pinned; messages sent as a channel: delete; unpin channel posts. A member joins; a message is pinned; Alt posts as a channel of their own; the linked channel posts | The join and pin notices are removed; Alt's channel message is removed; the linked channel's post stays in the group but is unpinned. |
 | 8.9 | In a disposable group with a scripted guard returning `{"kind":"direct","confidence":0.97}`, try each spam mode with a fresh ordinary account. Send four different posts without mentions. | Off makes no calls. Log only records the first three, delete removes them, and ban follows a successful deletion. A fourth post from an unbanned account is ignored. Repeat with an admin and check that nothing is removed. |
+| 8.10 ⚠️ | In a test group on a platform with buttons, a moderator says *"allow moderation requests here"*. Alt (who may chat, no `mod`) replies to a message: *"please ask the moderators to delete this, it is spam"*; then asks four times in a row | A card with **Approve** / **Decline** appears and nothing is deleted yet. Alt pressing **Approve** is refused. A moderator's **Approve** deletes the message once; a second press does nothing; the card names the approver and the outcome, and `mod_rule_log` shows approver and requester. The fourth request within 10 minutes is refused. |
+| 8.11 ⚠️ | Alt asks for a mute of the owner or an admin; then the moderator switches moderation requests off and presses **Approve** on a pending card | Refused at the request (no card). The pending card closes without running. |
 
 ---
 
@@ -325,6 +327,8 @@ Needs a model for `chat` whose provider supports streaming, the Telegram instanc
 | 10.4 ⚠️ | Switch a tool off, or leave a write tool without the write switch, then ask for it | The tool is not offered. Destructive tools need the destructive switch, the high-risk switch in **System & Security → General** and an owner-DM-only server. |
 | 10.5 | Add a Streamable HTTP server with a vault credential bound to `mcp:<id>` | Sync succeeds; the credential never appears in logs or tool results. |
 | 10.6 | `docker compose stop tgseek` while the stdio server runs | The child process is stopped with the service (`SIGTERM`, then `SIGKILL` after 2 s). |
+| 10.7 ⚠️ | Linux host: start the stdio server of 10.1, then in the container `cat /proc/<child pid>/status` and ask a tool that writes a file outside its folder (or read `/data/.secret_key`); with the web proxy set to `socks5h://…`, let a tool fetch a page; then stop the proxy and restart the server | The child runs under the launcher (`exec-linux --exec`, `NoNewPrivs: 1`); writing outside `<DATA_DIR>/mcp-work/<id>` and reading the key file fail. The fetch goes through the proxy (the child sees only `127.0.0.1`); with the proxy stopped the server runs offline instead of direct. |
+| 10.8 ⚠️ | `PATCH /api/mcp/servers/<id>` with `{"askTools":["echo"]}`; the owner asks the bot to use `echo` in their private chat; then a scheduled job calls it | A card appears and the tool has not run; **Approve** runs it once and the card shows the redacted result; **Decline** runs nothing. The scheduled run fails with the unattended refusal. |
 
 ---
 
@@ -432,6 +436,7 @@ Use a test channel and test group only; never a real audience.
 | 13.1f | Open the log terminal while an error recurs (for example a provider with a wrong key, asked three times); press **Fold repeats**; press **Copy** | One line for the error with `×3` and the time of the first; the footer says how many repeats are folded. With folding off there are three lines. The copied text has all three either way. |
 | 13.1e | Look at the sidebar; open **Memory & chats**, then **Skills**, then **MCP servers** from it | Three headed groups after the Dashboard (Conversations, Assistant, System). Each link opens that tab directly and is the only one highlighted; the address is the tab's usual one (`#/agent/memory`, `#/agent/skills`, `#/extensions/mcp`). |
 | 13.1d | Scroll the Dashboard down, open Models from the sidebar, press the browser's Back button | Models opens at the top; the Dashboard returns to the same scroll position, with its data shown at once. |
+| 13.1h | **Agent → Permissions → Effective permissions**: enter a member's id in a group; **Memory & chats**: open **Why didn't the bot reply** and the recall test for a conversation; **Models**: choose a plugin for the `tts` slot | Each capability names the rule it comes from; the diagnosis lists channel, access, wake mode, model, budget and rules without any message text or secret; recall finds a saved memory without raising its use count; the slot's plugin is saved and shown after a reload. |
 | 13.2 | `docker compose stop tgseek` | `shutdown complete` within a few seconds; exit code `0`. |
 | 13.3 | `docker compose exec tgseek bun run /app/dist/index.js --reset-admin` (while running) | A new token is printed once; every session is signed out; the setup is required again; channels, secrets and chats are untouched. |
 | 13.4 ⚠️ | Stop the service, move `./data/.secret_key` away, start it | Startup fails with a key file error and **no** new key is created. Put the file back and it starts. |
