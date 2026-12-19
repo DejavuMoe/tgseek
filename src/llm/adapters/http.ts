@@ -52,7 +52,7 @@ export function llmFetchOptions(providerId: string | undefined): ReturnType<LlmE
 }
 
 /** An endpoint an operator may have pasted as the end of a base address. */
-const ENDPOINT_TAIL = /\/(?:chat\/completions|responses|audio\/speech|audio\/transcriptions|embeddings|images\/generations|messages|models)$/i;
+const ENDPOINT_TAIL = /\/(?:chat\/completions|responses|audio\/speech|audio\/transcriptions|embeddings|images\/(?:generations|edits)|messages|models|decisions|interactions|videos|rerank)$/i;
 
 /**
  * The address of one endpoint under a provider's base address. An operator often pastes the whole address of an

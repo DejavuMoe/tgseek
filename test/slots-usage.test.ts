@@ -57,7 +57,7 @@ describe("model slot fallbacks", () => {
   test("the fallback table: fast → digest → guard → chat, agent → planner → chat, digest/planner → chat, the rest none", () => {
     expect(SLOT_FALLBACKS).toEqual({
       chat: [], guard: [], digest: ["chat"], planner: ["chat"], fast: ["digest", "guard", "chat"], agent: ["planner", "chat"],
-      stt: [], tts: [], image: [], embedding: [],
+      decision: [], stt: [], tts: [], image: [], embedding: [],
     });
     expect(TEXT_MODEL_SLOTS).toEqual(["chat", "guard", "digest", "planner", "fast", "agent"]);
     // A stand-in is always a text slot, and no chain reaches a multimodal model.

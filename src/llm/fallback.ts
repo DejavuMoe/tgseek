@@ -258,8 +258,17 @@ function perMillion(v: unknown, perToken: boolean): number | null {
 }
 
 /** What a provider's own listing says about a model: OpenRouter, OpenCode and Anthropic publish it; most others do not. */
-function listingMeta(m: Obj): Partial<ModelMeta> | undefined {
+function listingMeta(m: Obj, id: string): Partial<ModelMeta> | undefined {
   const meta: Partial<ModelMeta> = {};
+  const methods = m.supportedGenerationMethods;
+  if (Array.isArray(methods)) {
+    if (methods.includes("generateContent") || methods.includes("streamGenerateContent")) {
+      // Image and other media models can also use generateContent.
+      if (mediaKindOf(id) === "embedding") meta.kind = "chat";
+    } else if (methods.includes("embedContent") || methods.includes("batchEmbedContents")) {
+      meta.kind = "embedding";
+    }
+  }
   const set = <K extends keyof ModelMeta>(key: K, value: ModelMeta[K] | null | undefined) => {
     if (value !== null && value !== undefined) meta[key] = value;
   };
@@ -285,7 +294,6 @@ function listingVision(m: Obj): boolean | null {
   return Array.isArray(inputs) ? inputs.includes("image") : null;
 }
 
-/** Normalizes an OpenAI-style (`data`) or Gemini-style (`models`) listing into ModelInfo. */
 /** The first plausible token count among the fields different listings use; null when none carries one. */
 function tokenCount(...values: unknown[]): number | null {
   for (const v of values) {
@@ -294,13 +302,16 @@ function tokenCount(...values: unknown[]): number | null {
   return null;
 }
 
-export function parseModelList(raw: unknown): ModelInfo[] {
+/** Normalize one page, keeping the first listing of each id across pages. */
+export function parseModelList(raw: unknown, seen = new Set<string>(), limit = Infinity): ModelInfo[] {
   const list = isObj(raw) ? (Array.isArray(raw.data) ? raw.data : Array.isArray(raw.models) ? raw.models : []) : [];
   const out: ModelInfo[] = [];
   for (const item of list) {
+    if (seen.size >= limit) break;
     if (!isObj(item)) continue;
     const id = typeof item.id === "string" ? item.id : typeof item.name === "string" ? item.name.replace(/^models\//, "") : null;
-    if (!id) continue;
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
     const status = typeof item.status === "string" ? item.status.toLowerCase() : "";
     out.push({
       id,
@@ -320,7 +331,7 @@ export function parseModelList(raw: unknown): ModelInfo[] {
       ),
       beta: ["beta", "alpha", "preview"].includes(status),
       apis: isObj(item.api) ? Object.keys(item.api) : [],
-      meta: listingMeta(item),
+      meta: listingMeta(item, id),
       vision: listingVision(item),
     });
   }
@@ -342,8 +353,8 @@ export function rankCandidates(candidates: FallbackCandidate[], allowTraining: b
   const native = (c: FallbackCandidate) => (c.model.apis.length === 0 || c.model.apis.includes(NATIVE_API[c.provider.protocol]) ? 0 : 1);
   return candidates
     .map((c, index) => ({ c, index }))
-    // A model whose name says it is for speech, images or embeddings is not a stand-in for chat (DU-98).
-    .filter(({ c }) => c.model.free === true && (c.model.type === null || c.model.type === "chat") && c.model.tools !== false && mediaKindOf(c.model.id) === null)
+    .filter(({ c }) => c.model.free === true && (c.model.type === null || c.model.type === "chat") && c.model.tools !== false
+      && (c.model.meta?.kind ?? mediaKindOf(c.model.id) ?? "chat") === "chat")
     .filter(({ c }) => allowTraining || c.model.training === false)
     .sort(
       (a, b) =>

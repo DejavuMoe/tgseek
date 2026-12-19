@@ -326,6 +326,6 @@ export const anthropicAdapter: ProtocolAdapter = {
 
   modelsUrl(provider: Provider): string {
     if (/\/inference\/go(\/|$)/.test(provider.baseUrl)) return openAiAdapter.modelsUrl(provider);
-    return joinUrl(provider.baseUrl, "v1/models");
+    return joinUrl(provider.baseUrl, "v1/models?limit=1000");
   },
 };
