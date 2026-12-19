@@ -11,6 +11,7 @@ import { SecretsVault } from "../src/secrets/vault";
 import { ToolExecutor } from "../src/tools/executor";
 import { WebAdminServer, type WebAdminDeps } from "../src/web-admin";
 import { EN, ZH } from "../web-admin/src/lib/i18n";
+import { confinementRoute } from "../web-admin/src/lib/mcp-network";
 import { HashGuard, HISTORY_INDEX, type HistoryLike } from "../web-admin/src/lib/unsaved";
 import { freshRepos, GROUP_ID, GROUP_SCOPE, INSTANCE, PLATFORM, silentLog, TEST_KEY, TEST_KEYS } from "./helpers";
 
@@ -342,7 +343,7 @@ describe("V23-4 console wording", () => {
   const KEYS = [
     "mcp.toolsAsk", "mcp.tool.ask", "mcp.tool.askBadge", "mcp.tool.askTip", "mcp.tool.askNote", "mcp.tool.askCovers",
     "mcp.tool.ask.destructiveTitle", "mcp.tool.ask.destructiveBody", "mcp.tool.ask.onToast", "mcp.tool.ask.offToast",
-    "mcp.confined", "mcp.confinedNet", "mcp.confinedTip", "mcp.unconfined", "mcp.unconfinedTip", "mcp.net.proxy", "mcp.net.direct", "mcp.net.offline",
+    "mcp.confined", "mcp.confinedNet", "mcp.confinedTip", "mcp.unconfined", "mcp.unconfinedTip", "mcp.net.proxy", "mcp.net.direct", "mcp.net.offline", "mcp.net.other",
     "conv.modRequests", "conv.modRequestsHint", "eff.notGranted",
     "auto.section.approvals", "appr.hint", "appr.waiting", "appr.notice", "appr.view", "appr.kind.mcp_tool", "appr.kind.mod_action",
     "appr.col.request", "appr.col.scope", "appr.col.requester", "appr.col.left", "appr.cancel", "appr.cancelling", "appr.cancelTitle",
@@ -376,6 +377,25 @@ describe("V23-4 console wording", () => {
       const text = readFileSync(join(root, file), "utf8");
       expect(text.includes("{@html"), file).toBe(false);
       expect(/[\u3400-\u9fff]/.test(text), file).toBe(false);
+    }
+  });
+
+  test("a confined server's network is named from four words: never the forwarder's port, never an unknown value as it came", () => {
+    // What `StdioTransport.network` reports: `direct`, `offline` or `proxy:<port>`.
+    expect(confinementRoute("proxy:41234")).toBe("proxy");
+    expect(confinementRoute("proxy:1")).toBe("proxy");
+    expect(confinementRoute("proxy")).toBe("proxy");
+    expect(confinementRoute("direct")).toBe("direct");
+    expect(confinementRoute("offline")).toBe("offline");
+    for (const unknown of ["tunnel:9", "PROXY:41234", "proxy-41234", " direct", "http://127.0.0.1:41234", "<b>direct</b>", "constructor", "__proto__"]) {
+      expect(confinementRoute(unknown), unknown).toBe("other");
+    }
+    // The view words only that result, through a table of fixed keys.
+    const view = readFileSync(join(import.meta.dir, "../web-admin/src/views/extensions/McpTab.svelte"), "utf8");
+    expect(view).toContain("t(NETWORK[confinementRoute(network)])");
+    for (const key of ["mcp.net.proxy", "mcp.net.direct", "mcp.net.offline", "mcp.net.other"]) {
+      expect(zh[key], key).not.toMatch(/\d|\{/);
+      expect(en[key], key).not.toMatch(/\d|\{/);
     }
   });
 });
