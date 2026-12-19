@@ -24,8 +24,8 @@
   } from "../lib/types";
   import { confirmAction, toast } from "../lib/ui.svelte";
   import {
-    BASE_MODEL_KINDS, fitsSlot, ISOLATED_MODEL_KINDS, isMultimodalSlot, kindUncertain, MODEL_KINDS, modelKindBadge, modelKindLabel, MULTIMODAL_SLOT_ORDER, OPTIONAL_TEXT_SLOTS,
-    protocolLabel, proxyModeLabel, slotHint, slotLabel, slotModelKind, slotNameLabel, SLOT_ORDER, usageErrorClassLabel,
+    BASE_MODEL_KINDS, fitsSlot, ISOLATED_MODEL_KINDS, isEndpointSlot, isMultimodalSlot, kindUncertain, MODEL_KINDS, modelKindBadge, modelKindLabel, OPTIONAL_TEXT_SLOTS,
+    protocolLabel, proxyModeLabel, servesDecisions, slotHint, slotLabel, slotModelKind, slotNameLabel, SLOT_ROWS, usageErrorClassLabel,
   } from "./labels";
   import ModelDrawer from "./models/ModelDrawer.svelte";
   import ProviderDrawer from "./models/ProviderDrawer.svelte";
@@ -182,9 +182,14 @@
   void load();
   $effect(() => () => { poller.stop(); guard.cancel(); catalogGuard.cancel(); });
 
-  const slotRows = $derived([...SLOT_ORDER, ...MULTIMODAL_SLOT_ORDER].map((name) => ({ name, slot: slots.find((s) => s.slot === name) ?? null })));
+  const slotRows = $derived(SLOT_ROWS.map((name) => ({ name, slot: slots.find((s) => s.slot === name) ?? null })));
   /** A slot that may stay empty: the row says so with a marker instead of a prefix in its hint. */
-  const optionalSlot = (name: SlotName) => isMultimodalSlot(name) || OPTIONAL_TEXT_SLOTS.includes(name);
+  const optionalSlot = (name: SlotName) => isEndpointSlot(name) || OPTIONAL_TEXT_SLOTS.includes(name);
+  /** The decision slot holds a model of a provider without a Decisions endpoint: nothing asks it, the text slots keep deciding. */
+  const decisionIdle = (slot: Slot) => {
+    const protocol = providers.find((p) => p.id === slot.providerId)?.protocol;
+    return slot.slot === "decision" && protocol !== undefined && !servesDecisions(protocol);
+  };
   /**
    * The slot answering for `name` when that is another slot (a stand-in); null when it answers itself, nothing
    * answers, or the service did not say. `undefined` in `serving` means "not reported", `null` "nobody".
@@ -250,7 +255,7 @@
   const restingOf = (providerId: string) => restingKeys.find((c) => c.providerId === providerId) ?? null;
   const hasCooling = $derived(cooling.length > 0 || restingKeys.length > 0);
   const probing = $derived(Boolean(overview?.fallback?.refreshing));
-  const stepName = (name: string) => (name === "basic_inference" ? t("probe.step.basic_inference") : name === "tool_calling" ? t("probe.step.tool_calling") : isMultimodalSlot(name as SlotName) ? slotLabel(name as SlotName) : name);
+  const stepName = (name: string) => (name === "basic_inference" ? t("probe.step.basic_inference") : name === "tool_calling" ? t("probe.step.tool_calling") : isEndpointSlot(name as SlotName) ? slotLabel(name as SlotName) : name);
   const routeOf = (provider: Provider) => routing?.providers[provider.id] ?? "inherit";
   const slotsUsing = (providerId: string) => slots
     .filter((slot) => slot.providerId === providerId || (slot.fallbacks ?? []).some((f) => f.providerId === providerId))
@@ -274,7 +279,7 @@
     const free = (ref: ModelRef) => !coolingOf(ref.providerId, ref.modelId) && !providerOff(ref.providerId);
     const own = (slot.fallbacks ?? []).find(free);
     const shared = overview?.fallback;
-    if (own || isMultimodalSlot(slot.slot) || !shared || shared.mode === "off") return own ?? null;
+    if (own || isEndpointSlot(slot.slot) || !shared || shared.mode === "off") return own ?? null;
     const chain = [...(shared.providerId && shared.modelId ? [{ providerId: shared.providerId, modelId: shared.modelId }] : []), ...shared.backups];
     return chain.find(free) ?? null;
   };
@@ -621,7 +626,7 @@
         <tbody>
           {#each slotRows as row (row.name)}
             {@const s = row.slot}
-            {@const multimodal = isMultimodalSlot(row.name)}
+            {@const ownEndpoint = isEndpointSlot(row.name)}
             <tr>
               <td class="cell-nowrap"><div class="cell"><span class="cell-title">{slotLabel(row.name)}{#if optionalSlot(row.name)}<Badge outline>{t("common.optional")}</Badge>{/if}</span><span class="cell-sub">{slotHint(row.name)}</span></div></td>
               {#if s}
@@ -629,10 +634,11 @@
                   <div class="cell">
                     <ModelName provider={s.providerId} model={s.modelId} strong />
                     <span class="cell-sub">
-                      <span title={s.effectiveProtocol}>{s.effectiveProtocol ? protocolLabel(s.effectiveProtocol, multimodal) : "—"}</span>
-                      {#if !multimodal}<span>{s.supportsVision ? t("slots.vision") : t("slots.textOnly")}</span>{/if}
+                      <span title={s.effectiveProtocol}>{s.effectiveProtocol ? protocolLabel(s.effectiveProtocol, ownEndpoint) : "—"}</span>
+                      {#if !ownEndpoint}<span>{s.supportsVision ? t("slots.vision") : t("slots.textOnly")}</span>{/if}
                     </span>
                     {#if providerOff(s.providerId)}<span><Badge tone="warn" dot>{t("slots.providerOff")}</Badge></span>{/if}
+                    {#if decisionIdle(s)}<span><Badge tone="warn" dot title={t("sdrawer.decisionProtocol", { id: s.providerId })}>{t("slots.decisionIdle")}</Badge></span>{/if}
                     {#if slotKindProblem(row.name, s.providerId, s.modelId)}{@const kind = slotKindProblem(row.name, s.providerId, s.modelId)!}
                       <span><Badge tone="warn" dot title={t("slots.wrongKindTip", { wanted: modelKindLabel(slotModelKind(row.name)) })}>{t("slots.wrongKind", { kind: modelKindLabel(kind) })}</Badge></span>
                     {/if}
@@ -657,7 +663,7 @@
                 </td>
                 <td class="cell-nowrap">
                   <div class="cell">
-                    {#if !multimodal || row.name === "stt"}
+                    {#if !ownEndpoint || row.name === "stt"}
                       <span class="tnum">{t("slots.temp", { v: s.temperature })}</span>
                       <span class="cell-sub tnum">{t("slots.limits", { tokens: compact(s.maxTokens), timeout: ms(s.timeoutMs) })}</span>
                     {:else}
@@ -680,6 +686,8 @@
                       {@const model = slots.find((item) => item.slot === by)}
                       <span class="fg-2">{t("slots.servedBy", { slot: slotLabel(by) })}</span>
                       {#if model}<span class="cell-sub"><ModelName provider={model.providerId} model={model.modelId} /></span>{/if}
+                    {:else if row.name === "decision"}
+                      <span class="fg-2">{t("slots.decisionStandIn")}</span>
                     {:else if unserved(row.name)}
                       <span class="fg-2">{t("slots.notSet")}</span>
                     {:else}

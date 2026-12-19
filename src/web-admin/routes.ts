@@ -26,7 +26,8 @@ import type { ApprovalKind } from "../agent/approvals";
 import { chatBudget, CONTEXT_BUDGET_PRESETS, DEFAULT_CONTEXT_BUDGET } from "../agent/context";
 import { SPAM_REVIEW_MODES, ENGAGEMENT_MODES, FOLLOWUP_WINDOW_MAX_SEC, FOLLOWUP_WINDOW_MIN_SEC, SELF_DELETE_LIMIT_MIN, BUSY_MODES, SELF_MUTE_LIMIT_SEC, STREAMING_MODES, VOICE_REPLY_MODES, type ChatConfig } from "../db/repo/settings";
 import type { BudgetService } from "../llm/budget";
-import { catalogStatus, kindMismatch, mediaKindOf, modelCapabilities, refreshModelCatalog, resetCatalogOverlay, slotKind } from "../llm/model-catalog";
+import { DecisionClient } from "../llm/decisions";
+import { catalogStatus, kindMismatch, mediaKindOf, modelCapabilities, modelSnapshotInfo, refreshModelCatalog, resetCatalogOverlay, slotKind } from "../llm/model-catalog";
 import type { ActionTokenStore } from "../format/action-tokens";
 import { ChannelDriverError, type ChannelDriverRegistry } from "../channels/drivers";
 import { type ChannelManager, withLiveChannelStates } from "../channels/manager";
@@ -975,7 +976,8 @@ export async function handleAdminApi(req: Request, url: URL, deps: WebAdminDeps)
 
 /** The name of each model kind in an API error (DU-98). */
 const KIND_NAMES = {
-  chat: "api.kind.chat", embedding: "api.kind.embedding", stt: "api.kind.stt", tts: "api.kind.tts", image: "api.kind.image",
+  chat: "api.kind.chat", decision: "api.kind.decision", embedding: "api.kind.embedding", stt: "api.kind.stt", tts: "api.kind.tts",
+  image: "api.kind.image", music: "api.kind.music", video: "api.kind.video", realtime: "api.kind.realtime", moderation: "api.kind.moderation",
 } as const satisfies Record<ModelKind, string>;
 
 // ---- v0.6.24 V24-3: a provider's own model listing, batch import and removal, the batch health check ----
@@ -990,49 +992,47 @@ const PROBE_BATCH_CONCURRENCY = 3;
 const PROBE_BATCH_TIMEOUT_MS = 45_000;
 /** The whole check ends here, inside the 150 s a slow route is given (`SLOW_ROUTES`): what is not done by then says `timeout`. */
 const PROBE_BATCH_DEADLINE_MS = 140_000;
+/** How long the provider's listing may take when a presence check needs it; never past the batch's own end. */
+const PROBE_LISTING_TIMEOUT_MS = 15_000;
+/** How long one test of a decision model may take: what the decision slot itself waits by default. */
+const DECISION_PROBE_TIMEOUT_MS = SLOT_DEFAULTS.decision.timeoutMs;
 /** A window below this is not a chat model's (an embedding model's input limit): it is listed, never stored. */
 const MIN_STORED_WINDOW = 1_000;
 
-/**
- * Every kind a listing is labelled with. A row stores the kinds of `MODEL_KINDS`; a kind beyond those is still told
- * apart here, so the console can say what a model is for, and is stored as soon as `MODEL_KINDS` carries it.
- */
-const LISTED_KINDS: readonly string[] = [...new Set<string>([...MODEL_KINDS, "chat", "decision", "embedding", "stt", "tts", "image", "music", "video", "realtime", "moderation"])];
-const storableKind = (kind: string | null | undefined): ModelKind | null =>
-  kind && (MODEL_KINDS as readonly string[]).includes(kind) ? (kind as ModelKind) : null;
+const isModelKind = (value: string): value is ModelKind => (MODEL_KINDS as readonly string[]).includes(value);
 /** Kinds whose live test produces or reads media and is billed for it: tested live only when the operator asks. */
-const EXPENSIVE_KINDS: readonly string[] = ["image", "music", "video", "tts", "stt"];
+const EXPENSIVE_KINDS: readonly ModelKind[] = ["image", "music", "video", "tts", "stt"];
 /** Kinds no slot serves and no test here reaches. */
-const UNTESTED_KINDS: readonly string[] = ["realtime", "moderation"];
+const UNTESTED_KINDS: readonly ModelKind[] = ["realtime", "moderation"];
 /** What some listings call a kind (`type`), beside the kind names themselves. */
-const TYPE_KINDS: Readonly<Record<string, string>> = {
+const TYPE_KINDS: Readonly<Record<string, ModelKind>> = {
   embeddings: "embedding", transcribe: "stt", transcription: "stt", "speech-to-text": "stt", "text-to-speech": "tts",
   images: "image", "image-generation": "image", "text-to-image": "image", "text-to-video": "video", "video-generation": "video",
 };
 
-/** A kind beyond the ones `mediaKindOf` reads from a name; null when the name says none of them. */
-function extendedKindOf(modelId: string): string | null {
+/** A video or music model that `mediaKindOf` does not know by name; null when the name says neither. */
+function extendedKindOf(modelId: string): ModelKind | null {
   const id = modelId.toLowerCase();
-  if (/(?:^|[^a-z])realtime(?:[^a-z]|$)/.test(id)) return "realtime";
-  if (/moderation/.test(id)) return "moderation";
-  if (/(?:^|[^a-z])(?:sora|veo|kling)(?:[^a-z]|$)|text-?to-?video|video-generation|(?:^|[^a-z0-9])[ti]2v(?:[^a-z0-9]|$)/.test(id)) return "video";
-  if (/(?:^|[^a-z])(?:music|musicgen|lyria|suno)(?:[^a-z]|$)|text-?to-?music/.test(id)) return "music";
+  if (/(?:^|[^a-z])kling(?:[^a-z]|$)|text-?to-?video|video-generation|(?:^|[^a-z0-9])[ti]2v(?:[^a-z0-9]|$)/.test(id)) return "video";
+  if (/(?:^|[^a-z])(?:music|musicgen|suno)(?:[^a-z]|$)|text-?to-?music/.test(id)) return "music";
   return null;
 }
 
 /**
- * What a model is for, as the console labels it: the operator's word, else what the listing calls it, else its name,
- * else a chat model. `kindKnown` is false only for that last assumption.
+ * What a model is for, as the console labels it: the operator's word, else what the listing says (its own kind, then
+ * what it calls the model), else its name, else a chat model. `kindKnown` is false only for that last assumption.
  */
 function listedKind(
   provider: { id: string; protocol: string },
   modelId: string,
   row?: Parameters<typeof modelCapabilities>[2],
-  listingType?: string | null,
-): { kind: string; kindKnown: boolean } {
+  listing?: { type?: string | null; kind?: ModelKind | null },
+): { kind: ModelKind; kindKnown: boolean } {
   if (row?.kind) return { kind: row.kind, kindKnown: true };
-  const said = listingType?.trim().toLowerCase() ?? "";
-  const typed = Object.hasOwn(TYPE_KINDS, said) ? TYPE_KINDS[said]! : LISTED_KINDS.includes(said) ? said : null;
+  // The listing's own word about its methods (a Gemini model that answers chats though its name says embeddings).
+  if (listing?.kind) return { kind: listing.kind, kindKnown: true };
+  const said = listing?.type?.trim().toLowerCase() ?? "";
+  const typed = Object.hasOwn(TYPE_KINDS, said) ? TYPE_KINDS[said]! : isModelKind(said) ? said : null;
   // A listing that files everything under "chat" does not outweigh a name that says speech or images.
   if (typed && typed !== "chat") return { kind: typed, kindKnown: true };
   const caps = modelCapabilities(provider, modelId, row);
@@ -1043,20 +1043,54 @@ function listedKind(
 }
 
 /**
- * A dated snapshot and the model it is a snapshot of: `gpt-5.1-2025-11-13`, `claude-3-5-sonnet-20241022`,
- * `tts-1-hd-1106`, `claude-3-5-sonnet@20240620`. `snapshotTag` is null for a name that ends in no date.
+ * One real request to a provider's Decisions endpoint with this model: a single yes-or-no question about a fixed
+ * sentence. Nothing stands in for it here: an endpoint that is missing, refuses or answers badly is a failed test.
+ * The provider's own answer is never passed on, only its status.
  */
-function snapshotOf(modelId: string): { baseId: string; snapshotTag: string | null } {
-  const day = (month: string, date: string) => Number(month) >= 1 && Number(month) <= 12 && Number(date) >= 1 && Number(date) <= 31;
-  const year = (value: string) => Number(value) >= 2015 && Number(value) <= 2099;
-  const full = /^(.+?)(?:@(\d{4})(\d{2})(\d{2})|-(\d{4})-(\d{2})-(\d{2})|-(\d{4})(\d{2})(\d{2}))$/.exec(modelId);
-  if (full) {
-    const [y, m, d] = full[2] ? [full[2], full[3]!, full[4]!] : full[5] ? [full[5], full[6]!, full[7]!] : [full[8]!, full[9]!, full[10]!];
-    if (year(y) && day(m, d)) return { baseId: full[1]!, snapshotTag: modelId.slice(full[1]!.length + 1) };
+async function probeDecision(
+  provider: Provider,
+  modelId: string,
+  opts: { timeoutMs: number; signal?: AbortSignal; locale: Locale; price?: { priceIn: number | null; priceCached: number | null }; record?: Repos["usage"]["record"] },
+): Promise<{ ok: boolean; latencyMs: number; detail?: string }> {
+  const started = performance.now();
+  const took = () => Math.round(performance.now() - started);
+  if (provider.protocol !== "openai" && provider.protocol !== "openai-responses") {
+    return { ok: false, latencyMs: 0, detail: t(opts.locale, "api.providers.decisionProtocol") };
   }
-  const short = /^(.+)-(\d{2})(\d{2})$/.exec(modelId);
-  if (short && day(short[2]!, short[3]!)) return { baseId: short[1]!, snapshotTag: short[2]! + short[3]! };
-  return { baseId: modelId, snapshotTag: null };
+  let status: number | undefined;
+  let unreachable = false;
+  const client = new DecisionClient({
+    // A probe has no stand-in: the structured fallback is refused below and never reaches a chat model.
+    llm: { generate: async () => { throw new LlmError("Decision probe has no fallback"); } },
+    // Like the test of a chat model, this asks a provider that is switched off too.
+    resolveTarget: () => ({ provider: { ...provider, enabled: true }, modelId, timeoutMs: opts.timeoutMs, ...opts.price }),
+    fetch: async (url, init) => {
+      try {
+        const response = await fetch(url, init);
+        status = response.status;
+        return response;
+      } catch (err) {
+        unreachable = true;
+        throw err;
+      }
+    },
+    recordUsage: opts.record,
+  });
+  try {
+    const result = await client.decide({
+      input: "The sky is blue on a clear day.",
+      questions: [{ type: "predicate", name: "probe", instructions: "Is the text about the sky?" }],
+      purpose: "probe",
+      signal: opts.signal,
+    }, () => false);
+    if (result.engine === "decisions_api") return { ok: true, latencyMs: took() };
+  } catch (err) {
+    if (!(err instanceof LlmError)) throw err;
+  }
+  const detail = unreachable ? t(opts.locale, "api.providers.decisionUnreachable")
+    : status !== undefined && (status < 200 || status >= 300) ? t(opts.locale, "api.providers.decisionStatus", { status })
+    : t(opts.locale, "api.providers.decisionNoAnswer");
+  return { ok: false, latencyMs: took(), detail };
 }
 
 const uniqueIds = (ids: readonly string[]) => new Set(ids).size === ids.length;
@@ -1067,13 +1101,16 @@ const listedPrice = z.number().min(0).max(100_000).nullable().optional();
 const batchModelInput = z.strictObject({
   modelId: z.string().trim().min(1).max(128),
   displayName: z.string().trim().max(128).optional(),
-  kind: z.string().trim().toLowerCase().refine((value) => LISTED_KINDS.includes(value)).nullable().optional(),
+  kind: z.enum(MODEL_KINDS).nullable().optional(),
   supportsVision: listedFlag,
   contextWindow: listedWindow,
   maxOutputTokens: z.number().int().min(1).max(10_000_000).nullable().optional(),
   meta: z.strictObject({
     supportsTools: listedFlag, supportsStreaming: listedFlag, supportsDocuments: listedFlag, supportsReasoning: listedFlag,
     supportsJsonSchema: listedFlag, nativeSearch: listedFlag, priceIn: listedPrice, priceOut: listedPrice, priceCached: listedPrice,
+    // A listing may state these itself (a Gemini listing names the kind from the model's methods): they are what
+    // `ModelInfo.meta` carries, so the picker can send a listed model back as it came.
+    kind: z.enum(MODEL_KINDS).nullable().optional(), pricePerMChars: listedPrice,
   }).optional(),
   /** `provider` (the default): read from the listing, so it never replaces what the row already states. */
   metaSource: z.enum(["manual", "provider"]).optional(),
@@ -1088,7 +1125,7 @@ const modelIdsInput = (max: number) => z.strictObject({
 /** One model of the batch health check. `reason` is a code the console words; `detail` is the provider's own answer, masked. */
 interface BatchProbeResult {
   modelId: string;
-  kind: string;
+  kind: ModelKind;
   ok: boolean;
   /** `live`: a real request; `presence`: no request that is billed; `unsupported`: nothing here tests this kind. */
   mode: "live" | "presence" | "unsupported";
@@ -1928,7 +1965,18 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       // A kind the operator stated wins over the name (DU-98).
       const stated = repos.providers.getModel(id, modelId)?.kind ?? null;
       const named = stated ? (stated === "chat" ? null : stated) : mediaKindOf(modelId);
-      const kind = MULTIMODAL_SLOTS.find(uses) ?? (TEXT_MODEL_SLOTS.some(uses) ? null : named);
+      const kind = uses("decision") ? "decision" : MULTIMODAL_SLOTS.find(uses) ?? (TEXT_MODEL_SLOTS.some(uses) ? null : named);
+      if (kind === "decision") {
+        // A decision model is asked on the Decisions endpoint, with its own model: the live slot is not involved.
+        const provider = found(repos.providers.get(id));
+        const caps = modelCapabilities(provider, modelId, repos.providers.getModel(id, modelId));
+        const answer = await probeDecision(provider, modelId, {
+          timeoutMs: DECISION_PROBE_TIMEOUT_MS, signal: req.signal, locale,
+          price: { priceIn: caps.priceIn, priceCached: caps.priceCached }, record: (event) => repos.usage.record(event),
+        });
+        if (answer.ok) llm.clearCooldown(id);
+        return json({ ok: answer.ok, kind, steps: [{ name: kind, ok: answer.ok, latencyMs: answer.latencyMs, ...(answer.detail ? { detail: redact(answer.detail).slice(0, 300) } : {}) }] });
+      }
       if (kind && deps.multimodal) {
         const started = performance.now();
         try {
@@ -1962,8 +2010,10 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       repos.db.transaction(() => {
         for (const item of input.models) {
           const existing = repos.providers.getModel(id, item.modelId);
-          const kind = storableKind(item.kind);
-          const meta: Partial<ModelMeta> = { ...item.meta, ...(kind ? { kind } : {}) };
+          // The picker's label, else what the listing's own meta says. A kind nobody stated is left unset.
+          const { kind: metaKind, ...stated } = item.meta ?? {};
+          const kind = item.kind ?? metaKind ?? null;
+          const meta: Partial<ModelMeta> = { ...stated, ...(kind ? { kind } : {}) };
           const contextWindow = item.contextWindow != null && item.contextWindow >= MIN_STORED_WINDOW ? item.contextWindow : undefined;
           const maxOutputTokens = item.maxOutputTokens ?? undefined;
           const source = item.metaSource ?? "provider";
@@ -2024,19 +2074,21 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       if (deleted.length) llm.clearCooldown(id);
       return json({ deleted, skippedInUse });
     }
-    // V24-3 (decision 2A): a health check of several models, three at a time. A text or embedding model gets one
-    // real request. A model whose test would generate or read media is only checked for presence (the provider is
-    // on and lists it) unless the operator asked for the billed test too.
+    // V24-3 (decision 2A): a health check of several models, three at a time. A text, embedding or decision model
+    // gets one real request. A model whose test would generate or read media is only checked for presence (the
+    // provider is on and lists it) unless the operator asked for the billed test too.
     if (id && action === "models" && extra === "probe-batch" && method === "POST") {
       const provider = found(repos.providers.get(id));
       const { modelIds, includeExpensive } = await read(req, modelIdsInput(PROBE_BATCH_MAX).extend({ includeExpensive: z.boolean().optional() }));
       const masked = (err: unknown) => redact(errorText(err, locale)).slice(0, 300);
       const deadline = Date.now() + PROBE_BATCH_DEADLINE_MS;
+      const deadlineSignal = AbortSignal.timeout(PROBE_BATCH_DEADLINE_MS);
       /** The provider's listing, asked once for the whole batch and only when a presence check needs it. */
       let listing: Promise<{ ids: Set<string> | null; error?: string }> | undefined;
       const listed = () => (listing ??= (async () => {
         try {
-          const signal = AbortSignal.any([req.signal, AbortSignal.timeout(15_000)]);
+          // Never past the batch's own end, however late the first presence check asks for it.
+          const signal = AbortSignal.any([req.signal, deadlineSignal, AbortSignal.timeout(PROBE_LISTING_TIMEOUT_MS)]);
           const ids = llm.listModelInfo ? (await llm.listModelInfo(provider, signal)).map((m) => m.id) : llm.listModels ? await llm.listModels(provider, signal) : null;
           // An empty listing proves nothing about one model.
           return { ids: ids?.length ? new Set(ids) : null };
@@ -2065,9 +2117,9 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
           return ids.has(modelId) ? answer(true, note) : answer(false, "not_listed");
         };
         const media = deps.multimodal ? MULTIMODAL_SLOTS.find((slot) => slot === kind) : undefined;
-        const text = kind === "chat" || (TEXT_MODEL_SLOTS as readonly string[]).includes(kind);
-        // No test of this kind exists here (music, video, a kind no slot takes yet): its presence is what can be said.
-        const untested = !media && !text;
+        const decision = kind === "decision";
+        // No test of this kind exists here (music, video): its presence is what can be said.
+        const untested = !media && !decision && kind !== "chat";
         const left = Math.min(PROBE_BATCH_TIMEOUT_MS, deadline - Date.now());
         if (left <= 0) return { modelId, kind, ok: false, mode: billed || untested ? "presence" : "live", latencyMs: 0, reason: "timeout" };
         if (billed) return presence();
@@ -2079,6 +2131,15 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
             const signal = AbortSignal.any([req.signal, AbortSignal.timeout(left)]);
             const { latencyMs } = await deps.multimodal!.probe(media, signal, { providerId: id, modelId });
             return { modelId, kind, ok: true, mode: "live", latencyMs };
+          }
+          if (decision) {
+            // A decision model answers on its own endpoint: a chat request says nothing about it.
+            const caps = modelCapabilities(provider, modelId, row);
+            const answer = await probeDecision(provider, modelId, {
+              timeoutMs: Math.min(DECISION_PROBE_TIMEOUT_MS, left), signal: AbortSignal.any([req.signal, AbortSignal.timeout(left)]), locale,
+              price: { priceIn: caps.priceIn, priceCached: caps.priceCached }, record: (event) => repos.usage.record(event),
+            });
+            return { modelId, kind, ok: answer.ok, mode: "live", latencyMs: answer.latencyMs, ...(answer.detail ? { detail: redact(answer.detail).slice(0, 300) } : {}) };
           }
           const report = await llm.probe(id, modelId, { timeoutMs: Math.min(20_000, left) });
           const failed = report.steps.find((step) => !step.ok);
@@ -2114,21 +2175,22 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         };
         /** One listed model, labelled for the picker. `visionStated`: the listing itself said whether it reads images. */
         const describe = (m: { id: string; type?: string | null; vision?: boolean | null; contextWindow?: number | null; maxOutputTokens?: number | null; meta?: Partial<ModelMeta> }) => {
-          const { kind, kindKnown } = listedKind(provider, m.id, null, m.type);
+          const { kind, kindKnown } = listedKind(provider, m.id, null, { type: m.type, kind: m.meta?.kind });
           const visionStated = typeof m.vision === "boolean";
           return {
             id: m.id,
             kind,
             kindKnown,
-            // The listing's own word wins. Without it only evidence counts (the catalog, or a name that says so), never
-            // a provider's default: the picker shows the mark only where it is true. A model that is not a text model
-            // reads no images as far as anybody said.
-            supportsVision: visionStated ? m.vision === true : (kind === "chat" || kind === "decision") && modelSupportsVision("", m.id),
+            // The listing's own word wins (`listedVision`). Without it only evidence counts (the catalog, or a name
+            // that says so, for the kind this model is), never a provider's default: the picker shows the mark only
+            // where it is true.
+            supportsVision: modelCapabilities({ id: "", protocol: "" }, m.id, { kind }, m.vision).vision,
             visionStated,
             contextWindow: m.contextWindow ?? null,
             maxOutputTokens: m.maxOutputTokens ?? null,
             ...(m.meta && Object.keys(m.meta).length ? { meta: m.meta } : {}),
-            ...snapshotOf(m.id),
+            // Grouped the way the gateway classifies a dated release (`modelSnapshotInfo`).
+            ...modelSnapshotInfo(m.id),
           };
         };
         let upstream: Array<ReturnType<typeof describe>> = [];
@@ -2216,7 +2278,8 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     if (!id && !action && method === "GET") return json({ slots: repos.providers.listSlots() });
     if (id && !action && method === "PUT") {
       const slot = validate(z.enum(MODEL_SLOTS), id);
-      const input = await read(req, multimodalSlot.safeParse(slot).success ? optionalSlotInput : slotInput);
+      // A speech, image, embedding or decision slot has an endpoint of its own: its generation settings may be left out.
+      const input = await read(req, slot === "decision" || multimodalSlot.safeParse(slot).success ? optionalSlotInput : slotInput);
       found(repos.providers.get(input.providerId));
       for (const backup of input.fallbacks ?? []) found(repos.providers.get(backup.providerId));
       // DU-98: a slot takes only models of its kind (the model's stated kind, else its name). What the slot already

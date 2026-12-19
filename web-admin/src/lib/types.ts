@@ -1,7 +1,8 @@
 export type Protocol = "openai" | "openai-responses" | "anthropic" | "gemini";
 export type MultimodalSlotName = "stt" | "tts" | "image" | "embedding";
 export type TextSlotName = "chat" | "guard" | "digest" | "planner" | "fast" | "agent";
-export type SlotName = TextSlotName | MultimodalSlotName;
+/** `decision`: a model on the Decisions endpoint; while empty, the text slot of whoever asks decides. */
+export type SlotName = TextSlotName | "decision" | MultimodalSlotName;
 export type MemoryCategory = "fact" | "preference" | "rule" | "event";
 
 export interface UsageTotals {
@@ -113,8 +114,8 @@ export interface UpstreamModel {
   /** The listing itself said whether the model reads images. */
   visionStated: boolean;
   contextWindow: number | null; maxOutputTokens: number | null;
-  /** Capabilities and prices the listing states. */
-  meta?: Partial<Pick<ProviderModel, "supportsTools" | "supportsStreaming" | "supportsDocuments" | "supportsReasoning" | "supportsJsonSchema" | "nativeSearch" | "priceIn" | "priceOut" | "priceCached">>;
+  /** Capabilities and prices the listing states, and the kind it names itself (a Gemini listing does); sent back as they came on import. */
+  meta?: Partial<Pick<ProviderModel, "supportsTools" | "supportsStreaming" | "supportsDocuments" | "supportsReasoning" | "supportsJsonSchema" | "nativeSearch" | "priceIn" | "priceOut" | "priceCached" | "kind" | "pricePerMChars">>;
   /** The model a dated snapshot belongs to (its own id when it is none), and the date at the end of its name. */
   baseId: string; snapshotTag: string | null;
 }
