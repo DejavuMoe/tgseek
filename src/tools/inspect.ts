@@ -118,7 +118,13 @@ function runtimeOf(ctx: ToolContext, deps: ContextInspectDeps) {
   const sandbox = deps.sandbox(ctx);
   // Plugins with a tool here, and plugins switched on for this conversation (a command-only or observer plugin has none).
   const enabledPlugins = new Set<string>();
-  for (const row of repos.pluginScopes?.all() ?? []) if (row.enabled && row.scopeKey === ctx.scope.key) enabledPlugins.add(row.pluginId);
+  const { enabledPluginsFor } = ctx.services;
+  if (enabledPluginsFor) {
+    // The host's own answer: active plugins only, with the default-on ones the scope table does not list.
+    for (const id of enabledPluginsFor(ctx.scope.key)) enabledPlugins.add(id);
+  } else {
+    for (const row of repos.pluginScopes?.all() ?? []) if (row.enabled && row.scopeKey === ctx.scope.key) enabledPlugins.add(row.pluginId);
+  }
   for (const spec of deps.executor.visibleSpecs(ctx)) {
     const group = toolGroupOf(spec);
     if (group.startsWith("plugin:")) enabledPlugins.add(group.slice("plugin:".length));

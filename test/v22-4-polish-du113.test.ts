@@ -1,0 +1,299 @@
+/**
+ * v0.6.22 V22-4: the denial correction for the core group (DU-113) and the v0.6.21 reviewer nits: `context_inspect`
+ * reads the host's active plugins, a plugin media backend needs a trusted conversation, and a failed background task
+ * never reports back an empty message.
+ */
+import { afterEach, describe, expect, test } from "bun:test";
+import { z } from "zod";
+import { BackgroundTaskManager } from "../src/agent/background";
+import { setDefaultLocale } from "../src/i18n";
+import { LlmRegistry } from "../src/llm/registry";
+import { MultimodalClient } from "../src/llm/multimodal";
+import type { PluginMediaBackend } from "../src/llm/plugin-media";
+import type { LlmClient } from "../src/llm/types";
+import { PrivacyGuard } from "../src/privacy";
+import { SLOT_DEFAULTS } from "../src/config";
+import { scopeFromKey, type Capability } from "../src/scope";
+import { createToolExecutor } from "../src/tools";
+import { ToolExecutor } from "../src/tools/executor";
+import { JOB_FINISH_TOOL } from "../src/tools/job-finish";
+import { createContextInspectTool } from "../src/tools/inspect";
+import { defineTool, ToolError, type ToolContext, type ToolServices } from "../src/tools/types";
+import { freshRepos, GROUP_ID, GROUP_SCOPE, groupScope, makePort, makeServices, OWNER_ID, silentLog, toolCtx } from "./helpers";
+
+const cleanup: Array<() => unknown> = [];
+afterEach(async () => {
+  while (cleanup.length) await cleanup.pop()!();
+  setDefaultLocale("zh-CN");
+});
+
+// ---------------------------------------------------------------------------
+// DU-113: the core group
+// ---------------------------------------------------------------------------
+
+const stub = (name: string, anyOf: readonly Capability[] = ["chat"]) =>
+  defineTool({ name, description: name, schema: z.object({}), anyOf, scopes: ["dm", "chat", "channel"], readOnly: true, execute: async () => ({}) });
+
+const CORE_TOOLS = ["web_search", "memory_search", "memory_save", "context_inspect", "kb_search", "chat_history_search"];
+
+function denialWorld(names: readonly string[] = CORE_TOOLS, withheld: readonly string[] = []) {
+  const executor = new ToolExecutor([...names.map((name) => stub(name)), ...withheld.map((name) => stub(name, ["mod"]))], silentLog);
+  const ctx = {
+    caller: { id: "7", displayName: "u7", caps: new Set<Capability>(["chat"]), isOwner: false },
+    scope: scopeFromKey(GROUP_SCOPE),
+    chatTitle: "",
+    isOwnerDm: false,
+    services: {} as ToolServices,
+    log: silentLog,
+  } satisfies ToolContext;
+  return { executor, ctx };
+}
+
+/** The correction both runner shapes give: with and without a lane (a lane defers large tool sets; these are small). */
+function corrections(w: ReturnType<typeof denialWorld>, reply: string, request: string, called: string[] = []) {
+  const plain = w.executor.runner(w.ctx).correctDenial!(reply, request, new Set(called));
+  const lane = w.executor.runner(w.ctx, undefined, { lane: `du113-${Math.random()}` }).correctDenial!(reply, request, new Set(called));
+  expect(lane?.tools ?? null).toEqual(plain?.tools ?? null);
+  return plain;
+}
+
+describe("DU-113: a reply that denies a core tool the caller is offered goes back once", () => {
+  test("web search: English and Chinese claims name web_search", () => {
+    const w = denialWorld();
+    for (const reply of [
+      "I don't have web search, so I can't look that up.",
+      "Sorry, I can't search the web from here.",
+      "I'm unable to browse the internet in this conversation.",
+      "我无法联网搜索，所以没法告诉你今天的新闻。",
+      "抱歉，我没有搜索工具可以用。",
+    ]) {
+      const fix = corrections(w, reply, "what happened in the news today?");
+      expect([reply, fix?.tools]).toEqual([reply, ["web_search"]]);
+      expect(fix!.groups).toEqual(["core"]);
+      expect(fix!.notice).toContain("web_search");
+    }
+  });
+
+  test("memory: a claim of having no memory tools or no way to remember names both memory tools", () => {
+    const w = denialWorld();
+    for (const reply of [
+      "I don't have memory tools, so I can't keep that.",
+      "I cannot remember things between conversations.",
+      "I have no persistent memory here.",
+      "我没有记忆功能，无法记住这些。",
+      "我无法记住对话内容。",
+    ]) {
+      const fix = corrections(w, reply, "remember that I like tea");
+      expect([reply, fix?.tools]).toEqual([reply, ["memory_search", "memory_save"]]);
+    }
+  });
+
+  test("self-inspection, the knowledge base and the chat history have their own claims", () => {
+    const w = denialWorld();
+    expect(corrections(w, "I can't check my own capabilities.", "what can you do?")?.tools).toEqual(["context_inspect"]);
+    expect(corrections(w, "I don't know what tools I have available.", "what can you do?")?.tools).toEqual(["context_inspect"]);
+    expect(corrections(w, "我无法检查自己的工具和权限。", "你能做什么？")?.tools).toEqual(["context_inspect"]);
+    expect(corrections(w, "I can't search the knowledge base.", "find the onboarding doc")?.tools).toEqual(["kb_search"]);
+    expect(corrections(w, "我没办法搜索知识库。", "找一下入职文档")?.tools).toEqual(["kb_search"]);
+    expect(corrections(w, "I can't see earlier messages in this chat.", "what did Bob say yesterday?")?.tools).toEqual(["chat_history_search"]);
+    expect(corrections(w, "我没有权限查看聊天记录。", "昨天 Bob 说了什么？")?.tools).toEqual(["chat_history_search"]);
+  });
+
+  test("a claim about a tool the caller is not offered grants nothing and triggers nothing", () => {
+    // web_search is not registered for this caller's lane (unconfigured), and a moderator-only one is withheld.
+    const unconfigured = denialWorld(CORE_TOOLS.filter((name) => name !== "web_search"));
+    expect(corrections(unconfigured, "I don't have web search, so I can't look that up.", "news?")).toBeNull();
+    expect(corrections(unconfigured, "我无法联网搜索。", "新闻？")).toBeNull();
+    const withheld = denialWorld(CORE_TOOLS.filter((name) => name !== "web_search"), ["web_search"]);
+    expect(withheld.executor.visibleNames(withheld.ctx)).not.toContain("web_search");
+    expect(corrections(withheld, "I can't search the web.", "news?")).toBeNull();
+    // A job's frozen tool list is respected too: a tool outside it is not named.
+    const full = denialWorld();
+    const frozen = full.executor.runner(full.ctx, new Set(["memory_save", "memory_search"]));
+    expect(frozen.correctDenial!("I can't search the web.", "news?", new Set())).toBeNull();
+    expect(frozen.correctDenial!("I don't have memory tools.", "remember", new Set())?.tools).toEqual(["memory_search", "memory_save"]);
+  });
+
+  test("a turn that already used a tool of that kind is not corrected for it", () => {
+    const w = denialWorld();
+    expect(corrections(w, "I don't have web search, so I can't look that up.", "news?", ["web_search"])).toBeNull();
+    // Another tool of the kind counts as well: fetching a page showed the model it had the web.
+    const withFetch = denialWorld([...CORE_TOOLS, "web_fetch_clean"]);
+    expect(corrections(withFetch, "I can't search the web.", "news?", ["web_fetch_clean"])).toBeNull();
+    // Only the kind that was used is skipped; another denied kind in the same reply still goes back.
+    const both = corrections(w, "I don't have web search. I also cannot remember things between conversations.", "news?", ["memory_save"]);
+    expect(both?.tools).toEqual(["web_search"]);
+  });
+
+  test("a statement about a result, or an ordinary sentence, is not a denial", () => {
+    const w = denialWorld();
+    for (const reply of [
+      "I searched the web and found no results for that.",
+      "The web search returned nothing useful.",
+      "I searched the knowledge base and found nothing about it.",
+      "I don't have any documents about that in the knowledge base.",
+      "I don't have any memories about that.",
+      "I don't have a memory of that conversation.",
+      "I can't remember the exact date of that event.",
+      "I can't check the permissions of your server from here.",
+      "我搜索了网络，但没有找到结果。",
+      "我没有找到相关的聊天记录。",
+      "Here is the summary you asked for.",
+    ]) {
+      expect([reply, corrections(w, reply, "anything")]).toEqual([reply, null]);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// context_inspect: the host's own answer for enabled plugins
+// ---------------------------------------------------------------------------
+
+function inspectWorld(enabledPluginsFor?: (scopeKey: string) => string[]) {
+  const repos = freshRepos();
+  cleanup.push(() => repos.db.close());
+  const { port } = makePort(repos);
+  const executor = createToolExecutor(silentLog);
+  executor.register(createContextInspectTool({
+    executor,
+    skills: { activeFor: () => [] },
+    sandbox: () => ({ available: false, isOwner: false, networkAllowed: false, timeoutMaxSec: 0, mountEnabled: false }),
+  }));
+  const services = makeServices(repos, port, { tools: executor, ...(enabledPluginsFor ? { enabledPluginsFor } : {}) });
+  const run = async (scopeKey = GROUP_SCOPE) => {
+    const spec = executor.specs().find((s) => s.name === "context_inspect")!;
+    const out = (await spec.execute(spec.schema.parse({ section: "runtime" }), toolCtx(services, { callerId: "2000", scopeKey, isOwner: false }))) as { runtime: { enabledPlugins: string[] } };
+    return out.runtime.enabledPlugins;
+  };
+  return { repos, run };
+}
+
+describe("context_inspect enabledPlugins", () => {
+  test("uses the host's answer for the trusted conversation: no stale rows, default-on plugins included", async () => {
+    const asked: string[] = [];
+    const w = inspectWorld((scopeKey) => {
+      asked.push(scopeKey);
+      return scopeKey === GROUP_SCOPE ? ["default-on-observer", "tool-plugin"] : [];
+    });
+    // A stale row of a plugin that is no longer installed or active, and one switched on elsewhere.
+    w.repos.pluginScopes.set("uninstalled-plugin", GROUP_SCOPE, true, OWNER_ID);
+    w.repos.pluginScopes.set("elsewhere", groupScope("-100999"), true, OWNER_ID);
+    expect(await w.run()).toEqual(["default-on-observer", "tool-plugin"]);
+    expect(asked).toEqual([GROUP_SCOPE]);
+  });
+
+  test("without the host's answer (a minimal setup) the scope table is read as before", async () => {
+    const w = inspectWorld();
+    w.repos.pluginScopes.set("observer-plugin", GROUP_SCOPE, true, OWNER_ID);
+    w.repos.pluginScopes.set("off-plugin", GROUP_SCOPE, false, OWNER_ID);
+    expect(await w.run()).toEqual(["observer-plugin"]);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// MultimodalClient: plugin backends need a trusted conversation
+// ---------------------------------------------------------------------------
+
+const ON = GROUP_SCOPE;
+const OFF = groupScope("-100777");
+const MP3 = Uint8Array.from([0x49, 0x44, 0x33, 3, 0, 0, 0, 0, 0, 0]);
+
+function mediaWorld() {
+  const repos = freshRepos();
+  cleanup.push(() => repos.db.close());
+  let calls = 0;
+  const backend: PluginMediaBackend<"tts"> = {
+    id: "edge", name: "Voice box",
+    enabledIn: (scopeKey) => scopeKey === ON,
+    call: async () => {
+      calls++;
+      return { bytes: MP3, mime: "audio/mpeg", format: "mp3" };
+    },
+  };
+  const llm = new LlmRegistry(repos, silentLog);
+  const multimodal = new MultimodalClient(llm, repos, undefined, {
+    plugins: { get: (kind, id) => (kind === "tts" && id === "voice-box" ? (backend as never) : undefined), list: () => [] },
+    pluginFor: (kind) => (kind === "tts" ? "voice-box" : null),
+  });
+  return { repos, multimodal, calls: () => calls };
+}
+
+describe("MultimodalClient plugin backends", () => {
+  test("a call without a trusted conversation scope is refused and the plugin never runs", async () => {
+    const w = mediaWorld();
+    for (const opts of [{}, { subject: {} }, { subject: { scopeKey: null } }, { subject: { scopeKey: "" } }]) {
+      const err = await w.multimodal.synthesize("hello", opts as never).catch((e: unknown) => e) as ToolError;
+      expect(err).toBeInstanceOf(ToolError);
+      expect(err.msg?.key).toBe("llm.media.providerUnavailable");
+    }
+    expect(w.calls()).toBe(0);
+    const stt = await w.multimodal.transcribe(Uint8Array.from([1, 2, 3]), {}).catch((e: unknown) => e);
+    // No plugin is chosen for stt: the slot is unconfigured and nothing runs.
+    expect(stt).toBeNull();
+    // With a conversation where the plugin is on, the same call works.
+    expect(await w.multimodal.synthesize("hello", { subject: { scopeKey: ON } })).toMatchObject({ mime: "audio/mpeg", extension: "mp3" });
+    expect(w.calls()).toBe(1);
+    // Where it is switched off it is refused.
+    const off = await w.multimodal.synthesize("hello", { subject: { scopeKey: OFF } }).catch((e: unknown) => e) as ToolError;
+    expect(off.msg?.key).toBe("llm.media.providerUnavailable");
+    expect(w.calls()).toBe(1);
+  });
+
+  test("the operator's own connection test of a plugin slot still runs without a conversation", async () => {
+    const w = mediaWorld();
+    expect((await w.multimodal.probe("tts")).ok).toBe(true);
+    expect(w.calls()).toBe(1);
+  });
+
+  test("configured(slot, scopeKey) does not report a plugin that is switched off in that conversation", () => {
+    const w = mediaWorld();
+    expect(w.multimodal.configured("tts")).toBe(true);
+    expect(w.multimodal.configured("tts", ON)).toBe(true);
+    expect(w.multimodal.configured("tts", OFF)).toBe(false);
+    // The slot's own model then decides: with one configured, the slot still serves where the plugin is off.
+    w.repos.providers.upsert({ id: "speech", protocol: "openai", baseUrl: "https://speech.example/v1", apiKey: "sk-speech-12345678", extraHeaders: {}, enabled: true });
+    w.repos.providers.assignSlot({ slot: "tts", providerId: "speech", modelId: "tts-1", ...SLOT_DEFAULTS.tts });
+    expect(w.multimodal.configured("tts", OFF)).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// BackgroundTaskManager: a failed task never reports an empty message
+// ---------------------------------------------------------------------------
+
+describe("background task failure message", () => {
+  test("job_finish fail without a reason and without a reply still reports the fixed failure text", async () => {
+    setDefaultLocale("en");
+    const repos = freshRepos();
+    repos.acl.grant(GROUP_SCOPE, "user", "7", ["chat", "code"], "owner");
+    const privacy = new PrivacyGuard({ log: silentLog, isOwnerDm: () => false, detectPublicIp: false });
+    const { port, fake } = makePort(repos, undefined, privacy);
+    const executor = createToolExecutor(silentLog);
+    const llm: LlmClient = {
+      generate: async (req) => (req.messages.at(-1)!.role === "tool"
+        ? { text: "", toolCalls: [], latencyMs: 0 }
+        : { text: "", toolCalls: [{ id: "jf", name: JOB_FINISH_TOOL, argumentsJson: JSON.stringify({ status: "fail" }) }], latencyMs: 0 }),
+    };
+    const background = new BackgroundTaskManager({ llm, port, executor, privacy, log: silentLog });
+    const services = makeServices(repos, port, { background, privacy, tools: executor });
+    cleanup.push(() => repos.db.close(), () => background.drain(1_000));
+    const ctx = toolCtx(services, { callerId: "7", scopeKey: GROUP_SCOPE, caps: ["chat", "code"] });
+
+    const started = await executor.execute({ id: "s", name: "spawn_background_task", argumentsJson: JSON.stringify({ title: "Research", instruction: "Check the facts." }) }, ctx);
+    expect(started.isError).toBe(false);
+    const id = (JSON.parse(started.content) as { taskId: string }).taskId;
+    const deadline = Date.now() + 2_000;
+    while (!background.get(id)?.finishedAt && Date.now() < deadline) await Bun.sleep(2);
+    const task = background.get(id)!;
+    expect(task.status).toBe("failed");
+    expect(task.error).toBeTruthy();
+
+    const sent = fake.callsOf("send");
+    expect(sent).toHaveLength(1);
+    expect(sent[0]!.args[0]).toBe(GROUP_ID);
+    const text = String((sent[0]!.args[1] as { text: string }).text);
+    expect(text).toContain("The task failed.");
+    // The message is the heading, the task and the fixed text: never nothing after the title.
+    expect(text.trim().endsWith("</b>")).toBe(false);
+  });
+});

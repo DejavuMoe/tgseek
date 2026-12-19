@@ -32,6 +32,11 @@ export const PLUGIN_MEDIA_TIMEOUT_MS = 60_000;
 /** Longest transcript and rewritten image prompt a plugin backend may hand back. */
 const PLUGIN_TRANSCRIPT_CHARS = 20_000;
 const PLUGIN_REVISED_PROMPT_CHARS = 4_000;
+/**
+ * Set only by `probe` (the operator's connection test behind the console session) on a call to a plugin backend that
+ * has no conversation: not exported, so nothing else can ask for it.
+ */
+const OPERATOR_TEST = Symbol("operatorTest");
 /** The MIME types a plugin may name for each audio format; the answer always carries the canonical one. */
 const AUDIO_MIME_ALIASES: Record<"mp3" | "opus" | "wav", readonly string[]> = {
   mp3: ["audio/mpeg", "audio/mp3"],
@@ -219,8 +224,16 @@ export class MultimodalClient {
   /** Speech models that refused Opus and answered MP3: asked for MP3 from then on. */
   private readonly mp3Only = new Set<string>();
 
-  configured(slot: MultimodalSlotName): boolean {
-    if (slot !== "embedding" && this.chosenPlugin(slot)) return true;
+  /**
+   * Whether the slot can serve now. With `scopeKey`, a plugin chosen for the slot counts only where it is switched on
+   * in that conversation; otherwise the slot's own model decides, so a plugin switched off here never reports the slot
+   * as available.
+   */
+  configured(slot: MultimodalSlotName, scopeKey?: string): boolean {
+    if (slot !== "embedding") {
+      const plugin = this.chosenPlugin(slot);
+      if (plugin && (scopeKey === undefined || plugin.backend.enabledIn?.(scopeKey) !== false)) return true;
+    }
     try {
       return this.resolve(slot) !== null;
     } catch {
@@ -261,14 +274,14 @@ export class MultimodalClient {
         wav.writeUInt16LE(16, 34);
         wav.write("data", 36);
         wav.writeUInt32LE(wav.length - 44, 40);
-        await this.transcribe(wav, { mime: "audio/wav", filename: "silence.wav", signal, target });
+        await this.transcribe(wav, { mime: "audio/wav", filename: "silence.wav", signal, target, [OPERATOR_TEST]: true });
         break;
       }
       case "tts":
-        await this.synthesize("Model connection test.", { format: "opus", signal, target });
+        await this.synthesize("Model connection test.", { format: "opus", signal, target, [OPERATOR_TEST]: true });
         break;
       case "image":
-        await this.generateImage("A simple blue circle on a white background.", { signal, target });
+        await this.generateImage("A simple blue circle on a white background.", { signal, target, [OPERATOR_TEST]: true });
         break;
       case "embedding":
         if (target) await this.embedOnce(target, ["Model connection test."], signal);
@@ -489,6 +502,7 @@ export class MultimodalClient {
     subject?: BudgetSubject; mime?: string; filename?: string; language?: string; signal?: AbortSignal; target?: ResolvedTarget;
     /** A plugin's transcription backend to use instead of the slot (its plugin id). */
     plugin?: string;
+    [OPERATOR_TEST]?: true;
   }): Promise<{ text: string; latencyMs: number; language?: string } | null> {
     const plugin = opts.target ? undefined : this.chosenPlugin("stt", opts.plugin);
     const primary = plugin ? null : opts.target ?? this.resolve("stt");
@@ -549,6 +563,7 @@ export class MultimodalClient {
     subject?: BudgetSubject; voice?: string; format?: AudioFormat; speed?: number; signal?: AbortSignal; target?: ResolvedTarget;
     /** A plugin's speech backend to use instead of the slot (its plugin id). */
     plugin?: string;
+    [OPERATOR_TEST]?: true;
   } = {}): Promise<{ bytes: Uint8Array; mime: string; extension: string }> {
     const wanted = opts.format ?? "mp3";
     const plugin = opts.target ? undefined : this.chosenPlugin("tts", opts.plugin);
@@ -589,6 +604,7 @@ export class MultimodalClient {
     subject?: BudgetSubject; size?: string; quality?: string; aspectRatio?: string; signal?: AbortSignal; target?: ResolvedTarget;
     /** A plugin's image backend to use instead of the slot (its plugin id). */
     plugin?: string;
+    [OPERATOR_TEST]?: true;
   } = {}): Promise<{ bytes: Uint8Array; mime: string; revisedPrompt?: string }> {
     const plugin = opts.target ? undefined : this.chosenPlugin("image", opts.plugin);
     if (plugin) return this.generateImageWithPlugin(plugin, prompt, opts);
@@ -628,7 +644,7 @@ export class MultimodalClient {
   }
 
   /** Speech from a plugin's backend: the voice is one it lists (else the operator's, else none), the audio is checked by its bytes. */
-  private async synthesizeWithPlugin(plugin: ChosenPlugin<"tts">, text: string, wanted: AudioFormat, opts: { subject?: BudgetSubject; voice?: string; speed?: number; signal?: AbortSignal }) {
+  private async synthesizeWithPlugin(plugin: ChosenPlugin<"tts">, text: string, wanted: AudioFormat, opts: { subject?: BudgetSubject; voice?: string; speed?: number; signal?: AbortSignal; [OPERATOR_TEST]?: true }) {
     const listed = plugin.backend.voices;
     const own = this.defaults.voice?.().trim();
     const voice = [opts.voice?.trim(), own].find((candidate): candidate is string => !!candidate && (!listed || listed.includes(candidate)));
@@ -652,7 +668,7 @@ export class MultimodalClient {
   }
 
   /** An image from a plugin's backend: GIF, JPEG, PNG or WebP by its bytes, as it says, within the size cap. */
-  private async generateImageWithPlugin(plugin: ChosenPlugin<"image">, prompt: string, opts: { subject?: BudgetSubject; size?: string; aspectRatio?: string; signal?: AbortSignal }) {
+  private async generateImageWithPlugin(plugin: ChosenPlugin<"image">, prompt: string, opts: { subject?: BudgetSubject; size?: string; aspectRatio?: string; signal?: AbortSignal; [OPERATOR_TEST]?: true }) {
     const size = typeof opts.size === "string" && /^\d{2,5}x\d{2,5}$/.test(opts.size) ? opts.size : undefined;
     const aspectRatio = typeof opts.aspectRatio === "string" && /^\d{1,3}:\d{1,3}$/.test(opts.aspectRatio) ? opts.aspectRatio : undefined;
     const request = { prompt: redact(prompt), ...(size ? { size } : {}), ...(aspectRatio ? { aspectRatio } : {}) };
@@ -681,11 +697,14 @@ export class MultimodalClient {
   private async viaPlugin<K extends PluginMediaKind, T>(
     kind: K,
     { pluginId, backend }: ChosenPlugin<K>,
-    { signal, subject = {} }: { signal?: AbortSignal; subject?: BudgetSubject },
+    { signal, subject = {}, [OPERATOR_TEST]: operatorTest }: { signal?: AbortSignal; subject?: BudgetSubject; [OPERATOR_TEST]?: true },
     usage: MediaUsage,
     call: (signal: AbortSignal) => Promise<unknown>,
     check: (raw: unknown) => T,
   ): Promise<{ value: T; latencyMs: number }> {
+    // A plugin acts only where it is switched on, so a call needs a trusted conversation: without one it is refused.
+    // The one exception is the operator's own connection test (`probe`), which runs behind the console session.
+    if (!subject.scopeKey && !operatorTest) throw new ToolError(msg("llm.media.providerUnavailable", { slot: kind }));
     if (subject.scopeKey && backend.enabledIn?.(subject.scopeKey) === false) throw new ToolError(msg("llm.media.providerUnavailable", { slot: kind }));
     this.llm.budget?.assert(subject);
     const started = performance.now();
