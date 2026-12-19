@@ -81,8 +81,11 @@ import type {
   PluginTtsResult,
   PluginUser,
   PluginWebhookHandler,
+  PluginWebSocket,
 } from "../contract/plugin";
 import type { Capability, ScopeType } from "../contract/scope";
+
+export type { PluginWebSocket, PluginWebSocketOptions } from "../contract/plugin";
 
 /** A conversation the tests can use without thinking about scope keys. */
 export const TEST_CHAT = "test:chat:1";
@@ -119,6 +122,8 @@ export interface TestHostOptions {
   secrets?: Record<string, string>;
   /** Answers the plugin's read-only HTTP. Without it every request fails. */
   http?: (request: TestHttpRequest) => TestHttpReply | Promise<TestHttpReply>;
+  /** Opens a fake media socket. Without a factory every connection fails. */
+  wsConnect?: PluginWebSocket["connect"];
   /** Answers `api.llm.generate`. Without it the call fails. */
   llm?: (request: PluginLlmRequest) => string | { text: string; inputTokens?: number; outputTokens?: number } | Promise<string | { text: string; inputTokens?: number; outputTokens?: number }>;
   /** Daily model budget in tokens; default 200 000. */
@@ -431,6 +436,16 @@ export async function createTestHost(plugin: AnyPlugin, options: TestHostOptions
       return new Response(JSON.stringify(reply.json), { status: reply.status ?? 200, headers });
     }
     return new Response(reply.text ?? "", { status: reply.status ?? 200, headers });
+  };
+  const ws: PluginWebSocket = {
+    connect(raw, init) {
+      requireActive();
+      const url = URL.parse(raw);
+      if (url?.protocol !== "wss:" || url.username || url.password) throw new PluginToolError("Expected a wss: URL without credentials.");
+      allow("network", url.hostname);
+      if (!options.wsConnect) throw new PluginToolError("createTestHost: no wsConnect mock configured");
+      return options.wsConnect(url.href, init);
+    },
   };
   const http: PluginHttp = {
     async getText(url, opts = {}) {
@@ -1003,17 +1018,17 @@ export async function createTestHost(plugin: AnyPlugin, options: TestHostOptions
     async synthesize(request) {
       requireActive();
       if (!media.tts) throw new Error("createTestHost: the plugin registered no tts provider");
-      return media.tts.synthesize(typeof request === "string" ? { text: request, format: "mp3" } : request, { http, signal: lifetime.signal });
+      return media.tts.synthesize(typeof request === "string" ? { text: request, format: "mp3" } : request, { http, ws, signal: lifetime.signal });
     },
     async transcribe(request) {
       requireActive();
       if (!media.stt) throw new Error("createTestHost: the plugin registered no stt provider");
-      return media.stt.transcribe(request, { http, signal: lifetime.signal });
+      return media.stt.transcribe(request, { http, ws, signal: lifetime.signal });
     },
     async generateImage(request) {
       requireActive();
       if (!media.image) throw new Error("createTestHost: the plugin registered no image provider");
-      return media.image.generate(typeof request === "string" ? { prompt: request } : request, { http, signal: lifetime.signal });
+      return media.image.generate(typeof request === "string" ? { prompt: request } : request, { http, ws, signal: lifetime.signal });
     },
     async fetchKb(importerId, source, previous = new Map()) {
       requireActive();

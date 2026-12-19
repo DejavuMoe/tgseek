@@ -1485,7 +1485,7 @@ test("MCP REST routes manage persisted configuration and expose Vault consumer m
     capabilities: ["system"], scopes: ["dm"], ownerDmOnly: true,
     trusted: false, allowedReadTools: [], allowedWriteTools: [], allowedDestructiveTools: [], disabledTools: [], askTools: [], resources: false,
     proxyMode: "inherit", timeoutMs: 20_000,
-    status: "disabled", lastSyncAt: null, lastError: null, tools: [],
+    status: "disabled", confinement: null, lastSyncAt: null, lastError: null, tools: [],
   } });
   expect((await browser.call("mcp/servers", "POST", server)).status).toBe(409);
   expect(await (await browser.call("secrets/consumers")).json()).toMatchObject({

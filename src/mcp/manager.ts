@@ -121,6 +121,7 @@ export interface McpToolView {
 export interface McpServerView extends Omit<McpServerConfig, "secretName"> {
   secretName: string | null;
   status: McpStatus;
+  confinement?: McpClient["confinement"];
   lastSyncAt: number | null;
   lastError: string | null;
   tools: McpToolView[];
@@ -255,6 +256,7 @@ export class McpManager {
     return {
       ...server, secretName: server.secretName ?? null,
       status: running?.status ?? (server.enabled ? "idle" : "disabled"),
+      confinement: running?.status === "connected" ? running.client?.confinement ?? null : null,
       lastSyncAt: running?.lastSyncAt ?? null,
       lastError: running?.lastError ?? null,
       tools: running?.tools ?? [],

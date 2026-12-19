@@ -9,9 +9,10 @@
  * cover throws `PluginPermissionError` and registers nothing.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
+import { isIP } from "node:net";
 import type { Context } from "cordis";
 import { z } from "zod";
-import type { InstanceBase } from "../channels/drivers";
+import type { ChannelWebSocketConstructor, InstanceBase } from "../channels/drivers";
 import type { ButtonRows } from "../channels/types";
 import { msg } from "../i18n";
 import { AdvisoryLookupClient, GITHUB_API_BASE, GitHubReadOnlyClient, type ReadOnlyHttpClient } from "../connectors";
@@ -26,6 +27,7 @@ import { COMMAND_NAME_RE, isValidPluginToolName, PLATFORM_ID_RE, PLAYBOOK_ID_RE,
 import { effectiveRisk, hostAllowed, normalizePermissions, permits, type PermissionGrant, type PluginManifest } from "../plugins/permissions";
 import { parseScopeKey } from "../scope";
 import { channelConsumer, isSecretConsumerAllowed, pluginConsumer, SecretVaultError, type SecretsVault } from "../secrets/vault";
+import { isInternalHostname, isPublicIp } from "../web/ssrf";
 import { BUTTONS_PER_ROW, STORAGE_KEY_CHARS } from "./contract/plugin";
 import { PluginHttpError, PluginPermissionError, PluginScopeError, PluginStorageError, PluginToolError } from "./errors";
 import { DEFAULT_TOOL_TIMEOUT_MS, MAX_TOOL_TIMEOUT_MS, wrapPluginTool } from "./tool-wrap";
@@ -52,6 +54,7 @@ import {
   type PluginSendOptions,
   type PluginStorage,
   type PluginToolSpec,
+  type PluginWebSocket,
 } from "./types";
 
 export { PLAYBOOK_ID_RE, PLUGIN_ID_RE, TOOL_NAME_RE } from "../plugins/ids";
@@ -198,6 +201,63 @@ function requireOpen(signal: AbortSignal): void {
   if (signal.aborted) throw new PluginToolError("The plugin is not active.");
 }
 
+const HTTP_TOKEN = /^[!#$%&'*+.^_`|~0-9a-z-]+$/i;
+const SOCKET_RESERVED_HEADER = /^(?:host|connection|upgrade|keep-alive|te|trailer|transfer-encoding|content-length|expect|proxy-.*|sec-websocket-.*)$/i;
+const MediaSocket = WebSocket as unknown as ChannelWebSocketConstructor;
+
+function createMediaWebSocket(
+  pluginId: string, hosts: readonly string[], http: ReadOnlyHttpClient, sockets: Set<WebSocket>, signal: AbortSignal,
+): PluginWebSocket {
+  return {
+    connect(raw, options) {
+      const url = URL.parse(raw);
+      if (url?.protocol !== "wss:" || url.username || url.password) throw new PluginToolError("Expected a wss: URL without credentials.");
+      if (!hostAllowed(hosts, url.hostname)) throw new PluginPermissionError(pluginId, "network", url.hostname);
+      // shortcut: synchronous connect checks names and literals, use an async transport for DNS pinning.
+      const host = url.hostname.replace(/^\[|\]$/g, "");
+      if (isInternalHostname(host) || (isIP(host) && !isPublicIp(host))) throw new PluginToolError("Expected a public WebSocket host.");
+
+      const headers: Record<string, string> = Object.create(null);
+      for (const [name, value] of Object.entries(options?.headers ?? {})) {
+        if (!HTTP_TOKEN.test(name) || typeof value !== "string" || /[\x00-\x1f\x7f]/.test(value)) throw new PluginToolError("Invalid WebSocket header.");
+        if (!SOCKET_RESERVED_HEADER.test(name)) headers[name] = value;
+      }
+      const requested = options?.protocols;
+      const protocols = requested === undefined ? undefined : typeof requested === "string" ? [requested] : [...requested];
+      if (protocols?.some((protocol) => typeof protocol !== "string" || !HTTP_TOKEN.test(protocol))) {
+        throw new PluginToolError("Invalid WebSocket protocol.");
+      }
+
+      if (signal.aborted) throw new PluginToolError("The media request has ended.");
+      if (sockets.size >= 4) throw new PluginToolError("A plugin may open at most four media WebSockets.");
+      const { proxy, unavailable, directAccess } = http.mediaSocketRoute();
+      if (unavailable) throw new PluginToolError("Network proxy is unavailable.");
+      if (!proxy && directAccess === "none") throw new PluginToolError(msg("connectors.http.directBlocked"));
+      let socket: WebSocket;
+      try {
+        socket = new MediaSocket(url.href, { headers, protocols, proxy });
+      } catch {
+        throw new PluginToolError("Could not open the media WebSocket.");
+      }
+      sockets.add(socket);
+      const close = socket.close.bind(socket);
+      const stop = () => close();
+      const release = () => {
+        // A plugin can dispatch its own events. Only a terminated socket frees a slot.
+        if (socket.readyState !== WebSocket.CLOSED) return;
+        sockets.delete(socket);
+        signal.removeEventListener("abort", stop);
+        socket.removeEventListener("close", release);
+        socket.removeEventListener("error", release);
+      };
+      signal.addEventListener("abort", stop, { once: true });
+      socket.addEventListener("close", release);
+      socket.addEventListener("error", release);
+      return socket;
+    },
+  };
+}
+
 function pluginLog(log: PluginLogger, signal: AbortSignal): PluginLogger {
   return {
     debug(message, fields) { if (!signal.aborted) log.debug(message, fields); },
@@ -252,6 +312,7 @@ function createPluginApi(
       throw new Error(`plugin ${pluginId}: ${what} ${String(name)}: ${reserved ? `the prefix ${reserved} is reserved for core tools` : "invalid name"}`);
     }
   };
+  const mediaSockets = new Set<WebSocket>();
   /**
    * A speech, transcription or image backend (DU-31), registered the way a search backend is: the permission
    * `provider:<kind>`, the plugin's read-only HTTP as the operator's choice, its conversation switch, its lifetime.
@@ -276,7 +337,7 @@ function createPluginApi(
       }
       voices = [...new Set(backend.voices.map((voice: string) => voice.trim()))];
     }
-    const run = backend[method] as (request: unknown, context: { http: PluginHttp; signal: AbortSignal }) => Promise<unknown>;
+    const run = backend[method] as (request: unknown, context: { http: PluginHttp; ws: PluginWebSocket; signal: AbortSignal }) => Promise<unknown>;
     const media = host.media;
     ctx.effect(() => media.register(kind, pluginId, {
       id: typeof backend.id === "string" ? backend.id : "default",
@@ -285,8 +346,16 @@ function createPluginApi(
       enabledIn,
       call: (request: unknown, signal: AbortSignal) => {
         if (!lifetime.active()) throw new PluginToolError(`The ${kind} plugin is not active.`);
-        // The operator chose this plugin for the slot: it uses the credentials released to it, read-only.
-        return lifetime.track(() => run.call(provider, { ...(request as object) }, { http: httpFor(true), signal: AbortSignal.any([signal, lifetime.signal]) }));
+        return lifetime.track(async () => {
+          const finished = new AbortController();
+          const requestSignal = AbortSignal.any([signal, lifetime.signal, finished.signal]);
+          const ws = createMediaWebSocket(pluginId, grant.permissions.network, ctx.http, mediaSockets, requestSignal);
+          try {
+            return await run.call(provider, { ...(request as object) }, { http: httpFor(true, undefined, requestSignal), ws, signal: requestSignal });
+          } finally {
+            finished.abort();
+          }
+        });
       },
     }), `provider:${kind}`);
     contributions.providers.push(kind);
