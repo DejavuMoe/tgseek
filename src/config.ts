@@ -23,6 +23,7 @@ export const SLOT_DEFAULTS: Record<ModelSlotName, { temperature: number; maxToke
   // Reasoning models share max_tokens between thinking and visible output, so chat/digest/planner default to 16384.
   chat: { temperature: 0.7, maxTokens: 16_384, timeoutMs: 120_000 },
   guard: { temperature: 0.9, maxTokens: 4096, timeoutMs: 60_000 },
+  decision: { temperature: 0, maxTokens: 512, timeoutMs: 15_000 },
   digest: { temperature: 0.3, maxTokens: 16_384, timeoutMs: 120_000 },
   planner: { temperature: 0.4, maxTokens: 16_384, timeoutMs: 120_000 },
   fast: { temperature: 0.2, maxTokens: 8192, timeoutMs: 45_000 },

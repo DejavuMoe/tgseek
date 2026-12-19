@@ -135,17 +135,22 @@ export interface ModelCapabilities {
  */
 export function mediaKindOf(modelId: string): Exclude<ModelKind, "chat"> | null {
   const id = modelId.toLowerCase();
+  if (/(?:^|[^a-z])(?:realtime|live)(?:[^a-z]|$)/.test(id)) return "realtime";
+  if (/moderation/.test(id)) return "moderation";
+  if (/(?:^|[-_/:])(?:gpt-6-luna|luna|rerank(?:er)?)(?:$|[-_.:])/.test(id)) return "decision";
+  if (/(?:^|[-_/:])lyria(?:$|[-_.:])/.test(id)) return "music";
+  if (/(?:^|[-_/:])(?:gemini-omni|veo|sora)(?:$|[-_.:])/.test(id)) return "video";
   // Speech recognition first: a recognition model's name may say "speech" too (TeleSpeechASR, granite-speech).
-  if (/whisper|transcri|speech-?to-?text|granite-speech|(?:^|[^a-z])stt(?:[^a-z]|$)|asr(?:[^a-z]|$)/.test(id)) return "stt";
+  if (/whisper|transcri|diarize|speech-?to-?text|granite-speech|(?:^|[^a-z])stt(?:[^a-z]|$)|asr(?:[^a-z]|$)/.test(id)) return "stt";
   if (/(?:^|[^a-z])tts(?:[^a-z]|$)|speech|(?:^|[^a-z])voice(?:[^a-z]|$)/.test(id)) return "tts";
   if (/embed|(?:^|[^a-z])(?:bge|e5|gte)(?:[^a-z]|$)/.test(id)) return "embedding";
-  if (/dall-e|gpt-image|chatgpt-image|imagen|stable-diffusion|sdxl|seedream|cogview|kolors|wanx|(?:^|[^a-z])(?:flux|image)(?:[^a-z]|$)/.test(id)) return "image";
+  if (/nano-?banana|dall-e|gpt-image|chatgpt-image|imagen|stable-diffusion|sdxl|seedream|cogview|kolors|wanx|(?:^|[^a-z])(?:flux|image)(?:[^a-z]|$)/.test(id)) return "image";
   return null;
 }
 
 /** The kind of model a slot takes: the text slots take chat models, each optional slot its own kind. */
 export function slotKind(slot: ModelSlotName): ModelKind {
-  return slot === "stt" || slot === "tts" || slot === "image" || slot === "embedding" ? slot : "chat";
+  return slot === "decision" || slot === "stt" || slot === "tts" || slot === "image" || slot === "embedding" ? slot : "chat";
 }
 
 /**
@@ -188,6 +193,14 @@ export function catalogId(modelId: string): string {
 
 const DATE_SUFFIX = /-(?:\d{8}|\d{4}-\d{2}-\d{2})$/;
 
+/** Keep the provider prefix and spelling intact when grouping dated releases. */
+export function modelSnapshotInfo(modelId: string): { baseId: string; snapshotTag: string | null } {
+  const suffix = modelId.match(/(?:[-@]\d{8}|-\d{4}-\d{2}-\d{2}|-(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))$/)?.[0];
+  // 1024 is a common dimension even though it also looks like October 24.
+  if (!suffix || suffix === "-1024" || suffix === modelId) return { baseId: modelId, snapshotTag: null };
+  return { baseId: modelId.slice(0, -suffix.length), snapshotTag: suffix.slice(1) };
+}
+
 /** The catalog row of this exact model (a snapshot date is ignored); undefined for a model the catalog does not list. */
 export function catalogRow(modelId: string): CatalogRow | undefined {
   const id = catalogId(modelId);
@@ -196,6 +209,8 @@ export function catalogRow(modelId: string): CatalogRow | undefined {
     ?? (DATE_SUFFIX.test(id) && Object.hasOwn(active, id.replace(DATE_SUFFIX, "")) ? active[id.replace(DATE_SUFFIX, "")] : undefined);
 }
 
+const NO_VISION_NAME = /(?:^|[-_])(?:transcribe|whisper|diarize|audio|speech|realtime|live|stt|asr|lyria|veo|sora|moderation|rerank|luna|embedding|image-generation|tts|text-only)(?:$|[-_.:])/;
+
 /**
  * The nearest listed relative: the longest catalog id this id starts with, at
  * a separator. It answers for capabilities (a family shares them) but never
@@ -203,6 +218,7 @@ export function catalogRow(modelId: string): CatalogRow | undefined {
  */
 function familyRow(modelId: string): CatalogRow | undefined {
   const id = catalogId(modelId).replace(DATE_SUFFIX, "");
+  if (mediaKindOf(modelId) !== null || NO_VISION_NAME.test(id)) return undefined;
   let best: string | undefined;
   for (const known of Object.keys(active)) {
     if (id.length > known.length && id.startsWith(known) && /[-.:_]/.test(id[known.length] ?? "") && (!best || known.length > best.length)) best = known;
@@ -213,8 +229,8 @@ function familyRow(modelId: string): CatalogRow | undefined {
 function nameSaysDocuments(modelId: string): boolean {
   const model = catalogId(modelId);
   // The providers read a PDF as text plus page images, so a model without image input is out.
-  if (!model || /^o[13]-mini(?:$|[-:])/.test(model)
-    || /(?:^|[-_])(?:audio|realtime|tts|transcribe|embedding|image|search)(?:$|[-_:.])/.test(model)) return false;
+  if (!model || /^o[13]-mini(?:$|[-:])/.test(model) || NO_VISION_NAME.test(model)
+    || /(?:^|[-_])(?:image|search)(?:$|[-_:.])/.test(model)) return false;
   return /^(?:claude-3[.-][5-9]|claude-[a-z]+-[4-9]|claude-[4-9]|gemini-(?:1\.5|[2-9])|gpt-(?:4o|4\.1|[5-9])|o[34])(?:$|[-.:])/.test(model);
 }
 
@@ -222,7 +238,7 @@ function nameSaysVision(providerIdOrProtocol: string, modelId: string): boolean 
   const model = catalogId(modelId);
   if (!model || /^(?:deepseek-(?:chat|reasoner|r1|v[234])|gpt-3\.5|o[13]-mini)(?:$|[-:])/.test(model)
     || /^(?:gpt-4|gpt-4-\d{4}(?:-preview)?|gpt-4-turbo-preview)(?:$|:)/.test(model)
-    || /(?:^|[-_])(?:text-only|embedding|image-generation|tts)(?:$|[-_:])/.test(model)) return false;
+    || NO_VISION_NAME.test(model)) return false;
   if (/(?:^|[-_.])(?:vision|llava|bakllava|moondream|pixtral|internvl\d*|vl)(?:$|[-_.:])/.test(model)
     || /^(?:gpt-4o|gpt-4\.1|gpt-[5-9]|claude-[34]|claude-(?:sonnet|opus|haiku|fable|mythos)-[4-9]|gemini-(?:1\.5|[2-9])|gemma-?[3-9]|llama-?4|qwen[\d.]+-?vl)(?:$|[-.:])/.test(model)) return true;
   return VISION_BY_DEFAULT.has(providerIdOrProtocol.trim().toLowerCase());
@@ -242,17 +258,23 @@ export function modelCapabilities(
   provider: { id: string; protocol: Protocol | string },
   modelId: string,
   row?: Partial<ModelMeta> & Partial<Pick<ProviderModel, "supportsVision" | "contextWindow" | "maxOutputTokens">> | null,
+  listedVision?: boolean | null,
 ): ModelCapabilities {
+  const kind = row?.kind ?? mediaKindOf(modelId) ?? "chat";
   const exact = catalogRow(modelId);
-  const family = exact ?? familyRow(modelId);
-  const hint = visionHint(provider);
+  const family = exact ?? (kind === "chat" ? familyRow(modelId) : undefined);
+  const vision = row?.supportsVision ?? listedVision ?? (
+    kind === "chat" ? has(family, "v") ?? nameSaysVision(visionHint(provider), modelId)
+    : kind === "decision" ? /(?:^|[-_/:])gpt-6-luna(?:$|[-_.:])/i.test(modelId)
+    : (kind === "image" || kind === "video") && /nano-?banana|gemini-omni|gpt-image/i.test(modelId)
+  );
   return {
-    vision: row?.supportsVision ?? has(family, "v") ?? nameSaysVision(hint, modelId),
-    documents: row?.supportsDocuments ?? has(family, "d") ?? nameSaysDocuments(modelId),
-    tools: row?.supportsTools ?? has(family, "t") ?? true,
+    vision,
+    documents: row?.supportsDocuments ?? (kind === "chat" && (has(family, "d") ?? nameSaysDocuments(modelId))),
+    tools: row?.supportsTools ?? (kind === "chat" && (has(family, "t") ?? true)),
     streaming: row?.supportsStreaming ?? true,
     reasoning: row?.supportsReasoning ?? has(family, "e") ?? false,
-    jsonSchema: row?.supportsJsonSchema ?? has(family, "s") ?? false,
+    jsonSchema: row?.supportsJsonSchema ?? (kind === "decision" || has(family, "s") === true),
     fixedSampling: has(family, "f") ?? nameSaysFixedSampling(provider.protocol, modelId),
     nativeSearch: row?.nativeSearch ?? null,
     priceIn: row?.priceIn ?? exact?.[0] ?? null,
@@ -260,22 +282,20 @@ export function modelCapabilities(
     priceCached: row?.priceCached ?? (row?.priceIn == null ? (exact?.[2] ?? null) : null),
     contextWindow: row?.contextWindow ?? exact?.[3] ?? null,
     maxOutputTokens: row?.maxOutputTokens ?? exact?.[4] ?? null,
-    kind: row?.kind ?? mediaKindOf(modelId) ?? "chat",
-    kindKnown: Boolean(row?.kind) || mediaKindOf(modelId) !== null || family !== undefined,
+    kind,
+    kindKnown: Boolean(row?.kind) || kind !== "chat" || family !== undefined,
     pricePerMChars: row?.pricePerMChars ?? null,
     listed: exact !== undefined,
   };
 }
 
-export function modelSupportsVision(providerIdOrProtocol: string, modelId: string, override?: boolean): boolean {
-  if (override !== undefined) return override;
-  return has(catalogRow(modelId) ?? familyRow(modelId), "v") ?? nameSaysVision(providerIdOrProtocol, modelId);
+export function modelSupportsVision(providerIdOrProtocol: string, modelId: string, override?: boolean | null, listedVision?: boolean | null): boolean {
+  return override ?? listedVision ?? modelCapabilities({ id: providerIdOrProtocol, protocol: providerIdOrProtocol }, modelId).vision;
 }
 
 /** Whether the model reads a PDF as a native document part. */
-export function modelSupportsDocuments(_providerIdOrProtocol: string, modelId: string, override?: boolean): boolean {
-  if (override !== undefined) return override;
-  return has(catalogRow(modelId) ?? familyRow(modelId), "d") ?? nameSaysDocuments(modelId);
+export function modelSupportsDocuments(providerIdOrProtocol: string, modelId: string, override?: boolean): boolean {
+  return override ?? modelCapabilities({ id: providerIdOrProtocol, protocol: providerIdOrProtocol }, modelId).documents;
 }
 
 /** What the tokens of one call cost, in millionths of a US dollar; null when the model has no known price. */
