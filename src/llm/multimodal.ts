@@ -690,22 +690,18 @@ export class MultimodalClient {
         const gemini = target.provider.protocol === "gemini";
         request.geminiMedia = gemini && !/^imagen-/i.test(target.modelId.replace(/^models\//, ""));
         if (request.geminiMedia) {
-          // Inbound appends the replied-to image after the user's new references.
-          let previous = images.at(-1);
-          if (session && !previous) {
-            const cached = this.recentImages.get(imageKey(session.interactionId, session.thoughtSignature));
-            if (cached) previous = { type: "image", mime_type: cached.mime, data: Buffer.from(cached.bytes).toString("base64") };
-          }
-          if (session && !session.interactionId && !previous) {
-            throw new ToolError("Attach the original image to continue editing on this provider.");
-          }
+          // Only the original model output can carry its signature. All attachments are user input.
+          const cached = session && this.recentImages.get(imageKey(session.interactionId, session.thoughtSignature));
           const result = await requestInteraction(this.repos, target, {
             input: [{ type: "text", text: prompt }, ...images],
             response_modalities: ["text", "image"],
             previous_interaction_id: session?.interactionId ?? undefined,
             imageConfig: opts.resolution || opts.aspectRatio ? { image_size: opts.resolution, aspect_ratio: opts.aspectRatio } : undefined,
           }, (path, body) => this.json(target, path, body, signal, usage, limit, request),
-          session && previous ? { image: previous, thoughtSignature: session.thoughtSignature ?? undefined } : undefined);
+          session ? {
+            image: cached ? { type: "image", mime_type: cached.mime, data: Buffer.from(cached.bytes).toString("base64") } : undefined,
+            thoughtSignature: session.thoughtSignature ?? undefined,
+          } : undefined);
           ({ bytes, revisedPrompt, transport, interactionId, thoughtSignature } = result);
         } else if (gemini) {
           transport = "predict";

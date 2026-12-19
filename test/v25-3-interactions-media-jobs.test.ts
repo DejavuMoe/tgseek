@@ -3,6 +3,7 @@ import { MEDIA_CANCEL_ACTION, MediaJobManager, mediaJobsFor, mediaSessionReplyAn
 import type { OutboundMedia } from "../src/channels/types";
 import { SLOT_DEFAULTS } from "../src/config";
 import { ActionTokenStore } from "../src/format/action-tokens";
+import { t } from "../src/i18n";
 import { setLlmEgress } from "../src/llm/adapters/http";
 import { BudgetExhaustedError, BudgetService } from "../src/llm/budget";
 import { geminiBetaUrl, requestInteraction } from "../src/llm/interactions";
@@ -55,8 +56,28 @@ function fixture(reply?: (path: string) => Response | Promise<Response>) {
   const actions = new ActionTokenStore({ repo: repos.actionTokens });
   const jobs = mediaJobsFor(repos);
   jobs.register(actions);
-  return { repos, seen, sent, ctx, fake, services, llm, multimodal, actions, jobs };
+  return { repos, seen, sent, ctx, fake, services, llm, multimodal, actions, jobs, url: proxy.url };
 }
+
+test("operator-configured loopback gateways serve Interactions and generateContent directly", async () => {
+  let supported = true;
+  const { repos, multimodal, url, seen } = fixture((path) => {
+    if (path.endsWith("/interactions")) {
+      return supported ? Response.json({ outputs: [{ data: image.base64 }] }) : new Response(null, { status: 404 });
+    }
+    return Response.json({ candidates: [{ content: { parts: [{ inlineData: { data: image.base64 } }] } }] });
+  });
+  setLlmEgress(null);
+  repos.providers.upsert({ ...repos.providers.get("google")!, baseUrl: `${url}v1/` });
+  expect((await multimodal.generateImage("first")).transport).toBe("interactions");
+  supported = false;
+  expect((await multimodal.generateImage("second")).transport).toBe("generateContent");
+  expect(seen.map((r) => r.path)).toEqual(["/v1beta/interactions", "/v1beta/interactions", `/v1beta/models/${modelId}:generateContent`]);
+  expect(seen.every((r) => r.key === "test")).toBe(true);
+  for (const base of ["ftp://gateway", "http://user:pass@gateway", "http://gateway/v1?x=1", "https://gateway/#frag"]) {
+    expect(() => geminiBetaUrl(base, "interactions")).toThrow("Invalid Gemini endpoint");
+  }
+});
 
 test("Interactions normalizes v1beta, routes through provider egress, meters tokens and reads visible parts", async () => {
   for (const base of ["", "/v1/", "/v1beta", "/v1beta/interactions/", "/v1/models"]) {
@@ -94,17 +115,35 @@ for (const status of [404, 405, 501]) {
     expect(session).toMatchObject({ transport: "generateContent", thoughtSignature: "signed" });
     expect(repos.providers.get("google")?.endpointCaps.interactions).toBe(false);
     const extra = { mimeType: "image/jpeg", base64: "/9j/" };
-    if (status !== 405) ctx.turn = { triggerMessageId: "9", ...{ images: [extra, image] } };
+    const references = status === 405 ? [] : status === 404 ? [extra] : [image, extra];
+    ctx.turn = { triggerMessageId: "9", ...{ images: references } };
     await mediaGenerateImage.execute({ prompt: "edit", session_id: session.id, resolution: "1K" }, ctx);
     expect(seen.map((s) => s.path)).toEqual(["/v1beta/interactions", ...Array(2).fill(`/v1beta/models/${modelId}:generateContent`)]);
     expect(seen[2]!.body).toMatchObject({
       contents: [{ role: "model", parts: [{ inlineData: { data: image.base64 }, thoughtSignature: "signed" }] },
-        { role: "user", parts: [{ text: "edit" }, ...(status === 405 ? [] : [{ inlineData: { data: extra.base64 } }])] }],
+        { role: "user", parts: [{ text: "edit" }, ...references.map((ref) => ({ inlineData: { data: ref.base64 } }))] }],
       generationConfig: { imageConfig: { imageSize: "1K" } },
     });
     expect(repos.usage.summarize(0).bySlot[0]).toMatchObject({ calls: 2, outputTokens: 16 });
   });
 }
+
+test("after a cache miss, supplied images remain unsigned user input", async () => {
+  const { repos, multimodal, seen } = fixture(() =>
+    Response.json({ candidates: [{ content: { parts: [{ inlineData: { data: image.base64 } }] } }] }));
+  const session = repos.mediaSessions.create({
+    scopeKey: GROUP_SCOPE, ownerUserId: "7", messageId: "77", mediaKind: "image",
+    providerId: "google", modelId, transport: "generateContent", thoughtSignature: "old",
+  });
+  const opts = { sessionId: session.id, scopeKey: GROUP_SCOPE };
+  await expect(multimodal.generateImage("edit", opts)).rejects.toThrow("original image");
+  await multimodal.generateImage("edit", { ...opts, referenceImages: [image] });
+  expect(seen).toHaveLength(1);
+  expect(seen[0]!.path).toEndWith(":generateContent");
+  expect((seen[0]!.body as { contents: unknown }).contents).toEqual([
+    { role: "user", parts: [{ text: "edit" }, { inlineData: { mimeType: image.mimeType, data: image.base64 } }] },
+  ]);
+});
 
 test("delivered images branch within one chat, keep original bytes and refuse expired or disabled edit targets", async () => {
   const { repos, ctx, seen, sent, services, multimodal } = fixture();
@@ -156,6 +195,23 @@ test("duplicate and global admission are synchronous, locks release and lifecycl
   }
 });
 
+test("a denied cancel is localized and leaves the job and button live until delivery", async () => {
+  const { jobs, ctx, actions, fake, repos } = fixture();
+  const ready = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<string>();
+  const pending = jobs.run(ctx, "image", () => { ready.resolve(); return finish.promise; }, async (v) => v);
+  await ready.promise;
+  const data = fake.sent[0]!.opts!.buttons![0]![0]!.data!;
+  const token = actions.get(data)!;
+  await token.run(ctx.scope, "unrelated");
+  expect(fake.sent[1]!.text).toBe(t(ctx.services.port.localeOf(GROUP_SCOPE), "chat.action.denied"));
+  expect(actions.get(data)).toBe(token);
+  expect(repos.actionTokens.get(data)?.actionKind).toBe(MEDIA_CANCEL_ACTION);
+  finish.resolve("delivered");
+  expect(await pending).toBe("delivered");
+  expect(actions.get(data)).toBeUndefined();
+});
+
 for (const by of ["7", OWNER_ID]) {
   test(`persisted cancel checks scope and starter or live owner (${by}) before aborting the fetch`, async () => {
     const started = Promise.withResolvers<void>();
@@ -196,15 +252,12 @@ test("channel failure cannot retry or bypass the daily cap, even in another chat
   await expect(run("9")).rejects.toThrow(BudgetExhaustedError);
 });
 
-test("a malformed successful image or a private destination cannot silently downgrade the endpoint", async () => {
+test("a malformed successful image cannot silently downgrade the endpoint", async () => {
   const { repos, seen, multimodal } = fixture(() => Response.json({ outputs: [{ type: "image", data: "QQ==" }] }));
   repos.providers.assignSlot({ slot: "image", modelId, providerId: "google", ...SLOT_DEFAULTS.image,
     fallbacks: [{ modelId: "another-image", providerId: "google" }] });
   await expect(multimodal.generateImage("bad")).rejects.toThrow(ToolError);
   expect(seen).toHaveLength(1);
-  setLlmEgress(null);
-  repos.providers.upsert({ ...repos.providers.get("google")!, baseUrl: "http://127.0.0.1:1/v1" });
-  await expect(multimodal.generateImage("blocked")).rejects.toThrow(ToolError);
   expect(repos.providers.get("google")?.endpointCaps.interactions).toBeUndefined();
 });
 

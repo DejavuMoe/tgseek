@@ -37,10 +37,14 @@ export class MediaJobManager {
   constructor(private readonly options: MediaJobOptions = {}) {}
 
   register(actions: ActionTokenStore) {
-    const unregister = actions.registerKind<{ id: string }>(MEDIA_CANCEL_ACTION, ({ scope, fromId, payload }) => {
+    const unregister = actions.registerKind<{ id: string }>(MEDIA_CANCEL_ACTION, async ({ scope, fromId, payload }) => {
       const job = [...this.active.values()].find((entry) => entry.id === payload.id);
       if (!job || job.delivering || job.ctx.scope.key !== scope.key) return;
-      if (fromId !== job.ctx.caller.id && !job.ctx.services.owners.isOwner(scope.instanceId, fromId)) return;
+      const { port, owners } = job.ctx.services;
+      if (fromId !== job.ctx.caller.id && !owners.isOwner(scope.instanceId, fromId)) {
+        await port.sendHtml(scope.key, t(port.localeOf(scope.key), "chat.action.denied"), { record: false, threadId: job.ctx.turn?.threadId });
+        return;
+      }
       job.controller.abort();
     });
     this.actions = actions;

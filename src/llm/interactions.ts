@@ -2,7 +2,6 @@ import type { Repos } from "../db/repo";
 import type { Provider } from "../db/repo/providers";
 import { redact } from "../logger";
 import { ToolError } from "../tools/types";
-import { pinPublicDestination } from "../web/ssrf";
 import { joinUrl, llmFetchOptions } from "./adapters/http";
 import { effectiveEndpointCaps, noteEndpointUnsupported } from "./endpoint-caps";
 import type { ResolvedTarget } from "./types";
@@ -53,14 +52,11 @@ export function geminiBetaUrl(base: string, path: string): string {
   return url.href;
 }
 
-/** The provider's proxy resolves names itself. Pin direct requests to the public address we checked. */
+/** Only the operator's configured gateway is called here, including self-hosted gateways. */
 export async function fetchGeminiMedia(provider: Provider, path: string, headers: Record<string, string>, body: string, signal: AbortSignal) {
-  const endpoint = new URL(geminiBetaUrl(provider.baseUrl, path));
+  const endpoint = geminiBetaUrl(provider.baseUrl, path);
   if (path === "interactions" && native(provider)) headers["api-revision"] ??= "2026-05-20";
-  const options: BunFetchRequestInit = { ...llmFetchOptions(provider.id), method: "POST", headers, body, signal, redirect: "error" };
-  if (options.proxy) return fetch(endpoint, options);
-  const { url, host, serverName } = await pinPublicDestination(endpoint, signal);
-  return fetch(url, { ...options, headers: { ...headers, host }, tls: { serverName } });
+  return fetch(endpoint, { ...llmFetchOptions(provider.id), method: "POST", headers, body, signal, redirect: "error" });
 }
 
 function extract(parts: Part[], interactionId?: string) {
@@ -84,7 +80,7 @@ function extract(parts: Part[], interactionId?: string) {
 export async function requestInteraction(
   repos: Pick<Repos, "providers">, { provider, modelId }: ResolvedTarget, request: InteractionRequest,
   post: (path: string, body: object) => Promise<MediaResponse>,
-  replay?: { image: InteractionInput; thoughtSignature?: string },
+  replay?: { image?: InteractionInput; thoughtSignature?: string },
 ) {
   const model = modelId.replace(/^models\//, "");
   const { imageConfig, input, response_modalities, generation_config, previous_interaction_id } = request;
@@ -107,13 +103,15 @@ export async function requestInteraction(
       noteEndpointUnsupported(repos, provider.id, "interactions");
     }
   }
-  if (previous_interaction_id && !replay) throw new ToolError("Reply with the original image attached to continue editing on this provider.");
+  if ((previous_interaction_id || replay) && !replay?.image && !input.some((item) => item.type === "image")) {
+    throw new ToolError("Reply with the original image attached to continue editing on this provider.");
+  }
   const part = (item: InteractionInput) => item.type === "text" ? { text: item.text }
     : { inlineData: { mimeType: item.mime_type, data: item.data } };
   const raw = await post(`models/${encodeURIComponent(model)}:generateContent`, {
     contents: [
-      ...(replay ? [{ role: "model", parts: [{ ...part(replay.image), thoughtSignature: replay.thoughtSignature }] }] : []),
-      { role: "user", parts: input.filter((item) => item !== replay?.image).map(part) },
+      ...(replay?.image ? [{ role: "model", parts: [{ ...part(replay.image), thoughtSignature: replay.thoughtSignature }] }] : []),
+      { role: "user", parts: input.map(part) },
     ],
     generationConfig: {
       ...generation_config, responseModalities: response_modalities.map((m) => m.toUpperCase()),
