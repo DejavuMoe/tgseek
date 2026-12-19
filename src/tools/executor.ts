@@ -466,7 +466,7 @@ export class ToolExecutor {
     const isOwner = original.isOwner && caps.has("system");
     if ((original.isOwner && !isOwner) || (original.caps.has("chat") && !caps.has("chat")) || this.lookup(call.name) !== spec) {
       caps.clear();
-      delete tools.mod;
+      for (const cap of Object.keys(tools) as Capability[]) delete tools[cap];
     }
     return this.execute(call, {
       ...ctx, isOwnerDm: ctx.isOwnerDm && isOwner, caller: { ...original, caps, tools, isOwner },

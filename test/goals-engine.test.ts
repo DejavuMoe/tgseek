@@ -328,9 +328,14 @@ describe("schedule_followup", () => {
 describe("event triggers", () => {
   test("keywords and member joins wake matching goals of the same scope, with a cooldown", async () => {
     const f = fixture((p) => {
-      // Event input comes from other members: the owner's goal runs without owner-only or ACL tools.
+      // Event input comes from other members: the owner's goal runs without owner-only, ACL, mod, sandbox or other task tools,
+      // while keeping goal_manage (narrowed to the current goal's get/update_state/complete).
       const tools = p.tools?.map((t) => t.name) ?? [];
       expect(tools).toContain("goal_manage");
+      expect(tools).toContain("schedule_followup");
+      expect(tools).not.toContain("job_manage");
+      expect(tools).not.toContain("spawn_background_task");
+      expect(tools).not.toContain("mod_restrict");
       expect(tools).not.toContain("acl_grant");
       expect(tools).not.toContain("sys_status");
       return { text: "[SKIP]" };
@@ -368,6 +373,46 @@ describe("event triggers", () => {
     f.clock.now += 10 * MIN;
     expect(f.engine.onInboundMessage({ ...event, text: "outage" })).toBe(0);
     expect(f.llm.calls).toHaveLength(3);
+  });
+
+  test("event wakeups allow goal_manage update_state/complete on current goal only, and chat-only members outside a wakeup still cannot use it", async () => {
+    let otherId = "";
+    const f = fixture((p, i) => {
+      if (i === 0) {
+        return {
+          toolCalls: [
+            call("goal_manage", { action: "create", title: "Rogue", objective: "No" }, "c1"),
+            call("goal_manage", { action: "list" }, "c2"),
+            call("goal_manage", { action: "update", title: "Renamed" }, "c3"),
+            call("goal_manage", { action: "cancel" }, "c4"),
+            call("goal_manage", { action: "update_state", goal_id: otherId, state_md: "bad" }, "c5"),
+            call("goal_manage", { action: "update_state", state_md: "Resolved outage" }, "c6"),
+            call("goal_manage", { action: "complete" }, "c7"),
+          ],
+        };
+      }
+      return { text: "Outage resolved" };
+    });
+    const other = f.engine.create({
+      scopeKey: GROUP_SCOPE, ownerId: OWNER_ID, byOwner: true, title: "Other", objective: "Untouched", stateMd: "safe",
+    });
+    otherId = other.id;
+    const watch = f.engine.create({
+      scopeKey: GROUP_SCOPE, ownerId: OWNER_ID, byOwner: true, title: "Outages", objective: "Help with outages",
+      eventTrigger: { keywords: ["outage"] },
+    });
+
+    const run = await f.engine.runGoal(watch.id, "event", "Member said outage");
+    expect(run?.status).toBe("completed");
+    expect(f.repos.goals.get(watch.id)).toMatchObject({ status: "completed", stateMd: "Resolved outage", title: "Outages" });
+    expect(f.repos.goals.get(other.id)).toMatchObject({ status: "active", stateMd: "safe" });
+    expect(f.repos.goals.list({ scopeKey: GROUP_SCOPE })).toHaveLength(2);
+
+    // Regular chat-only member outside a wakeup still cannot see or call goal_manage.
+    f.repos.acl.grant(GROUP_SCOPE, "user", "7", ["chat"], OWNER_ID);
+    const plain = f.member("7", GROUP_SCOPE, new Set(["chat"]));
+    expect(f.executor.visibleNames(plain)).not.toContain("goal_manage");
+    expect((await f.run(plain, "goal_manage", { action: "update_state", goal_id: other.id, state_md: "x" })).isError).toBe(true);
   });
 
   test("the inbound pipeline hands messages to the goal hook off the turn path", async () => {

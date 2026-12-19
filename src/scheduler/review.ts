@@ -1,9 +1,9 @@
-import type { AuthService, OwnerDirectory } from "../auth";
+import type { AuthService, CallerAccess, OwnerDirectory } from "../auth";
 import type { Repos } from "../db/repo";
 import { MAX_JOB_REQUIREMENTS, type JobRequirement, type JobState, type ScheduledJob } from "../db/repo/jobs";
 import type { TaskRunStatus } from "../db/repo/task-states";
 import type { Logger } from "../logger";
-import { ADMIN_ACTOR, type Capability, instanceIdOfScope, makeScope, scopeFromKey } from "../scope";
+import { ADMIN_ACTOR, type Capability, instanceIdOfScope, makeScope, type Scope, scopeFromKey } from "../scope";
 import type { ToolAvailability, ToolExecutor } from "../tools/executor";
 import type { ToolContext, ToolServices } from "../tools/types";
 import { dependencyGap, requirementLabel } from "./completion";
@@ -136,13 +136,22 @@ const sameReq = (a: JobRequirement, b: JobRequirement) => a.tool === b.tool && J
 
 export interface JobReviewDeps {
   repos: Pick<Repos, "jobs" | "settings" | "taskStates" | "acl">;
-  auth: Pick<AuthService, "capabilitiesFor">;
+  auth: Pick<AuthService, "accessFor"> | Pick<AuthService, "capabilitiesFor">;
   owners: Pick<OwnerDirectory, "isOwner">;
   tools: Pick<ToolExecutor, "explain" | "visibleNames">;
   /** The services a job's tools run with; read when a review starts. */
   services: () => ToolServices;
   log: Logger;
   now?: () => number;
+}
+
+async function lookupAccess(
+  auth: JobReviewDeps["auth"],
+  uid: string | null,
+  scope: Scope,
+): Promise<Pick<CallerAccess, "caps" | "tools">> {
+  if ("accessFor" in auth && typeof auth.accessFor === "function") return auth.accessFor(uid, scope);
+  return { caps: await (auth as Pick<AuthService, "capabilitiesFor">).capabilitiesFor(uid, scope), tools: {} };
 }
 
 export class JobRepairError extends Error {
@@ -173,11 +182,20 @@ export class JobReviewer {
     })();
     if (!scope) return null;
     const isOwner = job.createdBy !== ADMIN_ACTOR && this.deps.owners.isOwner(scope.instanceId, job.createdBy);
-    const caps: Set<Capability> = job.createdBy === ADMIN_ACTOR ? new Set() : await this.deps.auth.capabilitiesFor(job.createdBy, scope);
+    const access = job.createdBy === ADMIN_ACTOR
+      ? { caps: new Set<Capability>(), tools: {} as CallerAccess["tools"] }
+      : await lookupAccess(this.deps.auth, job.createdBy, scope);
+    const callerTools = Object.keys(access.tools).length ? access.tools : undefined;
     const cfg = this.deps.repos.settings.getChat(scopeKey);
     const creator = cfg ? this.deps.repos.acl.getUser(cfg.platform, job.createdBy) : null;
     return {
-      caller: { id: job.createdBy, displayName: creator?.displayName ?? "job creator", caps, isOwner },
+      caller: {
+        id: job.createdBy,
+        displayName: creator?.displayName ?? "job creator",
+        caps: access.caps,
+        ...(callerTools ? { tools: callerTools } : {}),
+        isOwner,
+      },
       scope,
       chatTitle: cfg?.title ?? "",
       isOwnerDm: false,

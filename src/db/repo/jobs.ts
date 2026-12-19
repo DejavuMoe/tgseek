@@ -333,8 +333,20 @@ export class JobsRepo {
     this.db.query("UPDATE scheduled_jobs SET state_json = $state WHERE id = $id").run({ id, state: JSON.stringify(state) });
   }
 
-  /** Records a run; errors increment the consecutive-failure counter, success resets it. Returns the new count. */
-  recordRun(id: string, at: number, error: string | null): number {
+  /**
+   * Records a run; errors increment the consecutive-failure counter, success resets it.
+   * When `error === null && opts?.preserveFailures` (e.g. a skipped run), only `last_run_at` is updated,
+   * preserving any existing `fail_count` and `last_error`. Returns the current count.
+   */
+  recordRun(id: string, at: number, error: string | null, opts?: { preserveFailures?: boolean }): number {
+    if (error === null && opts?.preserveFailures) {
+      const row = this.db
+        .query<{ fail_count: number }, { id: string; at: number }>(
+          "UPDATE scheduled_jobs SET last_run_at = $at WHERE id = $id RETURNING fail_count",
+        )
+        .get({ id, at });
+      return row?.fail_count ?? 0;
+    }
     const row = this.db
       .query<{ fail_count: number }, { id: string; at: number; error: string | null; failed: number }>(
         `UPDATE scheduled_jobs SET last_run_at = $at, last_error = $error,
