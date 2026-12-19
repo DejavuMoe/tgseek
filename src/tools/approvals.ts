@@ -165,6 +165,8 @@ export function registerModRequestApprovals(approvals: Pick<ApprovalService, "ha
       const { payload, scope, approver } = decision;
       if (scope.type !== "chat") return { key: "approval.closed.unsupported" };
       const ctx = approverCtx(decision);
+      // Switched off after the card was posted: a pending request closes instead of running.
+      if (ctx.services.repos.settings.getChat(scope.key)?.allowModRequests !== true) return { key: "approval.closed.unsupported" };
       const tool = TOOL_OF[payload.action];
       const limited: ApprovalRefusal = { key: "approval.refused.limit", keep: true };
       // The approver's own grant must cover the tool the action runs as.
@@ -209,22 +211,31 @@ export function registerModRequestApprovals(approvals: Pick<ApprovalService, "ha
         outcome,
         error: deps.scrub(error),
       });
+      let result: { requested: number; submittedForDeletion: number } | undefined;
       try {
-        let outcome = "";
         if (payload.action === "mute") {
           await modRestrict.execute({ targetUserId: payload.targetUserId!, durationSeconds: payload.durationSec ?? MOD_REQUEST_MUTE_DEFAULT_SEC, reason: payload.reason }, ctx);
         } else if (payload.action === "delete") {
-          const result = await modDeleteBatch.execute({ msgIds: payload.messageIds }, ctx) as { requested: number; submittedForDeletion: number };
-          if (result.submittedForDeletion !== result.requested) outcome = `${result.submittedForDeletion}/${result.requested}`;
+          result = await modDeleteBatch.execute({ msgIds: payload.messageIds }, ctx) as { requested: number; submittedForDeletion: number };
         } else {
           await modPinMessage.execute({ action: payload.action, message_id: payload.messageIds[0], silent: true }, ctx);
         }
-        record("done");
-        return outcome;
       } catch (err) {
         record("failed", err instanceof Error ? err.message : String(err));
         throw err;
       }
+      if (result && result.submittedForDeletion === 0) {
+        // Nothing went: the card and the record both say it failed.
+        record("failed", `0/${result.requested} deleted`);
+        throw new ToolError(`No messages could be deleted (0/${result.requested}).`);
+      }
+      if (result && result.submittedForDeletion < result.requested) {
+        // Some went: the card shows the count and the record keeps it as a partial failure, never a clean "done".
+        record("failed", `partial: ${result.submittedForDeletion}/${result.requested} deleted`);
+        return `${result.submittedForDeletion}/${result.requested}`;
+      }
+      record("done");
+      return "";
     },
   };
   return approvals.handle("mod_action", executor);
