@@ -581,17 +581,21 @@ export class MemoryRecall {
     const text = this.deps.scrub(query);
     const key = `${embedder.model}\n${text}`;
     const now = Date.now();
+    if (signal?.aborted) return Promise.resolve(null);
     const hit = this.queries.get(key);
-    if (hit && !signal && now - hit.at < QUERY_MEMO_MS) return hit.request;
+    if (hit && now - hit.at < QUERY_MEMO_MS) return hit.request;
     for (const [k, v] of this.queries) if (now - v.at >= QUERY_MEMO_MS) this.queries.delete(k);
     if (this.queries.size >= QUERY_MEMO_MAX) this.queries.delete(this.queries.keys().next().value as string);
     const request = embedder.embed(text, subject, signal).then(
       (vector) => {
-        if (!vector) this.queries.delete(key);
+        if (!vector || signal?.aborted) {
+          if (this.queries.get(key)?.request === request) this.queries.delete(key);
+          return signal?.aborted ? null : vector;
+        }
         return vector;
       },
       () => {
-        this.queries.delete(key);
+        if (this.queries.get(key)?.request === request) this.queries.delete(key);
         return null;
       },
     );

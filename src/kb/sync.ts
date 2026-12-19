@@ -193,6 +193,8 @@ export function sourceDocPath(folder: string, raw: string): string | null {
 export class KbSyncService {
   private readonly importers = new Map<string, ImporterEntry>();
   private readonly running = new Map<number, Promise<KbSourceStats>>();
+  private readonly activeControllers = new Map<number, AbortController>();
+  private readonly invalidated = new Set<number>();
   private readonly removing = new Set<number>();
   private timer: ReturnType<typeof setInterval> | undefined;
 
@@ -330,6 +332,8 @@ export class KbSyncService {
     if (patch.config !== undefined) next.config = this.settings(current.pluginId, current.importerId, patch.config);
     if (patch.intervalMinutes !== undefined) next.intervalMinutes = this.interval(patch.intervalMinutes);
     if (patch.enabled !== undefined) next.enabled = patch.enabled;
+    this.invalidated.add(id);
+    this.activeControllers.get(id)?.abort();
     return this.view(kbSources.update(id, next)!);
   }
 
@@ -340,6 +344,8 @@ export class KbSyncService {
     if (!source) throw new KbSyncError("KB_SOURCE_NOT_FOUND", "This source does not exist.", 404);
     if (this.removing.has(id)) throw new KbSyncError(SOURCE_REMOVING, "This source is being removed.", 409);
     this.removing.add(id);
+    this.invalidated.add(id);
+    this.activeControllers.get(id)?.abort();
     try {
       await this.running.get(id)?.catch(() => undefined);
       let documents = 0;
@@ -404,8 +410,27 @@ export class KbSyncService {
         latest.folder === snapshot.folder && latest.enabled === snapshot.enabled;
     };
     const ensureCurrent = () => {
-      if (!current()) throw new KbSyncError(SOURCE_STALE, "The source changed while its pull was running. Try again.", 409);
+      if (!current() || this.invalidated.has(id)) {
+        rollbackCreatedDocs();
+        throw new KbSyncError(SOURCE_STALE, "The source changed while its pull was running. Try again.", 409);
+      }
     };
+    const previous = new Map(kbSources.docs(id).map((doc) => [doc.path, doc]));
+    const createdDocs = new Set<string>();
+    const preexistingPaths = new Set([...previous.values()].map((doc) => doc.kbPath));
+    const rollbackCreatedDocs = () => {
+      for (const path of createdDocs) {
+        try {
+          this.deps.files.remove(source.scopeKey, path);
+        } catch (rollbackError) {
+          this.deps.log.warn("rolling back a stale knowledge-base document failed", { source: id, path, err: rollbackError });
+        }
+      }
+      createdDocs.clear();
+    };
+    const controller = new AbortController();
+    this.invalidated.delete(id);
+    this.activeControllers.set(id, controller);
     const at = this.now();
     const stats: KbSourceStats = { added: 0, updated: 0, unchanged: 0, removed: 0, skipped: 0, notes: [] };
     const note = (text: string) => {
@@ -417,9 +442,8 @@ export class KbSyncService {
       if (!registration) throw new KbSyncError("KB_IMPORTER_UNAVAILABLE", "This importer is not available: its plugin is not running.", 409);
       const parsed = registration.sourceSchema.safeParse(source.config);
       if (!parsed.success) throw new KbSyncError("KB_SOURCE_CONFIG", "The stored source settings are no longer valid for this importer; edit the source.");
-      const previous = new Map(kbSources.docs(id).map((doc) => [doc.path, doc]));
       const timeout = AbortSignal.timeout(KB_SYNC_RUN_TIMEOUT_MS);
-      const signal = this.deps.signal ? AbortSignal.any([timeout, this.deps.signal]) : timeout;
+      const signal = AbortSignal.any([timeout, controller.signal, ...(this.deps.signal ? [this.deps.signal] : [])]);
       // Already stopping: an `abort` listener added now would never fire.
       if (signal.aborted) throw new KbSyncError("KB_SOURCE_TIMEOUT", "The run was stopped.", 504);
       const available = new Map<string, string>();
@@ -515,6 +539,8 @@ export class KbSyncService {
             ...(sourceUrl && format === "html" ? { url: sourceUrl } : {}),
             ...(title ? { title } : {}),
           });
+          if (!preexistingPaths.has(kbPath)) createdDocs.add(kbPath);
+          // An edit during an overwrite is bounded to this file and the next pull refreshes it.
           ensureCurrent();
           if (imported.replaced) stats.updated++;
           else stats.added++;
@@ -565,6 +591,12 @@ export class KbSyncService {
       this.deps.log.info("knowledge-base source pulled", { source: id, plugin: source.pluginId, ...stats, notes: undefined });
       return stats;
     } catch (err) {
+      if (!current() || this.invalidated.has(id)) {
+        rollbackCreatedDocs();
+        const stale = new KbSyncError(SOURCE_STALE, "The source changed while its pull was running. Try again.", 409);
+        this.deps.log.warn("knowledge-base source pull became stale", { source: id, plugin: source.pluginId, err });
+        throw stale;
+      }
       const message = err instanceof KbSyncError ? err.message : "The importer failed; see the log for details.";
       // Stored as a code: the console words it for its reader.
       // A stale pull must not overwrite the status or timestamps of the newer source configuration.
@@ -573,6 +605,11 @@ export class KbSyncService {
       }
       this.deps.log.warn("knowledge-base source failed", { source: id, plugin: source.pluginId, err });
       throw err instanceof KbSyncError ? err : new KbSyncError(SOURCE_FAILED, message, 502);
+    } finally {
+      if (this.activeControllers.get(id) === controller) {
+        this.activeControllers.delete(id);
+        this.invalidated.delete(id);
+      }
     }
   }
 

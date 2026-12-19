@@ -172,6 +172,8 @@ const CALL_ADMINS_COOLDOWN_MS = 5 * 60_000;
 const MAX_ADMINS_CALLED = 20;
 /** A deletion whose channel is away is tried again this much later. */
 const DELETION_RETRY_MS = 60_000;
+const DELETION_RETRY_MEDIUM_MS = 5 * 60_000;
+const DELETION_RETRY_SLOW_MS = 30 * 60_000;
 /** A deletion asked for longer ago than this (a day of delay at most, plus a day) is given up. */
 export const DELETION_GIVE_UP_MS = 2 * 86_400_000;
 /** How long a message waits for the platform to say whether its sender administers the group. */
@@ -564,7 +566,9 @@ export class GroupRuleEngine {
         done += 1;
         moderation.dropDeletion(item.id);
       } else {
-        moderation.postponeDeletion(item.id, now + DELETION_RETRY_MS);
+        const age = Math.max(0, now - item.dueAt);
+        const retry = age < 5 * 60_000 ? DELETION_RETRY_MS : age < 60 * 60_000 ? DELETION_RETRY_MEDIUM_MS : DELETION_RETRY_SLOW_MS;
+        moderation.postponeDeletion(item.id, now + retry);
       }
     }
     return done;

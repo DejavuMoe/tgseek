@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { describe, expect, test } from "bun:test";
 import { z } from "zod";
 import { freshRepos, makePort, silentLog, groupScope, inbound } from "./helpers";
-import { recallMemories } from "../src/memory/search";
+import { MemoryRecall, recallMemories } from "../src/memory/search";
 import { KbIndex } from "../src/kb/index";
 import { KnowledgeBase } from "../src/memory/kb";
 import { KbSyncError, KbSyncService } from "../src/kb/sync";
@@ -41,6 +41,23 @@ describe("v0.6.34 core hardening", () => {
     expect(aborted.value).toBe(true);
     expect(hits.map((hit) => hit.memory.id)).toEqual([memory.id]);
     expect(hits[0]!.similarity).toBeUndefined();
+  });
+
+  test("budgeted MemoryRecall lookups reuse a successful query memo", async () => {
+    const repos = freshRepos();
+    let calls = 0;
+    const embedder = { model: "test", embed: async () => {
+      calls++;
+      return Float32Array.from([1, 0]);
+    } };
+    const recall = new MemoryRecall({ repos, embedder: () => embedder, scrub: (text) => text });
+    expect(await recall.queryVector("same query", { scopeKey: SCOPE }, 100)).not.toBeNull();
+    expect(await recall.queryVector("same query", { scopeKey: SCOPE }, 100)).not.toBeNull();
+    expect(calls).toBe(1);
+    const aborted = new AbortController();
+    aborted.abort();
+    expect(await recall["embedQuery"](embedder, "new query", { scopeKey: SCOPE }, aborted.signal)).toBeNull();
+    expect(calls).toBe(1);
   });
 
   test("KB semantic search aborts a timed-out embedding and keeps lexical hits", async () => {
@@ -109,6 +126,40 @@ describe("v0.6.34 core hardening", () => {
     }
   });
 
+  test("a source edit during import removes documents created by the stale pull", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "tgseek-v34-sync-mid-import-"));
+    try {
+      const repos = freshRepos();
+      const kb = new KnowledgeBase(dir);
+      const tasks = new TaskTracker();
+      let importStarted!: () => void;
+      let releaseImport!: () => void;
+      const importer = {
+        importFile: async (input: { scopeKey: string; path?: string; bytes: Uint8Array }) => {
+          kb.write(input.scopeKey, input.path!, new TextDecoder().decode(input.bytes), undefined, true);
+          importStarted();
+          await new Promise<void>((resolve) => { releaseImport = resolve; });
+          return { replaced: false } as never;
+        },
+      };
+      const sync = new KbSyncService({ repos, importer, files: kb, tasks, log: silentLog });
+      sync.registerImporter({
+        pluginId: "test-plugin", id: "source", name: "Source", sourceSchema: z.object({ value: z.string() }),
+        fetch: async () => ({ documents: [{ path: "new.md", content: "# New", format: "markdown" }], complete: true }),
+      });
+      const source = repos.kbSources.create({ pluginId: "test-plugin", importerId: "source", name: "Source", scopeKey: SCOPE, folder: "docs", config: { value: "old" }, intervalMinutes: 15, enabled: true, createdBy: "test" });
+      const pending = sync.run(source.id);
+      await new Promise<void>((resolve) => { importStarted = resolve; });
+      repos.kbSources.update(source.id, { config: { value: "new" } });
+      releaseImport();
+      await expect(pending).rejects.toMatchObject({ code: "KB_SOURCE_STALE" });
+      expect(kb.list(SCOPE)).toEqual([]);
+      expect(repos.kbSources.docs(source.id)).toEqual([]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("group cooldown and raid maps prune expired entries and stay capped", async () => {
     const repos = freshRepos();
     const { port } = makePort(repos);
@@ -145,9 +196,11 @@ describe("v0.6.34 core hardening", () => {
     repos.moderation.scheduleDeletion(SCOPE, "m", now, now);
     expect(await engine.sweepDeletions()).toBe(0);
     expect(repos.moderation.dueDeletions(now)).toHaveLength(0);
-    now += 60_000;
+    now += 10 * 60_000;
     expect(await engine.sweepDeletions()).toBe(0);
-    now += 60_000;
+    const postponed = repos.moderation.dueDeletions(now + 5 * 60_000)[0];
+    expect(postponed?.dueAt).toBe(now + 5 * 60_000);
+    now = postponed!.dueAt;
     expect(await engine.sweepDeletions()).toBe(1);
     expect(repos.moderation.dueDeletions(now)).toHaveLength(0);
     repos.moderation.scheduleDeletion(SCOPE, "old", now, now - 3 * 24 * 60 * 60_000);
