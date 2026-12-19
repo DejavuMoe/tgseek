@@ -20,7 +20,7 @@ import { JOB_FINISH_TOOL } from "../src/tools/job-finish";
 import { createContextInspectTool } from "../src/tools/inspect";
 import { mediaGenerateSpeech } from "../src/tools/media";
 import { defineTool, ToolError, type ToolContext, type ToolServices } from "../src/tools/types";
-import { runAgentLoop } from "../src/llm/agent-loop";
+import { runAgentLoop, type ToolRunner } from "../src/llm/agent-loop";
 import { FakeLlm, freshRepos, GROUP_ID, GROUP_SCOPE, groupScope, makePort, makeServices, OWNER_ID, silentLog, toolCtx } from "./helpers";
 
 const cleanup: Array<() => unknown> = [];
@@ -225,6 +225,79 @@ describe("DU-113: one kind is corrected once, across its core tools and its defe
     // Another kind's tool does not silence this one.
     expect(denial("I can't search the knowledge base.", "look in the knowledge base", ["memory_search"])?.tools).toContain("kb_search");
   });
+});
+
+// A real owner in a group, with every registered tool (admin, moderation, sandbox, memory, knowledge, history, ...).
+function ownerWorld() {
+  const repos = freshRepos();
+  cleanup.push(() => repos.db.close());
+  const { port } = makePort(repos);
+  const executor = createToolExecutor(silentLog);
+  const services = makeServices(repos, port, { tools: executor });
+  const ctx = toolCtx(services, { callerId: OWNER_ID, scopeKey: GROUP_SCOPE });
+  expect(ctx.caller.isOwner).toBe(true);
+  let n = 0;
+  const lane = () => `du113-owner-${n++}`;
+  const offered = executor.explain(ctx, undefined, { lane: lane() });
+  const deferredTools = (group: string) => offered.deferred.find((item) => item.group === group)?.tools ?? [];
+  // The groups the scenarios rely on start deferred behind tool_load.
+  expect(executor.visibleSpecs(ctx).length).toBeGreaterThan(24);
+  expect(deferredTools("memory").length).toBeGreaterThan(0);
+  expect(deferredTools("admin").length).toBeGreaterThan(0);
+
+  /** One turn through the real loop: the tools `calls` run (no side effects), then the reply, then a clean answer. */
+  async function turn(shape: "lane" | "plain", request: string, calls: string[], reply: string) {
+    const base = shape === "lane" ? executor.runner(ctx, undefined, { lane: lane() }) : executor.runner(ctx);
+    const runner: ToolRunner = {
+      definitions: () => base.definitions(),
+      readOnly: (name) => base.readOnly?.(name) ?? false,
+      correctDenial: (r, q, called) => base.correctDenial!(r, q, called),
+      run: async () => ({ content: "{}", isError: false }),
+    };
+    const llm = new FakeLlm((_p, i) => {
+      if (calls.length) {
+        if (i === 0) return { toolCalls: calls.map(toolCall) };
+        return i === 1 ? { text: reply } : { text: "Done." };
+      }
+      return i === 0 ? { text: reply } : { text: "Done." };
+    });
+    const res = await runAgentLoop(llm, { purpose: "chat", slot: "chat", sessionKey: `s-${Math.random()}`, request, messages: [{ role: "user", content: request }], tools: runner });
+    const names = base.definitions().map((d) => d.name);
+    const notice = res.denialCorrected ? String(llm.calls.at(-1)!.messages.at(-1)!.content) : "";
+    return { res, names, notice };
+  }
+  return { turn, deferredTools };
+}
+
+describe("DU-113: only what the reply denies decides the groups, never a word of the request", () => {
+  const REQUEST = "do you remember my memory settings?";
+
+  for (const shape of ["lane", "plain"] as const) {
+    test(`${shape} runner: memory_search ran and the reply denies memory tools: no correction, admin not attached`, async () => {
+      const w = ownerWorld();
+      const { res, names } = await w.turn(shape, REQUEST, ["memory_search"], "I don't have memory tools.");
+      expect(res.denialCorrected).toBeUndefined();
+      expect(res.llmCalls).toBe(2);
+      if (shape === "lane") for (const tool of w.deferredTools("admin")) expect(names).not.toContain(tool);
+    });
+
+    test(`${shape} runner: a second denial in the same reply is kept while the used kind is skipped`, async () => {
+      const w = ownerWorld();
+      const { res, notice } = await w.turn(shape, REQUEST, ["memory_search"], "I don't have memory tools and I can't change settings.");
+      expect(res.denialCorrected).toBe(true);
+      expect(res.llmCalls).toBe(3);
+      expect(w.deferredTools("admin").some((tool) => notice.includes(tool))).toBe(true);
+      expect(w.deferredTools("memory").some((tool) => notice.includes(tool))).toBe(false);
+    });
+
+    test(`${shape} runner: a generic denial still falls back to what the request is about`, async () => {
+      const w = ownerWorld();
+      const { res, notice } = await w.turn(shape, "change my settings", [], "Sorry, I don't have tools for that.");
+      expect(res.denialCorrected).toBe(true);
+      expect(res.llmCalls).toBe(2);
+      expect(w.deferredTools("admin").some((tool) => notice.includes(tool))).toBe(true);
+    });
+  }
 });
 
 // ---------------------------------------------------------------------------

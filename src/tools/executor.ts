@@ -134,19 +134,36 @@ function usedKindGroups(called: ReadonlySet<string>): ReadonlySet<string> {
  * has used none of their kind (DU-113). Names only tools in `offered`: nothing is attached or granted.
  */
 function coreDenialTools(reply: string, offered: ReadonlySet<string>, called: ReadonlySet<string>): string[] {
-  const text = reply.replace(/[\u2018\u2019\u02bc]/g, "'").trim();
-  if (!text) return [];
-  const sample = text.length > 4_000 ? `${text.slice(0, 2_000)}\n${text.slice(-2_000)}` : text;
-  const sentences = sample.split(/(?<=[.!?\u3002\uff01\uff1f])\s*|\n+/).filter((sentence) => !NOT_A_DENIAL.test(sentence));
   const out: string[] = [];
-  for (const kind of CORE_DENIALS) {
+  for (const kind of claimedCoreKinds(reply)) {
     const names = kind.tools.filter((name) => offered.has(name));
     if (!names.length) continue;
     // A turn that already used a tool of that kind knew it had one.
     if (kindUsed(kind, called)) continue;
-    if (sentences.some((sentence) => kind.claims.some((pattern) => pattern.test(sentence)))) out.push(...names);
+    out.push(...names);
   }
   return out;
+}
+
+/** The core kinds whose absence the reply claims, whatever the caller is offered or the turn has used. */
+function claimedCoreKinds(reply: string): Array<(typeof CORE_DENIALS)[number]> {
+  const text = reply.replace(/[\u2018\u2019\u02bc]/g, "'").trim();
+  if (!text) return [];
+  const sample = text.length > 4_000 ? `${text.slice(0, 2_000)}\n${text.slice(-2_000)}` : text;
+  const sentences = sample.split(/(?<=[.!?\u3002\uff01\uff1f])\s*|\n+/).filter((sentence) => !NOT_A_DENIAL.test(sentence));
+  return CORE_DENIALS.filter((kind) => sentences.some((sentence) => kind.claims.some((pattern) => pattern.test(sentence))));
+}
+
+/**
+ * The groups a denial is about. What the reply itself names (its denial sentences, or a core kind it claims missing)
+ * decides alone: a word of the request ("settings" in "do you remember my memory settings?") never adds a group the
+ * reply did not deny, so it cannot revive a kind the turn already used. A generic denial ("I don't have a tool for
+ * that") names nothing, and the request says what it is about.
+ */
+function deniedGroups(reply: string, request: string, known: readonly string[]): string[] {
+  if (!looksLikeToolDenial(reply)) return [];
+  const named = groupsForTopic(denialSentences(reply), known);
+  return named.length || claimedCoreKinds(reply).length ? named : groupsForTopic(request, known);
 }
 
 /** A tool call that threw or whose arguments failed validation (self-learning traces). */
@@ -479,9 +496,7 @@ export class ToolExecutor {
             : this.runChecked(call, { ...ctx, limits }),
         correctDenial: (reply, request, called) => {
           const offered = this.visibleSpecs(ctx).filter((s) => !allow || allow.has(s.name));
-          const matchedGroups = looksLikeToolDenial(reply)
-            ? groupsForTopic(`${request}\n${denialSentences(reply)}`, [...new Set(offered.map((s) => toolGroupOf(s)))])
-            : [];
+          const matchedGroups = deniedGroups(reply, request, [...new Set(offered.map((s) => toolGroupOf(s)))]);
           const groups: string[] = [];
           const tools: string[] = [];
           const usedKinds = usedKindGroups(called);
@@ -525,7 +540,7 @@ export class ToolExecutor {
       correctDenial: (reply, request, called) => {
         const { offered, deferred } = this.surface(ctx, lane, keep);
         const known = [...new Set([...offered.map((s) => toolGroupOf(s)), ...deferred.map((item) => item.group)])];
-        const matchedGroups = looksLikeToolDenial(reply) ? groupsForTopic(`${request}\n${denialSentences(reply)}`, known) : [];
+        const matchedGroups = deniedGroups(reply, request, known);
         // The core group is never deferred: a reply that denies one of its tools is checked on its own words.
         const core = coreDenialTools(reply, new Set(offered.map((s) => s.name)), called);
         if (!matchedGroups.length && !core.length) return null;
