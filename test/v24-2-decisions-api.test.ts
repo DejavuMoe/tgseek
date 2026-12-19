@@ -32,7 +32,7 @@ const request: DecisionRequest = {
   ],
 };
 const answers = [
-  { type: "predicate", name: "help", probability: 1.01 },
+  { type: "predicate", name: "help", probability: 1 },
   { type: "choice", name: "priority", confidence: 0.99, choice: "low",
     probabilities: [{ value: "low", probability: 0.8 }, { value: "high", probability: 0.2 }] },
   { type: "score", name: "urgency", confidence: 0.81, score: 0.3,
@@ -105,6 +105,31 @@ describe("DecisionClient", () => {
     });
   }
 
+  test("unsupported providers expire on lookup and insertion, and only the newest 200 remain", async () => {
+    const active = target();
+    const client = new DecisionClient({
+      llm: new FakeLlm(() => ({ text: JSON.stringify(fallback) })), resolveTarget: () => active,
+      fetch: async () => {
+        cache.set("expired-during-fetch", Date.now() - 1);
+        return new Response(null, { status: 404 });
+      },
+    });
+    const cache = client["unsupportedUntil"];
+    cache.set("expired", Date.now() - 1);
+    expect(client.hasNative()).toBe(true);
+    expect(cache.size).toBe(0);
+    await client.decide(request);
+    expect([...cache.keys()]).toEqual(["relay"]);
+    for (let i = 0; i < 200; i++) {
+      active.provider.id = `relay-${i}`;
+      await client.decide(request);
+    }
+    expect(cache.size).toBe(200);
+    expect(cache.has("relay")).toBe(false);
+    expect(cache.has("relay-0")).toBe(true);
+    expect(client.hasNative()).toBe(false);
+  });
+
   test("transport errors fall back without cooling and validation rejects invalid choices and scores", async () => {
     const llm = new FakeLlm(() => ({ text: JSON.stringify(fallback) }));
     const client = new DecisionClient({ llm, resolveTarget: target, fetch: async () => { throw new TypeError("offline"); } });
@@ -117,17 +142,40 @@ describe("DecisionClient", () => {
     }
   });
 
-  test("missing, duplicate or mismatched native answers never escape as decisions", async () => {
-    for (const bad of [answers.slice(1), [answers[1], answers[1], answers[2]], [answers[0], { ...answers[1], choice: "unknown" }, answers[2]]]) {
-      const client = new DecisionClient({ llm: new FakeLlm(unexpected), resolveTarget: target, fetch: async () => Response.json({ answers: bad }) });
-      await expect(client.decide(request)).rejects.toThrow("Decision unavailable");
-    }
+  test("rounded native distributions allow a near tie and a score at the tolerance boundary", async () => {
+    const client = new DecisionClient({
+      llm: new FakeLlm(unexpected), resolveTarget: target,
+      fetch: async () => Response.json({ answers: [
+        answers[0],
+        { ...answers[1], probabilities: { low: 0.49, high: 0.491 } },
+        { ...answers[2], score: 0.95, probabilities: { low: 0, high: 0.98 } },
+      ] }),
+    });
+    expect((await client.decide(request)).engine).toBe("decisions_api");
   });
 
-  test("raw audio and cancellation never reach either model", async () => {
+  test("missing, duplicate or mismatched native answers never escape as decisions", async () => {
+    const llm = new FakeLlm(unexpected);
+    for (const bad of [
+      answers.slice(1), [answers[1], answers[1], answers[2]], [answers[0], { ...answers[1], choice: "unknown" }, answers[2]],
+      ...[1.5, -0.1].map((probability) => [{ ...answers[0], probability }, answers[1], answers[2]]),
+      [answers[0], answers[1], { ...answers[2], score: 0.36 }],
+      [answers[0], answers[1], { ...answers[2], probabilities: { low: 0.6, high: 0.3 } }],
+    ]) {
+      const client = new DecisionClient({ llm, resolveTarget: target, fetch: async () => Response.json({ answers: bad }) });
+      await expect(client.decide(request)).rejects.toThrow("Decision unavailable");
+    }
+    expect(llm.calls).toHaveLength(0);
+  });
+
+  test("raw audio and cancellation never reach either model or usage accounting", async () => {
     const llm = new FakeLlm(unexpected);
     let calls = 0;
-    const client = new DecisionClient({ llm, resolveTarget: target, fetch: async () => { calls++; return Response.json({ answers }); } });
+    const usage: unknown[] = [];
+    const client = new DecisionClient({
+      llm, resolveTarget: target, recordUsage: (event) => usage.push(event),
+      fetch: async () => { calls++; return Response.json({ answers }); },
+    });
     for (const input of [{ input_audio: { data: "bytes" } }, [{ role: "user", content: [{ type: "input_audio", data: "bytes" }] }],
       [{ role: "user", content: [{ type: "input_image", image_url: "data:audio/wav;base64,AAAA" }] }]]) {
       await expect(client.decide({ ...request, input: input as DecisionRequest["input"] })).rejects.toThrow();
@@ -135,6 +183,7 @@ describe("DecisionClient", () => {
     await expect(client.decide({ ...request, signal: AbortSignal.abort() })).rejects.toThrow();
     expect(calls).toBe(0);
     expect(llm.calls).toHaveLength(0);
+    expect(usage).toHaveLength(0);
   });
 
   test("no retry on budget stop, no provider or fallback secrets in errors or accounting", async () => {
@@ -167,6 +216,49 @@ function group() {
 }
 
 describe("optional native decisions", () => {
+  test("malformed native distributions never trigger a second opinion, deletion or ban", async () => {
+    const repos = group();
+    const { port, fake, channels } = makePort(repos);
+    const auth = new AuthService(repos.acl, new AdminCache(channels, silentLog), new OwnerDirectory(repos.owners));
+    repos.settings.updateChatConfig(GROUP_SCOPE, { spamReview: "ban" });
+    const direct = { type: "choice", name: "kind", choice: "direct", probabilities: { direct: 0.97, none: 0.03, funnel: 0 } };
+    const strong = { type: "score", name: "evidence", score: 1, probabilities: { weak: 0, strong: 1 } };
+    const malformed = [
+      [{ ...direct, probabilities: { direct: 1.5, none: 0, funnel: 0 } }, strong],
+      [{ ...direct, probabilities: { direct: 1, none: -0.1, funnel: 0.1 } }, strong],
+      [{ ...direct, probabilities: { direct: 0.97, none: 0.99, funnel: 0 } }, strong],
+      [{ ...direct, probabilities: { direct: 0.1, none: 0.9, funnel: 0 } }, strong],
+      [{ ...direct, probability: 0.97, probabilities: undefined }, strong],
+      [{ ...direct, probabilities: { direct: 0.97, none: 0.03 } }, strong],
+      [direct, { ...strong, probabilities: undefined }],
+      [direct, { ...strong, probabilities: { strong: 1 } }],
+      [direct, { ...strong, score: 0.9 }],
+    ];
+    const llm = new FakeLlm(unexpected);
+    const usage: unknown[] = [];
+    let verdict: unknown;
+    const decisions = new DecisionClient({
+      llm, resolveTarget: target, recordUsage: (event) => usage.push(event),
+      fetch: async () => Response.json({ answers: verdict }),
+    });
+    const review = new SpamReview({ repos, port, auth, llm, decisions, services: makeServices(repos, port),
+      log: silentLog, shutdown: new AbortController().signal });
+    const scope = scopeFromKey(GROUP_SCOPE);
+    const post = async (answers: unknown) => {
+      verdict = answers;
+      const msg = inbound({ chatId: GROUP_ID, text: "Join my sales group", from: String(100 + usage.length) });
+      await review.run(scope, msg, review.claim(scope, msg)!);
+    };
+    for (const bad of malformed) await post(bad);
+    expect(usage).toMatchObject(malformed.map(() => ({ ok: false })));
+    expect(llm.calls).toHaveLength(0);
+    expect(fake.callsOf("deleteMessage")).toHaveLength(0);
+    expect(fake.callsOf("ban")).toHaveLength(0);
+    await post([direct, strong]);
+    expect(fake.callsOf("deleteMessage")).toHaveLength(1);
+    expect(fake.callsOf("ban")).toHaveLength(1);
+  });
+
   test("first posts keep the action threshold and pass zero temperature on the legacy path", async () => {
     for (const p of [0.97, 0.90, null]) {
       const repos = group();

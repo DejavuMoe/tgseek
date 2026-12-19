@@ -67,18 +67,18 @@ export function decisionEvidence(content: (LlmTextPart | LlmImagePart)[]): Pick<
   };
 }
 
-const probability = z.number().transform((p) => Math.max(0, Math.min(1, p)));
+const probability = z.number().finite().min(0).max(1);
 const name = z.string().min(1);
 const distribution = z.record(z.string(), probability);
 const nativeAnswer = z.discriminatedUnion("type", [
   z.strictObject({ type: z.literal("predicate"), name, probability }),
   z.strictObject({
     type: z.literal("choice"), name, choice: z.string(), confidence: probability.optional(), probability: probability.optional(),
-    probabilities: z.union([distribution, z.array(z.object({ value: z.string(), probability }))]).optional(),
+    probabilities: z.union([distribution, z.array(z.object({ value: z.string(), probability }))]),
   }),
   z.strictObject({
-    type: z.literal("score"), name, score: z.number(), level: z.string().optional(), confidence: probability.optional(),
-    probabilities: z.union([distribution, z.array(z.object({ label: z.string(), value: z.int(), probability }))]).optional(),
+    type: z.literal("score"), name, score: z.number().finite(), level: z.string().optional(), confidence: probability.optional(),
+    probabilities: z.union([distribution, z.array(z.object({ label: z.string(), value: z.int(), probability }))]),
   }),
 ]);
 const usageSchema = z.object({
@@ -101,21 +101,26 @@ function parseAnswers(raw: unknown, questions: readonly DecisionQuestion[]): Dec
     if (!q || q.type === "predicate" || answer.type === "predicate" || q.type !== answer.type) throw invalid;
     const values = (q.type === "choice" ? q.choices : q.levels).map((item) => item.value);
     const items = answer.probabilities;
-    const probabilities: Record<string, number> | undefined = Array.isArray(items)
+    const probabilities: Record<string, number> = Array.isArray(items)
       ? Object.fromEntries(items.map((item) => {
           if ("label" in item && values[item.value] !== item.label) throw invalid;
           return ["label" in item ? item.label : item.value, item.probability];
         }))
       : items;
-    if (probabilities && (values.some((v) => !Object.hasOwn(probabilities, v)) || Object.keys(probabilities).length !== values.length
-      || (Array.isArray(items) && items.length !== values.length))) throw invalid;
+    if (values.some((v) => !Object.hasOwn(probabilities, v)) || Object.keys(probabilities).length !== values.length
+      || (Array.isArray(items) && items.length !== values.length)) throw invalid;
+    const weights = values.map((v) => probabilities[v]!);
+    const sum = weights.reduce((total, p) => total + p, 0);
+    if (sum < 0.98 || sum > 1.02) throw invalid;
     if (answer.type === "choice") {
       // Confidence is a separate metric. Moderation thresholds use the selected option's probability.
-      const p = probabilities?.[answer.choice] ?? answer.probability;
-      if (!values.includes(answer.choice) || p === undefined) throw invalid;
+      const p = probabilities[answer.choice];
+      if (!values.includes(answer.choice) || p === undefined || weights.some((other) => other > p + 1e-3)) throw invalid;
       answers[name] = { name, type: "choice", choice: answer.choice, probability: p, probabilities };
     } else {
-      if (answer.score < 0 || answer.score > values.length - 1 || (answer.level !== undefined && !values.includes(answer.level))) throw invalid;
+      const mean = weights.reduce((total, p, index) => total + p * index, 0) / sum;
+      if (answer.score < 0 || answer.score > values.length - 1 || answer.score < mean - 0.05 || answer.score > mean + 0.05
+        || (answer.level !== undefined && !values.includes(answer.level))) throw invalid;
       answers[name] = { name, type: "score", score: answer.score, level: answer.level, probabilities };
     }
   }
@@ -124,7 +129,6 @@ function parseAnswers(raw: unknown, questions: readonly DecisionQuestion[]): Dec
 
 function fallbackSchema(questions: readonly DecisionQuestion[]) {
   const shape: Record<string, z.ZodType<DecisionAnswer>> = {};
-  const probability = z.number().min(0).max(1);
   for (const q of questions) {
     const { type, name } = q;
     const fields = q.type === "predicate" ? z.strictObject({ probability })
@@ -143,17 +147,25 @@ function rejectAudio(key: string, value: unknown): unknown {
 }
 
 const UNSUPPORTED = new Set([404, 405, 501]);
+const MAX_UNSUPPORTED_PROVIDERS = 200;
 
 export class DecisionClient {
   private readonly unsupportedUntil = new Map<string, number>();
 
   constructor(private readonly opts: DecisionClientOptions) {}
 
+  private pruneUnsupported(now: number): void {
+    for (const [id, until] of this.unsupportedUntil) {
+      if (until <= now) this.unsupportedUntil.delete(id);
+    }
+  }
+
   private target(): DecisionTarget | null {
+    this.pruneUnsupported(Date.now());
     const target = this.opts.resolveTarget?.();
     if (!target?.provider.enabled || !target.modelId) return null;
     const { id, protocol } = target.provider;
-    if ((protocol !== "openai" && protocol !== "openai-responses") || (this.unsupportedUntil.get(id) ?? 0) > Date.now()) return null;
+    if ((protocol !== "openai" && protocol !== "openai-responses") || this.unsupportedUntil.has(id)) return null;
     return target;
   }
 
@@ -177,7 +189,12 @@ export class DecisionClient {
       let answers: DecisionResult["answers"] | null = null;
       if (target) {
         this.opts.budget?.assert(req.subject ?? {});
-        answers = await this.native(req, target);
+        const input = typeof req.input === "string" || Array.isArray(req.input) ? req.input
+          : [{ role: "user", content: [{ type: "input_json", data: req.input }] }];
+        const wireQuestions = questions.map((q) => q.type !== "score" ? q
+          : { ...q, levels: q.levels.map(({ value, description }) => ({ label: value, description })) });
+        const payload = JSON.stringify({ model: target.modelId, input, questions: wireQuestions }, rejectAudio);
+        answers = await this.native(req, target, payload);
       }
       const engine = answers ? "decisions_api" : "structured_fallback";
       answers ??= await this.fallback(req, allowFallback);
@@ -190,13 +207,8 @@ export class DecisionClient {
     }
   }
 
-  private async native(req: DecisionRequest, target: DecisionTarget): Promise<DecisionResult["answers"] | null> {
+  private async native(req: DecisionRequest, target: DecisionTarget, payload: string): Promise<DecisionResult["answers"] | null> {
     const { provider, modelId } = target;
-    const input = typeof req.input === "string" || Array.isArray(req.input) ? req.input
-      : [{ role: "user", content: [{ type: "input_json", data: req.input }] }];
-    const questions = req.questions.map((q) => q.type !== "score" ? q
-      : { ...q, levels: q.levels.map(({ value, description }) => ({ label: value, description })) });
-    const payload = JSON.stringify({ model: modelId, input, questions }, rejectAudio);
     const route = llmFetchOptions(provider.id);
     const timeout = AbortSignal.timeout(target.timeoutMs);
     const signal = req.signal ? AbortSignal.any([req.signal, timeout]) : timeout;
@@ -210,7 +222,14 @@ export class DecisionClient {
         headers: baseHeaders(provider, null, authHeaders(provider)), body: payload,
       });
       if (!response.ok) {
-        if (UNSUPPORTED.has(response.status)) this.unsupportedUntil.set(provider.id, Date.now() + 30 * 60_000);
+        if (UNSUPPORTED.has(response.status)) {
+          const now = Date.now();
+          this.pruneUnsupported(now);
+          const cache = this.unsupportedUntil;
+          cache.delete(provider.id);
+          cache.set(provider.id, now + 30 * 60_000);
+          if (cache.size > MAX_UNSUPPORTED_PROVIDERS) cache.delete(cache.keys().next().value!);
+        }
         await response.body?.cancel();
         throw new LlmError("Decision request failed", response.status);
       }
