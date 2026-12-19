@@ -45,18 +45,14 @@
     supportsTools: triOf(model?.supportsTools), supportsStreaming: triOf(model?.supportsStreaming), supportsDocuments: triOf(model?.supportsDocuments),
     supportsReasoning: triOf(model?.supportsReasoning), supportsJsonSchema: triOf(model?.supportsJsonSchema), nativeSearch: triOf(model?.nativeSearch),
   });
-  /**
-   * Multimodal abilities stated for the model (v0.6.25). The service keeps a stated one for good: it can be turned
-   * to the other answer, never back to "not stated", so "auto" is offered only while nothing was stated.
-   */
+  /** Multimodal abilities stated for the model (v0.6.25). "Auto" states nothing, and takes a stated one back. */
   const extStored = (key: ExtendedCap) => statedOf(model?.capabilities?.[key]);
   let ext = $state<Record<ExtendedCap, Stated>>({
     audioIn: extStored("audioIn"), videoIn: extStored("videoIn"), interactions: extStored("interactions"), multiTurnImage: extStored("multiTurnImage"),
   });
-  const extOptions = (key: ExtendedCap) => [
-    ...(extStored(key) === "auto" ? [{ value: "auto" as Stated, label: t("mdrawer.visionAuto") }] : []),
-    { value: "yes" as Stated, label: t("mdrawer.yes") }, { value: "no" as Stated, label: t("mdrawer.no") },
-  ];
+  const extOptions: Array<{ value: Stated; label: string }> = $derived([
+    { value: "auto", label: t("mdrawer.visionAuto") }, { value: "yes", label: t("mdrawer.yes") }, { value: "no", label: t("mdrawer.no") },
+  ]);
   /** Prices in US dollars per million tokens; empty = not stated. */
   const PRICES = [
     { key: "priceIn", label: "mdrawer.price.in" },
@@ -247,7 +243,7 @@
       <div class="form-grid">
         {#each EXTENDED_CAPS as cap (cap.key)}
           <Field label={t(cap.label)} hint={t(cap.hint)}>
-            <Select label={t(cap.label)} bind:value={ext[cap.key]} options={extOptions(cap.key)} />
+            <Select label={t(cap.label)} bind:value={ext[cap.key]} options={extOptions} />
           </Field>
         {/each}
       </div>

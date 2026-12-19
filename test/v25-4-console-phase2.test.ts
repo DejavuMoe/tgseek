@@ -207,19 +207,62 @@ describe("console Phase 2: sub-endpoints", () => {
     expect(repos.providers.get("p")).toMatchObject({ apiKey: KEY, baseUrl: "http://provider.invalid/v1", extraHeaders: { "x-team": "blue" }, enabled: true });
   });
 
-  test("a probe that cannot reach the provider fails as a whole, in words of the service, and stores nothing", async () => {
+  test("a provider on this machine is probed directly; an address that is not a plain http(s) one fails as a whole, and a redirect is not followed", async () => {
     const { repos, call, login } = await fixture();
     await login();
-    // Without a proxy the address must be public: a loopback provider is refused before any request.
+    // No proxy from here on: the probe connects to the address itself.
     setLlmEgress(null);
-    repos.providers.upsert({ id: "local", protocol: "openai", baseUrl: "http://127.0.0.1:9/v1", apiKey: KEY, extraHeaders: {}, enabled: true });
-    const response = await call("providers/local/probe-endpoints", "POST");
-    expect(response.status).toBe(502);
-    const body = await response.text();
-    expect(JSON.parse(body)).toMatchObject({ code: "ENDPOINT_PROBE_FAILED" });
-    expect(body).not.toContain(KEY);
-    expect(body).not.toContain("127.0.0.1");
-    expect(repos.providers.get("local")!.endpointCaps).toEqual({});
+    const asked: string[] = [];
+    const local = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch(req) {
+      const path = new URL(req.url).pathname;
+      asked.push(req.method + " " + path);
+      if (path.startsWith("/moved/")) return new Response(null, { status: 302, headers: { location: "/v1/models" } });
+      if (path.endsWith("/models")) return Response.json({ data: [] });
+      return new Response(KEY, { status: path.endsWith("/files") ? 404 : 400 });
+    } });
+    cleanup.push(() => local.stop(true));
+    const origin = "http://127.0.0.1:" + local.port;
+    const provider = (id: string, baseUrl: string) => repos.providers.upsert({ id, protocol: "openai", baseUrl, apiKey: KEY, extraHeaders: {}, enabled: true });
+
+    // A local model server (a loopback address) answers like any other provider.
+    provider("local", origin + "/v1");
+    const probed = await call("providers/local/probe-endpoints", "POST");
+    expect(probed.status).toBe(200);
+    const text = await probed.text();
+    expect(text).not.toContain(KEY);
+    const report = JSON.parse(text) as EndpointProbeReport;
+    expect(report.caps).toEqual({ models: true, responses: true, decisions: true, files: false, interactions: true });
+    expect(report.errors).toEqual({});
+    expect(PROVIDER_ENDPOINTS.map((item) => endpointState(report.effective, item.key))).toEqual(["on", "on", "on", "off", "auto", "auto", "auto", "auto", "on"]);
+    expect([...asked].sort()).toEqual(["GET /v1/files", "GET /v1/models", "POST /v1/decisions", "POST /v1/interactions", "POST /v1/responses"]);
+    expect(repos.providers.get("local")!.endpointCaps).toEqual(report.caps);
+
+    // Not http(s), credentials in the address, a query or a fragment: refused before any request, in the service's
+    // own words, and nothing is stored.
+    asked.length = 0;
+    const refused = { scheme: "ftp://127.0.0.1:" + local.port + "/v1", credentials: "http://user:secret@127.0.0.1:" + local.port + "/v1", query: origin + "/v1?team=blue", fragment: origin + "/v1#top" };
+    for (const [id, baseUrl] of Object.entries(refused)) {
+      provider(id, baseUrl);
+      const response = await call("providers/" + id + "/probe-endpoints", "POST");
+      expect(response.status, id).toBe(502);
+      const body = await response.text();
+      expect(JSON.parse(body), id).toMatchObject({ code: "ENDPOINT_PROBE_FAILED" });
+      for (const hidden of [KEY, "127.0.0.1", "secret", "team=blue"]) expect(body.includes(hidden), id + " " + hidden).toBe(false);
+      expect(repos.providers.get(id)!.endpointCaps, id).toEqual({});
+    }
+    expect(asked).toEqual([]);
+
+    // A redirect is not followed: every route stays open with a reason the console words, and the place it pointed
+    // to is never asked.
+    provider("moved", origin + "/moved");
+    const moved = await call("providers/moved/probe-endpoints", "POST");
+    expect(moved.status).toBe(200);
+    const movedReport = await moved.json() as EndpointProbeReport;
+    expect(movedReport.caps).toEqual({});
+    expect(Object.keys(movedReport.errors).sort()).toEqual(["decisions", "files", "interactions", "models", "responses"]);
+    for (const reason of Object.values(movedReport.errors)) expect(endpointProbeProblem(reason!)).toEqual({ kind: "network" });
+    expect(asked.filter((line) => !line.includes(" /moved/"))).toEqual([]);
+    expect(repos.providers.get("moved")!.endpointCaps).toEqual({});
   });
 
   test("a manual answer goes alone, is kept beside the others and leaves the key, the address and the headers alone", async () => {
@@ -261,7 +304,7 @@ describe("console Phase 2: a model's last test and its multimodal abilities", ()
     for (const { key } of EXTENDED_CAPS) expect(Object.keys(extendedSchema.shape), key).toContain(key);
   });
 
-  test("only an ability that changed is sent, and never a way back to 'not stated'", () => {
+  test("only an ability that changed is sent, and auto takes a stated one back with null", () => {
     const untouched = { audioIn: "auto", videoIn: "auto", interactions: "auto", multiTurnImage: "auto" } as const;
     expect(statedOf(undefined)).toBe("auto");
     expect(extendedCapsPatch(undefined, untouched)).toBeUndefined();
@@ -269,12 +312,16 @@ describe("console Phase 2: a model's last test and its multimodal abilities", ()
     const stored = { audioIn: true, interactions: false };
     expect(extendedCapsPatch(stored, { ...untouched, audioIn: "yes", interactions: "no" })).toBeUndefined();
     expect(extendedCapsPatch(stored, { ...untouched, audioIn: "no", interactions: "no" })).toEqual({ audioIn: false });
-    // The service has no "not stated" for a stated ability, so the console never asks for one.
-    expect(extendedCapsPatch(stored, untouched)).toBeUndefined();
-    expect(JSON.stringify({ modelId: "m", capabilities: extendedCapsPatch(stored, untouched) })).toBe('{"modelId":"m"}');
+    // Back to "auto": null for what was stated, nothing for what never was.
+    expect(extendedCapsPatch(stored, untouched)).toEqual({ audioIn: null, interactions: null });
+    expect(extendedCapsPatch(stored, { ...untouched, audioIn: "yes", videoIn: "yes" })).toEqual({ videoIn: true, interactions: null });
+    expect(JSON.stringify({ modelId: "m", capabilities: extendedCapsPatch(stored, { ...untouched, interactions: "no" }) })).toBe('{"modelId":"m","capabilities":{"audioIn":null}}');
+    expect(JSON.stringify({ modelId: "m", capabilities: extendedCapsPatch({}, untouched) })).toBe('{"modelId":"m"}');
+    // What the form sends is what the service's schema takes.
+    expect(extendedSchema.strict().safeParse(extendedCapsPatch(stored, untouched)).success).toBe(true);
   });
 
-  test("a model's abilities and last test come back with the provider list, and a stated ability stays stated", async () => {
+  test("a model's abilities and last test come back with the provider list; a stated ability is kept until auto clears it", async () => {
     const { repos, call, login, providerView } = await fixture();
     await login();
     const models = "providers/p/models";
@@ -292,10 +339,26 @@ describe("console Phase 2: a model's last test and its multimodal abilities", ()
     expect((await call(models, "POST", { modelId: "chat-a", displayName: "Chat A" })).status).toBe(200);
     expect((await call(models, "POST", { modelId: "chat-a", capabilities: { videoIn: true } })).status).toBe(200);
     expect((await model()).capabilities).toEqual({ audioIn: true, videoIn: true, multiTurnImage: false });
-    // Null is not "not stated": the service refuses it, which is why the console offers no "auto" for a stated ability.
-    expect((await call(models, "POST", { modelId: "chat-a", capabilities: { audioIn: null } })).status).toBe(400);
-    expect((await call(models, "POST", { modelId: "chat-a", capabilities: { unknown: true } })).status).toBe(400);
-    expect((await model()).capabilities).toEqual({ audioIn: true, videoIn: true, multiTurnImage: false });
+    // "Auto" on a stated ability: the form sends null for it alone, and the service forgets that one and no other.
+    const stated = (await model()).capabilities;
+    const back = extendedCapsPatch(stated, { audioIn: "auto", videoIn: "yes", interactions: "auto", multiTurnImage: "no" });
+    expect(back).toEqual({ audioIn: null });
+    const cleared = await call(models, "POST", { modelId: "chat-a", capabilities: back });
+    expect(cleared.status).toBe(200);
+    expect((await cleared.json() as ProviderModel).capabilities).toEqual({ videoIn: true, multiTurnImage: false });
+    expect((await model()).capabilities).toEqual({ videoIn: true, multiTurnImage: false });
+    expect(repos.providers.getModel("p", "chat-a")!.capabilities).toEqual({ videoIn: true, multiTurnImage: false });
+    expect(statedOf((await model()).capabilities?.audioIn)).toBe("auto");
+    // Clearing what was never stated changes nothing, and it can be stated again.
+    expect((await call(models, "POST", { modelId: "chat-a", capabilities: { audioIn: null, interactions: null } })).status).toBe(200);
+    expect((await model()).capabilities).toEqual({ videoIn: true, multiTurnImage: false });
+    expect((await call(models, "POST", { modelId: "chat-a", capabilities: { audioIn: false } })).status).toBe(200);
+    expect((await model()).capabilities).toEqual({ audioIn: false, videoIn: true, multiTurnImage: false });
+    // Anything but true, false or null, and a name the service does not know, is refused and changes nothing.
+    for (const capabilities of [{ audioIn: "yes" }, { audioIn: 1 }, { unknown: true }]) {
+      expect((await call(models, "POST", { modelId: "chat-a", capabilities })).status, JSON.stringify(capabilities)).toBe(400);
+    }
+    expect((await model()).capabilities).toEqual({ audioIn: false, videoIn: true, multiTurnImage: false });
 
     repos.providers.recordModelProbe("p", "chat-a", false, 1_700_000_000_000);
     expect(lastProbe(await model())).toEqual({ ok: false, at: 1_700_000_000_000 });

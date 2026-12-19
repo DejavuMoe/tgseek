@@ -106,6 +106,8 @@ export interface ProviderModel {
 /** The stated multimodal abilities the console edits (`extendedSchema` in src/db/repo/providers.ts). */
 export type ExtendedCap = "audioIn" | "videoIn" | "interactions" | "multiTurnImage";
 export type ModelExtendedCaps = Partial<Record<ExtendedCap, boolean>>;
+/** What a save sends for them: true or false states one, null takes a stated one back. */
+export type ModelExtendedCapsPatch = Partial<Record<ExtendedCap, boolean | null>>;
 /** A provider's sub-endpoints the console shows (`endpointSchema` in src/db/repo/providers.ts, without chat completions). */
 export type ProviderEndpoint = "responses" | "decisions" | "interactions" | "files" | "audioSpeech" | "audioTranscriptions" | "images" | "embeddings" | "models";
 /** The stored answers: true or false pins one, null or a missing key leaves it to the service. */
