@@ -143,7 +143,7 @@ export class SandboxFiles {
 
   private expires(meta: Meta, rel: string, st: Stats) {
     const days = this.opts.days();
-    return days ? Math.max(Math.round(st.mtimeMs), meta.movedAt[rel] ?? 0, meta.tmpAdoptedAt) + days * 86_400_000 : null;
+    return days ? Math.max(Math.round(st.mtimeMs), Math.round(st.ctimeMs), meta.movedAt[rel] ?? 0, meta.tmpAdoptedAt) + days * 86_400_000 : null;
   }
 
   listing(area: SandboxViewArea, path: string, listed: { entries: ListedEntry[]; truncated: boolean }) {
@@ -240,7 +240,10 @@ export class SandboxFiles {
               for (let child = stream.readSync(); child; child = stream.readSync()) {
                 check(recursive, "conflict");
                 if (purpose === "stats" && (remaining <= 0 || depth >= 32)) { complete = false; break; }
-                check(--remaining >= 0 && depth < 32);
+                if (purpose === "clean" || purpose === "all") {
+                  if (remaining <= 0 || depth >= 32) { complete = false; break; }
+                  remaining--;
+                } else check(--remaining >= 0 && depth < 32);
                 const info = fs.lstatSync(dir.at(child.name));
                 if (!visit(name + "/" + child.name, info, depth + 1)) complete = false;
               }

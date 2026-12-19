@@ -76,7 +76,7 @@ async function fixture(setup = false) {
 }
 
 test("settings and owner listing distinguish system, masked, persistent, managed and read-only areas", async () => {
-  const { runner, clock, request, list, write } = await fixture();
+  const { runner, clock, request, list, file, write } = await fixture();
   expect((await list()).summary).toMatchObject({ tmpState: "missing", retentionDays: 7 });
   for (const value of [-1, 366, 1.5]) expect((await request("settings", "PUT", { sandboxTmpRetentionDays: value })).status).toBe(400);
   expect((await request("settings", "PUT", { sandboxTmpRetentionDays: 365 })).status).toBe(200);
@@ -98,7 +98,9 @@ test("settings and owner listing distinguish system, masked, persistent, managed
   expect(root.entries.find(e => e.masked)).toMatchObject({ relPath: null, isSystem: true, tier: "system", deletable: false, movable: false });
   expect(JSON.stringify(root)).not.toContain("sensitive-name-58831");
   const temp = (await list("?path=tmp")).entries[0]!;
-  expect(temp).toMatchObject({ relPath: "tmp/a", tier: "temp", movable: true, deletable: true, expiresAt: clock.now + day * 365 });
+  const tempStat = fs.statSync(file("tmp/a"));
+  expect(temp).toMatchObject({ relPath: "tmp/a", tier: "temp", movable: true, deletable: true,
+    expiresAt: Math.max(Math.round(tempStat.mtimeMs), Math.round(tempStat.ctimeMs), clock.now) + day * 365 });
   expect(temp.etag).toMatch(/^[a-f0-9]{24}$/);
   const all = await list("?area=all&path=owner/tmp");
   expect(all.summary).toMatchObject({ area: "all", writable: false });
@@ -295,7 +297,6 @@ test("housekeeping respects zero retention, protects runtime dirs and records on
   write("tmp/private-report", "secret-content");
   write(".tmp/keep");
   write(".cache/keep");
-  clock.now += 10 * day;
   const settings = (sandboxTmpRetentionDays: number) => request("settings", "PUT", { sandboxTmpRetentionDays });
   expect((await settings(0)).status).toBe(200);
   expect((await list()).summary.tmpState).toBe("disabled");
@@ -303,9 +304,10 @@ test("housekeeping respects zero retention, protects runtime dirs and records on
   expect((await post("clean-temp", { mode: "expired" })).status).toBe(409);
   expect(await runner.files.pruneTemporary(clock.now)).toBeNull();
   expect((await settings(7)).status).toBe(200);
+  expect(await runner.files.pruneTemporary(Date.now() + 8 * day)).toMatchObject({ deletedFiles: 1 });
   const daily = new Runner({
     repos, verification: { expireDue: async () => 0 }, pool: { refill: () => undefined }, timeZone: "UTC", log: silentLog,
-    pruneTemporary: now => runner.files.pruneTemporary(now),
+    pruneTemporary: async () => null,
   });
   expect(daily.housekeeping(clock.now)).toBe(true);
   expect(daily.housekeeping(clock.now)).toBe(false);
@@ -327,6 +329,33 @@ test("housekeeping respects zero retention, protects runtime dirs and records on
     expect((await request("sandbox/files/download?area=all&path=" + path)).status).toBe(400);
     await expect(runner.exec("cat ../" + path)).rejects.toThrow("protected");
   }
+});
+
+test("temporary TTL uses creation time when mtime was preserved", async () => {
+  const { runner, clock, file } = await fixture();
+  clock.now = Date.now() - 7.5 * day;
+  runner.ensureRoot();
+  const createdAt = Date.now();
+  fs.writeFileSync(file("tmp/unpacked"), "old mtime");
+  fs.utimesSync(file("tmp/unpacked"), (createdAt - 400 * day) / 1000, (createdAt - 400 * day) / 1000);
+  clock.now = createdAt + 0.1 * day;
+  expect(await runner.files.pruneTemporary(clock.now)).toMatchObject({ deletedFiles: 0 });
+  expect(fs.existsSync(file("tmp/unpacked"))).toBe(true);
+  clock.now = createdAt + 15 * day;
+  expect(await runner.files.pruneTemporary(clock.now)).toMatchObject({ deletedFiles: 1 });
+  expect(fs.existsSync(file("tmp/unpacked"))).toBe(false);
+});
+
+test("temporary cleanup makes bounded progress past the entry cap", async () => {
+  const { runner, post, file } = await fixture();
+  runner.ensureRoot();
+  for (let i = 0; i < 5_001; i++) fs.writeFileSync(file(`tmp/${i}`), "x");
+  const first = await (await post("clean-temp", { mode: "all" })).json() as { deletedFiles: number };
+  expect(first.deletedFiles).toBe(5_000);
+  expect(fs.readdirSync(file("tmp"))).toHaveLength(1);
+  const second = await (await post("clean-temp", { mode: "all" })).json() as { deletedFiles: number };
+  expect(second.deletedFiles).toBe(1);
+  expect(fs.readdirSync(file("tmp"))).toEqual([]);
 });
 
 test("audit rotates and a failed pending write refuses mutation", async () => {
