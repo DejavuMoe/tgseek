@@ -4,6 +4,11 @@ import { messages } from "../define";
 export const chat = messages(
   {
     "chat.turn.thinking": "<i>思考中…</i>",
+    "media.job.running": "正在生成媒体，请稍候…",
+    "media.job.cancel": "取消生成",
+    "media.job.cancelled": "已取消生成。",
+    "media.job.delivered": "已发送。",
+    "media.job.failed": "生成或发送失败，未自动重试。",
     "chat.turn.modelUnavailable": "⚠️ 模型暂时不可用，请稍后再试。",
     "chat.turn.timeout": "⚠️ 这次处理超时，已经停止。可以把问题拆小一些再试。",
     "chat.turn.timeoutContinued": "⏳ 这次处理超过了时限，剩下的已转为后台任务 <code>{id}</code> 继续，完成后结果会发到这里。",
@@ -167,6 +172,11 @@ export const chat = messages(
   },
   {
     "chat.turn.thinking": "<i>Thinking…</i>",
+    "media.job.running": "Generating media…",
+    "media.job.cancel": "Cancel generation",
+    "media.job.cancelled": "Generation cancelled.",
+    "media.job.delivered": "Media sent.",
+    "media.job.failed": "Generation or delivery failed. No automatic retry.",
     "chat.turn.modelUnavailable": "⚠️ The model is unavailable right now. Please try again later.",
     "chat.turn.timeout": "⚠️ This took too long and was stopped. Try splitting the request into smaller parts.",
     "chat.turn.timeoutContinued": "⏳ This took longer than a reply may, so the rest continues as background task <code>{id}</code>. The result will be posted here when it is finished.",
