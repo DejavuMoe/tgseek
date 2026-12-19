@@ -228,7 +228,7 @@ export const geminiAdapter: ProtocolAdapter = {
 
   modelsUrl(provider: Provider): string {
     if (/\/inference\/go(\/|$)/.test(provider.baseUrl)) return openAiAdapter.modelsUrl(provider);
-    return joinUrl(provider.baseUrl, "models");
+    return joinUrl(provider.baseUrl, "models?pageSize=1000");
   },
 };
 

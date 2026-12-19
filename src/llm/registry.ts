@@ -32,6 +32,9 @@ import {
   type ResolvedTarget,
 } from "./types";
 
+export const MAX_DISCOVERED_MODELS = 2_000;
+export const MAX_DISCOVERY_PAGES = 5;
+
 const ADAPTERS: Record<Protocol, ProtocolAdapter> = {
   openai: openAiAdapter,
   "openai-responses": openAiResponsesAdapter,
@@ -276,13 +279,14 @@ function idleTimeout(ms: number): { signal: AbortSignal; touch: () => void; stop
  * and digests (`digest`) and playbooks (`planner`) use the `chat` model;
  * `fast` (memory extraction, episode records) prefers the cheaper `digest`
  * and `guard` models; `agent` (background tasks, goals, agent jobs) prefers
- * `planner`. `chat`, `guard` and the multimodal slots have no stand-in: join
+ * `planner`. `chat`, `guard`, `decision` and the multimodal slots have no stand-in: join
  * verification falls back to its built-in questions, and a missing
  * multimodal slot turns its feature off.
  */
 export const SLOT_FALLBACKS: Readonly<Record<ModelSlotName, readonly ModelSlotName[]>> = {
   chat: [],
   guard: [],
+  decision: [],
   digest: ["chat"],
   planner: ["chat"],
   fast: ["digest", "guard", "chat"],
@@ -506,7 +510,8 @@ export class LlmRegistry implements LlmClient {
     const serving = slot ? this.servingSlot(slot) : null;
     const row = serving ? this.repos.providers.getSlot(serving) : null;
     if (row && own) add(row.providerId, row.modelId);
-    for (const backup of fallbackTargets(this.repos, row)) add(backup.providerId, backup.modelId);
+    const backups = slot === "decision" ? row?.fallbacks ?? [] : fallbackTargets(this.repos, row);
+    for (const backup of backups) add(backup.providerId, backup.modelId);
     return targets;
   }
 
@@ -996,27 +1001,30 @@ export class LlmRegistry implements LlmClient {
     }
   }
 
-  private fetchModelList(provider: Provider, signal?: AbortSignal): Promise<unknown> {
-    const adapter = ADAPTERS[provider.protocol];
-    return requestJson(
-      "GET",
-      adapter.modelsUrl(provider),
-      baseHeaders(provider, null, authHeaders(provider)),
-      undefined,
-      signal ?? AbortSignal.timeout(15_000),
-      provider.id,
-    );
-  }
-
   async listModels(provider: Provider, signal?: AbortSignal): Promise<string[]> {
-    return parseModelList(await this.fetchModelList(provider, signal))
-      .map((m) => m.id)
-      .slice(0, 200);
+    return (await this.listModelInfo(provider, signal)).map((m) => m.id);
   }
 
   /** The model list with pricing / capability metadata where the provider publishes it. */
   async listModelInfo(provider: Provider, signal?: AbortSignal): Promise<ModelInfo[]> {
-    return parseModelList(await this.fetchModelList(provider, signal));
+    const url = new URL(ADAPTERS[provider.protocol].modelsUrl(provider));
+    const headers = baseHeaders(provider, null, authHeaders(provider));
+    const deadline = signal ?? AbortSignal.timeout(15_000);
+    const models: ModelInfo[] = [];
+    const seen = new Set<string>();
+    const cursors = new Set<string>();
+    for (let page = 0; page < MAX_DISCOVERY_PAGES; page++) {
+      const raw = await requestJson("GET", url.href, headers, undefined, deadline, provider.id);
+      models.push(...parseModelList(raw, seen, MAX_DISCOVERED_MODELS));
+      if (models.length >= MAX_DISCOVERED_MODELS || !raw || typeof raw !== "object") break;
+      const gemini = provider.protocol === "gemini";
+      const cursor = gemini && "nextPageToken" in raw ? raw.nextPageToken
+        : provider.protocol === "anthropic" && "has_more" in raw && raw.has_more === true && "last_id" in raw ? raw.last_id : null;
+      if (typeof cursor !== "string" || !cursor || cursors.has(cursor)) break;
+      cursors.add(cursor);
+      url.searchParams.set(gemini ? "pageToken" : "after_id", cursor);
+    }
+    return models;
   }
 
   /** Two-step connectivity probe (§5.4): plain inference, then a full tool-call round trip. */

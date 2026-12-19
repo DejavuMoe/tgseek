@@ -1,6 +1,6 @@
 import { SLOT_DEFAULTS } from "../config";
 import type { Repos } from "../db/repo";
-import type { ModelKind, ModelRef } from "../db/repo/providers";
+import { MULTIMODAL_SLOTS, type ModelKind, type ModelRef } from "../db/repo/providers";
 import { msg } from "../i18n";
 import { type Logger, redact } from "../logger";
 import type { MemoryEmbedder } from "../memory/search";
@@ -246,7 +246,9 @@ export class MultimodalClient {
    * One real request to the slot's model. With `model`, to that model of a provider instead: the test of a row in the
    * model list, which may be a speech or an embedding model no slot uses yet.
    */
-  async probe(slot: MultimodalSlotName, signal?: AbortSignal, model?: { providerId: string; modelId: string }): Promise<{ ok: true; latencyMs: number }> {
+  async probe(kind: Exclude<ModelKind, "chat">, signal?: AbortSignal, model?: ModelRef): Promise<{ ok: true; latencyMs: number }> {
+    const slot = MULTIMODAL_SLOTS.find((name) => name === kind);
+    if (!slot) throw new ToolError(msg("llm.media.failed", { slot: kind }));
     let target: ResolvedTarget | undefined;
     if (model) {
       const resolved = this.resolveRef(slot, model);
@@ -567,8 +569,9 @@ export class MultimodalClient {
     [OPERATOR_TEST]?: true;
   } = {}): Promise<{ bytes: Uint8Array; mime: string; extension: string }> {
     const wanted = opts.format ?? "mp3";
+    const speed = typeof opts.speed === "number" && opts.speed >= 0.25 && opts.speed <= 4 ? opts.speed : undefined;
     const plugin = opts.target ? undefined : this.chosenPlugin("tts", opts.plugin);
-    if (plugin) return this.synthesizeWithPlugin(plugin, text, wanted, opts);
+    if (plugin) return this.synthesizeWithPlugin(plugin, text, wanted, { ...opts, speed });
     const own = this.defaults.voice?.().trim() || DEFAULT_VOICE;
     const voices = [...new Set([opts.voice?.trim() || own, own])];
     return this.withBackups("tts", opts.target ?? this.require("tts"), opts.signal, async (target) => {
@@ -579,7 +582,9 @@ export class MultimodalClient {
         for (const format of formats) {
           try {
             const { value: bytes } = await this.run("tts", target, opts, async (signal, usage) => {
-              const response = await this.post(target, "audio/speech", { model: target.modelId, input: text, voice, response_format: format }, signal);
+              const response = await this.post(target, "audio/speech", {
+                model: target.modelId, input: text, voice, response_format: format, ...(speed !== undefined ? { speed } : {}),
+              }, signal);
               const bytes = await readBytes(response, MAX_GENERATED_BYTES);
               if (!bytes.length) throw new ToolError(msg("llm.media.noAudio"));
               // A speech endpoint reports no usage: the text spoken is counted as input, so speech adds to the daily budgets,
@@ -650,7 +655,7 @@ export class MultimodalClient {
     const own = this.defaults.voice?.().trim();
     const voice = [opts.voice?.trim(), own].find((candidate): candidate is string => !!candidate && (!listed || listed.includes(candidate)));
     const spoken = redact(text);
-    const speed = typeof opts.speed === "number" && Number.isFinite(opts.speed) && opts.speed >= 0.25 && opts.speed <= 4 ? opts.speed : undefined;
+    const { speed } = opts;
     const request = { text: spoken, format: wanted, ...(voice ? { voice } : {}), ...(speed === undefined ? {} : { speed }) };
     const usage: MediaUsage = { inputTokens: estimateTokens(spoken), chars: [...spoken].length };
     const { value } = await this.viaPlugin("tts", plugin, opts, usage, (signal) => plugin.backend.call(request, signal), (raw) => {
