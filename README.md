@@ -7,7 +7,7 @@ A self-hosted personal assistant that learns and evolves with use; conversations
 - **Runtime**: TypeScript on Bun (`bun build --target=bun` bundle) with `bun:sqlite` (WAL). Three runtime dependencies: `zod`, `croner`, `cordis`.
 - **Container**: `ghcr.io/dejavumoe/tgseek` (`linux/amd64`, `linux/arm64`) on `debian:13-slim`, running as the non-root user `tgseek` (`10001:10001`) with a read-only root filesystem, no capabilities and `no-new-privileges`.
 - **Platform-agnostic core**: the core contains no chat platform code. Every platform is a channel plugin installed at runtime from the plugin store; one plugin can run several bot accounts as separate channel instances.
-- **Model gateway**: OpenAI Chat Completions and Responses, Anthropic and Gemini protocols, ten provider presets (first-class [OpenCode Go](https://opencode.ai/docs/go/)), free fallback chain, multimodal vision and optional speech-to-text, text-to-speech, image-generation and embedding slots.
+- **Model gateway**: OpenAI Chat Completions and Responses, Anthropic and Gemini protocols, ten provider presets (first-class [OpenCode Go](https://opencode.ai/docs/go/)), free fallback chain, multimodal vision and optional speech-to-text, text-to-speech, image, music, video and embedding slots.
 - **Toolchain**: pnpm, with versions pinned in `mise.toml` through [mise](https://mise.jdx.dev/) for development, CI and image builds.
 
 See the [Documentation Hub](docs/README.md), the [Engineering Specification](docs/spec.md) and the [Roadmap](docs/roadmap.md). AI coding agents start with [AGENTS.md](AGENTS.md).
@@ -56,6 +56,7 @@ See the [Documentation Hub](docs/README.md), the [Engineering Specification](doc
 | **Scheduled jobs** | `digest`, `web_push`, `mod_curfew`, `active_chat`, `agent` and `playbook` jobs created in plain language or in the console, persisted across restarts. Every run re-checks the creator's current permissions; five failures pause a job. An agent job can run in one conversation and post to another (owners, same account), declare the tools it must use, and reports how each run really ended; its creator is told privately when it fails. |
 | **Read-only playbooks** | Deterministic collect → optional model triage → render and deliver → atomic state commit. Connectors are read-only at the protocol level (`GET`/`HEAD`, GraphQL `query`). Official playbook plugins: GitHub security watch, HTTP JSON watch, and feed watch (RSS / Atom feeds and GitHub releases). |
 | **Rich output & vision** | Markdown is compiled for each platform's format (HTML, Markdown dialect or plain text) with CJK-aware tables, streaming previews where the platform allows (link addresses are kept on plain-text platforms), and RBAC-checked buttons. Images from chats and the web are understood by vision models across all four protocols (in memory, up to 8 per turn). Compatible Gemini and OpenAI Responses models accept audio and video. The optional `stt` slot transcribes voice when native input is unavailable. With `tts` and `image`, the bot can send speech and pictures. Reply to your own generated image to continue editing it in the same chat. |
+| **Music & video** | Assign Lyria 4 and Gemini Omni 1.2 to the `music` and `video` slots under **Models**. By default only owners can generate tracks and clips. Open each group to enable either feature for members and set daily limits under media settings. |
 
 ### Official channel plugins
 
@@ -77,7 +78,7 @@ A zero-CDN Svelte 5 console embedded in the bundle, always on, in English and Ch
 
 - **Dashboard** — first-run checklist (including who may talk to the bot in each group and a test message), health hints, channel health, 24 h / 7 d usage, jobs, and a live-log terminal docked under every page.
 - **Channels** — instances per platform with schema-driven settings, vault-bound credentials, proxy mode, webhook and WebSocket addresses, start / stop / restart, owner pairing and manual binding.
-- **Models** — six text slots (`chat`, plus the optional `guard`, `digest`, `planner`, `fast` and `agent`; an empty `digest`, `planner`, `fast` or `agent` is answered by a stand-in, down to `chat`) and four optional multimodal slots (`stt`, `tts`, `image`, `embedding`), providers and per-model overrides, connectivity probes, usage by purpose.
+- **Models** — six text slots (`chat`, plus the optional `guard`, `digest`, `planner`, `fast` and `agent`; an empty `digest`, `planner`, `fast` or `agent` is answered by a stand-in, down to `chat`) and six optional multimodal slots (`stt`, `tts`, `image`, `music`, `video`, `embedding`), providers and per-model overrides, connectivity probes, usage by purpose.
 - **Agent & RBAC** — persona layers and per-chat overrides, skills, memory (per conversation, per person, retired memories with restore, work records), the knowledge base (import, passages, search test, sharing, strict mode), grant matrix, join verification.
 - **Extensions** — marketplace with permission review, installed plugins, MCP servers, and a notice on plugins and skills that are no longer maintained.
 - **Automation** — scheduled jobs (run now, dry run, history with each run's outcome and tools, a check with reviewed fixes, template wizard), persistent **Goals** (create, edit notes and triggers, run now, pause, run history) and a live **Background Tasks** monitor with cancel.
@@ -153,7 +154,7 @@ Five settings, all with working defaults; an empty environment is a complete con
 | `ADMIN_WEB_BIND` | `0.0.0.0` | Address the console listens on inside the container. |
 | `ADMIN_WEB_PORT` | `8787` | Port of the console (and of the channel webhook / WebSocket ingress). |
 | `ADMIN_WEB_TRUST_PROXY_BIND` | `true` | Acknowledges that a non-loopback bind sits behind a host-loopback port mapping or a reverse proxy. With `false`, a non-loopback bind stops the start. |
-| `TGSEEK_VERSION` | `v0.6.25` | Image tag picked by `compose.yaml` (not read by the service). |
+| `TGSEEK_VERSION` | `v0.6.26` | Image tag picked by `compose.yaml` (not read by the service). |
 
 `DATA_DIR` (`/data`) is set by the image; change it only when running the bundle outside Docker. Everything else — model providers, channels, rate limits, web proxy and routing, direct web access, sensitive values, log level, secrets — lives in the database and is edited in the console. Legacy pre-v0.4 environment variables are ignored.
 

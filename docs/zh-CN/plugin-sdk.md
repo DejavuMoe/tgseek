@@ -2,7 +2,7 @@
 
 [English](../plugin-sdk.md) | 简体中文
 
-> **状态**：SDK `2.7.0`（npm 上的 `@tgseek/sdk`，API v2），插件清单 `schemaVersion: 2`，数据库 schema `v16`（插件相关的表 `installed_plugins`、`channel_instances`、`plugin_kv` 自 `v1` 起就有；`plugin_scopes` 和 `kb_sources` 自 `v9` 起）。默认最低核心版本为 `0.6.4`。声明了 `names` 或 `descriptions` 的插件需要 `0.6.9`。使用新增通道接口的驱动须在 `package.json` 中将 `tgseek.minCoreVersion` 设为 `0.6.13`。导入 `PluginHttpError`、`BUTTONS_PER_ROW` 或 `STORAGE_KEY_CHARS`（`2.5.0` 新增）的插件须将它设为 `0.6.14`。用到 `2.6.0` 新增内容（`PluginLlmError`、`RESERVED_TOOL_PREFIXES`、`isValidPluginToolName`、语音合成、语音转写或图片提供者、`OutboundOptions.draftId`）的插件须将它设为 `0.6.21`。通过 `ctx.ws` 打开 WebSocket 的媒体提供者（`2.7.0` 新增）须将它设为 `0.6.23`。
+> **状态**：SDK `2.8.0`（npm 上的 `@tgseek/sdk`，API v2），插件清单 `schemaVersion: 2`，数据库 schema `v16`（插件相关的表 `installed_plugins`、`channel_instances`、`plugin_kv` 自 `v1` 起就有；`plugin_scopes` 和 `kb_sources` 自 `v9` 起）。默认最低核心版本为 `0.6.4`。声明了 `names` 或 `descriptions` 的插件需要 `0.6.9`。使用新增通道接口的驱动须在 `package.json` 中将 `tgseek.minCoreVersion` 设为 `0.6.13`。导入 `PluginHttpError`、`BUTTONS_PER_ROW` 或 `STORAGE_KEY_CHARS`（`2.5.0` 新增）的插件须将它设为 `0.6.14`。用到 `2.6.0` 新增内容（`PluginLlmError`、`RESERVED_TOOL_PREFIXES`、`isValidPluginToolName`、语音合成、语音转写或图片提供者、`OutboundOptions.draftId`）的插件须将它设为 `0.6.21`。通过 `ctx.ws` 打开 WebSocket 的媒体提供者（`2.7.0` 新增）须将它设为 `0.6.23`。导入 `CHAT_ACTIONS` 或依赖 SDK `2.8.0` 媒体功能的驱动，请将 `tgseek.minCoreVersion` 设为 `0.6.26`。
 > **范围**：功能插件和通道驱动插件，以 ES 模块的形式在运行时安装。基于 MCP 的远程插件在[路线图](roadmap.md)上，尚未实现。
 > **参考**：[权限条目、上限和错误码](../reference/plugin-permissions.md)以及 [SDK 的全部声明](../reference/plugin-api.md)由代码生成。本页讲各部分如何配合。
 
@@ -579,7 +579,7 @@ export default definePlugin({
 | `verification.isPending(scopeKey, userId)` | 本实例某个聊天里的成员是否还要回答入群验证。 |
 | `reportStatus(status)` | 保存一个显示在控制台里的小状态对象。按约定（核心 ≥ `0.6.3`），`status.problems` 是一组 `{ code, message }` 形式的设置问题，例如 `{ code: "group_privacy", message: "…" }`：`code` 用 lower_snake_case，`message` 是不超过 300 个字符的朴素英文，最多 5 条。概览和 `sys_status` 会把它们显示成健康提示；每次请上报完整的列表；没有 `problems` 的状态不显示任何提示。 |
 
-返回的适配器包含 `start(sink)`、`stop()`、必需的 `port`（`identity`、`send`、`edit`，以及可选的 `deleteMessage`、`sendDocument`、`sendTyping`、`messageLink`、`directory`、`sendMedia`、`react`、`sendPoll`、`stopPoll`），还可以有 `streamPort`、`interactionPort`、`modPort` 和 `tools`。宿主补上实例 id 和驱动的能力声明，把它变成核心里的一个通道。
+返回的适配器包含 `start(sink)`、`stop()`、必需的 `port`（`identity`、`send`、`edit`，以及可选的 `deleteMessage`、`sendDocument`、`sendTyping`、`sendChatAction`、`messageLink`、`directory`、`sendMedia`、`react`、`sendPoll`、`stopPoll`），还可以有 `streamPort`、`interactionPort`、`modPort` 和 `tools`。宿主补上实例 id 和驱动的能力声明，把它变成核心里的一个通道。
 
 **命令菜单**（核心 ≥ `0.6.4`）。`port.setCommands(commands)` 是可选的。平台会显示斜杠命令列表时（Telegram 的命令菜单），实现它来发布这份列表：每当通过这个实例提供的命令有变化，核心就用完整列表（每项为 `{ name, description }`）调用它。这是尽力而为的：失败只记日志，不会有其他影响。驱动自己不解析也不路由命令；它把消息派发出去，其余由核心的路由器完成。
 
@@ -587,7 +587,8 @@ export default definePlugin({
 
 | 成员 | 说明 |
 | --- | --- |
-| `sendMedia(chatId, media, opts?)` | 上传一个 `OutboundMedia`：`kind`（`photo`、`audio`、`voice`、`video`、`animation`、`document`、`sticker`）、`bytes`、`filename`，以及可选的 `mime`、`caption`、`durationSec`、`width`、`height`。把 `kind` 映射到最接近的原生消息类型，平台无法原生显示的就当作普通文件发送。返回消息 id。核心已经对 `caption` 做过脱敏并限制了大小（50 MiB）。没有 `sendMedia` 时，`document` 媒体仍然走 `sendDocument`，其他类型抛出 `ChannelUnsupportedError`。 |
+| `sendChatAction(chatId, action, threadId?)` | SDK 2.8.0 的可选方法。`ChatAction` 取值见 `CHAT_ACTIONS`。尽力显示活动状态，失败时不抛错。未实现时核心退回 `sendTyping`。 |
+| `sendMedia(chatId, media, opts?)` | 上传一个 `OutboundMedia`：`kind`（`photo`、`audio`、`voice`、`video`、`animation`、`document`、`sticker`）、`bytes`、`filename`，以及可选的 `mime`、`caption`、`durationSec`、`width`、`height`。SDK 2.8.0 新增可选的 `title`、`performer` 和 `thumbnail`。`ActionPort` 去除前两项的控制字符并脱敏，各保留最多 128 个 Unicode 码点。缩略图须为不超过 200 KiB 的 JPEG 或 PNG 字节数组（`Uint8Array`）。把 `kind` 映射到最接近的原生消息类型，平台无法原生显示的就当作普通文件发送。返回消息 id。核心已经对 `caption` 做过脱敏并限制了大小（50 MiB）。没有 `sendMedia` 时，`document` 媒体仍然走 `sendDocument`，其他类型抛出 `ChannelUnsupportedError`。 |
 | `react(chatId, messageId, emoji)` | 设置机器人在某条消息上的表情回应；传 `null` 表示移除。 |
 | `sendPoll(chatId, poll, opts?)` | 发送一个 `OutboundPoll`（`question`、`options`、`isAnonymous`、`allowsMultipleAnswers`、`type` 为 `regular` 或 `quiz`、`correctOptionIndex`、`explanation`、`openPeriodSec`），返回消息 id。 |
 | `stopPoll(chatId, messageId)` | 关闭机器人发出的投票。 |

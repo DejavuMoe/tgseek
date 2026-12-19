@@ -2,7 +2,7 @@
 
 [English](../roadmap.md) | 简体中文
 
-> **当前基线**：`master` 已发布 **`v0.6.25`**，数据库结构 `v16`（`tgseek.sqlite`，新增服务商与模型能力、探测记录和媒体会话）。`@tgseek/sdk` 和 `create-tgseek-plugin` 为 `2.7.0`（§4.1）。官方插件在 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)，各插件的版本见那里的 `marketplace.json`。
+> **当前基线**：`master` 已发布 **`v0.6.26`**，数据库结构 `v16`（`tgseek.sqlite`，服务商与模型能力、探测记录和媒体会话）。`@tgseek/sdk` 和 `create-tgseek-plugin` 为 `2.8.0`（§4.1）。官方插件在 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)，各插件的版本见那里的 `marketplace.json`。
 >
 > **每次发版都要通过的检查**：`pnpm run build:ui` · `pnpm run typecheck` · `pnpm test` · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run release:check` · `plugins/` 下的 `bun test` 与 `build-plugins.ts --check`。
 >
@@ -441,7 +441,7 @@ DU-108 至 DU-112 和 DU-114 已经实现，并由真实进程加脚本模型和
 
 ### 2.5 `v0.6.24` – `v0.6.26` — 服务商管理与新一代多模态
 
-维护者于 2026-12-19 确认，对应决策 1A 至 5A。分三个版本发布，每个版本各自评审并带回归测试；只有第二个版本有迁移。
+维护者于 2026-12-19 确认，对应决策 1A 至 5A。三个阶段均已完成，各自经过评审和回归测试。只有第二阶段迁移数据库。
 
 - [x] **第一阶段 · `v0.6.24` · 服务商管理（无需迁移）。**
   - 按十种 `ModelKind` 分类，修正模型系列和视觉能力识别，支持手动覆盖。
@@ -454,11 +454,11 @@ DU-108 至 DU-112 和 DU-114 已经实现，并由真实进程加脚本模型和
   - Gemini Interactions 与 `generateContent` 保留 `Part.thought_signature`，供后续编辑使用。
   - `media_sessions` 让创建者能在原会话继续编辑 Nano Banana 3 图片，并可要求发送原文件。
   - `MediaJobManager` 限制并发和每日次数，支持取消。重启后未完成的任务标记为中断，不自动重跑。
-- [ ] **第三阶段 · `v0.6.26` · SDK 与 Telegram 媒体。**
-  - `OutboundMedia` 支持 ID3 标签、缩略图和流式发送，并提供带类型的 `sendChatAction`。
-  - 独立的 `music` 槽位（`Lyria 4` / `3.5`，`v1beta`，最长 300 秒，可用纯器乐音频作参考，用 `sendAudio` 发送并附可折叠的歌词）。
-  - 独立的 `video` 槽位（`Gemini Omni 1.2 Flash`，3–15 秒并带同步音频，最多六张参考图或首尾帧，用 `sendVideo` 发送）。
-  - 每日配额（4A）：默认只给所有者，成员需要所有者明确开启。
+- [x] **第三阶段 · `v0.6.26` · SDK 与 Telegram 媒体（沿用 `v16`）。**
+  - SDK `2.8.0` 为 `OutboundMedia` 增加曲名、表演者和缩略图。`channel-telegram` `2.9.0` 支持这些字段和 `sendChatAction`。
+  - 独立的 `music` 槽位（`Lyria 4`，`v1beta`，生成 30–300 秒的音乐，可用 3–300 秒的纯器乐 WAV 或 MP3 作参考，用 `sendAudio` 发送并附可折叠的歌词）。
+  - 独立的 `video` 槽位（`Gemini Omni 1.2 Flash`，3–15 秒，最多六张参考图，可指定首尾帧，输出上限 48 MiB，用 `sendVideo` 发送）。
+  - 控制台可独立配置两个槽位。默认仅所有者可用，群内按类型开放给成员，每人按类型计算每日配额（4A）。
 
 ---
 

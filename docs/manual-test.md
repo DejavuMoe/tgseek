@@ -42,8 +42,8 @@ Run this checklist on a VPS after deploying `v0.6.x`. Quoted phrases (*"…"*) a
 | 1.1 | `docker compose up -d`, then `docker compose logs tgseek` | `tgseek starting`, `generated master key file`, one `ADMIN_AUTH_TOKEN: <token>` banner, `database ready` (`schemaTo: 16`), `web admin listening`, `tgseek ready` with `"channels":0` and `"providers":0`. No JSON line contains the token. |
 | 1.2 ⚠️ | `docker compose exec tgseek id`; `docker inspect -f '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}}' tgseek` | `uid=10001(tgseek) gid=10001(tgseek)`; `true [ALL] [no-new-privileges:true]`. |
 | 1.3 ⚠️ | `ls -l ./data` | `tgseek.sqlite` and `.secret_key` (`-rw-------`, 64 hex characters), owned by `10001`. |
-| 1.4 | `curl -s http://127.0.0.1:8787/api/healthz`; `docker inspect -f '{{.State.Health.Status}}' tgseek` | `{"ok":true,"version":"v0.6.25","setupRequired":true}`; `healthy` after the start period. |
-| 1.5 | `docker compose exec tgseek bun run /app/dist/index.js --version` | `v0.6.25 (<commit>)`. |
+| 1.4 | `curl -s http://127.0.0.1:8787/api/healthz`; `docker inspect -f '{{.State.Health.Status}}' tgseek` | `{"ok":true,"version":"v0.6.26","setupRequired":true}`; `healthy` after the start period. |
+| 1.5 | `docker compose exec tgseek bun run /app/dist/index.js --version` | `v0.6.26 (<commit>)`. |
 
 ---
 
@@ -82,6 +82,10 @@ Run this checklist on a VPS after deploying `v0.6.x`. Quoted phrases (*"…"*) a
 | 3.12 | Under **Models**, probe a mock provider with a missing Files route, then change its URL and set only Responses. Test a saved model and reload. | No generation or upload occurs during endpoint probing. The new provider retains only the supplied flag. The live model result and time survive reload. |
 | 3.13 | Use OpenAI Responses with video mode `auto`. Cancel after upload, then simulate a missing Files route with sandbox FFmpeg available. | The mock receives DELETE for the uploaded file even on cancellation. The fallback describes a short preview. |
 | 3.14 | Generate a picture in a group. Reply as the creator and request an edit as an original file. Try the same session as another member. Restart during a new job. | Only the creator can continue the session. The original arrives as a document. Restart marks the job interrupted and sends no new generation request. |
+| 3.15 | Assign Gemini music and video slots under Models. Save and reopen both. | Timeouts default to 300 s and 240 s respectively. Backups stay separate. Neither slot has a Test button. |
+| 3.16 | In a test group on `channel-telegram` 2.9.0, request a titled track and mock a response with lyrics. Supply a 3 s instrumental WAV, then a 2 s one. | The first arrives as audio with a title and collapsible lyrics. The second is refused before a provider call. |
+| 3.17 | Generate a video with distinct first and last frames. Repeat with seven references, then with a mock output over 48 MiB. | The first arrives through `sendVideo`. Neither excessive references nor oversized output result in a send. |
+| 3.18 | ⚠️ As a member, request both media kinds. Enable only music for members and set its daily limit to one. Generate a track, then retry in another enabled group on the same instance. | Both start unavailable. Video stays unavailable after enabling music. Changing groups does not reset the daily music limit. |
 
 ---
 

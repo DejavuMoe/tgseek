@@ -2,7 +2,7 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `v0.6.25` released on `master`, schema `v16` (`tgseek.sqlite`, provider and model capabilities, probe history and media sessions). `@tgseek/sdk` and `create-tgseek-plugin` are at `2.7.0` (§4.1). The official plugins live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins); its `marketplace.json` lists their versions.
+> **Current baseline**: `v0.6.26` released on `master`, schema `v16` (`tgseek.sqlite`, provider and model capabilities, probe history and media sessions). `@tgseek/sdk` and `create-tgseek-plugin` are at `2.8.0` (§4.1). The official plugins live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins); its `marketplace.json` lists their versions.
 >
 > **Checks every release passes**: `pnpm run build:ui` · `pnpm run typecheck` · `pnpm test` · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run release:check` · in `plugins/`: `bun test` and `build-plugins.ts --check`.
 >
@@ -441,7 +441,7 @@ DU-108 to DU-112 and DU-114 are built and covered by tests on real processes wit
 
 ### 2.5 `v0.6.24` – `v0.6.26` — Provider management and next-generation multimodal
 
-Confirmed by the maintainer on 2026-12-19 with decisions 1A to 5A. Three releases, each with its own review and regression tests; only the second one migrates.
+Confirmed by the maintainer on 2026-12-19 with decisions 1A to 5A. All three phases are complete with separate reviews and regression tests. Only Phase 2 changes the schema.
 
 - [x] **Phase 1 · `v0.6.24` · provider management (no migration).**
   - Classify models by ten `ModelKind` values, with corrected family and vision detection and manual overrides.
@@ -454,11 +454,11 @@ Confirmed by the maintainer on 2026-12-19 with decisions 1A to 5A. Three release
   - Gemini Interactions and `generateContent` preserve `Part.thought_signature` for follow-up edits.
   - `media_sessions` lets the creator continue editing a Nano Banana 3 picture in the same conversation and request the original file.
   - `MediaJobManager` limits concurrent and daily jobs, supports cancellation and marks unfinished work interrupted on restart without replay.
-- [ ] **Phase 3 · `v0.6.26` · SDK and Telegram media.**
-  - `OutboundMedia` gains ID3 tags, thumbnails and streaming, with a typed `sendChatAction`.
-  - An independent `music` slot (`Lyria 4` / `3.5`, `v1beta`, up to 300 s, an instrumental audio reference, sent with `sendAudio` and collapsible lyrics).
-  - An independent `video` slot (`Gemini Omni 1.2 Flash`, 3–15 s with synchronized audio, up to six reference images or a first and last frame, sent with `sendVideo`).
-  - Daily quotas (4A): owners by default, members only when an owner opts them in.
+- [x] **Phase 3 · `v0.6.26` · SDK and Telegram media (schema `v16` unchanged).**
+  - SDK `2.8.0` adds title, performer and thumbnail fields to `OutboundMedia`. `channel-telegram` `2.9.0` supports them and `sendChatAction`.
+  - An independent `music` slot (`Lyria 4`, `v1beta`, 30–300 s tracks, optional 3–300 s instrumental WAV or MP3 reference, sent with `sendAudio` and collapsible lyrics).
+  - An independent `video` slot (`Gemini Omni 1.2 Flash`, 3–15 s, up to six reference images including optional first and last frames, output up to 48 MiB, sent with `sendVideo`).
+  - The console configures both slots separately. Access defaults to owners, with group opt-in for each kind and daily quotas per person and kind (4A).
 
 ---
 

@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.6.26] - 2026-12-19
+
+Phase 3 completes the provider management and multimodal roadmap. Schema `v16` stays unchanged. The official `plugins/` pointer moves from `a0c0bd9` to `d1562ab`, shipping `channel-telegram` 2.9.0.
+
+### Added
+
+- **Channel SDK.** `@tgseek/sdk@2.8.0` and `create-tgseek-plugin@2.8.0` add optional `OutboundMedia` fields `title`, `performer` and `thumbnail` and optional `ChannelPort.sendChatAction`. `ActionPort` scrubs both labels, checks for a JPEG or PNG thumbnail up to 200 KiB and sends activity indicators on a best-effort basis, falling back to `sendTyping` on older drivers.
+- **Lyria 4.** `media_generate_music` requests 30–300 s tracks through the `v1beta` Interactions API. When unavailable, `generateContent` can replay cached audio with its `thoughtSignature`. Supply only instrumental WAV or MP3 references. The core checks the file type and measures 3–300 s from the bytes, rejecting unreadable durations. Telegram uses `sendAudio` and displays returned lyrics in a collapsible reply.
+- **Gemini Omni 1.2.** `media_generate_video` uses Interactions for 3–15 s clips with up to six reference images, including optional first and last frames for interpolation. Output is capped at 48 MiB and delivered through `sendVideo` on Telegram.
+- **Console and access (4A).** Under Models, assign independent Gemini `music` and `video` slots with separate backups and default timeouts of 300 s and 240 s. Neither offers a live test because that would generate media. Only owners have access by default. Each group can opt members in separately with `allowMemberMusic` and `allowMemberVideo`. Daily quotas apply per member and kind across groups on an instance.
+
+### Configuration Changes
+
+- `compose.yaml` has no changes.
+- `.env.example` pins the new image. For pinned deployments, update `TGSEEK_VERSION` in `.env` before pulling the image and recreating the container.
+
+```diff
+-TGSEEK_VERSION=v0.6.25
++TGSEEK_VERSION=v0.6.26
+```
+
 ## [v0.6.25] - 2026-12-19
 
 Phase 2 adds media sessions and provider capabilities. Back up `tgseek.sqlite` before the first start. A single additive migration moves schema `v15` to `v16`. The SDK stays at `2.7.0` and `plugins/` at `a0c0bd9`.

@@ -2,7 +2,7 @@
 
 [English](../spec.md) | 简体中文
 
-* **规范版本**：`v3.6.0`——对应 tgseek `v0.6.x`，当前发布版 `v0.6.25`（见 [roadmap.md](roadmap.md)）
+* **规范版本**：`v3.6.0`——对应 tgseek `v0.6.x`，当前发布版 `v0.6.26`（见 [roadmap.md](roadmap.md)）
 * **运行时**：Bun `1.4.5` 上的 TypeScript，以 `bun build --target=bun` 打包产物（`dist/index.js`）发布；`bun:sqlite`，WAL 模式
 * **容器**：构建阶段 `jdxcode/mise:<version>-debian`（运行在 `$BUILDPLATFORM`）→ 运行阶段 `debian:13-slim`，用户 `tgseek`（`10001:10001`）
 * **发布**：`ghcr.io/dejavumoe/tgseek`（`linux/amd64`、`linux/arm64`），每个 GitHub Release 附带运行时打包产物归档
@@ -83,7 +83,7 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 | `src/auth/chat-access.ts`、`src/features/health.ts` | “谁可以在群里和机器人对话”作为基于 `acl_rules` 的单一选择，以及概览和 `sys_status` 的健康提示（§7.1、§12）。 |
 | `src/llm/adapters/sse.ts`、`src/format/partial.ts` | 手写的流式模型回答所用的 server-sent events 解析器，以及在预览帧之前补全未闭合代码块和行内标记的 `completeMarkdown()`（§10.1、§6.1）。 |
 | `src/auth/`、`src/scope.ts` | 所有者目录、ACL 缓存与能力合并、所有者配对；作用域键。 |
-| `src/llm/` | 协议适配器、预设、注册表与探测、备用链、用量、token 估算与校准（`tokens.ts`）、代理循环及其“声称已执行”检查（`agent-loop.ts`、`guards.ts`）、内存中的媒体、`MultimodalClient`（`multimodal.ts`，可选的 `stt` / `tts` / `image` / `embedding` 槽位）、人设、提示词、试验场。 |
+| `src/llm/` | 协议适配器、预设、注册表与探测、备用链、用量、token 估算与校准（`tokens.ts`）、代理循环及其“声称已执行”检查（`agent-loop.ts`、`guards.ts`）、内存中的媒体、`MultimodalClient`（`multimodal.ts`，可选的 `stt` / `tts` / `image` / `music` / `video` / `embedding` 槽位）、人设、提示词、试验场。 |
 | `src/skills/` | `SKILL.md` 管理、提示词目录（按相关性和过往表现选取）、`skill_read`、使用计数、版本历史、草稿与 `proposeOrApply`（智能体和学习产生的改动）；脚本文件（`files.ts`：上限、路径规则、拒绝密钥）镜像到 `<DATA_DIR>/skills/<id>/scripts/`。 |
 | `src/mcp/` | MCP 客户端（Streamable HTTP、SSE、stdio）与 `McpManager`。 |
 | `src/db/` | SQLite 连接、只增不改的迁移（`V1_INIT` … `v11`）、类型化仓库。 |
@@ -409,7 +409,8 @@ tgseek **不是**主机 Shell 或本地电脑控制代理。核心从不执行 S
 - **决策槽位**（自 `v0.6.24` 起可选）。通过 `PUT /api/llm/slots/decision` 设置服务商、模型和超时。界面不提供采样或备用模型设置。运行时优先使用单个模型的协议和基础地址。对 `openai` 和 `openai-responses`，`DecisionClient` 向 OpenAI Decisions API（基础地址为 `/v1` 时请求 `POST /v1/decisions`）发送 `model`、`input` 和具名的 `questions`（`predicate`、`choice` 或 `score`），校验 `answers` 并分别计量新输入和缓存输入。首帖广告审查、资料检查、群自助承诺检查和记忆写入判断可使用该槽位。留空时沿用原有检查。收到 HTTP 404、405 或 501 时退回结构化输出，30 分钟内跳过该服务商的原生决策接口。判定结果格式错误时不再请求第二次判断。对允许调整采样的文本模型，单次调用可用 `temperature` 零值覆盖槽位默认值。
 - **服务商子端点**。`POST /api/providers/<id>/probe-endpoints` 用 GET 检查 `models` 和 `files`，用空 POST 检查 `responses`、`decisions` 和 `interactions`。探测不指定模型、不发提示词、不上传文件。HTTP 404、405、501 表示端点不可用。认证和网络错误保留已保存的标记。更换服务商地址或协议时，先清空旧标记，再应用本次明确提供的值。模型的 `audioIn`、`videoIn` 布尔值优先于默认判断，清空即恢复自动识别。
 - **媒体输入与编辑**。兼容的 Gemini 和 OpenAI Responses 模型支持原生音视频。OpenAI 的 `auto` 模式优先使用 Files 和服务端 `video_read`。适配器在 `finally` 中尝试删除每个已获得文件 ID 的上传文件，取消时也会执行。拿不到文件 ID 时可使用沙箱 FFmpeg 短预览。Gemini 可以凭 ID 延续 Interactions 会话，也能通过 `generateContent` 重放带签名的图片。模型或服务商的 `interactions` 为 false 时直接跳过 Interactions。原图不可用时，调用者可能需要重新附图。
-- **媒体任务**。`MediaJobManager` 限制全局并发，同一会话内每人每类媒体同时只能运行一个任务。每日限额按实例、用户、媒体类型和本地日期跨会话计算，零表示不限。创建者可以取消运行中的任务。重启会中断未完成任务，不会再次提交。
+- **音乐和视频（`v0.6.26`）**。Gemini 的 `music` 和 `video` 槽位默认超时分别为 300 秒和 240 秒，均不支持实测。`media_generate_music` 使用 Interactions 或带签名重放的 `generateContent`，`media_generate_video` 必须使用 Interactions。两者都要求槽位已配置且通道支持发送对应媒体。默认仅所有者可用。群里持有 `chat` 权限的成员还需开启对应的 `allowMemberMusic` 或 `allowMemberVideo` 开关。
+- **媒体任务**。`MediaJobManager` 限制全局并发。每人在每个会话内可同时运行一个图片任务，在同一实例的所有会话中合计只能运行一个音乐或视频任务。每日限额按实例、用户、媒体类型和本地日期跨会话计算，零表示不限。创建者可以取消运行中的任务。重启会中断未完成任务，不会再次提交。
 - **模型发现**。`GET /api/providers/<id>/models` 返回已保存模型、上游列表和缺失项 `removedSaved`。根据 Gemini 和 Anthropic 游标最多读取 5 页、2,000 个不同模型。达到任一上限时，删除前应向服务商核实缺失项。选择器按系列折叠日期快照，支持按十种类型筛选（`chat`、`decision`、`embedding`、`stt`、`tts`、`image`、`music`、`video`、`realtime`、`moderation`）。可在模型抽屉中手动覆盖类型和视觉、工具调用等能力。模型类型本身不会创建槽位。
 - **批量操作**。在 `/api/providers/<id>/models` 下，`POST …/batch` 接收 `models`，`DELETE …/batch` 接收 `modelIds`，每次最多 200 项。删除时通过 `skippedInUse` 返回槽位引用的主模型和备用模型。`POST …/probe-batch` 每次接收最多 30 个不同的 `modelIds`，并发数为 3。默认只实测对话、嵌入和决策模型。决策探测发送一道判断题，不启用替补。设置 `includeExpensive: true` 后允许执行可能收费的图片、转写和语音合成测试。音乐和视频始终只查列表。实时和审核类型返回 `unsupported`。列表中存在模型无法证明它能正常工作。
 - **结构化输出**（`structured.ts`）：`generateStructured` 要求返回 JSON 对象，用 zod 校验；答案无法解析时，带着校验错误再请求一次。记忆提取、写入判断、整理、工作记录摘要和复盘都使用它。
