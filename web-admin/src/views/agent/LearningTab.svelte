@@ -135,12 +135,14 @@
       <div class="card lrn-head">
         <Stats items={stats} />
         {#if overview.modes}
-          <div class="card-band"><span class="band-title">{t("lrn.modes")}</span></div>
-          <dl class="lrn-modes">
-            {#each modeRows(overview.modes) as row (row.label)}
-              <div class="lrn-mode"><dt>{row.label}</dt><dd><Badge tone={row.tone}>{row.value}</Badge></dd></div>
-            {/each}
-          </dl>
+          <div class="lrn-strip">
+            <span class="band-title" id="lrn-modes-title">{t("lrn.modes")}</span>
+            <dl class="lrn-modes" aria-labelledby="lrn-modes-title">
+              {#each modeRows(overview.modes) as row (row.label)}
+                <div class="lrn-mode"><dt>{row.label}</dt><dd><Badge tone={row.tone}>{row.value}</Badge></dd></div>
+              {/each}
+            </dl>
+          </div>
         {/if}
       </div>
     {:else if !loaded}
@@ -170,15 +172,17 @@
 
 <style>
   :global(.notice) + .lrn-head { margin-top: 12px; }
-  /* As many columns as fit at 168px each, fewer as the card narrows, never a clipped label. No gap between them:
-     each cell carries the card's own inset. */
-  .lrn-modes { display: grid; grid-template-columns: repeat(auto-fit, minmax(168px, 1fr)); gap: 12px 0; margin: 0; padding: 16px 0; }
-  .lrn-mode { display: grid; gap: 4px; justify-items: start; min-width: 0; padding: 0 20px; }
+  /* The modes are one strip under the figures: a name and its state side by side, wrapping as the card narrows. */
+  .lrn-strip {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; padding: 10px 20px;
+    border-top: var(--hairline) solid var(--border); font-size: var(--text-sm); line-height: var(--lh-sm);
+  }
+  .lrn-modes { display: flex; flex-wrap: wrap; gap: 6px 16px; min-width: 0; margin: 0; }
+  .lrn-mode { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
   .lrn-mode dt { font-size: var(--text-sm); color: var(--fg-2); overflow-wrap: anywhere; }
   .lrn-mode dd { margin: 0; }
   .lrn-parts { margin-top: 32px; }
   @media (max-width: 640px) {
-    .lrn-modes { padding: 14px 0; }
-    .lrn-mode { padding: 0 16px; }
+    .lrn-strip { padding: 10px 16px; }
   }
 </style>

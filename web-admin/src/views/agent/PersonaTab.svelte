@@ -9,6 +9,7 @@
   import { dataOf, errorOf, fail, idle, isLoading, loading, settle, type AsyncState } from "../../lib/async-state";
   import { count, list } from "../../lib/format";
   import { t, type Key } from "../../lib/i18n.svelte";
+  import { assemblePersona, estimateTokens } from "../../lib/persona";
   import type { Chat, PersonaLayers, PersonaOverride, PersonaResponse } from "../../lib/types";
   import { latest } from "../../lib/request-guard";
   import { confirmAction, markUnsaved, toast } from "../../lib/ui.svelte";
@@ -83,6 +84,10 @@
 
   const dirty = $derived(ready && LAYERS.some(({ key }) => draft[key] !== saved[key]));
   const valid = $derived(LAYERS.every(({ key, required }) => !required || draft[key].trim() !== ""));
+  // What the three layers make together as they stand in the editor: the preview and the counter follow every key.
+  // With all three empty the service falls back to its defaults; the saved text stands in for that.
+  const assembled = $derived(assemblePersona(draft) || rendered);
+  const totals = $derived({ chars: assembled.length, tokens: estimateTokens(assembled) });
   const layerName = (key: string) => t(LAYERS.find((layer) => layer.key === key)?.title ?? "persona.title");
 
   // Switching tabs or leaving the page asks before the edits are dropped.
@@ -141,23 +146,27 @@
       </div>
     </Notice>
   {/if}
-  <div class="card">
+  <div class="card persona-card" class:changed={dirty}>
     <div class="card-body form">
       {#each LAYERS as layer (layer.key)}
         <Field label={t(layer.title)} optional={!layer.required} hint={t(layer.hint)}
           error={ready && layer.required && draft[layer.key].trim() === "" ? t("persona.required") : ""}>
           <textarea class="textarea persona" bind:value={draft[layer.key]} disabled={!ready} readonly={busy} maxlength={maxChars} spellcheck="false" onkeydown={shortcut}></textarea>
-          <span class="field-hint tnum">{t("persona.chars", { n: count(draft[layer.key].length), max: count(maxChars) })}</span>
+          <span class="field-hint tnum">{t("persona.count", { n: count(draft[layer.key].length), max: count(maxChars), tokens: count(estimateTokens(draft[layer.key])) })}</span>
         </Field>
       {/each}
       {#if showPreview}
-        {#if dirty}<p class="field-hint">{t("persona.previewSaved")}</p>{/if}
-        <pre class="pre persona-preview">{rendered}</pre>
+        <div class="persona-live" id="persona-preview">
+          <p class="field-hint">{dirty ? t("persona.previewLive") : t("persona.previewNote")}</p>
+          <pre class="pre persona-preview" aria-label={t("persona.preview")}>{assembled}</pre>
+        </div>
       {/if}
     </div>
+    <!-- While something is unsaved the bar stays at the bottom of the window, however long the layers are. -->
     <div class="card-footer">
       {#if dirty}<Badge tone="warn" dot>{t("persona.unsaved")}</Badge>{/if}
-      <button class="btn ghost sm" type="button" aria-expanded={showPreview} disabled={!ready} onclick={() => (showPreview = !showPreview)}><Icon name="eye" size={14} />{t("persona.preview")}</button>
+      <button class="btn ghost sm" type="button" aria-expanded={showPreview} aria-controls="persona-preview" disabled={!ready} onclick={() => (showPreview = !showPreview)}><Icon name="eye" size={14} />{t("persona.preview")}</button>
+      {#if ready}<span class="fg-2 tnum persona-total">{t("persona.total", { chars: count(totals.chars), tokens: count(totals.tokens) })}</span>{/if}
       <span class="grow"></span>
       <button class="btn" type="button" disabled={busy || !ready} onclick={restore}>{t("persona.restore")}</button>
       <button class="btn" type="button" disabled={!dirty || busy} onclick={discard}>{t("persona.discard")}</button>
@@ -201,3 +210,11 @@
   <!-- Only the override list reloads afterwards: unsaved edits of the global persona above stay as they are. -->
   <OverrideDrawer scopeKey={editing === "pick" ? null : editing} {chats} {maxChars} onclose={() => (editing = null)} onsaved={() => { editing = null; void loadOverrides(); }} />
 {/if}
+
+<style>
+  /* The save bar follows the window while edits wait: the card may not clip it, so it clips without a scroll box. */
+  .persona-card.changed { overflow: clip; }
+  .persona-card.changed .card-footer { position: sticky; bottom: 0; z-index: 1; background: var(--bg); }
+  .persona-live { display: grid; gap: 6px; min-width: 0; }
+  .persona-total { font-size: var(--text-sm); white-space: nowrap; }
+</style>

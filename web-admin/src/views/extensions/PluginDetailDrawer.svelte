@@ -22,8 +22,11 @@
    * switched on (its default and the decisions per conversation) and what it uses (its model budget). What it adds
    * (commands, skills, importers, a search provider, event handlers) is kept behind one disclosure.
    * Every switch is saved at once; the drawer has no Save button.
+   * `update` is the newer version an enabled marketplace source offers, read from the cached index by the list.
    */
-  let { plugin, onclose }: { plugin: PluginView; onclose: () => void } = $props();
+  let { plugin, update = null, onclose }: {
+    plugin: PluginView; update?: { version: string; sourceName: string } | null; onclose: () => void;
+  } = $props();
 
   /** Every answer carries the next number: an older one never replaces a newer (a reload over a switch just saved). */
   let counter = 0;
@@ -120,6 +123,39 @@
   const events = $derived(plugin.contributes?.events ?? []);
   const counters = $derived(runtime ? runtime.events.delivered + runtime.events.failed + runtime.events.timedOut + runtime.events.dropped : 0);
   const showEvents = $derived(events.length > 0 || counters > 0);
+  /**
+   * A channel driver that adds nothing a conversation could switch (no tool, command, skill, importer, search provider
+   * or event handler of its own) works only inside its own channel instances: the conversation switches would change
+   * nothing, so they are left out. A decision someone already made keeps the section, or it could not be taken back.
+   */
+  const channelOnly = $derived.by(() => {
+    if (!runtime || plugin.category !== "channel" || optIn || overrides.length) return false;
+    const c = plugin.contributes;
+    const declared = (c?.tools.length ?? 0) + (c?.playbooks.length ?? 0) + (c?.commands?.length ?? 0) + (c?.events?.length ?? 0)
+      + (c?.skills?.length ?? 0) + (c?.providers?.length ?? 0);
+    const live = runtime.commands.length + runtime.skills.length + runtime.importers.length + (runtime.subscribed?.length ?? 0) + (runtime.searchProvider ? 1 : 0);
+    return declared + live === 0;
+  });
+
+  /** What the running plugin adds, as counts: the lists themselves are under "more". */
+  const contributions = $derived.by(() => {
+    const c = plugin.contributes;
+    const tools = (c?.tools.length ?? 0) + (runtime?.dynamicTools?.length ?? plugin.dynamicTools?.length ?? 0);
+    const commands = runtime?.commands.length ?? c?.commands?.length ?? 0;
+    const skills = runtime?.skills.length ?? c?.skills?.length ?? 0;
+    const providers = (runtime ? runtime.importers.length + (runtime.searchProvider ? 1 : 0) : c?.providers?.length ?? 0);
+    return [
+      c?.channels.length ? t("prt.run.channels", { n: c.channels.length }) : "",
+      tools ? t("prt.run.tools", { n: tools }) : "",
+      commands ? t("prt.run.commands", { n: commands }) : "",
+      skills ? t("prt.run.skills", { n: skills }) : "",
+      c?.playbooks.length ? t("prt.run.playbooks", { n: c.playbooks.length }) : "",
+      providers ? t("prt.run.providers", { n: providers }) : "",
+      c?.intervals ? t("prt.run.intervals", { n: c.intervals }) : "",
+      c?.events?.length ? t("prt.run.events", { n: c.events.length }) : "",
+    ].filter(Boolean);
+  });
+
   const addsNothing = $derived(Boolean(runtime && !runtime.commands.length && !runtime.skills.length && !runtime.importers.length && !runtime.searchProvider && !showEvents));
 
   // ---- Model budget -------------------------------------------------------------------
@@ -151,6 +187,12 @@
 
 <Drawer title={t("prt.title", { name: pluginName(plugin) })} subtitle={runtime ? (runtime.running ? t("prt.subRunning") : t("prt.subStopped")) : ""} wide {onclose}>
   <div class="form prt">
+    {#if plugin.version || update}
+      <div class="chips prt-version">
+        {#if plugin.version}<Badge mono outline>{t("prt.version", { version: plugin.version })}</Badge>{/if}
+        {#if update}<Badge tone="accent" dot title={t("prt.updateHint", { source: update.sourceName })}>{t("prt.update", { version: update.version })}</Badge>{/if}
+      </div>
+    {/if}
     {#if loadError}
       <Notice tone="danger">
         <div class="notice-row">
@@ -161,6 +203,22 @@
     {/if}
     {#if runtime}
       {#if !runtime.running}<Notice><span>{t("prt.notRunning")}</span></Notice>{/if}
+
+      {#if plugin.active}
+        <section class="prt-section" aria-labelledby="prt-run">
+          <h3 class="form-section-title" id="prt-run">{t("prt.run.title")}</h3>
+          <div class="card">
+            <dl class="kv">
+              <dt title={t("prt.run.generationHint")}>{t("prt.run.generation")}</dt>
+              <dd class="tnum">{count(plugin.generation ?? 0)}</dd>
+              <dt>{t("prt.run.mounted")}</dt>
+              <dd class="tnum">{#if plugin.lastMountedAt}<span title={datetimeFull(plugin.lastMountedAt)}>{relative(plugin.lastMountedAt)}</span>{:else}<span class="fg-2">{t("prt.run.mountedUnknown")}</span>{/if}</dd>
+              <dt>{t("prt.run.adds")}</dt>
+              <dd>{#if contributions.length}{list(contributions)}{:else}<span class="fg-2">{t("prt.run.addsNone")}</span>{/if}</dd>
+            </dl>
+          </div>
+        </section>
+      {/if}
 
       <section class="prt-section" aria-labelledby="prt-may">
         <h3 class="form-section-title" id="prt-may">{t("prt.may.title")}</h3>
@@ -178,6 +236,9 @@
         {/if}
       </section>
 
+      {#if channelOnly}
+        <p class="field-hint prt-channel-only">{t("prt.where.channelOnly")}</p>
+      {:else}
       <section class="prt-section" aria-labelledby="prt-where">
         <h3 class="form-section-title" id="prt-where">{t("prt.where.title")}</h3>
         <p class="field-hint">{optIn ? t("prt.where.optIn") : t("prt.where.everywhere")}</p>
@@ -223,6 +284,7 @@
           </div>
         </div>
       </section>
+      {/if}
 
       {#if runtime.llm}
         {@const llm = runtime.llm}
@@ -345,6 +407,8 @@
 <style>
   .prt-section { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-width: 0; }
   .prt-section > .card { margin: 0; }
+  .prt-version { margin-top: 0; }
+  .prt-channel-only { margin: 0; }
   .prt-row { align-items: center; }
   .prt-add { gap: 8px; }
   .prt-add > span { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }

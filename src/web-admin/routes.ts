@@ -1,7 +1,8 @@
 import { createHmac, randomBytes } from "node:crypto";
 import { z } from "zod";
 import { inspectPermissions, type OwnerDirectory, type PermissionSubject } from "../auth";
-import { BOUND_TOOLS, LIMITABLE_CAPABILITIES, ruleLimitsSchema, type BoundName, type RuleLimits } from "../auth/limits";
+import { chatAccess } from "../auth/chat-access";
+import { BOUND_TOOLS, boundOf, LIMITABLE_CAPABILITIES, ruleLimitsSchema, type BoundName, type RuleLimits } from "../auth/limits";
 import type { OwnerPairing } from "../auth/pairing";
 import type { ActionPort } from "../channels/action-port";
 import type { RegistryHealth } from "../channels/registry";
@@ -13,7 +14,7 @@ import { defaultLocale, errorParam, errorText, joinList, LocalizedError, LOCALES
 import type { Learning } from "../learning/wiring";
 import type { VerifyPool } from "../features/verify-pool";
 import { collectHealthHints, cooldownEntries, dismissedHints, dismissHint, isHintId, restoreAllHints, restoreHint, RULES_FAILING_WINDOW_MS, type HealthDeps } from "../features/health";
-import { groupRulesSchema, readGroupRules } from "../features/group-rules";
+import { anyRuleOn, groupRulesSchema, readGroupRules } from "../features/group-rules";
 import { purgeDepartedChat } from "../db/repo/chat-purge";
 import { ENDED_ARCHIVE_MS, FAILURE_NOTICES_OFF, jobEndedAt, MAX_JOB_REQUIREMENTS, type JobPatch, type JobRequirement, type ScheduledJob } from "../db/repo/jobs";
 import type { TaskRunRecord } from "../db/repo/task-states";
@@ -43,6 +44,7 @@ import { backupAllowed, loadFallbackState, MAX_MANUAL_FALLBACKS, type FallbackMa
 import { effectiveProvider, modelSupportsVision, OPENCODE_GO_BASE_URLS, PROVIDER_PRESETS } from "../llm/presets";
 import { LLM_CONSOLIDATION_MIN } from "../memory/consolidator";
 import { personaRepeat } from "../memory/rule-merge";
+import { recallMemories } from "../memory/search";
 import { loadPersona } from "../llm/persona";
 import type { LlmRegistry, ModelCooldown } from "../llm/registry";
 import { LlmError } from "../llm/types";
@@ -147,11 +149,14 @@ export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "kbIndex" | "kbI
   recordEpisodes?: () => Promise<{ lanes: number; written: number; summarized: number }>;
   llm: Pick<LlmRegistry, "probe" | "clearCooldown" | "cooldowns"> & Partial<Pick<LlmRegistry, "listModels" | "listModelInfo" | "servingSlot" | "keyCooldowns">>;
   /** Daily model budgets, for the dashboard; absent: none are kept. */
-  budget?: Pick<BudgetService, "limits" | "spent" | "dayStart">;
+  budget?: Pick<BudgetService, "limits" | "spent" | "dayStart"> & Partial<Pick<BudgetService, "check">>;
   /** The tool registry: what each capability includes, and what a limited rule may name. */
   tools?: { bundle(capability: Capability): string[]; has?(name: string): boolean };
-  /** `embeddingStatus` is read where the client offers it: why semantic search works or does not (DEF-01). */
-  multimodal?: Pick<MultimodalClient, "probe"> & { embeddingStatus?: () => EmbeddingStatusView };
+  /**
+   * `embeddingStatus` is read where the client offers it: why semantic search works or does not (DEF-01).
+   * `listPluginProviders`: the speech, transcription and image backends running plugins offer (the slot picker).
+   */
+  multimodal?: Pick<MultimodalClient, "probe"> & Partial<Pick<MultimodalClient, "listPluginProviders">> & { embeddingStatus?: () => EmbeddingStatusView };
   fallback?: Pick<FallbackManager, "status"> & Partial<Pick<FallbackManager, "pin" | "setChain" | "disable" | "setAuto" | "refresh" | "refreshing">>;
   runtimeInfo?: { startedAt: number; channels?(): RegistryHealth };
   /** The library of join-verification questions (`/api/verification/pool`): counts and ages only, never a question. */
@@ -764,6 +769,40 @@ function activeCooldowns(deps: Pick<WebAdminDeps, "repos" | "llm" | "fallback">)
   });
 }
 
+const PLUGIN_MEDIA_KINDS = ["tts", "stt", "image"] as const;
+
+/** The speech, transcription and image backends of running plugins, per slot; empty where no client offers them. */
+function pluginMediaProviders(deps: Pick<WebAdminDeps, "multimodal">) {
+  return Object.fromEntries(PLUGIN_MEDIA_KINDS.map((kind) => [
+    kind,
+    (deps.multimodal?.listPluginProviders?.(kind) ?? []).map(({ pluginId, providerId, id, name, voices }) => ({
+      pluginId, providerId, id, name, ...(voices ? { voices } : {}),
+    })),
+  ])) as Record<(typeof PLUGIN_MEDIA_KINDS)[number], Array<{ pluginId: string; providerId: string; id: string; name: string; voices?: string[] }>>;
+}
+
+/** Whether today's installation or conversation budget is used up for this conversation. */
+function budgetUsedUp(budget: WebAdminDeps["budget"], scopeKey: string): boolean {
+  if (!budget) return false;
+  if (budget.check) return budget.check({ scopeKey }) !== null;
+  const limits = budget.limits();
+  const over = (limit: { usd: number; tokens: number }, spend: { tokens: number; costMicroUsd: number }) =>
+    (limit.tokens > 0 && spend.tokens >= limit.tokens) || (limit.usd > 0 && spend.costMicroUsd >= limit.usd * 1_000_000);
+  return over(limits.global, budget.spent()) || over(limits.chat, budget.spent({ scopeKey }));
+}
+
+/** The live state of a conversation's channel instance, as the channel list words it; `missing` once it was deleted. */
+function channelStateOf(deps: Pick<WebAdminDeps, "repos" | "channelDrivers">, instanceId: string): { state: string; running: boolean } {
+  const row = deps.repos.channels.get(instanceId);
+  if (!row) return { state: "missing", running: false };
+  const live = deps.channelDrivers?.isRunning(instanceId) ?? false;
+  const stored = typeof row.status.state === "string" ? row.status.state : null;
+  const state = !row.enabled ? "disabled"
+    : stored === "awaiting_qr" || stored === "reconnecting" || stored === "error" ? stored
+    : live ? "running" : "registered";
+  return { state, running: live && state === "running" };
+}
+
 function healthDeps(deps: WebAdminDeps): HealthDeps {
   return {
     repos: deps.repos,
@@ -1037,6 +1076,8 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
           }),
           // Which slot answers a request on each text slot right now (itself, its stand-in, or null).
           serving: Object.fromEntries(TEXT_MODEL_SLOTS.map((slot) => [slot, llm.servingSlot?.(slot) ?? null])),
+          // The plugin backends a media slot may be handed to (`mediaPlugins`): ids and names, never a credential.
+          pluginMediaProviders: pluginMediaProviders(deps),
         });
       }
       case "presets": return json({ presets: Object.values(PROVIDER_PRESETS), opencodeGoBaseUrls: OPENCODE_GO_BASE_URLS });
@@ -1443,6 +1484,120 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       contextBudget: chat.contextBudget,
       effective: chat.contextBudget ?? fallback,
       budgetTokens: chatBudget(repos.providers, chat.contextBudget, fallback, chat.modelOverride).budgetTokens,
+    });
+  }
+
+  // Why the bot may not have answered here (W3-2): the facts the console's check list reads. Switches, states and
+  // counts only: never a wake keyword, a message or a credential.
+  if (resource === "chats" && id && action === "diagnose" && method === "GET") {
+    const chatKey = validate(scopeKey.refine((key) => key !== GLOBAL_SCOPE_KEY), id);
+    const chat = requireChat(repos.settings.getChat(chatKey));
+    const group = chat.chatType === "group";
+    const channel = channelStateOf(deps, chat.instanceId);
+    const model = chat.modelOverride ?? repos.providers.getSlot("chat");
+    const chatModel = model ? `${model.providerId}/${model.modelId}` : null;
+    const now = Date.now();
+    return json({
+      scopeKey: chatKey,
+      chatType: chat.chatType,
+      left: chat.chatType !== "private" && !chat.isMember,
+      // Who may talk in a group; a direct chat and a channel have no such choice.
+      accessMode: group ? chatAccess(repos.acl, chatKey) : null,
+      wakeMode: chat.engagement,
+      wakeKeywordsCount: chat.wakeKeywords.length,
+      channelState: channel.state,
+      channelRunning: channel.running,
+      chatModel,
+      chatModelOverride: chat.modelOverride !== null,
+      chatModelCooling: chatModel !== null && llm.cooldowns().some((rest) => rest.target === chatModel && rest.until > now),
+      budgetBlocked: budgetUsedUp(deps.budget, chatKey),
+      groupRulesEnabled: group && anyRuleOn(readGroupRules(repos.moderation?.rulesJson(chatKey))),
+      lastInboundAt: chat.lastMessageAt,
+    });
+  }
+
+  // What one person may do in one conversation (W3-2): the capabilities the rules give them together, where each
+  // comes from, the bounds of a limited moderator and the group's self-service switches. It reads and grants nothing.
+  if (resource === "chats" && id && action === "effective-permissions" && method === "GET") {
+    const chatKey = validate(scopeKey.refine((key) => key !== GLOBAL_SCOPE_KEY), id);
+    const chat = requireChat(repos.settings.getChat(chatKey));
+    const userId = validate(platformIdInput, query.get("userId") ?? "");
+    const group = chat.chatType === "group";
+    const isOwner = deps.owners.isOwner(chat.instanceId, userId);
+    // The platform's word on whether this person administers the group; null when it gave none.
+    let isAdmin: boolean | null = group ? null : false;
+    if (group) {
+      try {
+        const member = await deps.port?.directory(chat.instanceId)?.getMember?.(chat.chatId, userId, AbortSignal.timeout(5000));
+        if (member) isAdmin = member.status === "owner" || member.status === "admin";
+      } catch { /* Left unverified: the view says so. */ }
+    }
+    const view = inspectPermissions(repos.acl, deps.owners, chatKey, { type: "user", instanceId: chat.instanceId, userId }, isAdmin);
+    const rules = view.sources.flatMap((source) => source.kind === "rule" ? [source.rule] : []);
+    const modWhole = view.effective.includes("mod");
+    const modNamed = view.tools.mod ?? [];
+    const moderates = !isOwner && (modWhole || modNamed.length > 0);
+    return json({
+      scopeKey: chatKey,
+      userId,
+      isOwner,
+      isAdmin,
+      verified: view.previewStatus === "complete",
+      capabilities: view.effective,
+      // The moderation tools within reach: every one of the capability, or the ones a limited rule names.
+      modLimited: !modWhole && modNamed.length > 0,
+      modTools: modWhole ? [...(deps.tools?.bundle("mod") ?? [])].sort() : modNamed,
+      // Null: no bound. An owner has none; so has a moderator one of whose rules states none.
+      modBounds: {
+        maxMuteSec: moderates ? boundOf(rules, "mod", "mod_restrict", "maxMuteSec") : null,
+        deleteWindowMin: moderates ? boundOf(rules, "mod", "mod_delete_batch", "deleteWindowMin") : null,
+      },
+      // What members may ask the bot to do to themselves here (groups only).
+      selfService: {
+        available: group,
+        muteMaxSec: group ? chat.selfMuteMaxSec : 0,
+        kick: group && chat.selfKick,
+        deleteMaxMin: group ? chat.selfDeleteMaxMin : 0,
+        remind: group && chat.selfRemind,
+      },
+      sourceSummary: view.sources.map((source) => source.kind === "owner" ? { kind: "owner" as const } : {
+        kind: source.rule.subjectType === "user" ? "acl" as const : source.rule.subjectId === "chat_admin" ? "chat_admin" as const : "everyone" as const,
+        scopeKey: source.rule.scopeKey,
+        capabilities: source.rule.capabilities,
+        limited: LIMITABLE_CAPABILITIES.some((capability) => source.rule.limits[capability] !== undefined),
+      }),
+    });
+  }
+
+  // The recall test of structured memory (W3-2): what a question brings back from one conversation and from the
+  // owner's global rules, ranked as a turn ranks it by words (no embedding call is made here). It reads only that
+  // scope and `global`, changes no use count, and masks registered secrets.
+  if (resource === "chats" && id && action === "recall" && method === "GET") {
+    const key = validate(scopeKey, id);
+    if (key !== GLOBAL_SCOPE_KEY) requireChat(repos.settings.getChat(key));
+    const q = validate(z.string().trim().min(1).max(200), query.get("q") ?? "");
+    const max = validate(z.coerce.number().int().min(1).max(20), query.get("limit") ?? 8);
+    const scopes = key === GLOBAL_SCOPE_KEY ? [key] : [key, GLOBAL_SCOPE_KEY];
+    const hits = (await Promise.all(scopes.map((scope) => recallMemories(repos, { scopeKey: scope, query: q, limit: max, related: true }))))
+      .flat()
+      .sort((a, b) => b.score - a.score || b.memory.id - a.memory.id)
+      .slice(0, max);
+    return json({
+      scopeKey: key,
+      query: redact(q),
+      mode: "lexical",
+      hits: hits.map(({ memory, score, lexical }) => ({
+        id: memory.id,
+        scopeKey: memory.scopeKey,
+        fact: redact(memory.fact),
+        category: memory.category,
+        pinned: memory.pinned,
+        targetUserId: memory.targetUserId,
+        confidence: memory.confidence,
+        useCount: memory.useCount,
+        score: Math.round(score * 1e6) / 1e6,
+        lexical,
+      })),
     });
   }
 
