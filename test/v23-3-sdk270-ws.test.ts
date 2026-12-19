@@ -122,14 +122,7 @@ test("a wildcard grant still excludes internal names and non-public IP literals"
   }
 });
 
-test("media sockets follow live webAndPlugins policy, share four slots and close on request abort and disable", async () => {
-  const { settings, router, start, disable } = await mounted();
-  const first = start();
-  settings.update({ webDirectAccess: "none" });
-  expect(() => first.ws.connect(endpoint)).toThrow(PluginToolError);
-  settings.update({ proxyRouting: { ...settings.values.proxyRouting, webAndPlugins: "proxy" } });
-  expect(() => first.ws.connect(endpoint)).toThrow("Network proxy is unavailable.");
-
+function loopbackProxy(settings: RuntimeSettings) {
   // Accept only the CONNECT handshake on loopback. No upstream server or public DNS is needed.
   const request = Promise.withResolvers<string>();
   const proxy = Bun.listen({
@@ -138,13 +131,26 @@ test("media sockets follow live webAndPlugins policy, share four slots and close
   });
   cleanups.push(() => proxy.stop(true));
   settings.update({ webProxy: `http://127.0.0.1:${proxy.port}` });
+  return request.promise;
+}
+
+const closed = (ws: WebSocket) => new Promise<void>(resolve => ws.addEventListener("close", () => resolve(), { once: true }));
+
+test("media sockets follow live webAndPlugins policy, share four slots and close on request abort and disable", async () => {
+  const { settings, router, start, disable } = await mounted();
+  const first = start();
+  settings.update({ webDirectAccess: "none" });
+  expect(() => first.ws.connect(endpoint)).toThrow(PluginToolError);
+  settings.update({ proxyRouting: { ...settings.values.proxyRouting, webAndPlugins: "proxy" } });
+  expect(() => first.ws.connect(endpoint)).toThrow("Network proxy is unavailable.");
+
+  const request = loopbackProxy(settings);
   await router.settled();
   const second = start();
   const socket = first.ws.connect(endpoint, { protocols: ["audio"], headers: { Host: "ignore.invalid", "X-Client": "test" } });
-  expect(await request.promise).toBe("CONNECT speech.example.invalid:443 HTTP/1.1");
+  expect(await request).toBe("CONNECT speech.example.invalid:443 HTTP/1.1");
   const others = Array.from({ length: 3 }, () => second.ws.connect(endpoint));
   expect(() => second.ws.connect(endpoint)).toThrow("at most four");
-  const closed = (ws: WebSocket) => new Promise<void>(resolve => ws.addEventListener("close", () => resolve(), { once: true }));
   const firstClosed = closed(socket);
   first.controller.abort();
   await firstClosed;
@@ -158,6 +164,30 @@ test("media sockets follow live webAndPlugins policy, share four slots and close
   await second.done;
   expect(second.signal.aborted).toBe(true);
   expect(others.every(s => s.readyState === WebSocket.CLOSED)).toBe(true);
+});
+
+test.each(["abort", "disable"])("forged socket state and shadowed close cannot free a slot or prevent %s cleanup", async (action) => {
+  const { settings, router, start, disable } = await mounted();
+  const request = loopbackProxy(settings);
+  await router.settled();
+  const call = start();
+  const sockets = Array.from({ length: 4 }, () => call.ws.connect(endpoint));
+  await request;
+  const socket = sockets[0]!;
+  const state = Object.getOwnPropertyDescriptor(WebSocket.prototype, "readyState")!.get!;
+  Object.defineProperty(socket, "readyState", { get: () => WebSocket.CLOSED });
+  socket.dispatchEvent(new Event("close"));
+  socket.dispatchEvent(new Event("error"));
+  expect(state.call(socket)).toBe(WebSocket.CONNECTING);
+  expect(() => call.ws.connect(endpoint)).toThrow("at most four");
+
+  for (const s of sockets) s.close = () => {};
+  const stopped = Promise.all(sockets.map(closed));
+  if (action === "abort") call.controller.abort();
+  else await disable();
+  await stopped;
+  await call.done;
+  expect(sockets.every(s => state.call(s) === WebSocket.CLOSED)).toBe(true);
 });
 
 test("MCP exposes live stdio confinement only while connected", async () => {

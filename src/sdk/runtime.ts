@@ -204,6 +204,12 @@ function requireOpen(signal: AbortSignal): void {
 const HTTP_TOKEN = /^[!#$%&'*+.^_`|~0-9a-z-]+$/i;
 const SOCKET_RESERVED_HEADER = /^(?:host|connection|upgrade|keep-alive|te|trailer|transfer-encoding|content-length|expect|proxy-.*|sec-websocket-.*)$/i;
 const MediaSocket = WebSocket as unknown as ChannelWebSocketConstructor;
+// Keep host teardown independent of properties the provider can shadow on its socket.
+const wsReadyState = Object.getOwnPropertyDescriptor(WebSocket.prototype, "readyState")?.get;
+const wsClose = WebSocket.prototype.close;
+const wsClosed = WebSocket.CLOSED;
+const etAddEventListener = EventTarget.prototype.addEventListener;
+const etRemoveEventListener = EventTarget.prototype.removeEventListener;
 
 function createMediaWebSocket(
   pluginId: string, hosts: readonly string[], http: ReadOnlyHttpClient, sockets: Set<WebSocket>, signal: AbortSignal,
@@ -240,19 +246,28 @@ function createMediaWebSocket(
         throw new PluginToolError("Could not open the media WebSocket.");
       }
       sockets.add(socket);
-      const close = socket.close.bind(socket);
-      const stop = () => close();
-      const release = () => {
-        // A plugin can dispatch its own events. Only a terminated socket frees a slot.
-        if (socket.readyState !== WebSocket.CLOSED) return;
-        sockets.delete(socket);
-        signal.removeEventListener("abort", stop);
-        socket.removeEventListener("close", release);
-        socket.removeEventListener("error", release);
+      const native: boolean = socket instanceof MediaSocket;
+      const add = native ? etAddEventListener : socket.addEventListener;
+      const remove = native ? etRemoveEventListener : socket.removeEventListener;
+      const stop = () => {
+        try {
+          if (native) wsClose.call(socket);
+          else socket.close();
+        } catch { /* One failed close must not interrupt teardown of the other sockets. */ }
       };
-      signal.addEventListener("abort", stop, { once: true });
-      socket.addEventListener("close", release);
-      socket.addEventListener("error", release);
+      const release = (event: Event) => {
+        if (native) {
+          if (!event.isTrusted) return;
+          if (wsReadyState ? wsReadyState.call(socket) !== wsClosed : event.type !== "close") return;
+        } else if (socket.readyState !== wsClosed) return;
+        sockets.delete(socket);
+        etRemoveEventListener.call(signal, "abort", stop);
+        remove.call(socket, "close", release);
+        remove.call(socket, "error", release);
+      };
+      etAddEventListener.call(signal, "abort", stop, { once: true });
+      add.call(socket, "close", release);
+      add.call(socket, "error", release);
       return socket;
     },
   };
