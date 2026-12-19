@@ -929,8 +929,8 @@ export class MultimodalClient {
       }
       input.push(...images);
     }
-    const text = [prompt, opts.durationSec && `Duration: ${opts.durationSec} seconds.`,
-      opts.instrumental && "Instrumental only, no vocals.", opts.lyrics && `Lyrics:\n${opts.lyrics}`].filter(Boolean).join("\n");
+    const text = [redact(prompt), opts.durationSec && `Duration: ${opts.durationSec} seconds.`,
+      opts.instrumental && "Instrumental only, no vocals.", opts.lyrics && `Lyrics:\n${redact(opts.lyrics)}`].filter(Boolean).join("\n");
     input.push({ type: "text", text });
     const { revisedPrompt, ...result } = await this.generateTrackOrVideo("music", opts, { input, response_modalities: ["text", "audio"] });
     return { ...result, lyrics: revisedPrompt };
@@ -960,7 +960,7 @@ export class MultimodalClient {
     if (first !== undefined) input.unshift(images[first]!);
     if (last !== undefined) input.push(images[last]!);
     const text = [first !== undefined && "Use the first image as the first frame.",
-      last !== undefined && "Use the last image as the last frame.", prompt].filter(Boolean).join("\n");
+      last !== undefined && "Use the last image as the last frame.", redact(prompt)].filter(Boolean).join("\n");
     input.push({ type: "text", text });
     return this.generateTrackOrVideo("video", opts, {
       input, response_modalities: ["video"],
@@ -1028,6 +1028,7 @@ export class MultimodalClient {
     bytes: Uint8Array; mime: string; revisedPrompt?: string; interactionId?: string; thoughtSignature?: string;
     transport: string; providerId: string; modelId: string;
   }> {
+    const safePrompt = redact(prompt);
     const { scopeKey, session, pinned: original } = this.mediaSession("image", opts);
     const pinned = original ?? opts.target;
     const refs = opts.referenceImages ?? [];
@@ -1056,7 +1057,7 @@ export class MultimodalClient {
           // Only the original model output can carry its signature. All attachments are user input.
           const cached = session && this.recentMedia.get(imageKey(session.interactionId, session.thoughtSignature));
           const result = await requestInteraction(this.repos, target, {
-            input: [{ type: "text", text: prompt }, ...images],
+            input: [{ type: "text", text: safePrompt }, ...images],
             response_modalities: ["text", "image"],
             previous_interaction_id: session?.interactionId ?? undefined,
             imageConfig: opts.resolution || opts.aspectRatio ? { image_size: opts.resolution, aspect_ratio: opts.aspectRatio } : undefined,
@@ -1069,13 +1070,13 @@ export class MultimodalClient {
         } else if (gemini) {
           transport = "predict";
           const raw = await this.json<GeminiResult>(target, geminiEndpoint(target, transport),
-            { instances: [{ prompt }], parameters: { sampleCount: 1 } }, signal, usage, limit, request);
+            { instances: [{ prompt: safePrompt }], parameters: { sampleCount: 1 } }, signal, usage, limit, request);
           data = raw.predictions?.[0]?.bytesBase64Encoded;
         } else {
           const imageRequest = refs.length ? (() => {
             const form = new FormData();
             form.set("model", target.modelId);
-            form.set("prompt", redact(prompt));
+            form.set("prompt", safePrompt);
             if (opts.size !== undefined) form.set("size", opts.size);
             if (opts.quality !== undefined) form.set("quality", opts.quality);
             for (const [index, image] of images.entries()) {
@@ -1088,7 +1089,7 @@ export class MultimodalClient {
             if (/^dall-e-/i.test(target.modelId)) form.set("response_format", "b64_json");
             return form;
           })() : {
-            model: target.modelId, prompt, size: opts.size, quality: opts.quality,
+            model: target.modelId, prompt: safePrompt, size: opts.size, quality: opts.quality,
             // GPT Image always returns base64 and rejects this legacy parameter.
             ...(!/^(?:gpt-image-|chatgpt-image-)/i.test(target.modelId) ? { response_format: "b64_json" } : {}),
           };
