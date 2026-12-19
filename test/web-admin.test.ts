@@ -1185,7 +1185,7 @@ describe("web admin management API", () => {
       proxyRouting: { webAndPlugins: "inherit", llm: "direct", channelsDefault: "inherit", sandbox: "inherit", providers: {} },
       sandboxEnabled: false, sandboxTimeoutSec: 120, sandboxMaxOutputBytes: 65536,
       sandboxMode: "off", sandboxMountEnabled: false, sandboxCodeTimeoutSec: 20,
-      sandboxCodeMaxOutputBytes: 32768, sandboxCodeAllowNetwork: false, sandboxEnv: {},
+      sandboxCodeMaxOutputBytes: 32768, sandboxCodeAllowNetwork: false, sandboxCodeAllowedHosts: [], sandboxEnv: {},
       sandboxToolboxMaxGiB: 10, sandboxMaxProcs: 512, sandboxMaxCpuSec: 1200, sandboxMaxMemMiB: 2048,
       sandboxCodeMaxProcs: 64, sandboxCodeMaxCpuSec: 60, sandboxCodeMaxMemMiB: 512, sandboxCodeDiskMiB: 50, sandboxCodeExecPerMin: 12,
       learningMode: "auto", autoExtractEnabled: true, reflectionEnabled: true,
