@@ -12,6 +12,7 @@ export interface RuntimeSandboxSnapshot {
   available: boolean;
   isOwner: boolean;
   networkAllowed: boolean;
+  allowedHosts?: readonly string[];
   timeoutMaxSec: number;
   mountEnabled: boolean;
   /** How network access leaves the host: directly, through the web proxy, or not at all (the proxy route is closed). */
@@ -49,7 +50,14 @@ function toolboxLine(s: RuntimeSandboxSnapshot): string | null {
 /** The sandbox caveats a command should know about, as English sentences. */
 function sandboxCaveats(s: RuntimeSandboxSnapshot): string[] {
   const out: string[] = [];
-  if (s.networkAllowed && s.network === "proxy") {
+  if (!s.isOwner && s.allowedHosts?.length) {
+    const hosts = s.allowedHosts.slice(0, 20);
+    const more = s.allowedHosts.length - hosts.length;
+    out.push(`configured member destinations: ${hosts.join(", ")}${more ? ` and ${more} more` : ""}`);
+    if (s.networkAllowed) out.push("only these hosts via HTTP_PROXY and HTTPS_PROXY (Landlock ABI 4+ pins TCP to the member proxy port)");
+    else if (s.network === "blocked") out.push("offline because the required web proxy is unavailable");
+    else out.push("offline because Landlock ABI 4+ TCP port pinning is unavailable");
+  } else if (s.networkAllowed && s.network === "proxy") {
     out.push("network access goes only through the web proxy (HTTP_PROXY and HTTPS_PROXY are set; UDP and direct connections are refused)");
     if (s.kernel && !s.kernel.proxyKernelEnforced) out.push("this kernel cannot pin connections to the proxy port, so the proxy rule is checked by the launcher only");
   } else if (s.networkAllowed && s.network === "blocked") {
@@ -105,8 +113,9 @@ export function buildRuntimeSnapshot(input: RuntimeSnapshotInput): string {
           `- Sandbox: on for the owner (workspace available; ${s.network === "proxy" ? "the owner sandbox reaches the network through the web proxy" : s.network === "blocked" ? "the owner sandbox has no network access now" : "the owner sandbox has direct network access by default"}; a command may run up to ${s.timeoutMaxSec}s; external /workspace mount: ${s.mountEnabled ? "on" : "off"}).`,
         );
       } else {
+        const network = s.allowedHosts?.length ? (s.networkAllowed ? "restricted" : "offline") : (s.networkAllowed ? "allowed" : "off by default");
         lines.push(
-          `- Sandbox: an isolated workspace is on for this member (member network: ${s.networkAllowed ? "allowed" : "off by default"}; a command may run up to ${s.timeoutMaxSec}s).`,
+          `- Sandbox: an isolated workspace is on for this member (member network: ${network}; a command may run up to ${s.timeoutMaxSec}s).`,
         );
       }
       const caveats = sandboxCaveats(s);
