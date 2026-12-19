@@ -423,7 +423,7 @@ test("the authenticated Web Admin API assigns, probes and clears all four option
   expect(await wrongOverride.json()).toMatchObject({ code: "MODEL_KIND", field: "modelOverride" });
   expect((await conversation("claude-sonnet-4-6")).status).toBe(200);
   const badKind = await fetch(base + "providers/gateway/models", {
-    method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ modelId: "house-model", kind: "video" }),
+    method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ modelId: "house-model", kind: "bogus" }),
   });
   expect(badKind.status).toBe(400);
   const list = async () => (await (await fetch(base + "llm/slots", { headers })).json()) as { slots: { slot: string }[] };
