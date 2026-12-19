@@ -24,8 +24,8 @@
   } from "../lib/types";
   import { confirmAction, toast } from "../lib/ui.svelte";
   import {
-    BASE_MODEL_KINDS, fitsSlot, ISOLATED_MODEL_KINDS, isEndpointSlot, isMultimodalSlot, kindUncertain, MODEL_KINDS, modelKindBadge, modelKindLabel, OPTIONAL_TEXT_SLOTS,
-    protocolLabel, proxyModeLabel, servesDecisions, slotHint, slotLabel, slotModelKind, slotNameLabel, SLOT_ROWS, usageErrorClassLabel,
+    BASE_MODEL_KINDS, fitsSlot, ISOLATED_MODEL_KINDS, isEndpointSlot, isGenerationSlot, isMultimodalSlot, kindUncertain, MODEL_KINDS, modelKindBadge, modelKindLabel, OPTIONAL_TEXT_SLOTS,
+    protocolLabel, proxyModeLabel, servesDecisions, servesGeneration, slotHint, slotLabel, slotModelKind, slotNameLabel, SLOT_ROWS, usageErrorClassLabel,
   } from "./labels";
   import { lastProbe } from "./models/capabilities";
   import EndpointPanel from "./models/EndpointPanel.svelte";
@@ -199,6 +199,8 @@
     const protocol = providers.find((p) => p.id === slot.providerId)?.protocol;
     return slot.slot === "decision" && protocol !== undefined && !servesDecisions(protocol);
   };
+  /** A music or video slot whose model is not asked over the Gemini protocol: it is saved, and nothing is generated. */
+  const generationIdle = (slot: Slot) => isGenerationSlot(slot.slot) && Boolean(slot.effectiveProtocol) && !servesGeneration(slot.effectiveProtocol);
   /**
    * The slot answering for `name` when that is another slot (a stand-in); null when it answers itself, nothing
    * answers, or the service did not say. `undefined` in `serving` means "not reported", `null` "nobody".
@@ -672,6 +674,7 @@
                     </span>
                     {#if providerOff(s.providerId)}<span><Badge tone="warn" dot>{t("slots.providerOff")}</Badge></span>{/if}
                     {#if decisionIdle(s)}<span><Badge tone="warn" dot title={t("sdrawer.decisionProtocol", { id: s.providerId })}>{t("slots.decisionIdle")}</Badge></span>{/if}
+                    {#if generationIdle(s)}<span><Badge tone="warn" dot title={t("sdrawer.generationProtocol", { id: s.providerId })}>{t("slots.decisionIdle")}</Badge></span>{/if}
                     {#if slotKindProblem(row.name, s.providerId, s.modelId)}{@const kind = slotKindProblem(row.name, s.providerId, s.modelId)!}
                       <span><Badge tone="warn" dot title={t("slots.wrongKindTip", { wanted: modelKindLabel(slotModelKind(row.name)) })}>{t("slots.wrongKind", { kind: modelKindLabel(kind) })}</Badge></span>
                     {/if}
@@ -706,8 +709,11 @@
                 </td>
                 <td class="cell-actions">
                   <div class="row-actions">
-                    {@render testResult("slot:" + row.name)}
-                    <button class="btn ghost sm" type="button" disabled={running("slot:" + row.name)} aria-label={t("probe.testNamed", { name: slotLabel(row.name) })} onclick={() => runTest("slot:" + row.name, s.providerId, s.modelId, row.name)}>{t("probe.test")}</button>
+                    <!-- A music or video slot has no test: one would generate a whole track or clip for real. -->
+                    {#if !isGenerationSlot(row.name)}
+                      {@render testResult("slot:" + row.name)}
+                      <button class="btn ghost sm" type="button" disabled={running("slot:" + row.name)} aria-label={t("probe.testNamed", { name: slotLabel(row.name) })} onclick={() => runTest("slot:" + row.name, s.providerId, s.modelId, row.name)}>{t("probe.test")}</button>
+                    {/if}
                     <button class="btn ghost sm" type="button" disabled={running("slot:" + row.name)} onclick={() => (overlay = openOverlay("slot", { slot: row.name }))}>{t("slots.change")}</button>
                   </div>
                 </td>

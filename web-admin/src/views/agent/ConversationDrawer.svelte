@@ -13,7 +13,8 @@
 
   /**
    * How the bot behaves in one conversation: when it joins in (groups only), the language of its own notices,
-   * whether answers show while they are written, and whether members of a group may ask to be muted themselves.
+   * whether answers show while they are written, what members of a group may ask for themselves, and whether they
+   * may generate music or video there.
    * Only the fields that changed are sent.
    */
   /** `scopeLabel`: the conversation as the operator knows it, named under the title (DEF-13). */
@@ -38,6 +39,8 @@
   let selfDeleteMaxMin = $state(0);
   let selfRemind = $state(false);
   let allowModRequests = $state(false);
+  let allowMemberMusic = $state(false);
+  let allowMemberVideo = $state(false);
   /** The model this conversation answers with: `provider/model` (the provider id never holds a slash), or FOLLOW_SLOT. */
   let modelChoice = $state<string>(FOLLOW_SLOT);
   let effort = $state<ReasoningEffort | "">("");
@@ -63,6 +66,8 @@
     selfDeleteMaxMin = next.selfDeleteMaxMin;
     selfRemind = next.selfRemind;
     allowModRequests = next.allowModRequests === true;
+    allowMemberMusic = next.allowMemberMusic === true;
+    allowMemberVideo = next.allowMemberVideo === true;
     effort = next.reasoningEffort ?? "";
     modelChoice = next.modelOverride ? refValue(next.modelOverride) : FOLLOW_SLOT;
   }
@@ -85,7 +90,7 @@
   );
   /** Only what the operator changed; engagement fields only for a group. */
   const patch = $derived.by(() => {
-    const out: Partial<Pick<ConversationView, "engagement" | "followupWindowSec" | "locale" | "streaming" | "whileBusy" | "voiceReply" | "selfMuteMaxSec" | "selfKick" | "selfDeleteMaxMin" | "selfRemind" | "allowModRequests" | "modelOverride" | "reasoningEffort">> = {};
+    const out: Partial<Pick<ConversationView, "engagement" | "followupWindowSec" | "locale" | "streaming" | "whileBusy" | "voiceReply" | "selfMuteMaxSec" | "selfKick" | "selfDeleteMaxMin" | "selfRemind" | "allowModRequests" | "allowMemberMusic" | "allowMemberVideo" | "modelOverride" | "reasoningEffort">> = {};
     if (!view) return out;
     if (isGroup && engagement !== view.engagement) out.engagement = engagement;
     if (isGroup && windowSec !== view.followupWindowSec && !windowError) out.followupWindowSec = windowSec!;
@@ -99,6 +104,8 @@
     if (isGroup && selfDeleteMaxMin !== view.selfDeleteMaxMin) out.selfDeleteMaxMin = selfDeleteMaxMin;
     if (isGroup && selfRemind !== view.selfRemind) out.selfRemind = selfRemind;
     if (isGroup && allowModRequests !== (view.allowModRequests === true)) out.allowModRequests = allowModRequests;
+    if (isGroup && allowMemberMusic !== (view.allowMemberMusic === true)) out.allowMemberMusic = allowMemberMusic;
+    if (isGroup && allowMemberVideo !== (view.allowMemberVideo === true)) out.allowMemberVideo = allowMemberVideo;
     if (view.reasoningEffort !== undefined && (effort || null) !== view.reasoningEffort) out.reasoningEffort = effort || null;
     if (modelChoice !== (view.modelOverride ? refValue(view.modelOverride) : FOLLOW_SLOT)) out.modelOverride = refOf(modelChoice);
     return out;
@@ -212,7 +219,7 @@
         </Field>
       {/if}
       {#if isGroup}
-        <SelfServiceSettings {view} {busy} bind:selfMuteMaxSec bind:selfKick bind:selfDeleteMaxMin bind:selfRemind bind:allowModRequests />
+        <SelfServiceSettings {view} {busy} bind:selfMuteMaxSec bind:selfKick bind:selfDeleteMaxMin bind:selfRemind bind:allowModRequests bind:allowMemberMusic bind:allowMemberVideo />
       {/if}
     {/if}
     {#if error}<p class="form-error" role="alert">{error}</p>{/if}

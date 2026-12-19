@@ -36,6 +36,10 @@ export const UNBROKEN_URL = "https://example.invalid/" + "reports/" + "a1b2c3d4e
 export const MODEL_IDS = ["deepseek-v4.1-flash", LONG_MODEL, "whisper-large-v3", "deepseek-v4-pro", "multilingual-embedding-v3", UNBROKEN_MODEL] as const;
 /** DU-91/98: a speech model whose name says nothing, its kind stated, priced per million characters, its address pasted with the endpoint. */
 export const SPEECH_MODEL = "aria-studio-v2";
+/** v0.6.26: a provider on the Gemini protocol with one music and one video model, each known by its name. */
+export const MEDIA_PROVIDER = "gemini";
+export const MUSIC_MODEL = "lyria-4";
+export const VIDEO_MODEL = "gemini-omni-1.2";
 export const SKILL_NAME = "浏览器验证技能";
 export const MEMORY_FACT = "浏览器验证记忆 — Store operating notes before the next review.";
 export const URL_FACT = "运行手册链接：" + UNBROKEN_URL;
@@ -108,6 +112,11 @@ export async function seedStorage(dataDir: string, baseUrl: string): Promise<voi
       // v0.6.25: one multimodal ability is stated; the others were never stated.
       capabilities: { interactions: false },
     });
+    // v0.6.26: the music and video slots stay unassigned; the console assigns each from this provider and clears it again.
+    repos.providers.upsert({ id: MEDIA_PROVIDER, protocol: "gemini", baseUrl, apiKey: PROVIDER_KEY, extraHeaders: {}, enabled: true });
+    for (const modelId of [MUSIC_MODEL, VIDEO_MODEL]) {
+      repos.providers.upsertModel({ providerId: MEDIA_PROVIDER, modelId, displayName: "", protocol: null, baseUrl: null, supportsVision: null, enabled: true });
+    }
     // v0.6.25: two saved models were tested before: one passed a few minutes ago, the one with the long name failed.
     repos.providers.recordModelProbe("opencode-go", MODEL_IDS[0], true, Date.now() - 3 * 60_000);
     repos.providers.recordModelProbe("opencode-go", LONG_MODEL, false, Date.now() - 2 * 3_600_000);
