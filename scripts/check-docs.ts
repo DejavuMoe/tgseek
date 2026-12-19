@@ -64,6 +64,8 @@ export const NAME_ALLOW: readonly { token: string; reason: string }[] = [
   { token: "skill_revisions", reason: "database table" },
   { token: "skill_drafts", reason: "database table" },
   { token: "chat_admin", reason: "ACL subject role, not a tool" },
+  { token: "context_token", reason: "WeChat iLink reply field, not a tool" },
+  { token: "context_length", reason: "provider model-listing field, not a tool" },
 ];
 
 // ---------------------------------------------------------------- file access

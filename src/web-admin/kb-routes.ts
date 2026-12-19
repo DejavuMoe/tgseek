@@ -17,7 +17,7 @@ import { KbImportError, type KbImporter } from "../kb/import";
 import { isReservedNote, kbConversationShare, KbIndexError, type KbIndex } from "../kb/index";
 import { redact } from "../logger";
 import { KB_MAX_FILE_BYTES, KB_MAX_PATH, KnowledgeBaseError, type KnowledgeBase } from "../memory/kb";
-import { OPENCODE_GO_BASE_URLS } from "../llm/presets";
+import { effectiveProvider } from "../llm/presets";
 import { GLOBAL_SCOPE_KEY, isValidScopeKey } from "../scope";
 import { requestLocale } from "./auth";
 
@@ -167,11 +167,7 @@ async function dispatch(req: Request, url: URL, rest: string[], deps: KbApiDeps)
     const modelId = target.slice(slash + 1);
     const provider = repos.providers?.get(providerId);
     if (!provider) return null;
-    const saved = repos.providers?.getModel(providerId, modelId);
-    const protocol = saved?.protocol ?? provider.protocol;
-    const baseUrl =
-      saved?.baseUrl ??
-      (saved?.protocol && provider.id === "opencode-go" ? OPENCODE_GO_BASE_URLS[saved.protocol] : provider.baseUrl);
+    const { protocol, baseUrl } = effectiveProvider(provider, repos.providers?.getModel(providerId, modelId));
     return JSON.stringify([provider.id, protocol, Bun.hash(baseUrl).toString(16), modelId]);
   };
   const coverageFor = (scopeKey: string, activeModel: string | null, status: EmbeddingStatusView) => {
