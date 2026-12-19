@@ -437,7 +437,7 @@ export class ActionPort {
     if (port.sendMedia) {
       for (const key of ["title", "performer"] as const) {
         const value = outbound[key];
-        const clean = value && this.scrub(scopeKey, value.replace(/\p{Cc}/gu, "")).trim();
+        const clean = value && this.scrub(scopeKey, value.replace(/[\p{Cc}\p{Cf}]/gu, "")).trim();
         if (clean) outbound[key] = Array.from(clean).slice(0, 128).join("").trimEnd();
         else delete outbound[key];
       }

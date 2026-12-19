@@ -107,6 +107,12 @@ function groupTurns(events: SessionEvent[]): SessionTurn[] {
   return [...turns.values()];
 }
 
+// Before DM topics had lanes, their events shared the chat key. Only include them on a topic-filtered read.
+function legacyLane(laneKey: string, threadId?: string): string {
+  const suffix = `:t:${threadId}`;
+  return threadId && laneKey.includes(":dm:") && laneKey.endsWith(suffix) ? laneKey.slice(0, -suffix.length) : laneKey;
+}
+
 export class SessionEventsRepo {
   constructor(private readonly db: Db) {}
 
@@ -153,19 +159,21 @@ export class SessionEventsRepo {
    * a turn that was running across a cut (`/new`) keeps nothing it recorded before it.
    */
   laneTurns(laneKey: string, limit = 20, afterId = 0, threadId?: string): SessionTurn[] {
+    const legacy = legacyLane(laneKey, threadId);
     const turnIds = this.db
-      .query<{ turn_id: string }, [string, number, string | null, number]>(
-        `SELECT turn_id FROM session_events WHERE lane_key = ? AND id > ? AND kind != 'compaction'
-         AND (?3 IS NULL OR thread_id = ?3)
+      .query<{ turn_id: string }, [string, string, number, string | null, number]>(
+        `SELECT turn_id FROM session_events WHERE lane_key IN (?, ?) AND id > ? AND kind != 'compaction'
+         AND (?4 IS NULL OR thread_id = ?4)
          GROUP BY turn_id ORDER BY MAX(id) DESC LIMIT ?`,
       )
-      .all(laneKey, afterId, threadId ?? null, limit)
+      .all(laneKey, legacy, afterId, threadId ?? null, limit)
       .map((r) => r.turn_id);
     if (turnIds.length === 0) return [];
     const marks = turnIds.map(() => "?").join(",");
     const events = this.db
-      .query<Row, Array<string | number>>(`SELECT * FROM session_events WHERE lane_key = ? AND id > ? AND turn_id IN (${marks}) ORDER BY id ASC`)
-      .all(laneKey, afterId, ...turnIds)
+      .query<Row, Array<string | number | null>>(`SELECT * FROM session_events WHERE lane_key IN (?, ?) AND id > ?
+         AND (?4 IS NULL OR thread_id = ?4) AND turn_id IN (${marks}) ORDER BY id ASC`)
+      .all(laneKey, legacy, afterId, threadId ?? null, ...turnIds)
       .map(toEvent);
     return groupTurns(events);
   }
@@ -194,21 +202,23 @@ export class SessionEventsRepo {
   }
 
   /** The id of the newest event of a lane; 0 when it has none. */
-  lastId(laneKey: string): number {
-    return this.db.query<{ id: number | null }, [string]>("SELECT MAX(id) AS id FROM session_events WHERE lane_key = ?").get(laneKey)?.id ?? 0;
+  lastId(laneKey: string, threadId?: string): number {
+    return this.db.query<{ id: number | null }, [string, string, string | null]>(
+      "SELECT MAX(id) AS id FROM session_events WHERE lane_key IN (?, ?) AND (?3 IS NULL OR thread_id = ?3)",
+    ).get(laneKey, legacyLane(laneKey, threadId), threadId ?? null)?.id ?? 0;
   }
 
   /** The newest compaction event of a lane, if any: the digest of tool work older than it. */
   latestCompaction(laneKey: string, threadId?: string): SessionEvent | null {
     // Old resets had no topic marker in their metadata and applied to the whole DM.
     const row = this.db
-      .query<Row, [string, string | null]>(
-        `SELECT * FROM session_events WHERE lane_key = ? AND kind = 'compaction'
-         AND (?2 IS NULL OR thread_id = ?2 OR (json_extract(meta_json, '$.fresh') = 1
+      .query<Row, [string, string, string | null]>(
+        `SELECT * FROM session_events WHERE lane_key IN (?, ?) AND kind = 'compaction'
+         AND (?3 IS NULL OR thread_id = ?3 OR (json_extract(meta_json, '$.fresh') = 1
               AND json_extract(meta_json, '$.threadId') IS NULL))
          ORDER BY id DESC LIMIT 1`,
       )
-      .get(laneKey, threadId ?? null);
+      .get(laneKey, legacyLane(laneKey, threadId), threadId ?? null);
     return row ? toEvent(row) : null;
   }
 

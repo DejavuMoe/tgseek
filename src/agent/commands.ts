@@ -16,7 +16,7 @@
 import type { ActionPort } from "../channels/action-port";
 import type { ChannelCommand } from "../channels/types";
 import type { Repos } from "../db/repo";
-import { REASONING_EFFORTS, type ModelRef, type ReasoningEffort } from "../db/repo/providers";
+import { MULTIMODAL_SLOTS, REASONING_EFFORTS, type ModelRef, type ReasoningEffort } from "../db/repo/providers";
 import { MAX_PENDING_REMINDERS } from "../features/reminders";
 import { escapeHtml } from "../format/html";
 import { chatLocale, t, type Key, type Locale } from "../i18n";
@@ -473,17 +473,33 @@ export class CommandRouter {
     const day = this.deps.repos.usage.summarize((this.deps.now?.() ?? Date.now()) - 86_400_000);
     const n = (value: number) => value.toLocaleString("en-US");
     const usd = (micro: number) => `$${(micro / 1_000_000).toFixed(micro < 10_000 ? 4 : 2)}`;
+    type Row = Pick<typeof day, "calls" | "failures" | "costMicroUsd" | "unpricedCalls">;
+    const cost = (row: Row) => {
+      if (!row.unpricedCalls) return usd(row.costMicroUsd);
+      if (row.unpricedCalls === row.calls - row.failures && !row.costMicroUsd) return t(locale, "chat.command.usage.noPrice");
+      return t(locale, "chat.command.usage.partial", { cost: usd(row.costMicroUsd), calls: n(row.unpricedCalls) });
+    };
+    const detail = (row: Row) =>
+      t(locale, "chat.command.usage.model", { calls: n(row.calls), failures: n(row.failures), cost: cost(row) });
     const lines = [
       `<b>${t(locale, "chat.command.usage.title")}</b>`,
       t(locale, "chat.command.usage.calls", { calls: n(day.calls), failures: n(day.failures) }),
       t(locale, "chat.command.usage.tokens", { input: n(day.inputTokens), output: n(day.outputTokens), cached: n(day.cachedTokens) }),
-      t(locale, "chat.command.usage.cost", { cost: usd(day.costMicroUsd ?? 0) }),
+      t(locale, "chat.command.usage.cost", { cost: cost(day) }),
     ];
     // Tokens without a price are said, not shown as free.
     if (day.unpricedTokens > 0) lines.push(t(locale, "chat.command.usage.unpriced", { tokens: n(day.unpricedTokens) }));
+    const special = ["decision", ...MULTIMODAL_SLOTS] as const;
+    if (day.bySlot.length) lines.push("", `<b>${t(locale, "chat.command.usage.slots")}</b>`);
+    for (const row of day.bySlot) {
+      const slot = special.find((name) => name === row.slot);
+      const label = slot ? ` ${t(locale, `chat.command.usage.slot.${slot}`)}` : "";
+      lines.push(`• <code>${escapeHtml(row.slot)}</code>${label} — ${detail(row)}`);
+    }
     const busiest = [...day.byModel].sort((a, b) => b.calls - a.calls).slice(0, 5);
+    if (busiest.length) lines.push("", `<b>${t(locale, "chat.command.usage.models")}</b>`);
     for (const m of busiest) {
-      lines.push(`• <code>${escapeHtml(`${m.providerId}/${m.modelId}`)}</code> — ${t(locale, "chat.command.usage.model", { calls: n(m.calls), failures: n(m.failures), cost: m.unpricedTokens > 0 && !m.costMicroUsd ? t(locale, "chat.command.usage.noPrice") : usd(m.costMicroUsd ?? 0) })}`);
+      lines.push(`• <code>${escapeHtml(`${m.providerId}/${m.modelId}`)}</code> — ${detail(m)}`);
     }
     lines.push("", `<i>${t(locale, "chat.command.usage.footer")}</i>`);
     return lines.join("\n");
