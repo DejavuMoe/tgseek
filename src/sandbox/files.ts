@@ -17,9 +17,11 @@ const metadata = z.strictObject({
 });
 type Meta = z.infer<typeof metadata>;
 type Item = { rel: string; st: Stats };
-type Counts = { deletedCount: number; failedCount: number; freedBytes: number };
+type Counts = { deletedCount: number; failedCount: number; freedBytes: number; movedCount: number };
 type Failure = { path: string; reason: string };
 type Mode = "expired" | "all";
+type AuditDestination = "temp" | "persistent" | "";
+type AuditMeta = { destination: AuditDestination; cleanMode: Mode | "" };
 export type TemporaryPruneResult =
   | { status: "busy" }
   | { status: "skipped" }
@@ -333,15 +335,21 @@ export class SandboxFiles {
           const raw = JSON.parse(line) as Record<string, unknown>;
           if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
           const stringField = (name: string) => typeof raw[name] === "string" ? raw[name] : "";
-          const numberField = (name: string) => typeof raw[name] === "number" && Number.isFinite(raw[name]) ? Math.max(0, Math.floor(raw[name] as number)) : 0;
+          const enumField = <T extends string>(name: string, allowed: readonly T[], fallback: T) =>
+            typeof raw[name] === "string" && allowed.includes(raw[name] as T) ? raw[name] as T : fallback;
+          const numberField = (name: string, max = Number.MAX_SAFE_INTEGER) =>
+            typeof raw[name] === "number" && Number.isFinite(raw[name]) ? Math.min(max, Math.max(0, Math.floor(raw[name] as number))) : 0;
           const pathHashes = Array.isArray(raw.pathHashes)
             ? raw.pathHashes.filter((value): value is string => typeof value === "string" && /^[0-9a-f]{24}$/i.test(value)).slice(0, MAX_MOVED)
             : [];
+          const action = stringField("action");
           entries.push({
-            opId: stringField("opId"), ts: numberField("ts"), phase: stringField("phase"), actor: stringField("actor"),
-            action: stringField("action"), area: stringField("area"), count: numberField("count"), pathHashes,
+            opId: stringField("opId"), ts: numberField("ts"), phase: enumField("phase", ["start", "end", ""], ""), actor: stringField("actor"),
+            action, area: stringField("area"), count: numberField("count"), pathHashes,
             outcome: stringField("outcome"), deletedCount: numberField("deletedCount"), failedCount: numberField("failedCount"),
-            freedBytes: numberField("freedBytes"),
+            freedBytes: numberField("freedBytes"), movedCount: numberField("movedCount", MAX_MOVED),
+            destination: action === "move" ? enumField("destination", ["temp", "persistent", ""], "") : "",
+            cleanMode: action === "clean-temp" ? enumField("cleanMode", ["expired", "all", ""], "") : "",
           });
           if (entries.length >= wanted) return entries;
         } catch { /* Corrupt or partially-written lines are ignored. */ }
@@ -350,10 +358,10 @@ export class SandboxFiles {
     return entries;
   }
 
-  private record<T>(action: string, paths: string[], fn: (counts: Counts) => T, actor: "admin" | "scheduler" = "admin") {
+  private record<T>(action: string, paths: string[], fn: (counts: Counts) => T, actor: "admin" | "scheduler" = "admin", meta: AuditMeta = { destination: "", cleanMode: "" }) {
     const common = { opId: randomUUID(), actor, action, area: "owner", count: paths.length, pathHashes: paths.map(hash) };
-    const counts = { deletedCount: 0, failedCount: 0, freedBytes: 0 };
-    this.audit({ ...common, ts: this.opts.now(), outcome: "pending", ...counts });
+    const counts = { deletedCount: 0, failedCount: 0, freedBytes: 0, movedCount: 0 };
+    this.audit({ ...common, ts: this.opts.now(), phase: "start", outcome: "pending", ...counts, ...meta });
     let outcome = "failed";
     try {
       const result = fn(counts);
@@ -362,7 +370,7 @@ export class SandboxFiles {
     } finally {
       if (outcome === "failed") counts.failedCount ||= 1;
       try {
-        this.audit({ ...common, ts: this.opts.now(), outcome, ...counts });
+        this.audit({ ...common, ts: this.opts.now(), phase: "end", outcome, ...counts, ...meta });
       } catch (err) {
         log.warn("Sandbox audit result could not be recorded", { opId: common.opId });
         throw err;
@@ -487,6 +495,7 @@ export class SandboxFiles {
           try {
             this.checked(source, at => this.withDir(dirname(to), true, dir => moveExclusive(at, dir.at(basename(to)))));
             moved.push({ from, to });
+            counts.movedCount++;
           } catch {
             failed.push({ path: from, reason: "changed_or_unavailable" });
             counts.failedCount++;
@@ -497,7 +506,7 @@ export class SandboxFiles {
           this.save(meta);
         }
         return { ok: true, moved, failed };
-      });
+      }, "admin", { destination, cleanMode: "" });
     });
   }
 
@@ -526,7 +535,7 @@ export class SandboxFiles {
       this.forgetMissing(meta);
       this.save(meta);
       return result;
-    }, actor);
+    }, actor, { destination: "", cleanMode: mode });
   }
 
   clean({ mode, dryRun = false }: { mode: Mode; dryRun?: boolean }) {
