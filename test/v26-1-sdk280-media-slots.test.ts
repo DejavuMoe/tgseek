@@ -67,6 +67,16 @@ test("invalid and oversized thumbnails fail before any driver call", async () =>
   expect(mock.media).toHaveLength(0);
 });
 
+test("invalid chat actions never reach a driver or its typing fallback", async () => {
+  const { action, mock, repos } = fixture();
+  const legacy = makePort(repos);
+  const invalid = "invalid" as ChatAction;
+  await action.sendChatAction(GROUP_SCOPE, invalid);
+  await legacy.port.sendChatAction(GROUP_SCOPE, invalid);
+  expect(mock.chatActions).toHaveLength(0);
+  expect(legacy.fake.callsOf("sendTyping")).toHaveLength(0);
+});
+
 test("chat actions reach the driver with their thread and fall back only on legacy ports", async () => {
   expect(CHAT_ACTIONS).toEqual(["typing", "upload_photo", "upload_audio", "upload_video", "record_voice", "upload_document"]);
   const { action, mock, repos } = fixture();
