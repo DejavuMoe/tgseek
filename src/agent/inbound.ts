@@ -1193,7 +1193,8 @@ export class InboundPipeline {
       const supportsVision = deps.llm.answersWithVision?.("chat", cfg.modelOverride) ?? this.supportsVision();
       const vision = await collectInboundImages(candidates, { supportsVision });
       images = vision.images;
-      imageRefs = !supportsVision && deps.services.multimodal?.configured("image", scope.key)
+      imageRefs = !supportsVision && (deps.services.multimodal?.configured("image", scope.key)
+        || ((caller.isOwner || cfg.allowMemberVideo) && deps.services.multimodal?.configured("video", scope.key)))
         ? (await collectInboundImages(candidates, { supportsVision: true })).images : images;
       if (vision.notes.length) annotations.push(...vision.notes);
     }
@@ -1221,7 +1222,8 @@ export class InboundPipeline {
     const signal = recordings.length || attachments.some(a => a.kind === "video")
       ? AbortSignal.any([deps.shutdown, AbortSignal.timeout(TRANSCRIPTION_TIMEOUT_MS)]) : deps.shutdown;
     // A disabled speech plugin must not trigger a download on a text-only model.
-    const readAudio = stt || (recordings.length && deps.llm.answersWithAudio?.("chat", cfg.modelOverride));
+    const readAudio = stt || (recordings.length && (deps.llm.answersWithAudio?.("chat", cfg.modelOverride)
+      || ((caller.isOwner || cfg.allowMemberMusic) && multimodal?.configured("music", scope.key))));
     if (recordings.length && !readAudio) annotations.push("[note: audio cannot be heard or transcribed here]");
     for (const attachment of readAudio ? recordings.slice(0, MAX_AUDIO_PER_TURN) : []) {
       if (signal.aborted) break;

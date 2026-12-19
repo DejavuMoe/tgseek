@@ -136,7 +136,7 @@ export const sysProviderList = defineTool({
   name: "sys_provider_list",
   readOnly: true,
   description:
-    "List every model provider (API keys masked) with the custom models defined under it, the provider and model currently bound to each of the four slots chat/guard/digest/planner, and the status of the fallback models.",
+    "List every model provider (API keys masked) with its custom models, all configured slots and the status of the fallback models.",
   schema: z.object({}),
   ...OWNER_DM,
   async execute(_args, ctx) {
@@ -372,17 +372,19 @@ export const sysProviderTest = defineTool({
 export const sysSlotAssign = defineTool({
   name: "sys_slot_assign",
   description:
-    "Hot-switch a logical slot (chat=conversation, guard=verification questions, digest=digests, planner=planning) to a provider and model. By default a connectivity probe runs first; if it fails, nothing is switched.",
+    "Hot-switch a logical slot (chat=conversation, guard=verification questions, digest=digests, planner=planning) to a provider and model. By default check connectivity first, or check the provider listing for music and video. A failed check leaves the slot unchanged.",
   schema: z.object({
     slot: z.enum(MODEL_SLOTS),
     providerId: z.string().min(1),
     modelId: z.string().min(1),
     temperature: z.number().min(0).max(2).optional(),
-    maxTokens: z.number().int().min(256).max(65_536).optional(),
+    maxTokens: z.number().int().min(256).max(65_536).or(z.literal(0)).optional(),
     timeoutMs: z.number().int().min(5_000).max(300_000).optional(),
     reasoningEffort: z.enum(REASONING_EFFORTS).nullable().optional()
       .describe("How hard a reasoning model thinks on this slot (off / low / medium / high); null leaves it to the model. Ignored by a model that has no such setting."),
     skipProbe: z.boolean().default(false).describe("Skip the probe and switch directly (not recommended)"),
+  }).refine(({ slot, maxTokens }) => maxTokens !== 0 || slot === "music" || slot === "video", {
+    path: ["maxTokens"], message: "Only music and video accept a zero token budget.",
   }),
   ...OWNER_DM,
   async execute(args, ctx) {
@@ -393,7 +395,11 @@ export const sysSlotAssign = defineTool({
     const held = repos.providers.getSlot(args.slot);
     if (held?.providerId !== args.providerId || held?.modelId !== args.modelId) assertModelKind(repos, provider, args.modelId, args.slot, `the ${args.slot} slot`);
     let probe: Awaited<ReturnType<typeof llm.probe>> | undefined;
-    if (!args.skipProbe) {
+    if (!args.skipProbe && (args.slot === "music" || args.slot === "video")) {
+      if (!(await llm.listModels(provider)).includes(args.modelId)) {
+        return { ok: false, switched: false, reason: "The provider did not list that model. The slot is unchanged." };
+      }
+    } else if (!args.skipProbe) {
       probe = await llm.probe(args.providerId, args.modelId);
       const basicOk = probe.steps[0]?.ok ?? false;
       const toolsOk = probe.steps[1]?.ok ?? false;

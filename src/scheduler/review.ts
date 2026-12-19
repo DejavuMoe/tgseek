@@ -12,7 +12,7 @@ import { dependencyGap, requirementLabel } from "./completion";
 export const NEVER_IN_JOBS = /^(job_manage|acl_|sys_|chat_lookup$)/;
 
 /** Optional multimodal tools whose unconfigured slot should not spam `tools_hidden` warnings unless required. */
-const OPTIONAL_MULTIMODAL_TOOLS: ReadonlySet<string> = new Set(["media_generate_image", "media_generate_speech"]);
+const OPTIONAL_MULTIMODAL_TOOLS: ReadonlySet<string> = new Set(["media_generate_image", "media_generate_speech", "media_generate_music", "media_generate_video"]);
 const OPTIONAL_MULTIMODAL_REASONS: ReadonlySet<string> = new Set(["unavailable:no_image", "unavailable:no_tts", "unavailable:no_stt"]);
 
 function rawExclusionReason(tool: string, availability: ToolAvailability): string | null {
