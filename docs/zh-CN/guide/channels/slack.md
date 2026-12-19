@@ -11,6 +11,7 @@
 1. 为工作区创建应用，并给它添加机器人用户（bot user）。
 2. 添加机器人令牌的权限范围（scope）。插件会调用下面这些 Slack 方法，每个方法需要的 scope 以 Slack 自己的方法页面为准：
    - 发送、编辑、删除消息（`chat.postMessage`、`chat.update`、`chat.delete`、`chat.postEphemeral`）：`chat:write`。
+   - 更新 assistant 线程状态（`assistant.threads.setStatus`）：`assistant:write`。
    - 读取消息：`app_mentions:read`，以及机器人要监听的位置对应的历史记录 scope（`channels:history`、`groups:history`、`im:history`、`mpim:history`）。
    - 读取频道和用户信息（`conversations.info`、`users.info`、`users.list`）：`channels:read`、`groups:read`、`im:read`、`mpim:read` 和 `users:read`。
    - 打开私信（`conversations.open`）：`im:write` 和 `mpim:write`。

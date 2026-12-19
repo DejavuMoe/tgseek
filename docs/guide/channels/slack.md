@@ -11,6 +11,7 @@ You create a Slack app in your workspace at the Slack API site (see Slack's docu
 1. Create an app for your workspace and add a bot user to it.
 2. Add bot token scopes. The plugin calls these Slack methods, and each method documents the scope it needs on Slack's own method page:
    - Sending, editing and deleting messages (`chat.postMessage`, `chat.update`, `chat.delete`, `chat.postEphemeral`): `chat:write`.
+   - Updating assistant thread status (`assistant.threads.setStatus`): `assistant:write`.
    - Reading messages: `app_mentions:read`, and the history scopes for the places the bot should listen (`channels:history`, `groups:history`, `im:history`, `mpim:history`).
    - Reading channel and user information (`conversations.info`, `users.info`, `users.list`): the `channels:read`, `groups:read`, `im:read`, `mpim:read` and `users:read` scopes.
    - Opening direct messages (`conversations.open`): `im:write` and `mpim:write`.
