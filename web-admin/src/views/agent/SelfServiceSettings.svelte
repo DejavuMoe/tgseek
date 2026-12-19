@@ -5,8 +5,10 @@
   import { t } from "../../lib/i18n.svelte";
   import type { ConversationView } from "../../lib/types";
 
-  let { view, busy, selfMuteMaxSec = $bindable(), selfKick = $bindable(), selfDeleteMaxMin = $bindable(), selfRemind = $bindable() }: {
+  let { view, busy, selfMuteMaxSec = $bindable(), selfKick = $bindable(), selfDeleteMaxMin = $bindable(), selfRemind = $bindable(), allowModRequests = $bindable() }: {
     view: ConversationView; busy: boolean; selfMuteMaxSec: number; selfKick: boolean; selfDeleteMaxMin: number; selfRemind: boolean;
+    /** AD-6: members may ask the group's moderators for a moderation action. */
+    allowModRequests: boolean;
   } = $props();
 
   /** Limits offered for a member's own mute, in seconds; at most `SELF_MUTE_LIMIT_SEC` in src/db/repo/settings.ts. */
@@ -49,6 +51,10 @@
     </Setting>
     <Setting title={t("conv.selfRemind")} description={t("conv.selfRemindHint")}>
       <Switch checked={selfRemind} disabled={busy} label={t("conv.selfRemind")} onchange={(v) => (selfRemind = v)} />
+    </Setting>
+    <!-- Not something a member does to themselves: a request to the moderators, who decide by button. -->
+    <Setting title={t("conv.modRequests")} description={t("conv.modRequestsHint")}>
+      <Switch checked={allowModRequests} disabled={busy} label={t("conv.modRequests")} onchange={(v) => (allowModRequests = v)} />
     </Setting>
   </div>
 </div>

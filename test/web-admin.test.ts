@@ -1613,7 +1613,7 @@ describe("conversation settings and onboarding API (v0.6.3)", () => {
     const route = `chats/${encodeURIComponent(scope)}/conversation`;
     expect((await browser.call(route)).status).toBe(401);
     await browser.login();
-    const defaults = { scopeKey: scope, chatType: "group", engagement: "followup", followupWindowSec: 180, locale: null, streaming: "auto", whileBusy: "queue", voiceReply: "off", selfMuteMaxSec: 0, selfKick: false, selfDeleteMaxMin: 0, selfRemind: false, modelOverride: null, reasoningEffort: null, defaultLocale: "zh-CN" };
+    const defaults = { scopeKey: scope, chatType: "group", engagement: "followup", followupWindowSec: 180, locale: null, streaming: "auto", whileBusy: "queue", voiceReply: "off", selfMuteMaxSec: 0, selfKick: false, selfDeleteMaxMin: 0, selfRemind: false, allowModRequests: false, modelOverride: null, reasoningEffort: null, defaultLocale: "zh-CN" };
     expect(await (await browser.call(route)).json()).toEqual(defaults);
     expect(await (await browser.call(route, "PUT", { engagement: "strict", followupWindowSec: 60 })).json()).toEqual({ ...defaults, engagement: "strict", followupWindowSec: 60 });
     expect(await (await browser.call(route, "PUT", { locale: "en", streaming: "off" })).json()).toEqual({ ...defaults, engagement: "strict", followupWindowSec: 60, locale: "en", streaming: "off" });

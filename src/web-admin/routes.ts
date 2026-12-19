@@ -22,6 +22,7 @@ import { JobRepairError, type JobReviewer, type StoredRepair } from "../schedule
 import { mayHavePosted } from "../scheduler/completion";
 import { MEMORY_CATEGORIES } from "../db/repo/memories";
 import { maskedModel, maskedUrl, ProviderUrlKeyError, MAX_EXTRA_API_KEYS, MAX_SLOT_FALLBACKS, MODEL_SLOTS, MULTIMODAL_SLOTS, PROTOCOLS, REASONING_EFFORTS, TEXT_MODEL_SLOTS, MODEL_KINDS, type ModelKind, type ModelMeta, type ModelSlotName, type Provider } from "../db/repo/providers";
+import type { ApprovalKind } from "../agent/approvals";
 import { chatBudget, CONTEXT_BUDGET_PRESETS, DEFAULT_CONTEXT_BUDGET } from "../agent/context";
 import { SPAM_REVIEW_MODES, ENGAGEMENT_MODES, FOLLOWUP_WINDOW_MAX_SEC, FOLLOWUP_WINDOW_MIN_SEC, SELF_DELETE_LIMIT_MIN, BUSY_MODES, SELF_MUTE_LIMIT_SEC, STREAMING_MODES, VOICE_REPLY_MODES, type ChatConfig } from "../db/repo/settings";
 import type { BudgetService } from "../llm/budget";
@@ -101,6 +102,23 @@ export interface AdminSummary {
   updatedAt: number;
 }
 
+/**
+ * A request that waits for its Approve / Decline buttons, as the console lists it (`/api/approvals`). Text only:
+ * the button tokens and the frozen arguments a request runs with never leave the approval gate.
+ */
+export interface PendingApprovalView {
+  approvalId: string;
+  kind: ApprovalKind;
+  /** The conversation the card was posted in. */
+  scopeKey: string;
+  requesterId: string;
+  requesterName: string;
+  /** What is asked for, as plain text: scrubbed and cut by the gate, masked again here. */
+  summary: string;
+  createdAt: number;
+  expiresAt: number;
+}
+
 export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "kbIndex" | "kbImport" | "embeddingModel" | "kbMaxChunks" | "background" | "sandboxJobs" | "goals" | "reflection" | "proxyTest"> {
   fetchCatalogText?: (url: string) => Promise<string>;
   repos: Pick<Repos, "db" | "usage" | "settings" | "providers" | "acl" | "memories" | "jobs" | "taskStates" | "channels" | "owners"> & Partial<Pick<Repos, "episodes" | "learningEvents" | "lessons" | "outcomes" | "plugins" | "moderation" | "toolAudits">> & {
@@ -177,6 +195,15 @@ export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "kbIndex" | "kbI
   playbooks: Pick<PlaybookRegistry, "list" | "get">;
   secrets: Pick<SecretsVault, "configured" | "list" | "set" | "delete">;
   mcp?: McpManager;
+  /**
+   * The approval gate's open requests (`/api/approvals`): the console lists them and may close one. Closing runs
+   * nothing and grants nothing; absent, the list is empty.
+   */
+  approvals?: {
+    listPending(): readonly PendingApprovalView[];
+    /** Closes an open request without running it; false when it is being decided right now or is gone. */
+    cancel(approvalId: string, by?: string): Promise<boolean>;
+  };
   /** Owner sandbox workspace (`<DATA_DIR>/sandbox`) and what the kernel enforces for it. */
   sandbox?: Pick<SandboxRunner, "resetWorkspace"> & Partial<Pick<SandboxRunner, "environment" | "currentEnvironment" | "tools" | "snapshots" | "browse" | "peek" | "fetchFile">>;
 }
@@ -211,6 +238,24 @@ export function createPlaybookPreview(deps: PlaybookRunnerDeps): NonNullable<Web
       })),
       ...(markdown ? { markdown: redact(markdown) } : {}),
     };
+  };
+}
+
+/** Open approval requests answered at once; the gate's requests lapse after minutes, so more means something is wrong. */
+const APPROVALS_LISTED = 200;
+
+/** One open request as the console reads it: the named fields only, text masked and cut. */
+function approvalView(item: PendingApprovalView): PendingApprovalView {
+  const text = (value: unknown, max: number) => redact(String(value ?? "")).slice(0, max);
+  return {
+    approvalId: String(item.approvalId),
+    kind: item.kind,
+    scopeKey: String(item.scopeKey),
+    requesterId: text(item.requesterId, 128),
+    requesterName: text(item.requesterName, 200),
+    summary: text(item.summary, 600),
+    createdAt: Number(item.createdAt) || 0,
+    expiresAt: Number(item.expiresAt) || 0,
   };
 }
 
@@ -1366,6 +1411,23 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     }
   }
 
+  // The approval gate's open requests (V23-4): what waits for a button in a chat, and closing one from the console.
+  // Only the listed text fields are answered: never a button token, never the arguments a request would run with.
+  if (resource === "approvals") {
+    if (!id && method === "GET") {
+      return json({ items: (deps.approvals?.listPending() ?? []).slice(0, APPROVALS_LISTED).map(approvalView) });
+    }
+    if (id && action === "cancel" && method === "POST") {
+      const approvalId = validate(z.string().regex(/^[A-Za-z0-9_-]{16,64}$/), id);
+      const gate = deps.approvals;
+      if (!gate) throw new ApiError(409, msg("api.common.unavailable"), "APPROVALS_UNAVAILABLE");
+      if (!gate.listPending().some((item) => item.approvalId === approvalId)) throw new ApiError(404, msg("api.common.notFound"));
+      // Listed but not closed: somebody is pressing a button on it right now.
+      if (!(await gate.cancel(approvalId, "console"))) throw new ApiError(409, msg("api.common.unavailable"), "APPROVAL_BUSY");
+      return json({ cancelled: true });
+    }
+  }
+
   // How the assistant behaves in one conversation: engagement, the language of its notices, streaming, self-mute.
   if (resource === "chats" && id && action === "conversation" && (method === "GET" || method === "PUT")) {
     const chatKey = validate(scopeKey.refine((key) => key !== GLOBAL_SCOPE_KEY), id);
@@ -1380,6 +1442,8 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       selfKick: z.boolean().optional(),
       selfDeleteMaxMin: z.number().int().min(0).max(SELF_DELETE_LIMIT_MIN).optional(),
       selfRemind: z.boolean().optional(),
+      /** Groups only (AD-6): members may ask the moderators for a moderation action; stored for a group, ignored elsewhere. */
+      allowModRequests: z.boolean().optional(),
       /** The model this conversation answers with; null goes back to the chat slot's. */
       modelOverride: modelRefInput.nullable().optional(),
       reasoningEffort: z.enum(REASONING_EFFORTS).nullable().optional(),
@@ -1407,6 +1471,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       selfKick: chat.selfKick,
       selfDeleteMaxMin: chat.selfDeleteMaxMin,
       selfRemind: chat.selfRemind,
+      allowModRequests: chat.allowModRequests === true,
       modelOverride: chat.modelOverride,
       reasoningEffort: chat.reasoningEffort,
       defaultLocale: deps.runtimeSettings?.values.defaultLocale ?? defaultLocale(),
