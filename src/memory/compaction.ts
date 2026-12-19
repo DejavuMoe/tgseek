@@ -125,6 +125,26 @@ export interface CompactResult {
   passes: number;
 }
 
+export type CompactionTruncationReason = "empty_after_length" | "length" | "empty";
+
+/** Raised when the summary model hits its output cap or emits no usable text. */
+export class CompactionTruncatedError extends Error {
+  override readonly name = "CompactionTruncatedError";
+  constructor(
+    readonly reason: CompactionTruncationReason,
+    readonly finishReason?: string,
+    readonly outputTokens?: number,
+  ) {
+    super(
+      reason === "empty_after_length"
+        ? "compaction output truncated before emitting summary (empty_after_length)"
+        : reason === "length"
+          ? "compaction summary truncated by output limit (length)"
+          : "empty summary from model",
+    );
+  }
+}
+
 function clip(text: string, max: number): string {
   const chars = [...text];
   if (chars.length <= max) return text;
@@ -242,6 +262,20 @@ export class ContextCompactor {
     return run;
   }
 
+  private errorFields(scopeKey: string, threadId: string | null | undefined, err: unknown): Record<string, unknown> {
+    if (err instanceof CompactionTruncatedError) {
+      return {
+        scopeKey,
+        threadId,
+        errorKind: err.reason,
+        finishReason: err.finishReason ?? "unknown",
+        ...(err.outputTokens !== undefined ? { outputTokens: err.outputTokens } : {}),
+        err,
+      };
+    }
+    return { scopeKey, threadId, errorKind: "upstream_error", err };
+  }
+
   private async run(scopeKey: string, threadId: string | null | undefined, budget: CompactionBudget, opts: CompactOptions): Promise<CompactResult> {
     const level = opts.level ?? "overflow";
     const result: CompactResult = { folded: 0, passes: 0 };
@@ -251,7 +285,7 @@ export class ContextCompactor {
     const maxPasses = Math.max(1, opts.maxPasses ?? MAX_PASSES);
     // One call reads the previous summary and a piece of log. Together they stay within the conversation
     // budget (at most half of the chat model's window), so a small model is not asked for more than it
-    // can read. A summary model with a smaller window still refuses: then the log is halved until it fits.
+    // can read. A summary model with a smaller window or truncated output is retried with half the log until it fits.
     let inputCap = FOLD_INPUT_TOKENS;
     while (result.passes < maxPasses) {
       opts.signal?.throwIfAborted();
@@ -264,9 +298,30 @@ export class ContextCompactor {
       try {
         outcome = await this.fold(scopeKey, threadId, segment, opts.signal);
       } catch (err) {
-        if (!isContextOverflowError(err) || segment.length <= 1 || inputTokens <= MIN_FOLD_INPUT_TOKENS) throw err;
-        inputCap = Math.max(MIN_FOLD_INPUT_TOKENS, Math.floor(inputTokens / 2));
-        this.deps.log.warn("summary model refused the compaction input as too large; retrying with less", { scopeKey, threadId, inputTokens: inputCap });
+        const truncated = err instanceof CompactionTruncatedError;
+        const overflowed = !truncated && isContextOverflowError(err);
+        if ((!truncated && !overflowed) || segment.length <= 1 || inputTokens <= MIN_FOLD_INPUT_TOKENS) throw err;
+        const actualTokens = historyTokens(segment, budget.ratio);
+        const nextCap = Math.max(MIN_FOLD_INPUT_TOKENS, Math.floor(Math.min(inputTokens, actualTokens) / 2));
+        if (nextCap >= actualTokens) throw err;
+        inputCap = nextCap;
+        if (truncated) {
+          this.deps.log.warn("compaction output truncated; retrying with less input", {
+            scopeKey,
+            threadId,
+            errorKind: err.reason,
+            finishReason: err.finishReason ?? "unknown",
+            ...(err.outputTokens !== undefined ? { outputTokens: err.outputTokens } : {}),
+            segmentMessages: segment.length,
+            inputTokens: inputCap,
+          });
+        } else {
+          this.deps.log.warn("summary model refused the compaction input as too large; retrying with less", {
+            scopeKey,
+            threadId,
+            inputTokens: inputCap,
+          });
+        }
         continue;
       }
       if (outcome === "superseded") break;
@@ -308,6 +363,7 @@ export class ContextCompactor {
         purpose: "compaction",
         scopeKey,
         sessionKey: `summary:${scopeKey}:${thread}`,
+        reasoningEffort: "off",
         messages: [
           { role: "system", content: COMPACTION_PROMPT },
           {
@@ -318,7 +374,11 @@ export class ContextCompactor {
         abortSignal: signal,
       });
       const text = normalizeSummary(this.deps.scrub ? this.deps.scrub(res.text) : res.text);
-      if (!text) throw new Error("empty summary from model");
+      if (res.finishReason === "length" || !text) {
+        const reason: CompactionTruncationReason =
+          res.finishReason === "length" ? (text ? "length" : "empty_after_length") : "empty";
+        throw new CompactionTruncatedError(reason, res.finishReason, res.usage?.outputTokens);
+      }
       summary = clip(text, COMPACTION_MAX_CHARS);
       // The model call took a while. A summary someone edited or cleared meanwhile, or a chat whose
       // history was purged, must not be overwritten or brought back by this result.
@@ -383,7 +443,7 @@ export class ContextCompactor {
       const fresh = !this.inflight.has(this.key(scopeKey, threadId));
       const work = this.compact(scopeKey, threadId, budget, { signal, reserveTokens: opts.reserveTokens, level });
       const settled = work.catch((err) => {
-        if (!signal?.aborted) this.deps.log.warn("compaction did not finish", { scopeKey, threadId, err });
+        if (!signal?.aborted) this.deps.log.warn("compaction did not finish", this.errorFields(scopeKey, threadId, err));
       });
       // A run started here may outlive the turn: shutdown waits for it like for any background work.
       if (fresh) this.deps.tasks?.spawn(() => settled);
@@ -428,7 +488,7 @@ export class ContextCompactor {
     const run = async () => {
       await this.compact(scopeKey, threadId, budget, { level: "soft" });
     };
-    const onError = (err: unknown) => this.deps.log.warn("background compaction failed", { scopeKey, threadId, err });
+    const onError = (err: unknown) => this.deps.log.warn("background compaction failed", this.errorFields(scopeKey, threadId, err));
     if (this.deps.tasks) return this.deps.tasks.spawn(run, onError);
     void run().catch(onError);
     return true;
@@ -453,7 +513,7 @@ export class ContextCompactor {
         if (result.folded > 0) done++;
       } catch (err) {
         if (signal?.aborted) break;
-        this.deps.log.warn("housekeeping compaction failed", { scopeKey: c.scopeKey, threadId: c.threadId, err });
+        this.deps.log.warn("housekeeping compaction failed", this.errorFields(c.scopeKey, c.threadId, err));
       }
     }
     return done;

@@ -29,8 +29,24 @@ export const CHANGES_DIR_MAX_BYTES = 1024 * 1024;
 export const CHANGES_DIRS_MAX_BYTES = 32 * 1024 * 1024;
 /** Characters of path kept per listing (a path may be as long as the system allows). */
 const MAX_PATH_CHARS = 2_000_000;
-/** Not listed: job logs, and directories of dependencies and caches that would drown what the command was about. */
-export const CHANGES_SKIPPED_DIRS: readonly string[] = [".jobs", "node_modules", ".git", ".venv", "__pycache__", ".cache"];
+/** Not listed: job logs, and directories of dependencies, toolchains, browsers and caches that would drown what the command was about. */
+export const CHANGES_SKIPPED_DIRS: readonly string[] = [
+  ".jobs",
+  "node_modules",
+  ".git",
+  ".venv",
+  "__pycache__",
+  ".cache",
+  ".local",
+  ".pw",
+  ".tmp",
+  ".config",
+  ".npm",
+  ".bun",
+  ".cargo",
+  ".rustup",
+];
+const SKIPPED_DIR_SET = new Set<string>(CHANGES_SKIPPED_DIRS);
 
 /** Relative path (forward slashes) → size and modification time. */
 export type WorkspaceListing = Map<string, { bytes: number; mtimeMs: number }>;
@@ -78,7 +94,7 @@ export function listWorkspace(root: string, maxEntries = CHANGES_SCAN_MAX_ENTRIE
         continue;
       }
       if (st.isDirectory()) {
-        if (CHANGES_SKIPPED_DIRS.includes(name) || depth >= MAX_DEPTH) continue;
+        if (SKIPPED_DIR_SET.has(name) || depth >= MAX_DEPTH) continue;
         if (st.size > dirMaxBytes || (dirBytes += st.size) > CHANGES_DIRS_MAX_BYTES || (chars += relPath.length) > MAX_PATH_CHARS) return null;
         pending.push({ dir: full, rel: relPath, depth: depth + 1, ino: st.ino, dev: st.dev });
       } else if (st.isFile()) {
