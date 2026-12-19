@@ -15,6 +15,7 @@ export interface RuntimeSandboxSnapshot {
   allowedHosts?: readonly string[];
   timeoutMaxSec: number;
   mountEnabled: boolean;
+  tmpRetentionDays?: number;
   /** How network access leaves the host: directly, through the web proxy, or not at all (the proxy route is closed). */
   network?: "direct" | "proxy" | "blocked";
   /** Per-command limits (processes and threads, CPU seconds, private memory in MiB). */
@@ -117,6 +118,9 @@ export function buildRuntimeSnapshot(input: RuntimeSnapshotInput): string {
         lines.push(
           `- Sandbox: an isolated workspace is on for this member (member network: ${network}; a command may run up to ${s.timeoutMaxSec}s).`,
         );
+      }
+      if (s.isOwner && s.tmpRetentionDays) {
+        lines.push(`- Put scratch scripts and intermediate outputs in tmp/ (auto-cleaned after ${s.tmpRetentionDays} days). Save requested deliverables outside tmp/. Never move the user's existing files into tmp/ without permission.`);
       }
       const caveats = sandboxCaveats(s);
       if (caveats.length) lines.push(`- Sandbox limits: ${caveats.join("; ")}.`);
