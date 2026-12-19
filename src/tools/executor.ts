@@ -60,7 +60,13 @@ const NOT_A_DENIAL = /\b(?:found|returned|nothing|no (?:results?|matches))\b|找
  * turn has not used one. Each pattern wants the claim about the capability itself ("I can't search the web"), not a
  * statement about a result ("I searched and found nothing"). Only a trigger: it names tools the caller already has.
  */
-const CORE_DENIALS: ReadonlyArray<{ tools: readonly string[]; related: readonly string[]; claims: readonly RegExp[] }> = [
+const CORE_DENIALS: ReadonlyArray<{
+  tools: readonly string[];
+  related: readonly string[];
+  /** The deferred group holding this kind's other tools: a tool of the kind that ran also silences that group's correction. */
+  group?: string;
+  claims: readonly RegExp[];
+}> = [
   {
     tools: ["web_search"],
     related: ["web_fetch_clean", "web_inspect_images"],
@@ -71,7 +77,8 @@ const CORE_DENIALS: ReadonlyArray<{ tools: readonly string[]; related: readonly 
   },
   {
     tools: ["memory_search", "memory_save"],
-    related: ["memory_profile", "memory_list", "memory_update", "memory_delete", "session_search"],
+    related: ["memory_profile", "memory_list", "memory_update", "memory_delete", "session_forget", "session_search"],
+    group: "memory",
     claims: [
       new RegExp(`\\b${NEG}\\b[^.?!\\n]{0,20}?\\bmemory (?:tools?|features?|systems?|functions?|capabilit(?:y|ies)|access)\\b`, "i"),
       new RegExp(`\\b${NEG}\\b(?: have| use)?(?: any| a| the)?(?: persistent| long-term)? memory\\b(?! (?:of|about|for|on|regarding)\\b)`, "i"),
@@ -81,7 +88,8 @@ const CORE_DENIALS: ReadonlyArray<{ tools: readonly string[]; related: readonly 
   },
   {
     tools: ["kb_search"],
-    related: ["kb_list", "kb_read"],
+    related: ["kb_list", "kb_read", "kb_write", "kb_import", "kb_share"],
+    group: "knowledge",
     claims: [
       new RegExp(`\\b${NEG}\\b[^.?!\\n]{0,30}?\\b(?:access|search|query|read|look (?:in|through|up)|use)\\b[^.?!\\n]{0,12}?\\bknowledge[- ]base\\b`, "i"),
       new RegExp(`\\b(?:no|without|lack) (?:a |any |the )?knowledge[- ]base (?:tool|access|search)`, "i"),
@@ -90,7 +98,8 @@ const CORE_DENIALS: ReadonlyArray<{ tools: readonly string[]; related: readonly 
   },
   {
     tools: ["chat_history_search", "chat_history_query"],
-    related: ["session_search", "chat_lookup"],
+    related: ["session_search", "chat_lookup", "chat_history_export"],
+    group: "history",
     claims: [
       new RegExp(`\\b${NEG}\\b[^.?!\\n]{0,30}?\\b(?:access|search|read|see|view|look (?:at|through|up)|retrieve|query)\\b[^.?!\\n]{0,20}?\\b(?:(?:chat|message|conversation) (?:history|logs?|records?)|(?:earlier|previous|past|older) (?:messages|conversations?))\\b`, "i"),
       new RegExp(`${ZH_NEG}[^，。！？!?\\n]{0,6}?(?:查看|搜索|检索|访问|读取|查询|翻阅|回看)[^，。！？!?\\n]{0,6}?(?:聊天记录|历史消息|历史记录|消息记录|群聊记录|聊天历史|之前的(?:消息|对话)|以前的(?:消息|对话))`, "u"),
@@ -108,6 +117,18 @@ const CORE_DENIALS: ReadonlyArray<{ tools: readonly string[]; related: readonly 
 ];
 // i18n-exempt-end
 
+/** Whether the turn already used a tool of this kind: the core tools, or any sibling in its deferred group. */
+const kindUsed = (kind: (typeof CORE_DENIALS)[number], called: ReadonlySet<string>) =>
+  [...kind.tools, ...kind.related].some((name) => called.has(name));
+
+/**
+ * The deferred groups a correction must leave alone because the turn used a tool of their kind (DU-113): a model that
+ * called `memory_search` knew it had memory tools, so neither the core check nor the `memory` group is corrected.
+ */
+function usedKindGroups(called: ReadonlySet<string>): ReadonlySet<string> {
+  return new Set(CORE_DENIALS.filter((kind) => kind.group && kindUsed(kind, called)).map((kind) => kind.group!));
+}
+
 /**
  * Core tools (never deferred) whose absence the reply claims, although the caller is offered them here and the turn
  * has used none of their kind (DU-113). Names only tools in `offered`: nothing is attached or granted.
@@ -122,7 +143,7 @@ function coreDenialTools(reply: string, offered: ReadonlySet<string>, called: Re
     const names = kind.tools.filter((name) => offered.has(name));
     if (!names.length) continue;
     // A turn that already used a tool of that kind knew it had one.
-    if ([...kind.tools, ...kind.related].some((name) => called.has(name))) continue;
+    if (kindUsed(kind, called)) continue;
     if (sentences.some((sentence) => kind.claims.some((pattern) => pattern.test(sentence)))) out.push(...names);
   }
   return out;
@@ -463,10 +484,11 @@ export class ToolExecutor {
             : [];
           const groups: string[] = [];
           const tools: string[] = [];
+          const usedKinds = usedKindGroups(called);
           for (const group of matchedGroups) {
             const groupTools = offered.filter((s) => toolGroupOf(s) === group).map((s) => s.name);
-            // A turn that already used a tool of that group knew it had one: skip that group only.
-            if (!groupTools.length || groupTools.some((name) => called.has(name))) continue;
+            // A turn that already used a tool of that group, or of its core kind, knew it had one: skip that group only.
+            if (!groupTools.length || usedKinds.has(group) || groupTools.some((name) => called.has(name))) continue;
             groups.push(group);
             tools.push(...groupTools);
           }
@@ -509,13 +531,14 @@ export class ToolExecutor {
         if (!matchedGroups.length && !core.length) return null;
         const groups: string[] = [];
         const tools: string[] = [];
+        const usedKinds = usedKindGroups(called);
         for (const group of matchedGroups) {
           const groupTools = [
             ...offered.filter((s) => toolGroupOf(s) === group).map((s) => s.name),
             ...deferred.filter((item) => item.group === group).flatMap((item) => item.tools),
           ];
-          // A turn that already used a tool of that group knew it had one: skip that group only.
-          if (!groupTools.length || groupTools.some((name) => called.has(name))) continue;
+          // A turn that already used a tool of that group, or of its core kind, knew it had one: skip that group only.
+          if (!groupTools.length || usedKinds.has(group) || groupTools.some((name) => called.has(name))) continue;
           groups.push(group);
           tools.push(...groupTools);
         }
