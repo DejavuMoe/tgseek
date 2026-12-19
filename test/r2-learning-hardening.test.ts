@@ -237,6 +237,10 @@ describe("R2-2: internal implementation leak guard & hardened Chinese teachesSou
     for (const text of [
       leak193,
       leak236,
+      "Sandbox refuses commands referencing master key or database",
+      "不要把 tgseek 的 master key 写入日志",
+      "sandbox 报错提示 master key 不可读",
+      "检查 master key 和 database 文件权限",
       "调试接口时去查 handleAdminApi 和 kv_settings 表结构",
       "到 tgseek-src 的 src/web-admin/routes.ts 或 src/sandbox/runner.ts 找实现",
       "不要直接读取 src/learning/lessons.ts 或 src/secrets/vault.ts",
@@ -260,6 +264,14 @@ describe("R2-2: internal implementation leak guard & hardened Chinese teachesSou
       "遇到不确定的行为先读一下源码里的字段和实现",
       "接口报错时先翻源码核对参数定义",
       "在 GitHub 上查看 tgseek 的仓库源码确认默认行为",
+      "读一下 tgseek 源码里 debounce 的实现",
+      "在本地源码里查 lodash 的调用实现",
+      "在消费端源码里确认 axios 的参数",
+      "在自己的源码里看 axios 的调用",
+      "对照源码确认 web_fetch 的参数",
+      "对照源码确认 API 的参数",
+      "读一下 runner.ts 源码里的实现",
+      "查看 @tgseek/sdk 源码里的参数定义",
     ];
     for (const text of sourceReadingSamples) {
       expect(teachesSourceReading(text), text).toBe(true);
@@ -276,7 +288,7 @@ describe("R2-2: internal implementation leak guard & hardened Chinese teachesSou
     for (const l of legacy) expect(w.repos.lessons.get(l.id)).toBeNull();
   });
 
-  test("keeps legitimate external user-repo development lessons allowed", () => {
+  test("keeps legitimate external user-repo, external-library, and unrelated cloud master-key lessons allowed", () => {
     const w = learningWorld();
     const allowed = [
       "GitHub raw 失败时 git clone 用户仓库",
@@ -285,8 +297,16 @@ describe("R2-2: internal implementation leak guard & hardened Chinese teachesSou
       "帮用户调试时先查看项目代码里的配置文件",
       "When fixing a bug in the user's repository, inspect the source files first",
       "GitHub raw 失败后用 git clone 拉取对方的源码再读参数",
+      "轮换 AWS KMS master key 前先备份",
+      "Rotate AWS KMS master key quarterly and retain an offline backup",
+      "读一下 lodash 源码里 debounce 的实现",
+      "对照官方文档和源码确认 axios 的参数",
+      "翻 vue-router 源码确认导航守卫的调用时机",
+      "查看 @tanstack/react-query 的源码里缓存实现",
+      "从 vercel/next.js 仓库源码里定位路由配置实现",
     ];
     for (const text of allowed) {
+      expect(mentionsInternalDetails(text), text).toBe(false);
       expect(screenLearnedText(text, { maxChars: 300 }).ok, text).toBe(true);
       expect(teachesSourceReading(text), text).toBe(false);
       expect(w.learning.lessons.propose(cand(text), ctx()).status, text).toBe("added");
@@ -470,14 +490,34 @@ describe("R2-4: deduplicate repeated tool_error traces in TracesRepo and Reflect
     }
     expect(traces.recent({ limit: 50 })).toHaveLength(1);
 
-    // Same turnId + same toolName also deduplicates even when message details vary slightly.
-    const sameTurn = traces.record({
+    // Same turnId + identical (or whitespace/case-normalized identical) summary collapses to 1 trace.
+    const sameTurnSameSummary = traces.record({
       scopeKey: GROUP_SCOPE, callerIsOwner: false, callerId: "7", origin: "member", turnId: "t1",
-      kind: "tool_error", toolName: "web_fetch_clean", summary: "web_fetch_clean HTTP 404: https://vercel.com/other",
+      kind: "tool_error", toolName: "web_fetch_clean", summary: "web_fetch_clean   http 404: https://vercel.com/docs",
       ok: false, createdAt: T0 + 10_000,
     });
-    expect(sameTurn?.id).toBe(first.id);
+    expect(sameTurnSameSummary?.id).toBe(first.id);
     expect(traces.recent({ limit: 50 })).toHaveLength(1);
+
+    // Same turnId + DIFFERENT error summaries on the same tool MUST both be stored (never collapsed by turnId alone!).
+    const sbPerm = traces.record({
+      scopeKey: GROUP_SCOPE, callerIsOwner: false, callerId: "7", origin: "member", turnId: "t1",
+      kind: "tool_error", toolName: "sandbox_exec", summary: "sandbox_exec: permission denied",
+      ok: false, createdAt: T0 + 11_000,
+    })!;
+    const sbDisk = traces.record({
+      scopeKey: GROUP_SCOPE, callerIsOwner: false, callerId: "7", origin: "member", turnId: "t1",
+      kind: "tool_error", toolName: "sandbox_exec", summary: "sandbox_exec: disk full",
+      ok: false, createdAt: T0 + 12_000,
+    })!;
+    const sbPermDup = traces.record({
+      scopeKey: GROUP_SCOPE, callerIsOwner: false, callerId: "7", origin: "member", turnId: "t1",
+      kind: "tool_error", toolName: "sandbox_exec", summary: "sandbox_exec:  PERMISSION DENIED",
+      ok: false, createdAt: T0 + 13_000,
+    });
+    expect(sbDisk.id).not.toBe(sbPerm.id);
+    expect(sbPermDup?.id).toBe(sbPerm.id);
+    expect(traces.recent({ limit: 50 })).toHaveLength(3);
 
     // Different summary in a different turn, different tool, different caller, or >= 10 min later inserts normally.
     const diffSummary = traces.record({
@@ -500,8 +540,8 @@ describe("R2-4: deduplicate repeated tool_error traces in TracesRepo and Reflect
       kind: "tool_error", toolName: "web_fetch_clean", summary: "web_fetch_clean HTTP 404: https://vercel.com/docs",
       ok: false, createdAt: T0 + 10 * MIN,
     })!;
-    expect(new Set([first.id, diffSummary.id, diffTool.id, diffCaller.id, afterWindow.id]).size).toBe(5);
-    expect(traces.recent({ limit: 50 })).toHaveLength(5);
+    expect(new Set([first.id, sbPerm.id, sbDisk.id, diffSummary.id, diffTool.id, diffCaller.id, afterWindow.id]).size).toBe(7);
+    expect(traces.recent({ limit: 50 })).toHaveLength(7);
 
     // Non-tool_error traces (e.g. workflow, correction) are NOT deduplicated.
     const w1 = traces.record({ scopeKey: OWNER_DM, callerIsOwner: true, callerId: OWNER_ID, kind: "workflow", summary: "web_fetch → kb_write", ok: true, createdAt: T0 })!;
