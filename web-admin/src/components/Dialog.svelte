@@ -47,6 +47,10 @@
     <div class="dialog-body">
       <h2 id="dialog-title">{request.title}</h2>
       {#if request.body}<p id="dialog-body">{request.body}</p>{/if}
+      {#if request.items?.length}
+        <ul class="dialog-list mono">{#each request.items as item, i (i)}<li>{item}</li>{/each}</ul>
+      {/if}
+      {#if request.note}<p class="dialog-note">{request.note}</p>{/if}
     </div>
     <div class="dialog-footer">
       <button bind:this={cancelButton} class="btn" type="button" onclick={() => answer(request, false)}>{t("common.cancel")}</button>
