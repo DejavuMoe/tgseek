@@ -67,10 +67,15 @@ Everything the operator changes in the Web Admin Console after the service is up
 | `search.maxResults` | integer (1 to 10) | `5` |  |
 | `search.access` | `"all"` \| `"owner"` | `"all"` |  |
 | `nativeSearchProviders` | object | `{}` | Per-provider switch of the provider's own web search (provider id -> `auto` / `on` / `off`, DU-36). Kept beside `search` rather than inside it, so a client that saves the whole search object does not drop it. |
+| `openaiVideoReadMode` | `"auto"` \| `"server"` \| `"client"` \| `"off"` | `"auto"` | Video handling on OpenAI Responses. Client mode keeps the original file local. |
 | `mediaPlugins` | group | | Plugins chosen to serve the speech, transcription and image slots (`plugin id` or `null`). |
 | `mediaPlugins.tts` | string \| null | `null` |  |
 | `mediaPlugins.stt` | string \| null | `null` |  |
 | `mediaPlugins.image` | string \| null | `null` |  |
+| `mediaConcurrency` | integer (1 to 8) | `2` |  |
+| `mediaDailyLimitImage` | integer (0 to 1000) | `20` | Per person and local day, across conversations on the same instance. Zero disables the limit. |
+| `mediaDailyLimitMusic` | integer (0 to 100) | `2` |  |
+| `mediaDailyLimitVideo` | integer (0 to 100) | `2` |  |
 | `pluginDevMode` | boolean | `false` | Plugin development mode: another build of an installed plugin may be uploaded with the development token, without a new approval, while it asks for exactly the permissions the operator approved. Off by default. |
 | `budgetDailyUsd` | number (0 to 100000) | `0` | What all model use may cost per local day, in US dollars (0 = no limit). When it is used up nothing but an exempt owner's own requests reaches a model until the next day. A model without a known price counts only against the tokens. |
 | `budgetDailyTokens` | integer (0 to 10000000000) | `0` | Tokens all model use may spend per local day (0 = no limit). |

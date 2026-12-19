@@ -131,7 +131,7 @@ Groups decide only how much is sent with a request. Who may call a tool is decid
 | --- | --- | --- | --- | --- | --- |
 | `chat_react` | core | `chat` | group, direct chat (more conditions in code) |  | Add (or remove) the bot's emoji reaction on a message. |
 | `chat_send_poll` | media | `chat` | group (more conditions in code) |  | Start a poll (type=regular) or a quiz (type=quiz, needs correct_option_index) in the current group. |
-| `media_generate_image` | media | `chat` | group, direct chat (more conditions in code) |  | Generate an image from a description and send it to the current conversation, optionally with a caption. |
+| `media_generate_image` | media | `chat` | group, direct chat (more conditions in code) |  | Generate an image here or edit a replied-to image using its session_id. |
 | `media_generate_speech` | media | `chat` | group, direct chat (more conditions in code) |  | Turn text into a voice message and send it to the current conversation. |
 
 ## Background tasks
