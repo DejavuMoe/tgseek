@@ -2,7 +2,7 @@
 
 [English](../roadmap.md) | 简体中文
 
-> **当前基线**：`master` 已发布 **`v0.6.27`**，数据库结构 `v16`（`tgseek.sqlite`，服务商与模型能力、探测记录和媒体会话）。`@tgseek/sdk` 和 `create-tgseek-plugin` 为 `2.8.0`（§4.1）。官方插件在 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)，各插件的版本见那里的 `marketplace.json`。
+> **当前基线**：`master` 已发布 **`v0.6.28`**，数据库结构 `v16`（`tgseek.sqlite`，服务商与模型能力、探测记录和媒体会话）。`@tgseek/sdk` 和 `create-tgseek-plugin` 为 `2.8.0`（§4.1）。官方插件在 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)，各插件的版本见那里的 `marketplace.json`。
 >
 > **每次发版都要通过的检查**：`pnpm run build:ui` · `pnpm run typecheck` · `pnpm test` · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run release:check` · `plugins/` 下的 `bun test` 与 `build-plugins.ts --check`。
 >
@@ -475,9 +475,11 @@ DU-108 至 DU-112 和 DU-114 已经实现，并由真实进程加脚本模型和
 
 ### 2.7 `v0.6.28` — 改版沙盒文件管理器
 
-- [ ] 在所有者工作区把明确纳入管理的 `tmp/` 与持久文件分开。每日维护按 `sandboxTmpRetentionDays` 清理到期的临时文件。已有的非受管目录和运行时的 `.tmp/` 保持原样。
-- [ ] 用复选框多选文件，批量删除前先预览清单。逐项复核路径，拒绝链接和受保护路径，记录管理员操作及结果。全部工作区视图保持只读。
-- [ ] 点击点文件计数即可切换显示，即使匹配项全被隐藏也能操作。分别列出匹配、隐藏和可见的数量，列表截断时明确提示。
+已于 2026-12-20 基于 `v0.6.27` 发布，数据库结构沿用 `v16`。
+
+- [x] 在所有者工作区把明确纳入管理的 `tmp/` 与持久文件分开。每日维护按 `sandboxTmpRetentionDays` 清理到期的临时文件，并提供安全的升级采用、基于 `ctimeMs` 的保留期，以及恢复快照或重置工作区后的安全失效处理。
+- [x] 增加仅所有者可用的受保护文件管理 API，提供路径 containment、符号链接和防覆盖保护、ETag 并发控制、操作锁和管理员审计记录。增加带预览的多选移动与需确认的删除，同时保持全部工作区视图只读。
+- [x] 让点文件计数成为即使所有匹配都隐藏也能工作的统一交互式开关，并提供准确的匹配与可见性计数。在 Web 管理控制台加入 `tmp/` 状态栏和保留期设置。
 
 ### 2.8 `v0.6.29` — 统一控制台图标，打磨动效
 

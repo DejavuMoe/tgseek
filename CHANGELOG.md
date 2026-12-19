@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.6.28] - 2026-12-20
+
+The sandbox file manager overhaul is complete. Schema `v16` stays unchanged, and `@tgseek/sdk` and `create-tgseek-plugin` stay at `2.8.0`.
+
+### Added
+
+- **Managed temporary files.** The owner's `tmp/` folder is now distinct from the persistent workspace. Existing files in a legacy `owner/tmp/` remain unmanaged until explicitly adopted. Managed entries use `ctimeMs` when applying the retention window, so unpacked or moved files receive a full fresh window. Snapshot restore and workspace reset safely invalidate managed state.
+- **Temporary-file retention.** The new `sandboxTmpRetentionDays` setting accepts `0..365`, defaults to `7`, and disables automatic pruning at `0`. Daily housekeeping prunes in bounded chunks even above 5,000 entries, and owner-only assistant guidance explains the distinction.
+- **Guarded file management APIs.** Owner-only `POST /api/sandbox/files/{delete,move,clean-temp,adopt-tmp}` endpoints enforce path containment, `O_NOFOLLOW` symlink safety, Linux `renameat2(RENAME_NOREPLACE)` no-clobber moves, ETag optimistic concurrency, foreground/background/snapshot lock exclusion, and rotated mode-`0600` administrator audit JSONL outside the command-writable workspace.
+- **Sandbox Files console.** The Web Admin Console now has a `tmp/` status bar with enable, adopt, open, clean-expired and dry-run preview actions with file and folder counts. Temp, Saved and System badges show expiry countdowns. Multi-select supports guarded batch move and confirmation-protected batch delete while preserving surviving previews after expired cleanup. The dotfiles control is one interactive `aria-pressed` toggle with accurate counts, and `sandboxTmpRetentionDays` is available in settings.
+
+### Configuration Changes
+
+- `compose.yaml` has no changes.
+- `.env.example` pins the new image. For pinned deployments, update `TGSEEK_VERSION` in `.env` before pulling the image and recreating the container.
+
+```diff
+-TGSEEK_VERSION=v0.6.27
++TGSEEK_VERSION=v0.6.28
+```
+
 ## [v0.6.27] - 2026-12-20
 
 The live multimodal fixes, console polish and core hygiene pass are complete. Schema `v16` stays unchanged, `@tgseek/sdk` and `create-tgseek-plugin` stay at `2.8.0`, and the official `plugins/` pointer moves to `3a1e548` with `feed-watch` replacing the retired `release-watch` and `rss-watch` entries.
