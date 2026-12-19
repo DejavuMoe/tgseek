@@ -25,6 +25,8 @@ export const MEMBER_MIN_SIGNALS = 2;
 
 /** Traces older than this are pruned by daily housekeeping and the reflection job. */
 export const TRACE_RETENTION_MS = 30 * 86_400_000;
+/** Window within which repeated identical `tool_error` traces from the same caller are deduplicated. */
+export const TRACE_DEDUP_WINDOW_MS = 10 * 60_000;
 /** Longest stored summary, in characters. */
 export const MAX_TRACE_SUMMARY_CHARS = 400;
 const MAX_TOOL_NAME_CHARS = 64;
@@ -110,6 +112,11 @@ function clip(text: string, max: number): string {
   return chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : chars.join("");
 }
 
+/** Normalizes a trace summary for deduplication (width, case and whitespace). */
+export function normalizeTraceSummary(summary: string): string {
+  return summary.normalize("NFKC").toLowerCase().replace(/\s+/g, " ").trim();
+}
+
 /** `agent_traces`: bounded, redacted execution traces for the reflection job. */
 export class TracesRepo {
   constructor(private readonly db: Db) {}
@@ -117,6 +124,36 @@ export class TracesRepo {
   record(t: NewAgentTrace): AgentTrace | null {
     const summary = clip(t.summary, MAX_TRACE_SUMMARY_CHARS);
     if (!summary) return null;
+    const at = t.createdAt ?? Date.now();
+    const origin = t.origin ?? (t.callerIsOwner ? "owner" : "member");
+    const caller = t.callerId ?? null;
+    const tool = t.toolName ? clip(t.toolName, MAX_TOOL_NAME_CHARS) : null;
+    const turn = t.turnId ?? null;
+    if (t.kind === "tool_error") {
+      const recent = this.db
+        .query<TraceRow, Record<string, string | number | null>>(
+          `SELECT * FROM agent_traces
+           WHERE kind = 'tool_error'
+             AND scope_key = $scope_key
+             AND caller_id IS $caller
+             AND origin = $origin
+             AND tool_name IS $tool
+             AND created_at > $since
+             AND created_at <= $until
+           ORDER BY created_at DESC, id DESC LIMIT 20`,
+        )
+        .all({
+          scope_key: t.scopeKey,
+          caller,
+          origin,
+          tool,
+          since: at - TRACE_DEDUP_WINDOW_MS,
+          until: at,
+        });
+      const wanted = normalizeTraceSummary(summary);
+      const existing = recent.find((row) => normalizeTraceSummary(row.summary) === wanted);
+      if (existing) return toTrace(existing);
+    }
     const row = this.db
       .query<TraceRow, Record<string, string | number | null>>(
         `INSERT INTO agent_traces (scope_key, caller_is_owner, kind, summary, tool_name, ok, turn_id, caller_id, origin, created_at)
@@ -125,14 +162,14 @@ export class TracesRepo {
       .get({
         scope_key: t.scopeKey,
         owner: t.callerIsOwner ? 1 : 0,
-        turn: t.turnId ?? null,
-        caller: t.callerId ?? null,
-        origin: t.origin ?? (t.callerIsOwner ? "owner" : "member"),
+        turn,
+        caller,
+        origin,
         kind: t.kind,
         summary,
-        tool: t.toolName ? clip(t.toolName, MAX_TOOL_NAME_CHARS) : null,
+        tool,
         ok: t.ok === false ? 0 : 1,
-        at: t.createdAt ?? Date.now(),
+        at,
       });
     return row ? toTrace(row) : null;
   }
