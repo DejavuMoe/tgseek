@@ -1737,10 +1737,10 @@ export class SandboxRunner {
    * text is redacted before it leaves; binary files (images, audio, PDF, …) are
    * returned as they are.
    */
-  readArtifact(relPath: string, actor?: SandboxActor): { name: string; bytes: Uint8Array; text: boolean } {
+  readArtifact(relPath: string, actor?: SandboxActor, options: { allowServerDetails?: boolean } = {}): { name: string; bytes: Uint8Array; text: boolean } {
     const root = this.prepare(actor, { readOnly: true });
     const { file, base } = this.target(root, relPath, this.mount(actor));
-    return this.artifactAt(file, [base], this.memberId(actor) === null ? OWNER_ARTIFACT_BYTES : MAX_ARTIFACT_BYTES, relPath, actor?.isOwnerDm === true);
+    return this.artifactAt(file, [base], this.memberId(actor) === null ? OWNER_ARTIFACT_BYTES : MAX_ARTIFACT_BYTES, relPath, options.allowServerDetails === true);
   }
 
   private artifactAt(file: string, allowedRoots: readonly string[], cap: number, label = file, allowServerDetails = false): { name: string; bytes: Uint8Array; text: boolean } {
@@ -1760,7 +1760,8 @@ export class SandboxRunner {
       }
       return { name, bytes: new Uint8Array(bytes), text: false };
     }
-    const scrubbed = new Uint8Array(Buffer.from(this.clean(content), "utf8"));
+    const clean = this.clean(content);
+    const scrubbed = new Uint8Array(Buffer.from(this.opts.privacy ? this.opts.privacy.forModel(clean, allowServerDetails) : clean, "utf8"));
     if (scrubbed.byteLength > cap) throw new SandboxError(`The redacted file is too large (${limit}).`);
     return { name, bytes: scrubbed, text: true };
   }

@@ -1,13 +1,13 @@
 import { gzipSync } from "node:zlib";
 import { registerSecret } from "../src/logger";
-import { PrivacyGuard } from "../src/privacy";
+import { hiddenMarker, PrivacyGuard } from "../src/privacy";
 import { unpackDeb, type Env } from "../src/sandbox/tgseek-pkg";
 import { SandboxRunner } from "../src/sandbox/runner";
 import { RuntimeSettings } from "../src/settings";
 import { ToolExecutor } from "../src/tools/executor";
 import { createSandboxTools } from "../src/tools/sandbox";
-import { freshRepos, GROUP_SCOPE, makePort, makeServices, OWNER_ID, silentLog, toolCtx } from "./helpers";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { BOT, freshRepos, GROUP_SCOPE, makePort, makeServices, OWNER_ID, silentLog, toolCtx } from "./helpers";
+import { existsSync, lstatSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, test } from "bun:test";
@@ -103,6 +103,18 @@ describe("v0.6.35 P1 sandbox security", () => {
     expect(readFileSync(outside, "utf8")).toBe("secret outside");
   });
 
+  test("rejects a directory entry colliding with an archive symlink", () => {
+    const outside = path.join(tmpdir(), `tgseek-v35-1-sentinel-${Math.random().toString(16).slice(2)}`);
+    writeFileSync(outside, "untouched");
+    cleanup.push(() => rmSync(outside, { force: true }));
+    expect(() => unpack([
+      { name: "usr", type: "5" },
+      { name: "usr/lib", type: "2", link: outside },
+      { name: "usr/lib/", type: "5" },
+    ])).toThrow(/directory.*conflicts/i);
+    expect(readFileSync(outside, "utf8")).toBe("untouched");
+  });
+
   test("still unpacks regular files, relative symlinks and regular hardlinks", () => {
     const stage = unpack([
       { name: "usr", type: "5" }, { name: "usr/bin", type: "5" }, { name: "usr/share", type: "5" },
@@ -114,18 +126,28 @@ describe("v0.6.35 P1 sandbox security", () => {
     expect(readFileSync(path.join(stage, "usr/bin/h"), "utf8")).toBe("hello");
   });
 
+  test("strips special permission bits from regular files and hardlinks", () => {
+    const stage = unpack([
+      { name: "usr", type: "5" }, { name: "usr/bin", type: "5" },
+      { name: "usr/bin/x", type: "0", mode: 0o6755, data: Buffer.from("x") },
+      { name: "usr/bin/h", type: "1", mode: 0o1777, link: "usr/bin/x" },
+    ]);
+    expect((lstatSync(path.join(stage, "usr/bin/x")).mode & 0o7000)).toBe(0);
+    expect((lstatSync(path.join(stage, "usr/bin/h")).mode & 0o7000)).toBe(0);
+  });
+
   function toolFixture() {
     const repos = freshRepos();
     const settings = new RuntimeSettings(repos.settings);
     settings.update({ sandboxEnabled: true });
     const dataDir = mkdtempSync(path.join(tmpdir(), "tgseek-v35-1-data-"));
-    const privacy = new PrivacyGuard({ isOwnerDm: key => key !== GROUP_SCOPE, log: silentLog, detectPublicIp: false });
+    const privacy = new PrivacyGuard({ isOwnerDm: key => key.endsWith(`:dm:${OWNER_ID}`), log: silentLog, detectPublicIp: false });
     const { port, fake } = makePort(repos, undefined, privacy);
     const sandbox = new SandboxRunner({ dataDir, settings: () => settings.values, privacy });
     const executor = new ToolExecutor(createSandboxTools(sandbox), silentLog);
     const services = makeServices(repos, port, { tools: executor, privacy });
     cleanup.push(() => repos.db.close(), () => rmSync(dataDir, { recursive: true, force: true }));
-    return { sandbox, executor, services, fake, privacy };
+    return { repos, sandbox, executor, services, fake, privacy };
   }
 
   test("refuses protected binary encodings and keeps the error secret-free", async () => {
@@ -166,6 +188,28 @@ describe("v0.6.35 P1 sandbox security", () => {
     expect(refused.isError).toBe(true);
     expect(refused.content).not.toContain(secret);
     expect(fake.documents).toHaveLength(1);
+  });
+
+  test("uses the resolved destination for server-detail redaction", async () => {
+    const { repos, sandbox, executor, services, fake, privacy } = toolFixture();
+    const ip = "203.0.113.45";
+    privacy.add(ip);
+    repos.settings.ensureChat({ instanceId: "main", platform: "fake", chatId: "-100777", chatType: "channel", title: "Public", username: "public" });
+    fake.admins = [{ id: BOT.id, status: "admin" }];
+    const owner = toolCtx(services);
+    const root = sandbox.ensureRoot(owner);
+    writeFileSync(path.join(root, "ip.bin"), Buffer.concat([Buffer.from([0, 1, 2]), Buffer.from(ip)]));
+    writeFileSync(path.join(root, "ip.txt"), `server ${ip}`);
+    const binary = await executor.execute({ id: "channel-binary", name: "sandbox_send_file", argumentsJson: JSON.stringify({ path: "ip.bin", channel: "@public" }) }, owner);
+    expect(binary.isError).toBe(true);
+    expect(fake.documents).toHaveLength(0);
+    const text = await executor.execute({ id: "channel-text", name: "sandbox_send_file", argumentsJson: JSON.stringify({ path: "ip.txt", channel: "@public" }) }, owner);
+    expect(text.isError).toBe(false);
+    expect(fake.documents).toHaveLength(1);
+    expect(fake.documents[0]!.content).toBe(`server ${hiddenMarker()}`);
+    const own = await executor.execute({ id: "own-binary", name: "sandbox_send_file", argumentsJson: JSON.stringify({ path: "ip.bin" }) }, owner);
+    expect(own.isError).toBe(false);
+    expect(fake.documents).toHaveLength(2);
   });
 
   test("allows clean binary files and keeps UTF-8 text redaction unchanged", async () => {
