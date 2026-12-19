@@ -442,6 +442,15 @@ export class LlmRegistry implements LlmClient {
     return { ...provider, protocol, baseUrl };
   }
 
+  resolveDecisionTarget() {
+    const slot = this.repos.providers.getSlot("decision");
+    if (!slot) return null;
+    const provider = this.repos.providers.get(slot.providerId);
+    if (!provider?.enabled || this.repos.providers.getModel(provider.id, slot.modelId)?.enabled === false) return null;
+    const caps = this.capabilities(provider, slot.modelId);
+    return { provider, modelId: slot.modelId, timeoutMs: slot.timeoutMs, priceIn: caps.priceIn, priceCached: caps.priceCached };
+  }
+
   resolve(slot: ModelSlotName): ResolvedTarget {
     const s = this.repos.providers.getSlot(slot);
     if (!s) throw new LlmError(`model slot "${slot}" is not configured`);
@@ -878,8 +887,9 @@ export class LlmRegistry implements LlmClient {
     };
     try {
       let imagesDropped = false;
+      const effectiveTarget = params.temperature !== undefined ? { ...target, temperature: params.temperature } : target;
       const request: Omit<MeteredRequest, "signal" | "onActivity"> = {
-        target,
+        target: effectiveTarget,
         caps: { fixedSampling: caps.fixedSampling, reasoning: caps.reasoning, jsonSchema: caps.jsonSchema },
         sessionKey: params.sessionKey,
         messages: params.messages.map((message) => {

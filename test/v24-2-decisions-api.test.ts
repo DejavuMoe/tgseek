@@ -6,6 +6,7 @@ import { SpamReview } from "../src/features/spam-review";
 import { setLlmEgress } from "../src/llm/adapters/http";
 import { BudgetExhaustedError } from "../src/llm/budget";
 import { DecisionClient, type DecisionClientOptions, type DecisionRequest, type DecisionPort } from "../src/llm/decisions";
+import { LlmRegistry } from "../src/llm/registry";
 import { AutoExtractService, WRITE_DECISION_PROMPT } from "../src/memory/auto-extract";
 import { scopeFromKey } from "../src/scope";
 import { SELF_SERVICE_KINDS } from "../src/tools/groups";
@@ -42,6 +43,70 @@ const fallback = { help: { probability: 1 }, priority: { choice: "low", probabil
 const unexpected = () => { throw new Error("Unexpected model call"); };
 
 describe("DecisionClient", () => {
+  test("zero temperature reaches Chat Completions for classification and fallback, except with fixed sampling", async () => {
+    const repos = freshRepos();
+    const bodies: unknown[] = [];
+    const server = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      async fetch(req) {
+        bodies.push(await req.json());
+        return Response.json({ choices: [{ message: { content: JSON.stringify(fallback) } }] });
+      },
+    });
+    try {
+      repos.providers.upsert({ ...target().provider, protocol: "openai", baseUrl: `http://127.0.0.1:${server.port}/v1` });
+      const llm = new LlmRegistry(repos, silentLog);
+      const slot = { slot: "fast" as const, providerId: "relay", modelId: "gpt-4o", temperature: 0.7, maxTokens: 500, timeoutMs: 5_000 };
+      repos.providers.assignSlot(slot);
+      const params = { slot: slot.slot, purpose: request.purpose, sessionKey: "test", messages: [{ role: "user" as const, content: "hi" }] };
+      await llm.generate({ ...params, temperature: 0 });
+      await new DecisionClient({ llm }).decide(request);
+      await llm.generate(params);
+      expect(bodies).toMatchObject([{ temperature: 0 }, { temperature: 0 }, { temperature: 0.7 }]);
+
+      repos.providers.assignSlot({ ...slot, modelId: "o3" });
+      await llm.generate({ ...params, temperature: 0 });
+      expect(bodies[3]).toMatchObject({ model: "o3" });
+      expect(bodies[3]).not.toHaveProperty("temperature");
+    } finally {
+      server.stop(true);
+      repos.db.close();
+    }
+  });
+
+  test("the live decision slot honors model and provider switches and meters fresh and cached input", async () => {
+    const repos = freshRepos();
+    try {
+      const llm = new LlmRegistry(repos, silentLog);
+      const client = new DecisionClient({
+        llm, resolveTarget: () => llm.resolveDecisionTarget(), recordUsage: (ev) => repos.usage.record(ev),
+        fetch: async () => Response.json({ answers, usage: { input_tokens: 20, input_tokens_details: { cached_tokens: 4 } } }),
+      });
+      expect(client.hasNative()).toBe(false);
+      const provider = { ...target().provider, protocol: "openai" as const };
+      repos.providers.upsert(provider);
+      const model = { providerId: provider.id, modelId: "classifier", displayName: "", protocol: null, baseUrl: null,
+        supportsVision: null, enabled: true, priceIn: 3, priceCached: 0.5 };
+      repos.providers.assignSlot({ slot: "decision", providerId: provider.id, modelId: model.modelId,
+        temperature: 0, maxTokens: 500, timeoutMs: 7_000 });
+      expect(client.hasNative()).toBe(true);
+      repos.providers.upsertModel(model);
+      expect(llm.resolveDecisionTarget()).toMatchObject({ timeoutMs: 7_000, priceIn: 3, priceCached: 0.5 });
+      expect((await client.decide(request)).engine).toBe("decisions_api");
+      expect(repos.db.query("SELECT slot, provider_id, model_id, cost_micro_usd FROM usage_events").all()).toEqual([
+        { slot: "decision", provider_id: provider.id, model_id: model.modelId, cost_micro_usd: 50 },
+      ]);
+      repos.providers.upsertModel({ ...model, enabled: false });
+      expect(client.hasNative()).toBe(false);
+      repos.providers.upsertModel(model);
+      expect(client.hasNative()).toBe(true);
+      repos.providers.upsert({ ...provider, enabled: false });
+      expect(client.hasNative()).toBe(false);
+    } finally {
+      repos.db.close();
+    }
+  });
+
   test("native wire format, provider routing and input-only usage", async () => {
     const routes: (string | undefined)[] = [];
     setLlmEgress((id) => { routes.push(id); return { proxy: "http://localhost:8888" }; });
