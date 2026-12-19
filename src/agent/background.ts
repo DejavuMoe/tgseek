@@ -393,10 +393,11 @@ export class BackgroundTaskManager {
       // An explicit `job_finish` fail always stands; without one the reply's own [FAIL] marker decides.
       const failReason = finish?.status === "fail" ? this.scrub(finish.reason ?? "") : parseFailMarker(raw);
       if (failReason !== null) {
-        body = failReason || raw;
+        // A failed task never reports back an empty message: without a reason or a reply, the fixed failure text stands.
+        body = failReason || raw || t(locale, "chat.background.failed");
         transcript.assistant(raw);
         task.resultSummary = raw.length > 2_000 ? `${raw.slice(0, 2_000)}…` : raw;
-        task.error = (failReason || raw).slice(0, 500);
+        task.error = body.slice(0, 500);
         task.status = "failed";
         settled = true;
         ended("failed", "");
