@@ -5,7 +5,8 @@ import { detectArtifactMedia } from "../src/sandbox/artifact";
 import { SandboxJobManager } from "../src/sandbox/jobs";
 import { SandboxRunner, SANDBOX_CODE_DISK_BYTES, type SandboxActor } from "../src/sandbox/runner";
 import { removeTree } from "../src/sandbox/skill-scripts";
-import { CLI_FOOTER, readDebState, readManifest, runCli } from "../src/sandbox/tgseek-pkg";
+import { CLI_FOOTER, hasPendingPackageTransaction, readDebState, readManifest, reapStaleLock, runCli, withToolboxLock } from "../src/sandbox/tgseek-pkg";
+import { ToolboxError, ToolboxManager } from "../src/sandbox/toolbox";
 import { DEFAULT_RUNTIME_SETTINGS } from "../src/settings";
 import { scopeFromKey } from "../src/scope";
 import { buildRepo, haveSigningTools, makeKey, tempDir, type DebSpec, type Repo } from "./deb-repo";
@@ -36,6 +37,7 @@ describe.skipIf(!linux || !haveSigningTools())("signed packages", () => {
   beforeAll(() => {
     repo = buildRepo(fresh(), { suite: "testing", key: makeKey(root.dir, "sandbox test"), packages: [
       pkg("slow"), pkg("fast"), pkg("dep"), pkg("app", "1", { depends: "dep" }),
+      pkg("dep-aged", "1"), pkg("dep-aged", "2"), pkg("app-pinned", "1", { depends: "dep-aged (= 1)" }),
       pkg("impl", "1", { provides: "virt (= 1)" }), pkg("impl", "2", { provides: "virt (= 2)" }),
       pkg("consumer", "1", { depends: "virt (= 1)" }),
     ] });
@@ -104,14 +106,28 @@ function renameSync(a, b) {
 
     // A killed remover cannot run finally. The next helper must acquire the abandoned lock and replay the journal.
     await run(box, "install", "app");
+    const warnings: string[] = [];
+    const manager = new ToolboxManager({ toolbox: box, maxBytes: () => 10 * 1024 ** 3, log: { warn: (m) => warnings.push(m) } });
+    await manager.scan();
     const installed = readManifest(box);
     const graph = readDebState(box);
     fs.writeFileSync(helper, fs.readFileSync(helper, "utf8").replace('throw Error("injected state failure")', "process.exit(77)"));
     expect(Bun.spawnSync([process.execPath, helper, "remove", "app"], { env: env(box) }).exitCode).toBe(77);
+    expect(hasPendingPackageTransaction(box)).toBe(true);
+    // Unconfined ToolboxManager must never replay, delete, or overwrite over a pending transaction.
+    await manager.scan();
+    manager.noteUse("app");
+    await Bun.sleep(20);
+    await expect(manager.remove("deb:app")).rejects.toMatchObject({ code: "busy", message: expect.stringContaining("tgseek-pkg") });
+    expect(fs.existsSync(join(box, "deb/.transaction/pending"))).toBe(true);
+    expect(warnings.some(w => w.includes("pending package transaction"))).toBe(true);
+    // Running tgseek-pkg itself still replays and recovers cleanly.
     await run(box, "list");
+    expect(hasPendingPackageTransaction(box)).toBe(false);
     expect(readManifest(box)).toEqual(installed);
     expect(readDebState(box)).toEqual(graph);
     expect(fs.readFileSync(join(box, "usr/lib/app"), "utf8")).toBe("1");
+    await manager.scan();
   });
   test("SD-19 only qualifying provider versions", async () => {
     const box = fresh();
@@ -130,6 +146,88 @@ function renameSync(a, b) {
     await run(box, "autoremove");
     expect(fs.existsSync(join(box, "usr/lib/dep"))).toBe(true);
   });
+  test("SD-20 promote older automatic dependency when archive has newer version", async () => {
+    const box = fresh();
+    await run(box, "install", "app-pinned");
+    expect(readDebState(box)["dep-aged"]).toMatchObject({ version: "1", explicit: false });
+    await run(box, "install", "--dry-run", "dep-aged");
+    expect(readDebState(box)["dep-aged"]?.explicit).toBe(false);
+    expect(readManifest(box).entries.find(e => e.name === "dep-aged")?.auto).toBe(true);
+    await run(box, "install", "dep-aged");
+    expect(readDebState(box)["dep-aged"]).toMatchObject({ version: "1", explicit: true });
+    expect(readManifest(box).entries.find(e => e.name === "dep-aged")?.auto).toBeFalsy();
+    await run(box, "remove", "app-pinned");
+    await run(box, "autoremove");
+    expect(fs.existsSync(join(box, "usr/lib/dep-aged"))).toBe(true);
+    expect(readDebState(box)["dep-aged"]?.explicit).toBe(true);
+  });
+});
+
+test("ToolboxManager never replays, deletes or follows a planted deb/.transaction journal", async () => {
+  const box = fresh();
+  const warnings: string[] = [];
+  const manager = new ToolboxManager({ toolbox: box, maxBytes: () => 10 * 1024 ** 3, log: { warn: (m) => warnings.push(m) } });
+  manager.ensure();
+  fs.writeFileSync(join(box, "bin/probe-tool"), "#!/bin/sh\n", { mode: 0o755 });
+  fs.mkdirSync(join(box, "usr/lib"), { recursive: true });
+  fs.writeFileSync(join(box, "usr/lib/victim"), "keep");
+  await manager.scan();
+  const manifestBefore = fs.readFileSync(join(box, "manifest.json"), "utf8");
+
+  // Plant a pending transaction journal that would delete usr/lib/victim if replayed.
+  const txDir = join(box, "deb/.transaction");
+  fs.mkdirSync(txDir, { recursive: true });
+  fs.writeFileSync(join(txDir, "pending"), JSON.stringify({ saved: [], added: ["usr/lib/victim"] }));
+  expect(hasPendingPackageTransaction(box)).toBe(true);
+
+  await manager.scan();
+  manager.noteUse("probe-tool --flag");
+  await Bun.sleep(20);
+  await expect(manager.remove("binary:probe-tool")).rejects.toBeInstanceOf(ToolboxError);
+  await expect(manager.remove("binary:probe-tool")).rejects.toMatchObject({ code: "busy", message: expect.stringContaining("tgseek-pkg") });
+  expect(fs.existsSync(join(txDir, "pending"))).toBe(true);
+  expect(fs.readFileSync(join(box, "usr/lib/victim"), "utf8")).toBe("keep");
+  expect(fs.readFileSync(join(box, "manifest.json"), "utf8")).toBe(manifestBefore);
+  expect(warnings.some(w => w.includes("pending package transaction"))).toBe(true);
+
+  if (linux) {
+    // Also verify a symlink planted as deb/.transaction is never followed or deleted.
+    fs.rmSync(txDir, { recursive: true, force: true });
+    const outside = fresh();
+    fs.writeFileSync(join(outside, "secret"), "untouched");
+    fs.symlinkSync(outside, txDir);
+    expect(hasPendingPackageTransaction(box)).toBe(true);
+    await manager.scan();
+    await expect(manager.remove("binary:probe-tool")).rejects.toMatchObject({ code: "busy" });
+    expect(fs.lstatSync(txDir).isSymbolicLink()).toBe(true);
+    expect(fs.readFileSync(join(outside, "secret"), "utf8")).toBe("untouched");
+  }
+});
+
+test("non-Linux stale exclusive lock reaps dead PIDs and keeps live ones", async () => {
+  const dir = fresh();
+  const lock = join(dir, ".lock-exclusive");
+  fs.writeFileSync(lock, JSON.stringify({ pid: 99999999, createdAt: Date.now() }) + "\n");
+  expect(reapStaleLock(lock)).toBe(true);
+  expect(fs.existsSync(lock)).toBe(false);
+
+  fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, createdAt: Date.now() }) + "\n");
+  expect(reapStaleLock(lock)).toBe(false);
+  expect(fs.existsSync(lock)).toBe(true);
+
+  fs.writeFileSync(lock, "");
+  const st = fs.statSync(lock);
+  expect(reapStaleLock(lock, st.mtimeMs + 100)).toBe(false);
+  expect(reapStaleLock(lock, st.mtimeMs + 5_000)).toBe(true);
+  expect(fs.existsSync(lock)).toBe(false);
+
+  if (!linux) {
+    const box = fresh();
+    fs.mkdirSync(join(box, "deb"), { recursive: true });
+    fs.writeFileSync(join(box, "deb/.lock-exclusive"), JSON.stringify({ pid: 99999999, createdAt: Date.now() }) + "\n");
+    expect(await withToolboxLock(box, () => "recovered", { recover: false })).toBe("recovered");
+    expect(fs.existsSync(join(box, "deb/.lock-exclusive"))).toBe(false);
+  }
 });
 
 test.skipIf(!linux)("SD-21 preserve replacement and regular binaries", async () => {
@@ -181,10 +279,33 @@ test("SD-18 restart after each move rolls back, committed swap stays", () => {
 test.skipIf(!linux)("SD-22 job log ENOSPC differs from child exit", async () => {
   const wrapper = join(fresh(), "full");
   fs.writeFileSync(wrapper, '#!/bin/sh\nexec "' + launcher + '" "$@" >/dev/full\n', { mode: 0o755 });
-  const result = await (await runner(fresh(), wrapper).startJob("echo data", job)).done;
+  const r = runner(fresh(), wrapper);
+  const result = await (await r.startJob("echo data", job)).done;
   expect(result.notice).toMatch(/log.*failed/i);
+  expect(result.notice).not.toContain("tgseek-limit-");
   expect(result.exitCode).toBeNull();
   expect((await (await runner().startJob("exit 125", job)).done).exitCode).toBe(125);
+});
+
+test.skipIf(!linux)("job mode preserves redacted launcher setup diagnostics in log and notice", async () => {
+  const wrapper = join(fresh(), "fail-setup");
+  fs.writeFileSync(wrapper, '#!/bin/sh\nprintf "Sandbox requires Linux Landlock: Operation not supported (CUSTOM_TOKEN_98765)\\n%s limit=memory\\n" "$TGSEEK_SANDBOX_REPORT" >&2\nexit 125\n', { mode: 0o755 });
+  const r = new SandboxRunner({
+    dataDir: fresh(),
+    launcher: wrapper,
+    settings: () => ({ ...DEFAULT_RUNTIME_SETTINGS, sandboxMode: "owner_anywhere" }),
+    scrub: (s) => s.replaceAll("CUSTOM_TOKEN_98765", "[REDACTED]"),
+  });
+  const result = await (await r.startJob("echo data", job)).done;
+  expect(result.exitCode).toBe(125);
+  expect(result.limitExceeded).toBe("memory");
+  expect(result.notice).toContain("Sandbox requires Linux Landlock: Operation not supported ([REDACTED])");
+  expect(result.notice).not.toContain("CUSTOM_TOKEN_98765");
+  expect(result.notice).not.toContain("tgseek-limit-");
+  const log = r.jobLog(job.jobId, 4096, 4096);
+  expect(log?.head).toContain("Sandbox requires Linux Landlock: Operation not supported ([REDACTED])");
+  expect(log?.head).not.toContain("CUSTOM_TOKEN_98765");
+  expect(log?.head).not.toContain("tgseek-limit-");
 });
 
 async function waitForFile(file: string) {

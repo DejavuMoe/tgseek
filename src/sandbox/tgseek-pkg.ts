@@ -19,9 +19,9 @@
 import { createHash, randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
-  chmodSync, closeSync, constants, copyFileSync, createWriteStream, existsSync, lstatSync, mkdirSync, opendirSync, openSync,
+  chmodSync, closeSync, constants, copyFileSync, createWriteStream, existsSync, fstatSync, lstatSync, mkdirSync, opendirSync, openSync,
   readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmdirSync, rmSync, statSync,
-  symlinkSync, writeFileSync,
+  symlinkSync, writeFileSync, writeSync,
 } from "node:fs";
 import { dlopen } from "bun:ffi";
 import path from "node:path";
@@ -1442,12 +1442,92 @@ export function removeDeb(toolbox: string, name: string, opts: { force?: boolean
 const libc = process.platform === "linux"
   ? dlopen("libc.so.6", { flock: { args: ["i32", "i32"], returns: "i32" } }) : null;
 
-export async function withToolboxLock<T>(root: string, change: () => T | Promise<T>): Promise<T> {
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code !== "ESRCH";
+  }
+}
+
+/**
+ * Removes a non-Linux `.lock-exclusive` file when its recorded PID is dead (or a half-written empty/corrupt lock has
+ * aged past 2 s). Never follows symlinks.
+ */
+export function reapStaleLock(lock: string, now = Date.now()): boolean {
+  let raw: string;
+  let st: ReturnType<typeof fstatSync>;
+  try {
+    const nofollow = (constants as { O_NOFOLLOW?: number }).O_NOFOLLOW ?? 0;
+    const rfd = openSync(lock, constants.O_RDONLY | nofollow);
+    try {
+      st = fstatSync(rfd);
+      if (!st.isFile() || st.size > 4096) return false;
+      const buf = Buffer.alloc(st.size);
+      let got = 0;
+      while (got < buf.length) {
+        const n = readSync(rfd, buf, got, buf.length - got, got);
+        if (n <= 0) break;
+        got += n;
+      }
+      raw = buf.subarray(0, got).toString("utf8").trim();
+    } finally {
+      closeSync(rfd);
+    }
+  } catch {
+    return false;
+  }
+  let stale = false;
+  if (raw) {
+    try {
+      const parsed = JSON.parse(raw) as { pid?: unknown };
+      if (typeof parsed?.pid === "number") stale = !isPidAlive(parsed.pid);
+      else stale = now - st.mtimeMs > 2_000;
+    } catch {
+      const pid = Number.parseInt(raw, 10);
+      if (String(pid) === raw) stale = !isPidAlive(pid);
+      else stale = now - st.mtimeMs > 2_000;
+    }
+  } else {
+    stale = now - st.mtimeMs > 2_000;
+  }
+  if (!stale) return false;
+  // Re-verify the lock inode/metadata before unlinking so a freshly created lock from another contender is not removed.
+  const again = lstatSync(lock, { throwIfNoEntry: false });
+  if (!again || !again.isFile() || again.ino !== st.ino || again.mtimeMs !== st.mtimeMs || again.size !== st.size) return false;
+  try {
+    rmSync(lock, { force: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** True when a package transaction directory (or non-directory replacement) exists; never follows symlinks or mutates. */
+export function hasPendingPackageTransaction(root: string): boolean {
+  const rootSt = lstatSync(root, { throwIfNoEntry: false });
+  if (!rootSt) return false;
+  if (!rootSt.isDirectory()) return true;
+  const deb = path.join(root, "deb");
+  const debSt = lstatSync(deb, { throwIfNoEntry: false });
+  if (!debSt) return false;
+  if (!debSt.isDirectory()) return true;
+  return lstatSync(path.join(deb, ".transaction"), { throwIfNoEntry: false }) !== undefined;
+}
+
+export async function withToolboxLock<T>(
+  root: string,
+  change: () => T | Promise<T>,
+  opts: { recover?: boolean } = {},
+): Promise<T> {
   const deb = path.join(root, "deb");
   const existing = lstatSync(root, { throwIfNoEntry: false });
   if (existing && !existing.isDirectory()) throw new PkgError("Invalid toolbox directory.");
-  mkdirSync(deb, { recursive: true });
-  if (!lstatSync(deb).isDirectory()) throw new PkgError("Invalid toolbox metadata directory.");
+  const debExisting = lstatSync(deb, { throwIfNoEntry: false });
+  if (debExisting && !debExisting.isDirectory()) throw new PkgError("Invalid toolbox metadata directory.");
+  if (!debExisting) mkdirSync(deb, { recursive: true });
   const lock = path.join(deb, libc ? ".lock" : ".lock-exclusive");
   const deadline = Date.now() + 30000;
   for (let delay = 5; ; delay = Math.min(200, delay * 2)) {
@@ -1456,11 +1536,15 @@ export async function withToolboxLock<T>(root: string, change: () => T | Promise
       fd = openSync(lock, constants.O_CREAT | constants.O_RDWR | (libc ? constants.O_NOFOLLOW : constants.O_EXCL), 0o600);
     } catch (err) {
       if (libc || (err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      if (reapStaleLock(lock) && Date.now() < deadline) continue;
     }
     if (fd !== undefined) {
       try {
+        if (!libc) {
+          writeSync(fd, `${JSON.stringify({ pid: process.pid, createdAt: Date.now() })}\n`);
+        }
         if (!libc || libc.symbols.flock(fd, 2 | 4) === 0) { // LOCK_EX | LOCK_NB
-          recoverPackage(root);
+          if (opts.recover !== false) recoverPackage(root);
           return await change();
         }
       } finally {
@@ -1676,14 +1760,17 @@ function applyPlan(ctx: Ctx, names: readonly string[], opts: InstallOptions, sys
   if (!opts.dryRun) {
     const missing = todo.map(p => p.pkg).filter(pkg => !downloads.has(pkg));
     if (missing.length) return missing;
+    const installing = new Set(todo.map(p => p.pkg.name));
+    let promoted = false;
     for (const { pkg, explicit } of plan.install) {
       const have = state[pkg.name];
-      if (!explicit || !have || have.explicit || have.version !== pkg.version || opts.reinstall) continue;
+      if (!explicit || !have || have.explicit || installing.has(pkg.name)) continue;
       have.explicit = true;
       const entry = manifest.entries.find(e => e.id === "deb:" + pkg.name);
       if (entry) delete entry.auto;
-      commitPackage(ctx.toolbox, manifest, state, [], [], () => {});
+      promoted = true;
     }
+    if (promoted) commitPackage(ctx.toolbox, manifest, state, [], [], () => {});
   }
   for (const n of plan.notes) ctx.out(`note: ${n}`);
   for (const w of plan.warnings) ctx.warn(`warning: ${w}`);
@@ -1788,7 +1875,7 @@ export async function runCli(argv: readonly string[], env: Env, io: { out(line: 
   const args = argv.filter((a) => !a.startsWith("--"));
   const command = args.shift();
   try {
-    if ((command === "list" || command === "info") && existsSync(path.join(ctx.toolbox, "deb/.transaction"))) {
+    if ((command === "list" || command === "info") && hasPendingPackageTransaction(ctx.toolbox)) {
       await withToolboxLock(ctx.toolbox, () => {});
     }
     switch (command) {

@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, opendirSync, readdirSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, opendirSync, readdirSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import path from "node:path";
 import type { PrivacyGuard } from "../privacy";
 import { containsRegisteredSecret, longestSecret, redact, secretAround, unfinishedSecretHead, unfinishedSecretTail } from "../logger";
@@ -62,6 +62,9 @@ const OWNER_DATA_MIN = 4096 * MIB;
 const MEMBER_DATA_MIN = 1024 * MIB;
 const LIMIT_REPORT_RE = /\n?(tgseek-limit-[0-9a-f]{32}) limit=(memory|cpu|procs|fsize)\n?$/;
 const TRUNCATED = "\n[truncated]";
+/** Bounds on the launcher's own diagnostic stderr in `--job-log` mode. */
+const JOB_DIAG_READ_BYTES = 16_384;
+const JOB_DIAG_MAX_BYTES = 4_096;
 
 const PROTECTED_FILE = /^(?:\.secret_key$|tgseek\.sqlite)/i;
 const PROTECTED_STORAGE_PATH = /(^|[\\/])data[\\/](?:plugins|skills|memory)([\\/]|$)/i;
@@ -911,10 +914,13 @@ export class SandboxRunner {
     if (!isInside(realpathSync(root), realpathSync(dir))) throw new SandboxError("Invalid jobs directory.");
     const nofollow = (constants as { O_NOFOLLOW?: number }).O_NOFOLLOW ?? 0;
     const fd = openSync(logFile, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_APPEND | nofollow, 0o600);
+    let logStat: { dev: number; ino: number };
     let proc: ReturnType<typeof Bun.spawn>;
     let plan: Awaited<ReturnType<SandboxRunner["plan"]>>;
     this.startingJobs++;
     try {
+      const st = fstatSync(fd);
+      logStat = { dev: st.dev, ino: st.ino };
       plan = await this.plan({ command, root, mount, member: false, network: true, limits, settings, actor, isolated });
       if (isolated) plan.argv.splice(1, 0, "--job-log");
       try {
@@ -928,7 +934,12 @@ export class SandboxRunner {
       this.startingJobs--;
       closeSync(fd);
     }
-    const diagnostic = isolated ? new Response(proc.stderr as ReadableStream<Uint8Array>).text() : "";
+    const diagBudget = { left: JOB_DIAG_READ_BYTES, truncated: false };
+    const diagTail = { bytes: Buffer.alloc(0), max: REPORT_TAIL_BYTES };
+    const diagReaders: Array<{ cancel(): Promise<void> }> = [];
+    const diagnostic = isolated
+      ? collect(proc.stderr as ReadableStream<Uint8Array>, diagBudget, diagReaders, diagTail)
+      : null;
     const started = performance.now();
     const pid = proc.pid;
     let timedOut = false;
@@ -987,19 +998,57 @@ export class SandboxRunner {
         }
         this.jobProcs.delete(handle);
         plan.release?.();
-        const report = await diagnostic;
-        const logFailed = report.includes(plan.report + " output-error=");
+        let logFailed = false;
         let limitExceeded: SandboxLimit | undefined;
-        if (isolated) {
-          const reported = LIMIT_REPORT_RE.exec(report);
+        let diagText = "";
+        if (isolated && diagnostic) {
+          let graceTimer: ReturnType<typeof setTimeout> | undefined;
+          const grace = new Promise<void>((resolve) => { graceTimer = setTimeout(resolve, DRAIN_GRACE_MS); });
+          await Promise.race([diagnostic, grace]);
+          clearTimeout(graceTimer);
+          for (const reader of diagReaders) reader.cancel().catch(() => {});
+          const rawHead = decode(await diagnostic);
+          const rawTail = diagTail.bytes.toString("latin1");
+          const reportSource = diagBudget.truncated ? `${rawHead}\n${rawTail}` : rawHead;
+          const tokenPrefix = `${plan.report} `;
+          logFailed = new RegExp(`(?:^|\\n)${plan.report} output-error=\\d+(?:\\r?\\n|$)`).test(reportSource);
+          const reported = LIMIT_REPORT_RE.exec(rawTail);
           if (reported?.[1] === plan.report) limitExceeded = reported[2] as SandboxLimit;
+          let cleaned = rawHead
+            .split(/\r?\n/)
+            .filter((line) => !(line.startsWith(tokenPrefix) && /^(?:output-error=\d+|limit=(?:memory|cpu|procs|fsize))$/.test(line.slice(tokenPrefix.length))))
+            .join("\n")
+            .trim();
+          if (diagBudget.truncated) {
+            const at = cleaned.lastIndexOf(plan.report.slice(0, 13));
+            if (at >= 0) {
+              const rem = cleaned.slice(at);
+              if (!rem.includes("\n") && (tokenPrefix.startsWith(rem) || rem.startsWith(tokenPrefix))) {
+                cleaned = cleaned.slice(0, at).trimEnd();
+              }
+            }
+            cleaned = this.clean(cutEnd(cleaned, this.opts.privacy));
+          } else {
+            cleaned = this.clean(cleaned);
+          }
+          const overCap = Buffer.byteLength(cleaned, "utf8") > JOB_DIAG_MAX_BYTES;
+          if (overCap) cleaned = capBytes(cleaned, JOB_DIAG_MAX_BYTES - Buffer.byteLength(TRUNCATED, "utf8"));
+          diagText = cleaned ? `${cleaned}${diagBudget.truncated || overCap ? TRUNCATED : ""}`.trim() : "";
+          if (diagText && !logFailed) {
+            this.appendJobLog(root, dir, logFile, logStat, `${diagText}\n`);
+          }
         }
         try {
           await this.tools.afterOwnerCommand(command);
         } catch {
           // the manifest is refreshed by the next scan
         }
-        const notices = [logFailed ? "Job log write failed. Output may be incomplete." : undefined, limitExceeded ? LIMIT_TEXT[limitExceeded](limits) : undefined, plan.notice].filter(Boolean);
+        const notices = [
+          logFailed ? "Job log write failed. Output may be incomplete." : undefined,
+          limitExceeded ? LIMIT_TEXT[limitExceeded](limits) : undefined,
+          diagText || undefined,
+          plan.notice,
+        ].filter(Boolean);
         return {
           exitCode: timedOut || stopped || logFailed ? null : code,
           ...(logFailed ? { logFailed } : {}),
@@ -1013,6 +1062,29 @@ export class SandboxRunner {
     };
     this.jobProcs.add(handle);
     return handle;
+  }
+
+  /** Appends launcher setup diagnostics to the original job log file without following symlinks or inode swaps. */
+  private appendJobLog(root: string, dir: string, logFile: string, expected: { dev: number; ino: number }, text: string): void {
+    try {
+      if (!isInside(realpathSync(root), realpathSync(dir))) return;
+      const nofollow = (constants as { O_NOFOLLOW?: number }).O_NOFOLLOW ?? 0;
+      const appendFd = openSync(logFile, constants.O_WRONLY | constants.O_APPEND | nofollow | constants.O_NONBLOCK);
+      try {
+        const st = fstatSync(appendFd);
+        if (!st.isFile() || st.nlink !== 1 || st.dev !== expected.dev || st.ino !== expected.ino) return;
+        const buf = Buffer.from(st.size > 0 ? `\n${text}` : text, "utf8");
+        for (let off = 0; off < buf.length;) {
+          const wrote = writeSync(appendFd, buf, off, buf.length - off);
+          if (wrote <= 0) break;
+          off += wrote;
+        }
+      } finally {
+        closeSync(appendFd);
+      }
+    } catch {
+      // Best effort: the diagnostic is still carried in the exit notice.
+    }
   }
 
   /**

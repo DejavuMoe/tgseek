@@ -23,7 +23,7 @@ import { redact } from "../logger";
 // cannot take the same file as text and as a module (scripts/gen-pkg-embed.ts).
 import { HELPER_SOURCE } from "./tgseek-pkg.embedded";
 import {
-  withToolboxLock, CLI_FOOTER, MANIFEST_FILE, MANIFEST_HISTORY_MAX, capRefusal, readDebState, readManifest, removeDeb, toolboxLibraries, treeSize, writeManifest,
+  withToolboxLock, hasPendingPackageTransaction, CLI_FOOTER, MANIFEST_FILE, MANIFEST_HISTORY_MAX, capRefusal, readDebState, readManifest, removeDeb, toolboxLibraries, treeSize, writeManifest,
   type Manifest, type ManifestEntry, type RemovedEntry, type ToolKind,
 } from "./tgseek-pkg";
 
@@ -286,11 +286,15 @@ export class ToolboxManager {
         this.used.set(id, now);
       }
     }
-    if (touched) void withToolboxLock(this.toolbox, () => this.flushUse()).catch(err =>
+    if (touched) void withToolboxLock(this.toolbox, () => this.flushUse(), { recover: false }).catch(err =>
       this.opts.log?.warn("toolbox usage lock failed", { error: (err as Error).message }));
   }
 
   private flushUse(): void {
+    if (hasPendingPackageTransaction(this.toolbox)) {
+      this.opts.log?.warn("toolbox usage flush skipped: pending package transaction; run tgseek-pkg inside the sandbox to recover");
+      return;
+    }
     try {
       const manifest = readManifest(this.toolbox);
       let changed = false;
@@ -319,15 +323,33 @@ export class ToolboxManager {
   }
 
   scan(): Promise<ToolboxSnapshot> {
-    this.scanning ??= withToolboxLock(this.toolbox, () => this.doScan()).finally(() => {
+    this.scanning ??= withToolboxLock(this.toolbox, () => this.doScan(), { recover: false }).finally(() => {
       this.scanning = null;
     });
     return this.scanning;
   }
 
   private async doScan(): Promise<ToolboxSnapshot> {
-    this.ensure();
     const root = this.toolbox;
+    // Never replay or overwrite manifest over a pending package transaction from the unconfined service;
+    // recovery belongs to Landlock-confined `tgseek-pkg` inside the sandbox.
+    if (hasPendingPackageTransaction(root)) {
+      this.opts.log?.warn("toolbox scan skipped: pending package transaction; run tgseek-pkg inside the sandbox to recover");
+      this.lastScanAt = Date.now();
+      if (this.cache) return this.withUsage(this.cache);
+      const manifest = readManifest(root);
+      const tools = this.view(manifest);
+      const totalBytes = treeSize(root);
+      const listed = tools.reduce((sum, t) => sum + t.sizeBytes, 0);
+      return this.withUsage({
+        totalBytes,
+        otherBytes: Math.max(0, totalBytes - listed),
+        tools,
+        history: manifest.history,
+        scannedAt: null,
+      });
+    }
+    this.ensure();
     const realRoot = await realpath(root).catch(() => root);
     const signature = this.directorySignature();
     const previous = readManifest(root);
@@ -515,13 +537,16 @@ export class ToolboxManager {
   /** Removes one tool. Returns what to run to install it again. */
   async remove(id: string, opts: { force?: boolean } = {}): Promise<{ id: string; name: string; version: string; installCmd: string; dependents: string[] }> {
     if (this.opts.busy?.()) throw new ToolboxError("The owner sandbox is running a command; try again when it has finished.", "busy");
-    const result = await withToolboxLock(this.toolbox, () => this.removeLocked(id, opts));
+    const result = await withToolboxLock(this.toolbox, () => this.removeLocked(id, opts), { recover: false });
     this.lastScanAt = 0;
     await this.scan();
     return result;
   }
 
   private async removeLocked(id: string, opts: { force?: boolean }) {
+    if (hasPendingPackageTransaction(this.toolbox)) {
+      throw new ToolboxError("A pending Debian package transaction exists; run tgseek-pkg inside the sandbox to recover it first.", "busy");
+    }
     const manifest = readManifest(this.toolbox);
     const entry = manifest.entries.find((e) => e.id === id);
     if (!entry) throw new ToolboxError("No such tool in the toolbox.", "not_found");
