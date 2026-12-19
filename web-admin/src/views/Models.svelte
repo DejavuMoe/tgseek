@@ -19,7 +19,7 @@
   import { createPoller } from "../lib/poller";
   import { latest } from "../lib/request-guard";
   import type {
-    BatchProbeResult, CatalogStatus, EndpointCaps, ModelBatchRemoval, ModelKind, ModelRef, Overview, PluginMediaKind, PluginMediaProviders, Preset, Protocol, Provider, ProviderModel,
+    BatchProbeResult, CatalogStatus, EndpointView, ModelBatchRemoval, ModelKind, ModelRef, Overview, PluginMediaKind, PluginMediaProviders, Preset, Protocol, Provider, ProviderModel,
     ProvidersResponse, ProxyRouting, RuntimeSettingsValues, Slot, SlotName, TextSlotName,
   } from "../lib/types";
   import { confirmAction, toast } from "../lib/ui.svelte";
@@ -364,10 +364,8 @@
   /** Providers whose sub-endpoint panel is open. */
   let endpointsOpen = $state<Record<string, boolean>>({});
   /** A manual answer or a probe changed a provider's sub-endpoints: whatever object stands for it now takes them. */
-  function setEndpoints(providerId: string, endpointCaps: EndpointCaps, effectiveEndpointCaps: EndpointCaps, detectedEndpointCaps?: EndpointCaps) {
-    providers = providers.map((item) => (item.id === providerId
-      ? { ...item, endpointCaps, effectiveEndpointCaps, ...(detectedEndpointCaps ? { detectedEndpointCaps } : {}) }
-      : item));
+  function setEndpoints(providerId: string, view: EndpointView) {
+    providers = providers.map((item) => (item.id === providerId ? { ...item, ...view } : item));
   }
 
   async function toggleProvider(provider: Provider, enabled: boolean) {
@@ -926,7 +924,7 @@
         </div>
         {#if endpointsOpen[provider.id]}
           <div class="catalog-tools">
-            <EndpointPanel {provider} onchange={(caps, effective, detected) => setEndpoints(provider.id, caps, effective, detected)} />
+            <EndpointPanel {provider} onchange={(view) => setEndpoints(provider.id, view)} />
           </div>
         {/if}
         {#if provider.models.length && healthOf(provider.id).open}

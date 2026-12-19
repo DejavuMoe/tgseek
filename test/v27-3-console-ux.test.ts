@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { MODEL_KINDS } from "../src/db/repo/providers";
 import { defaultEndpointCaps } from "../src/llm/endpoint-caps";
-import { modelCapabilities } from "../src/llm/model-catalog";
+import { modelCapabilities, modelTestMode as serviceTestMode } from "../src/llm/model-catalog";
 import { EN, ZH } from "../web-admin/src/lib/i18n";
 import { FLOAT_GAP, FLOAT_MARGIN, FLOAT_MAX_HEIGHT, placeFloating, type FloatBox } from "../web-admin/src/lib/float";
 import type { ModelKind } from "../web-admin/src/lib/types";
@@ -70,6 +70,9 @@ describe("a floating menu stays inside the visible viewport", () => {
     }
     const float = readFileSync(join(SRC, "lib/float.ts"), "utf8");
     expect(float).toContain("adoptedStyleSheets");
+    // NaN or Infinity never becomes a length in the stylesheet.
+    expect(float).toContain("every(Number.isFinite)");
+    expect(float).toContain("!finite(placement)");
     // The console's CSP (style-src 'self') and the bundle check (test/web-admin.test.ts): no element style, no cssText.
     for (const source of [select, float]) expect(source).not.toMatch(/\.style\b|cssText|setAttribute\(\s*["'`]style/);
     const css = readFileSync(join(SRC, "lib/styles.css"), "utf8");
@@ -127,6 +130,8 @@ describe("the question library's count and feedback", () => {
     const card = readFileSync(join(SRC, "views/agent/VerifyPoolCard.svelte"), "utf8");
     expect(card).not.toMatch(/amount\.trim|String\(COUNT/);
     expect(card).toContain("poolCount(amount)");
+    // The timer asks again before it looks: no request after the minute is over or the library filled up.
+    expect(card).toMatch(/setTimeout\(async \(\) => \{\s*pollTimer = undefined;[\s\S]*?if \(!keepPolling\(\)\) return;[\s\S]*?api</);
     for (const key of ["vpool.generating", "vpool.rotating"]) expect(card).toContain(key);
     for (const key of ["vpool.generating", "vpool.rotating", "vpool.generatedTo", "vpool.atMax", "vpool.rotatedTo", "vpool.nothingToRotate"]) {
       expect(zh[key]).toBeTruthy();
@@ -192,15 +197,19 @@ describe("which model rows get a Test button, and what they say", () => {
     expect(table).toEqual({
       chat: { openai: "live", "openai-responses": "live", anthropic: "live", gemini: "live" },
       decision: { openai: "live", "openai-responses": "live", anthropic: "none", gemini: "none" },
-      embedding: { openai: "live", "openai-responses": "live", anthropic: "live", gemini: "live" },
-      stt: { openai: "live", "openai-responses": "live", anthropic: "live", gemini: "live" },
-      tts: { openai: "live", "openai-responses": "live", anthropic: "live", gemini: "none" },
-      image: { openai: "live", "openai-responses": "live", anthropic: "live", gemini: "live" },
+      embedding: { openai: "live", "openai-responses": "live", anthropic: "none", gemini: "live" },
+      stt: { openai: "live", "openai-responses": "live", anthropic: "none", gemini: "live" },
+      tts: { openai: "live", "openai-responses": "live", anthropic: "none", gemini: "none" },
+      image: { openai: "live", "openai-responses": "live", anthropic: "none", gemini: "live" },
       music: { openai: "presence", "openai-responses": "presence", anthropic: "presence", gemini: "presence" },
       video: { openai: "presence", "openai-responses": "presence", anthropic: "presence", gemini: "presence" },
       realtime: { openai: "none", "openai-responses": "none", anthropic: "none", gemini: "none" },
       moderation: { openai: "none", "openai-responses": "none", anthropic: "none", gemini: "none" },
     });
+    // The same answers as the service's own rule, for every kind and protocol.
+    for (const kind of MODEL_KINDS) {
+      for (const protocol of ["openai", "openai-responses", "anthropic", "gemini"] as const) expect(table[kind][protocol]).toBe(serviceTestMode(kind, protocol));
+    }
     // The service's own answer wins when it sends one.
     expect(modelTestMode(row("chat", "openai", { testMode: "presence" }))).toBe("presence");
     expect(modelTestMode(row("music", "gemini", { testMode: "unsupported" }))).toBe("none");

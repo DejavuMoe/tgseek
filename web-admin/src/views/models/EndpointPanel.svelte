@@ -4,7 +4,7 @@
   import Segmented from "../../components/Segmented.svelte";
   import { api, enc, errorText } from "../../lib/api";
   import { t } from "../../lib/i18n.svelte";
-  import type { EndpointCaps, EndpointProbeReport, Provider } from "../../lib/types";
+  import type { EndpointProbeReport, EndpointView, Provider } from "../../lib/types";
   import {
     applicableEndpoints, endpointPin, endpointPinValue, endpointProbeProblem, endpointSource, endpointState, PANEL_ENDPOINTS, resetPinsPatch,
     type EndpointPin, type PanelEndpoint,
@@ -19,7 +19,7 @@
   let { provider, onchange }: {
     provider: Provider;
     /** The stored and the effective answers after a manual change or a probe. */
-    onchange: (caps: EndpointCaps, effective: EndpointCaps, detected?: EndpointCaps) => void;
+    onchange: (view: EndpointView) => void;
   } = $props();
 
   const pinOf = (key: PanelEndpoint) => endpointPin(provider.endpointCaps, key);
@@ -64,12 +64,27 @@
         delete rest[key];
         undecided = rest;
       }
-      onchange(saved.endpointCaps ?? {}, saved.effectiveEndpointCaps ?? {}, saved.detectedEndpointCaps);
+      onchange(viewOf(saved));
     } catch (err) {
       failure = errorText(err);
     } finally {
       saving = "";
     }
+  }
+
+  /**
+   * The endpoint fields of an answer, under the names the service uses now; an older service's probe answer named
+   * the pins `caps` and what applies `effective`. A field the answer leaves out is not taken from it.
+   */
+  function viewOf(answer: EndpointView & { caps?: EndpointView["endpointCaps"]; effective?: EndpointView["effectiveEndpointCaps"] }): EndpointView {
+    const view: EndpointView = {
+      endpointCaps: answer.endpointCaps ?? answer.caps ?? {},
+      effectiveEndpointCaps: answer.effectiveEndpointCaps ?? answer.effective ?? {},
+    };
+    if (answer.detectedEndpointCaps) view.detectedEndpointCaps = answer.detectedEndpointCaps;
+    if (answer.applicableEndpointCaps) view.applicableEndpointCaps = answer.applicableEndpointCaps;
+    if (answer.probeableEndpointCaps) view.probeableEndpointCaps = answer.probeableEndpointCaps;
+    return view;
   }
 
   /** Every pinned answer back to Auto in one save: null for each pinned key, nothing else. */
@@ -80,7 +95,7 @@
     failure = "";
     try {
       const saved = await api<Provider>("providers/" + enc(provider.id), "PUT", patch);
-      onchange(saved.endpointCaps ?? {}, saved.effectiveEndpointCaps ?? {}, saved.detectedEndpointCaps);
+      onchange(viewOf(saved));
     } catch (err) {
       failure = errorText(err);
     } finally {
@@ -96,7 +111,8 @@
     try {
       const report = await api<EndpointProbeReport>("providers/" + enc(provider.id) + "/probe-endpoints", "POST");
       undecided = report.errors ?? {};
-      onchange(report.caps, report.effective, report.detected);
+      // Pins stay as they were (Auto stays Auto); what the probe saw shows at once, marked as detected.
+      onchange(viewOf(report));
     } catch (err) {
       failure = errorText(err);
     } finally {
