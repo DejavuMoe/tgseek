@@ -5,9 +5,10 @@
   import Select from "../../components/Select.svelte";
   import { api, enc, errorText } from "../../lib/api";
   import { t } from "../../lib/i18n.svelte";
-  import type { ModelKind, Protocol, Provider, ProviderModel } from "../../lib/types";
+  import type { ExtendedCap, ModelKind, Protocol, Provider, ProviderModel } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
   import { BASE_MODEL_KINDS, MODEL_KINDS, modelKindLabel, PROTOCOL_OPTIONS, protocolLabel } from "../labels";
+  import { EXTENDED_CAPS, extendedCapsPatch, statedOf, type Stated } from "./capabilities";
   import { endpointProblem, endpointTail, kindFromName, withoutTail } from "./validate";
 
   let { provider, model, goUrls, kinds = BASE_MODEL_KINDS, onclose, onsaved }: {
@@ -44,6 +45,14 @@
     supportsTools: triOf(model?.supportsTools), supportsStreaming: triOf(model?.supportsStreaming), supportsDocuments: triOf(model?.supportsDocuments),
     supportsReasoning: triOf(model?.supportsReasoning), supportsJsonSchema: triOf(model?.supportsJsonSchema), nativeSearch: triOf(model?.nativeSearch),
   });
+  /** Multimodal abilities stated for the model (v0.6.25). "Auto" states nothing, and takes a stated one back. */
+  const extStored = (key: ExtendedCap) => statedOf(model?.capabilities?.[key]);
+  let ext = $state<Record<ExtendedCap, Stated>>({
+    audioIn: extStored("audioIn"), videoIn: extStored("videoIn"), interactions: extStored("interactions"), multiTurnImage: extStored("multiTurnImage"),
+  });
+  const extOptions: Array<{ value: Stated; label: string }> = $derived([
+    { value: "auto", label: t("mdrawer.visionAuto") }, { value: "yes", label: t("mdrawer.yes") }, { value: "no", label: t("mdrawer.no") },
+  ]);
   /** Prices in US dollars per million tokens; empty = not stated. */
   const PRICES = [
     { key: "priceIn", label: "mdrawer.price.in" },
@@ -142,7 +151,7 @@
   const outputError = $derived(limitProblem(outputText, 1));
   const limitOrNull = (raw: string) => (raw.trim() ? Number(raw.trim()) : null);
 
-  const snapshot = () => JSON.stringify([modelId, displayName, protocol, baseUrl, vision, kindChoice, windowText.trim(), outputText.trim(), caps, prices, charPrice.trim()]);
+  const snapshot = () => JSON.stringify([modelId, displayName, protocol, baseUrl, vision, kindChoice, windowText.trim(), outputText.trim(), caps, ext, prices, charPrice.trim()]);
   const baseline = snapshot();
   const dirty = $derived(snapshot() !== baseline);
 
@@ -163,6 +172,8 @@
         priceIn: priceOrNull("priceIn"), priceOut: priceOrNull("priceOut"), priceCached: priceOrNull("priceCached"),
         kind: kindChoice === "auto" ? null : kindChoice,
         pricePerMChars: charPrice.trim() ? Number(charPrice.trim()) : null,
+        // Left out when nothing changed: the stored abilities stay as they are.
+        capabilities: extendedCapsPatch(model?.capabilities, ext),
       });
       toast(t(editing ? "mdrawer.savedToast" : "mdrawer.addedToast", { id: key }));
       onsaved();
@@ -222,6 +233,17 @@
             <Select label={t(cap.label)} bind:value={caps[cap.key]}
               options={[{ value: "auto", label: capAuto(cap.eff) }, { value: "yes", label: t("mdrawer.yes") }, { value: "no", label: t("mdrawer.no") }]} />
             {#snippet hintContent()}{@render origin(originOf(caps[cap.key], triOf(model?.[cap.key])), capWould(cap.eff), t(cap.hint))}{/snippet}
+          </Field>
+        {/each}
+      </div>
+    </div>
+    <div class="form-section">
+      <h3 class="form-section-title">{t("mdrawer.extTitle")}</h3>
+      <p class="field-hint">{t("mdrawer.extDesc")}</p>
+      <div class="form-grid">
+        {#each EXTENDED_CAPS as cap (cap.key)}
+          <Field label={t(cap.label)} hint={t(cap.hint)}>
+            <Select label={t(cap.label)} bind:value={ext[cap.key]} options={extOptions} />
           </Field>
         {/each}
       </div>

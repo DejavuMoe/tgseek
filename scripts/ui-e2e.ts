@@ -6,7 +6,7 @@ import { chromium, type Page, type Route } from "playwright";
 import { EN, ZH } from "../web-admin/src/lib/i18n";
 import {
   CHANNEL_NAMES, PERSONA_REPEAT_RULE, ENDED_GOAL_TITLE, ENDED_JOB_TITLE, EPISODE_TITLE, GOAL_TITLE, GROUP_TITLE, JOB_TITLE, KB_PATHS, KB_SOURCE_GROUP, KB_SOURCE_NAME, LEARNING_FACT, LEARNING_PENDING, LESSON_TEXT, LONG_MODEL, MEMBER_ID,
-  MEMBER_LESSON, MEMORY_FACT, MODEL_IDS, OWNER_NAMES, PASSWORD, PERSON_NAME, PRIVATE_FACT, PROFILE_FACT, PURPOSES, RETIRED_FACT, RETIRED_LESSON,
+  MEMBER_LESSON, MEMORY_FACT, MODEL_IDS, OWNER_NAMES, PASSWORD, PERSON_NAME, PRIVATE_FACT, PROFILE_FACT, PROVIDER_KEY, PURPOSES, RETIRED_FACT, RETIRED_LESSON,
   CHANNEL_PLUGIN_DESCRIPTION_ZH, GONE_PLUGIN_ID, GONE_SECRET_NAME, RETIRED_PLUGIN_ID, RETIRED_SKILL_NAME, SECRET_NAME, SKILL_NAME, SPEECH_MODEL,
   TASK_SUMMARY, TASK_TITLE, TRANSCRIPT_REPLY, UNBROKEN_MODEL, UNBROKEN_TITLE, URL_FACT, USERNAME,
   seedBackgroundTask, seedStorage, startModelFixture,
@@ -363,6 +363,169 @@ async function verifyViewport(page: Page, width: number, height: number, browser
     await closeToasts();
   }
   await withoutVoicePlugin();
+
+  // v0.6.25 V25-4: a saved model's last live test is a small mark beside its name. Two fixture models were tested
+  // before: one passed, the one with the long name failed. A model that was never tested carries no mark.
+  const goCard = main.locator(".card").filter({ has: page.locator(".card-header .card-title").filter({ hasText: /^opencode-go$/ }) });
+  const lastTest = (key: "probe.lastOk" | "probe.lastFail") => goCard.getByRole("img", { name: new RegExp("^" + zh[key].split("{when}")[0]) });
+  assert.equal(await main.locator(".probe-mark").count(), 2, "Only a model that was tested carries a mark");
+  assert.match(await lastTest("probe.lastOk").getAttribute("title") ?? "", /\n\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/, "The mark's tooltip says when the test ran");
+  const failedMark = await lastTest("probe.lastFail").evaluate((mark) => {
+    const name = mark.parentElement!.querySelector(".line-clip")!.getBoundingClientRect();
+    const box = mark.getBoundingClientRect();
+    return { sameLine: box.top < name.bottom && box.bottom > name.top, after: box.left >= name.right - 1, inCell: box.right <= mark.closest("td")!.getBoundingClientRect().right + 1 };
+  });
+  assert.deepEqual(failedMark, { sameLine: true, after: true, inCell: true }, "The mark of a long model name stays beside it");
+
+  // The sub-endpoints of a provider: closed until asked for, then nine rows with what applies now and a manual answer
+  // each. The fixture pinned one on and one off; the model list is known from the protocol; the rest is not known yet.
+  const epToggle = goCard.getByRole("button", { name: zh["ep.toggle"], exact: true });
+  assert.equal(await epToggle.getAttribute("aria-expanded"), "false", "The sub-endpoints start closed");
+  assert.equal(await main.locator(".ep-cell").count(), 0);
+  await epToggle.click();
+  const endpoints = goCard.getByRole("group", { name: say(zh, "ep.title", { id: "opencode-go" }), exact: true });
+  await endpoints.waitFor();
+  const endpointStates = () => endpoints.locator(".ep-cell").evaluateAll((cells) => cells.map((cell) => {
+    const { endpoint, state } = (cell as HTMLElement).dataset;
+    return endpoint + ":" + state + ":" + cell.querySelector(".segmented [aria-pressed='true']")?.textContent;
+  }));
+  const [auto, on, off] = [zh["ep.pin.auto"], zh["ep.pin.on"], zh["ep.pin.off"]];
+  assert.deepEqual(await endpointStates(), [
+    "responses:on:" + on, "decisions:auto:" + auto, "interactions:auto:" + auto, "files:off:" + off, "audioSpeech:auto:" + auto,
+    "audioTranscriptions:auto:" + auto, "images:auto:" + auto, "embeddings:auto:" + auto, "models:on:" + auto,
+  ], "Every sub-endpoint shows what applies and what was pinned");
+  const endpointCell = (key: string) => endpoints.locator(".ep-cell[data-endpoint='" + key + "']");
+  await endpointCell("responses").getByText(zh["ep.state.on"], { exact: true }).waitFor();
+  await endpointCell("files").getByText(zh["ep.state.off"], { exact: true }).waitFor();
+  await endpointCell("images").getByText(zh["ep.state.auto"], { exact: true }).waitFor();
+  await endpoints.scrollIntoViewIfNeeded();
+  await check("Models sub-endpoints", 4);
+  // A manual answer is saved at once and alone: nothing else of the provider goes back, and no key comes back.
+  const providerSaved = () => page.waitForResponse((r) => new URL(r.url()).pathname === "/api/providers/opencode-go" && r.request().method() === "PUT");
+  const pin = (key: "decisions", choice: string) => endpointCell(key)
+    .getByRole("group", { name: say(zh, "ep.pin", { name: zh["ep.name.decisions"] }), exact: true }).getByRole("button", { name: choice, exact: true });
+  const [pinned] = await Promise.all([providerSaved(), pin("decisions", on).click()]);
+  assert.equal(pinned.status(), 200, "Pinning a sub-endpoint failed: " + await pinned.text());
+  assert.deepEqual(pinned.request().postDataJSON(), { endpointCaps: { decisions: true } });
+  assert.ok(!(await pinned.text()).includes(PROVIDER_KEY), "A saved provider never answers with its key");
+  assert.equal((await pinned.json() as { effectiveEndpointCaps: Record<string, unknown> }).effectiveEndpointCaps.decisions, true);
+  await endpointCell("decisions").getByText(zh["ep.state.on"], { exact: true }).waitFor();
+  const [unpinned] = await Promise.all([providerSaved(), pin("decisions", auto).click()]);
+  assert.deepEqual(unpinned.request().postDataJSON(), { endpointCaps: { decisions: null } });
+  const unpinnedCaps = await unpinned.json() as { endpointCaps: Record<string, unknown>; effectiveEndpointCaps: Record<string, unknown> };
+  assert.deepEqual([unpinnedCaps.endpointCaps.decisions, unpinnedCaps.effectiveEndpointCaps.decisions], [null, null], "Auto clears the pin");
+  await endpointCell("decisions").getByText(zh["ep.state.auto"], { exact: true }).waitFor();
+  // The probe. What the fixture's provider would answer says little, and a real probe would leave its findings for
+  // the next width, so the answer is given here in the service's own shape: one route found missing, one refused
+  // for the key, and one reason that is not one of the service's four sentences, which the page must not repeat.
+  const UPSTREAM_TEXT = "upstream said sk-not-a-real-key-0042";
+  const endpointProbe = (url: URL) => url.pathname === "/api/providers/opencode-go/probe-endpoints";
+  const probeMethods: string[] = [];
+  const answerEndpointProbe = async (route: Route) => {
+    probeMethods.push(route.request().method() + " " + (route.request().postData() ?? ""));
+    await route.fulfill({ json: {
+      caps: { responses: true, files: false, decisions: false, models: true },
+      effective: {
+        chatCompletions: true, models: true, responses: true, decisions: false, interactions: null, files: false,
+        audioSpeech: null, audioTranscriptions: null, images: null, embeddings: null,
+      },
+      errors: { interactions: "Authentication or permission denied (HTTP 401)", files: UPSTREAM_TEXT },
+    } });
+  };
+  await page.route(endpointProbe, answerEndpointProbe);
+  await endpoints.getByRole("button", { name: zh["ep.probe"], exact: true }).click();
+  await endpoints.getByText(say(zh, "ep.doneSome", { n: 2 }), { exact: true }).waitFor();
+  await page.unroute(endpointProbe, answerEndpointProbe);
+  assert.deepEqual(probeMethods, ["POST "], "A probe is one request without a body");
+  // The answers apply at once: the route that is missing shows as unsupported and pinned off.
+  assert.equal((await endpointStates())[1], "decisions:off:" + off, "A probe's answer shows without a reload");
+  await endpointCell("interactions").getByText(say(zh, "ep.err.auth", { status: 401 }), { exact: true }).waitFor();
+  await endpointCell("files").getByText(zh["ep.err.unknown"], { exact: true }).waitFor();
+  assert.equal(await page.getByText(UPSTREAM_TEXT).count(), 0, "A reason the console does not know is never shown as it came");
+  await endpoints.scrollIntoViewIfNeeded();
+  await check("Models sub-endpoints probed", 4);
+
+  // Media settings: how a video reaches a model and the limits on generating media, in a drawer of their own.
+  const mediaButton = main.getByRole("button", { name: zh["media.open"], exact: true });
+  const settingsSaved = () => page.waitForResponse((r) => new URL(r.url()).pathname === "/api/settings" && r.request().method() === "PUT");
+  await mediaButton.click();
+  const mediaDrawer = page.getByRole("dialog", { name: zh["media.title"], exact: true });
+  const videoMode = mediaDrawer.getByRole("combobox", { name: zh["media.video"], exact: true });
+  await videoMode.getByText(zh["media.video.auto"], { exact: true }).waitFor();
+  await mediaDrawer.getByText(zh["media.videoHint"], { exact: true }).waitFor();
+  // The owners' exemption of the budgets is on in the fixture, and the limits say that it applies to them too.
+  await mediaDrawer.getByText(zh["media.limitsHint"] + " " + zh["media.ownersExempt"], { exact: true }).waitFor();
+  const mediaField = (key: "media.limit.image" | "media.limit.music" | "media.limit.video" | "media.concurrency") => mediaDrawer.getByLabel(zh[key], { exact: true });
+  const mediaValues = async () => [
+    await mediaField("media.limit.image").inputValue(), await mediaField("media.limit.music").inputValue(),
+    await mediaField("media.limit.video").inputValue(), await mediaField("media.concurrency").inputValue(),
+  ];
+  assert.deepEqual(await mediaValues(), ["20", "2", "2", "2"], "The drawer starts from the saved settings");
+  // A number outside the setting's bounds is refused on the field, and nothing can be saved.
+  const saveMedia = mediaDrawer.getByRole("button", { name: zh["common.save"], exact: true });
+  const videoOption = (key: "media.video.auto" | "media.video.client") => page.getByRole("option", { name: new RegExp("^" + zh[key].replace(/[()（）]/g, ".")) });
+  await mediaField("media.concurrency").fill("9");
+  await mediaDrawer.getByText(say(zh, "media.intInvalid", { min: 1, max: 8 }), { exact: true }).waitFor();
+  assert.ok(await saveMedia.isDisabled(), "An invalid media setting cannot be saved");
+  await mediaField("media.concurrency").fill("2");
+  await videoMode.click();
+  assert.equal(await page.getByRole("option").count(), 4, "Four ways to read a video");
+  await videoOption("media.video.client").waitFor();
+  await check("Media settings drawer", 4);
+  // Picking the mode that is set closes the list and changes nothing.
+  await videoOption("media.video.auto").click();
+  if (width === 1440) {
+    // One service serves every width: the settings are changed, read back from the service and restored once.
+    await videoMode.click();
+    await videoOption("media.video.client").click();
+    await mediaField("media.limit.image").fill("0");
+    await mediaField("media.concurrency").fill("3");
+    const [changed] = await Promise.all([settingsSaved(), saveMedia.click()]);
+    assert.equal(changed.status(), 200, "Saving the media settings failed: " + await changed.text());
+    assert.deepEqual(changed.request().postDataJSON(), { openaiVideoReadMode: "client", mediaConcurrency: 3, mediaDailyLimitImage: 0 }, "Only what changed is sent");
+    await mediaDrawer.waitFor({ state: "detached" });
+    await closeToasts();
+    const stored = (await (await page.request.get("/api/settings")).json() as { settings: Record<string, unknown> }).settings;
+    assert.deepEqual([stored.openaiVideoReadMode, stored.mediaConcurrency, stored.mediaDailyLimitImage, stored.mediaDailyLimitMusic, stored.mediaDailyLimitVideo],
+      ["client", 3, 0, 2, 2], "The service kept the media settings");
+    await mediaButton.click();
+    await videoMode.getByText(zh["media.video.client"], { exact: true }).waitFor();
+    assert.deepEqual(await mediaValues(), ["0", "2", "2", "3"], "The drawer opens with what was saved");
+    await videoMode.click();
+    await videoOption("media.video.auto").click();
+    await mediaField("media.limit.image").fill("20");
+    await mediaField("media.concurrency").fill("2");
+    const [restored] = await Promise.all([settingsSaved(), saveMedia.click()]);
+    assert.deepEqual(restored.request().postDataJSON(), { openaiVideoReadMode: "auto", mediaConcurrency: 2, mediaDailyLimitImage: 20 });
+    await mediaDrawer.waitFor({ state: "detached" });
+    await closeToasts();
+  } else {
+    // Nothing was changed, so the drawer closes without asking.
+    await mediaDrawer.getByRole("button", { name: zh["common.cancel"], exact: true }).click();
+    await mediaDrawer.waitFor({ state: "detached" });
+  }
+  // The same two places in English: the probe's answer is still on the page, and the drawer names its fields.
+  await setLanguage("en");
+  const endpointsEn = goCard.getByRole("group", { name: say(en, "ep.title", { id: "opencode-go" }), exact: true });
+  await endpointsEn.getByText(say(en, "ep.doneSome", { n: 2 }), { exact: true }).waitFor();
+  await endpointsEn.getByText(say(en, "ep.err.auth", { status: 401 }), { exact: true }).waitFor();
+  await endpointsEn.locator(".ep-cell[data-endpoint='audioTranscriptions']").getByText(en["ep.name.audioTranscriptions"], { exact: true }).waitFor();
+  await endpointsEn.getByRole("button", { name: en["ep.probe"], exact: true }).waitFor();
+  await endpointsEn.scrollIntoViewIfNeeded();
+  await check("Models sub-endpoints probed (en)", 4);
+  await main.getByRole("button", { name: en["media.open"], exact: true }).click();
+  const mediaDrawerEn = page.getByRole("dialog", { name: en["media.title"], exact: true });
+  await mediaDrawerEn.getByText(en["media.videoHint"], { exact: true }).waitFor();
+  await mediaDrawerEn.getByText(en["media.limitsHint"] + " " + en["media.ownersExempt"], { exact: true }).waitFor();
+  await mediaDrawerEn.getByLabel(en["media.concurrency"], { exact: true }).waitFor();
+  await check("Media settings drawer (en)", 4);
+  await mediaDrawerEn.getByRole("button", { name: en["common.cancel"], exact: true }).click();
+  await mediaDrawerEn.waitFor({ state: "detached" });
+  await setLanguage("zh-CN");
+  await epToggle.click();
+  await endpoints.waitFor({ state: "detached" });
+  assert.equal(await epToggle.getAttribute("aria-expanded"), "false");
+
   // DU-91/98: the model drawer shows the stated kind, the price per million characters and the endpoint pasted into the address.
   await speechRow.getByRole("button", { name: zh["common.editNamed"].replace("{name}", SPEECH_MODEL), exact: true }).click();
   const modelDrawer = page.getByRole("dialog", { name: zh["mdrawer.editTitle"], exact: true });
@@ -374,8 +537,51 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await modelDrawer.locator(".field").filter({ hasText: zh["mdrawer.kind"] }).locator(".origin[data-origin='manual']").getByText(zh["mdrawer.tag.manual"], { exact: true }).waitFor();
   await modelDrawer.locator(".field").filter({ hasText: zh["mdrawer.cap.tools"] }).locator(".origin[data-origin='auto']").getByText(zh["mdrawer.tag.auto"], { exact: true }).waitFor();
   assert.equal(await modelDrawer.locator(".origin").count(), 8, "Kind, vision and six capabilities each name their origin");
+  // v0.6.25 V25-4: four multimodal abilities beside the capabilities. Each offers "auto" (nothing stated) and the two
+  // answers, whether it was stated before or not: the fixture stated one, the other three never were.
+  const extra = (key: "audioIn" | "videoIn" | "interactions" | "multiTurnImage") => modelDrawer.getByRole("combobox", { name: zh[`mdrawer.ext.${key}`], exact: true });
+  const stated = [zh["mdrawer.visionAuto"], zh["mdrawer.yes"], zh["mdrawer.no"]];
+  const optionTexts = async () => (await page.getByRole("option").allTextContents()).map((text) => text.trim());
+  await modelDrawer.getByRole("heading", { name: zh["mdrawer.extTitle"], exact: true }).waitFor();
+  await modelDrawer.getByText(zh["mdrawer.extDesc"], { exact: true }).waitFor();
+  for (const key of ["audioIn", "videoIn", "multiTurnImage"] as const) await extra(key).getByText(zh["mdrawer.visionAuto"], { exact: true }).waitFor();
+  await extra("interactions").getByText(zh["mdrawer.no"], { exact: true }).waitFor();
+  await extra("interactions").click();
+  assert.deepEqual(await optionTexts(), stated, "A stated ability can go back to auto");
+  await page.getByRole("option", { name: zh["mdrawer.no"], exact: true }).click();
+  await extra("audioIn").click();
+  assert.deepEqual(await optionTexts(), stated, "An ability that was never stated offers the same three");
+  await page.getByRole("option", { name: zh["mdrawer.visionAuto"], exact: true }).click();
+  await extra("multiTurnImage").scrollIntoViewIfNeeded();
+  await check("Model drawer (speech), multimodal abilities", 4);
   await modelDrawer.locator(".field-note").scrollIntoViewIfNeeded();
   await check("Model drawer (speech)", 4);
+  // Stating an ability sends that ability alone; setting it back to auto sends null, and the service forgets it.
+  // Every width states one and takes it back, so each starts from what the fixture stated.
+  const saveModel = async () => {
+    const [response] = await Promise.all([
+      page.waitForResponse((r) => new URL(r.url()).pathname === "/api/providers/opencode-go/models" && r.request().method() === "POST"),
+      modelDrawer.getByRole("button", { name: zh["common.save"], exact: true }).click(),
+    ]);
+    assert.equal(response.status(), 200, "Saving the model failed: " + await response.text());
+    await modelDrawer.waitFor({ state: "detached" });
+    await closeToasts();
+    return { sent: (response.request().postDataJSON() as { capabilities?: unknown }).capabilities, kept: (await response.json() as { capabilities: unknown }).capabilities };
+  };
+  await extra("multiTurnImage").click();
+  await page.getByRole("option", { name: zh["mdrawer.yes"], exact: true }).click();
+  assert.deepEqual(await saveModel(), { sent: { multiTurnImage: true }, kept: { interactions: false, multiTurnImage: true } }, "Only the ability that changed is sent, and it is kept beside the other");
+  await speechRow.getByRole("button", { name: zh["common.editNamed"].replace("{name}", SPEECH_MODEL), exact: true }).click();
+  await modelDrawer.waitFor();
+  await extra("multiTurnImage").getByText(zh["mdrawer.yes"], { exact: true }).waitFor();
+  await extra("multiTurnImage").click();
+  assert.deepEqual(await optionTexts(), stated, "A saved ability still offers auto");
+  await page.getByRole("option", { name: zh["mdrawer.visionAuto"], exact: true }).click();
+  assert.deepEqual(await saveModel(), { sent: { multiTurnImage: null }, kept: { interactions: false } }, "Auto clears the stated ability and leaves the other");
+  await speechRow.getByRole("button", { name: zh["common.editNamed"].replace("{name}", SPEECH_MODEL), exact: true }).click();
+  await modelDrawer.waitFor();
+  await extra("multiTurnImage").getByText(zh["mdrawer.visionAuto"], { exact: true }).waitFor();
+  await extra("interactions").getByText(zh["mdrawer.no"], { exact: true }).waitFor();
   await modelDrawer.locator(".drawer-header").getByRole("button", { name: zh["common.close"], exact: true }).click();
   await modelDrawer.waitFor({ state: "detached" });
 

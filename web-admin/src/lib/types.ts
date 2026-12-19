@@ -97,6 +97,26 @@ export interface ProviderModel {
   /** What clearing the saved overrides restores. */
   defaults: EffectiveCapabilities;
   effective: EffectiveCapabilities;
+  /** Multimodal abilities stated for this model; a key left out was never stated (v0.6.25; missing before). */
+  capabilities?: ModelExtendedCaps;
+  /** When the model last answered a live test, and whether it passed; null before the first one (v0.6.25). */
+  lastProbedAt?: number | null;
+  lastProbeOk?: boolean | null;
+}
+/** The stated multimodal abilities the console edits (`extendedSchema` in src/db/repo/providers.ts). */
+export type ExtendedCap = "audioIn" | "videoIn" | "interactions" | "multiTurnImage";
+export type ModelExtendedCaps = Partial<Record<ExtendedCap, boolean>>;
+/** What a save sends for them: true or false states one, null takes a stated one back. */
+export type ModelExtendedCapsPatch = Partial<Record<ExtendedCap, boolean | null>>;
+/** A provider's sub-endpoints the console shows (`endpointSchema` in src/db/repo/providers.ts, without chat completions). */
+export type ProviderEndpoint = "responses" | "decisions" | "interactions" | "files" | "audioSpeech" | "audioTranscriptions" | "images" | "embeddings" | "models";
+/** The stored answers: true or false pins one, null or a missing key leaves it to the service. */
+export type EndpointCaps = Partial<Record<ProviderEndpoint | "chatCompletions", boolean | null>>;
+/** `POST /api/providers/<id>/probe-endpoints`: the stored and effective answers after it, and what stayed undecided. */
+export interface EndpointProbeReport {
+  caps: EndpointCaps; effective: EndpointCaps;
+  /** Fixed English reasons from the service, by endpoint; never a provider's own text. */
+  errors: Partial<Record<ProviderEndpoint, string>>;
 }
 export type MetaSource = "manual" | "provider" | "preset";
 /**
@@ -140,6 +160,8 @@ export interface BatchProbeResult {
 }
 export interface EffectiveCapabilities {
   vision: boolean; documents: boolean; tools: boolean; streaming: boolean; reasoning: boolean; jsonSchema: boolean;
+  /** Takes audio or video as it is (v0.6.25; missing before). */
+  audioIn?: boolean; videoIn?: boolean;
   fixedSampling: boolean;
   /** Null: not stated, the protocol decides. */
   nativeSearch: boolean | null;
@@ -160,6 +182,9 @@ export interface Provider {
   apiKeyRefs?: string[];
   headerNames: string[];
   enabled: boolean; updatedAt: number; models: ProviderModel[];
+  /** The pinned sub-endpoint answers and what applies with the defaults of the protocol and address (v0.6.25; missing before). */
+  endpointCaps?: EndpointCaps;
+  effectiveEndpointCaps?: EndpointCaps;
 }
 export interface Slot {
   slot: SlotName; providerId: string; modelId: string;
@@ -247,6 +272,8 @@ export interface OwnerIdentity {
 }
 export interface PairingCode { code: string; expiresAt: number }
 export type LogLevel = "debug" | "info" | "warn" | "error";
+/** `openaiVideoReadMode`: upload with a local fallback, upload only, a local preview only, or no video at all. */
+export type VideoReadMode = "auto" | "server" | "client" | "off";
 export interface LogEntry { seq: number; ts: string; level: LogLevel; msg: string; mod?: string; fields: Record<string, unknown> }
 /** `sandbox` is missing from a service before v0.6.6 (it then behaves as `inherit`). */
 export interface ProxyRouting { webAndPlugins: ProxyPolicy; llm: ProxyPolicy; channelsDefault: ProxyPolicy; sandbox?: ProxyPolicy; providers: Record<string, ProxyPolicy> }
@@ -345,6 +372,11 @@ export interface RuntimeSettingsValues {
   sandboxCodeDiskMiB?: number; sandboxCodeExecPerMin?: number;
   /** The plugin that serves a media slot instead of its model; null leaves the slot to the model. */
   mediaPlugins?: Record<"tts" | "stt" | "image", string | null>;
+  /** How a video reaches a model on OpenAI Responses (v0.6.25; missing before). */
+  openaiVideoReadMode?: VideoReadMode;
+  /** Media generation jobs running at once (1-8), and how many of each kind one person may start per local day (0 = no limit). */
+  mediaConcurrency?: number;
+  mediaDailyLimitImage?: number; mediaDailyLimitMusic?: number; mediaDailyLimitVideo?: number;
   /** How agent-written skill changes land: at once (`auto`), as drafts the owner approves (`confirm`), or never (`off`). */
   learningMode: LearningMode;
   /** Compatibility flag: true whenever `factLearningMode` is not `off`. The console no longer sends it. */
