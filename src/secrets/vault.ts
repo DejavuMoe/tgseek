@@ -55,8 +55,16 @@ export function isSecretConsumerAllowed(allowed: readonly string[], consumer: st
   return consumer.startsWith("template:") && allowed.includes("*");
 }
 
+export type SecretVaultErrorCode = "BINDING_MISMATCH";
+
 export class SecretVaultError extends Error {
   override name = "SecretVaultError";
+  readonly code?: SecretVaultErrorCode;
+
+  constructor(message: string, code?: SecretVaultErrorCode) {
+    super(message);
+    if (code) this.code = code;
+  }
 }
 
 export interface SecretsVaultOptions {
@@ -189,7 +197,7 @@ export class SecretsVault {
       target && binding.origin === origin &&
       (!binding.header || binding.header.toLowerCase() === target.header.toLowerCase()),
     )) {
-      throw new SecretVaultError("Secret is not bound to this consumer and destination.");
+      throw new SecretVaultError("Secret is not bound to this consumer and destination.", "BINDING_MISMATCH");
     }
     const value = this.decrypt(secret, key);
     this.protect(value);

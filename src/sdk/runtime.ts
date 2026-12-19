@@ -25,7 +25,7 @@ import { HOOK_DROPPED, HOOK_SKIPPED, type CommandInvocation } from "../plugins/h
 import { COMMAND_NAME_RE, PLATFORM_ID_RE, PLAYBOOK_ID_RE, PLUGIN_ID_RE, RESERVED_COMMANDS, TOOL_NAME_RE } from "../plugins/ids";
 import { effectiveRisk, hostAllowed, normalizePermissions, permits, type PermissionGrant, type PluginManifest } from "../plugins/permissions";
 import { parseScopeKey } from "../scope";
-import { channelConsumer, isSecretConsumerAllowed, pluginConsumer, type SecretsVault } from "../secrets/vault";
+import { channelConsumer, isSecretConsumerAllowed, pluginConsumer, SecretVaultError, type SecretsVault } from "../secrets/vault";
 import { BUTTONS_PER_ROW, STORAGE_KEY_CHARS } from "./contract/plugin";
 import { PluginHttpError, PluginPermissionError, PluginScopeError, PluginStorageError, PluginToolError } from "./errors";
 import { DEFAULT_TOOL_TIMEOUT_MS, MAX_TOOL_TIMEOUT_MS, wrapPluginTool } from "./tool-wrap";
@@ -1006,8 +1006,9 @@ export function createHttp({ client, vault, pluginId, byOwner, toolName, grant, 
     let resolved: { kind: string; value: string } | undefined;
     try {
       resolved = vault.resolveForPlugin(auth.secret, pluginId, target);
-    } catch {
-      if (toolName && byOwner && vault.resolveForTool) {
+    } catch (err) {
+      const bindingMismatch = err instanceof SecretVaultError && err.code === "BINDING_MISMATCH";
+      if (!bindingMismatch && toolName && byOwner && vault.resolveForTool) {
         try {
           resolved = vault.resolveForTool(auth.secret, toolName, target);
         } catch { /* Use the same error for all denied credential requests. */ }
@@ -1042,10 +1043,17 @@ export function createHttp({ client, vault, pluginId, byOwner, toolName, grant, 
     },
     async graphql<T>(url: string, query: string, variables?: Record<string, unknown>, options: PluginRequestOptions = {}) {
       allowUrl(url);
-      return requestWhileOpen(owner, options.signal, (signal) => client.graphqlQuery<T>({
+      let finalUrl = url;
+      const data = await requestWhileOpen(owner, options.signal, (signal) => client.graphqlQuery<T>({
         url, query, variables, headers: options.headers, credential: credentialFor(url, options.auth),
-        signal, byOwner, maxBytes: options.maxBytes, allowRedirect,
+        signal, byOwner, maxBytes: options.maxBytes,
+        allowRedirect: (next) => {
+          allowRedirect(next);
+          finalUrl = next.href;
+        },
       }));
+      arrived({ url: finalUrl });
+      return data;
     },
   };
 }

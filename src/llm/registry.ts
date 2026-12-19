@@ -11,7 +11,7 @@ import { openAiAdapter } from "./adapters/openai";
 import { guessChatSearchDialects, knownChatSearchDialect, type ChatSearchDialect } from "./search-dialects";
 import { type FallbackEvent, fallbackTargets, type ModelInfo, parseModelList } from "./fallback";
 import { BudgetExhaustedError, type BudgetService } from "./budget";
-import { MAX_RETRY_HINT_MS } from "./retry-hint";
+import { MAX_AUTO_COOLDOWN_MS, MAX_RETRY_HINT_MS } from "./retry-hint";
 import { modelCapabilities, usageCostMicroUsd, type ModelCapabilities } from "./model-catalog";
 import { USAGE_ERROR_CLASSES, usageErrorClass, type UsageErrorClass } from "./error-class";
 import { CacheReportingBook } from "./cache-reporting";
@@ -151,9 +151,16 @@ class CooldownBook {
     try {
       const stored: unknown = JSON.parse(this.repos.settings.get(COOLDOWNS_KEY) ?? "{}");
       if (stored && typeof stored === "object" && !Array.isArray(stored)) {
+        const now = this.now();
         for (const [key, value] of Object.entries(stored)) {
           const rest = readRest(value);
-          if (rest && rest.until > this.now()) map.set(key, rest);
+          if (!rest || rest.until <= now) continue;
+          const cap = rest.explicit
+            ? MAX_RETRY_HINT_MS
+            : rest.reason === "refusal"
+              ? POLICY_COOLDOWN_MS
+              : MAX_AUTO_COOLDOWN_MS;
+          map.set(key, rest.until - now > cap ? { ...rest, until: now + cap } : rest);
         }
       }
     } catch {
@@ -353,13 +360,22 @@ export class LlmRegistry implements LlmClient {
 
   /**
    * The model a request on `slot` is answered with: the conversation's own
-   * (`model`) when its provider exists and is switched on, else the slot's.
-   * `own` says which it was.
+   * (`model`) when its provider exists, is switched on, and the model is not
+   * explicitly disabled in `provider_models`, else the slot's. `own` says which it was.
    */
   targetFor(slot: ModelSlotName, model?: ModelRef | null): { target: ResolvedTarget; own: boolean } {
     if (model) {
       const provider = this.repos.providers.get(model.providerId);
       if (provider?.enabled) {
+        const saved = this.repos.providers.getModel(provider.id, model.modelId);
+        if (saved && !saved.enabled) {
+          this.log.warn("model override is disabled in provider catalog; falling back to slot primary", {
+            slot,
+            provider: model.providerId,
+            model: model.modelId,
+          });
+          return { target: this.resolveForRequest(slot), own: false };
+        }
         // The slot's settings apply to the conversation's own model too; the defaults when the slot is empty.
         let settings: Pick<ResolvedTarget, "temperature" | "maxTokens" | "timeoutMs" | "reasoningEffort"> = SLOT_DEFAULTS[slot];
         try {
@@ -367,11 +383,14 @@ export class LlmRegistry implements LlmClient {
         } catch {
           // An empty slot does not keep a conversation from its own model.
         }
+        const effective = this.effectiveProvider(provider, model.modelId);
+        const limit = this.capabilities(effective, model.modelId).maxOutputTokens;
+        const maxTokens = limit !== null && limit > 0 ? Math.min(settings.maxTokens, limit) : settings.maxTokens;
         return {
           own: true,
           target: {
-            provider: this.effectiveProvider(provider, model.modelId), modelId: model.modelId,
-            temperature: settings.temperature, maxTokens: settings.maxTokens, timeoutMs: settings.timeoutMs, reasoningEffort: settings.reasoningEffort ?? null,
+            provider: effective, modelId: model.modelId,
+            temperature: settings.temperature, maxTokens, timeoutMs: settings.timeoutMs, reasoningEffort: settings.reasoningEffort ?? null,
           },
         };
       }
@@ -472,8 +491,13 @@ export class LlmRegistry implements LlmClient {
       const key = `${providerId}/${modelId}`;
       const provider = this.repos.providers.get(providerId);
       if (!provider?.enabled || seen.has(key)) return;
+      const saved = this.repos.providers.getModel(provider.id, modelId);
+      if (saved && !saved.enabled) return;
       seen.add(key);
-      targets.push({ ...primary, provider: this.effectiveProvider(provider, modelId), modelId });
+      const effective = this.effectiveProvider(provider, modelId);
+      const limit = this.capabilities(effective, modelId).maxOutputTokens;
+      const maxTokens = limit !== null && limit > 0 ? Math.min(primary.maxTokens, limit) : primary.maxTokens;
+      targets.push({ ...primary, provider: effective, modelId, maxTokens });
     };
     const serving = slot ? this.servingSlot(slot) : null;
     const row = serving ? this.repos.providers.getSlot(serving) : null;
@@ -558,6 +582,12 @@ export class LlmRegistry implements LlmClient {
     return this.cooling.active(`m:${target.provider.id}/${target.modelId}`);
   }
 
+  /** Epoch ms when a cooling model may be tried again, or null when it is not cooling. */
+  cooldownUntil(target: Pick<ResolvedTarget, "provider" | "modelId">): number | null {
+    const until = this.cooling.until(`m:${target.provider.id}/${target.modelId}`);
+    return until > this.now() ? until : null;
+  }
+
   /**
    * Rests a model after a failed call outside `generate`: a minute, or the wait its provider named. `reason` is the
    * class of the failure (`usageErrorClass`); a named wait says how long, never why (a 503 names one too), so a
@@ -600,10 +630,18 @@ export class LlmRegistry implements LlmClient {
    * model id only (never provider URLs or keys), noting a fallback that is
    * standing in while the primary cools down. Null when the slot is unusable.
    */
-  describeSlot(slot: ModelSlotName): string | null {
+  describeSlot(slot: ModelSlotName, modelOverride?: ModelRef | null): string | null {
     try {
-      const primary = this.resolve(slot);
-      const first = this.attemptOrder(primary, this.resolveFallbacks(primary, slot))[0];
+      let primary: ResolvedTarget;
+      let own = false;
+      if (modelOverride) {
+        const resolved = this.targetFor(slot, modelOverride);
+        own = resolved.own;
+        primary = own ? resolved.target : this.resolve(slot);
+      } else {
+        primary = this.resolve(slot);
+      }
+      const first = this.attemptOrder(primary, this.resolveFallbacks(primary, slot, own))[0];
       const fallback = first && first !== primary ? first : null;
       return fallback ? `${primary.modelId} (the fallback model ${fallback.modelId} is standing in for now)` : primary.modelId;
     } catch {

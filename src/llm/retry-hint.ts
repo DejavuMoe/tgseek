@@ -9,7 +9,9 @@ const UNIT = "(?:milliseconds?|ms|seconds?|secs?|s|minutes?|mins?|m|hours?|hrs?|
 const SPAN_RE = new RegExp(`\\b(?:resets?|try again|retry|available again|wait)\\s+(?:(?:in|after|for)\\s+)?((?:\\d+(?:\\.\\d+)?\\s*${UNIT}[\\s,]*(?:and\\s+)?)+)`, "i");
 const PART_RE = new RegExp(`(\\d+(?:\\.\\d+)?)\\s*(${UNIT})`, "gi");
 /** No stated wait is believed beyond this: a wrong or hostile value must not park a model for good. */
-export const MAX_RETRY_HINT_MS = 24 * 3_600_000;
+export const MAX_RETRY_HINT_MS = 3 * 3_600_000;
+/** Longest automatic (non-explicit) cooldown kept for transient or rate-limit failures. */
+export const MAX_AUTO_COOLDOWN_MS = 60 * 60_000;
 
 function unitOf(word: string): number {
   const lower = word.toLowerCase();
