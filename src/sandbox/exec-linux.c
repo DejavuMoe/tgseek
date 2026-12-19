@@ -1015,8 +1015,10 @@ static void run_child(int out, int err, int abi, int proc_visible) {
     if (syscall(SYS_close_range, 3U, ~0U, 0) < 0) fail("Sandbox cannot isolate the child process");
     // A session of its own: the command's process groups never include the service.
     if (setsid() < 0) fail("Sandbox cannot start a session");
+    // No core dumps, for owners and members alike: a crashing runtime would otherwise leave multi-GiB core files in the
+    // workspace. Soft and hard limit 0, so nothing the command runs can raise it again; a failure ends the command.
     struct rlimit no_core = { 0, 0 };
-    setrlimit(RLIMIT_CORE, &no_core);
+    if (setrlimit(RLIMIT_CORE, &no_core) < 0) fail("Sandbox cannot disable core dumps");
     if (cfg.fsize) {
         struct rlimit limit = { cfg.fsize, cfg.fsize };
         if (setrlimit(RLIMIT_FSIZE, &limit) < 0) fail("Sandbox cannot cap file size");
@@ -1120,6 +1122,9 @@ int main(int argc, char **argv) {
     if (clock_ticks <= 0) clock_ticks = 100;
 
     if (setpgid(0, 0) < 0 || syscall(SYS_close_range, 3U, ~0U, 0) < 0) fail("Sandbox cannot isolate the child process");
+    // The supervisor never dumps core either (the command's own limit is set again in the child).
+    struct rlimit no_core = { 0, 0 };
+    if (setrlimit(RLIMIT_CORE, &no_core) < 0) fail("Sandbox cannot disable core dumps");
     int abi = landlock_abi();
     if (abi < 1) {
         errno = ENOTSUP;

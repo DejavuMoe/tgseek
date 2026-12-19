@@ -1187,7 +1187,7 @@ describe("web admin management API", () => {
       sandboxMode: "off", sandboxMountEnabled: false, sandboxCodeTimeoutSec: 20,
       sandboxCodeMaxOutputBytes: 32768, sandboxCodeAllowNetwork: false, sandboxEnv: {},
       sandboxToolboxMaxGiB: 10, sandboxMaxProcs: 512, sandboxMaxCpuSec: 1200, sandboxMaxMemMiB: 2048,
-      sandboxCodeMaxProcs: 64, sandboxCodeMaxCpuSec: 60, sandboxCodeMaxMemMiB: 512,
+      sandboxCodeMaxProcs: 64, sandboxCodeMaxCpuSec: 60, sandboxCodeMaxMemMiB: 512, sandboxCodeDiskMiB: 50, sandboxCodeExecPerMin: 12,
       learningMode: "auto", autoExtractEnabled: true, reflectionEnabled: true,
       factLearningMode: "auto", lessonLearningMode: "auto", preferenceLearningMode: "confirm",
       learningDailyTokens: 200000, learningWeeklySummary: true, autonomousLearningEnabled: true,

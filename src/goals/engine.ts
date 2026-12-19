@@ -27,7 +27,7 @@ import { chatLocale, defaultLocale, errorParam, joinList, LOCALE_NAMES, Localize
 import { runAgentLoop } from "../llm/agent-loop";
 import { BudgetExhaustedError, callerKeyOf, type BudgetGate } from "../llm/budget";
 import { personaFor } from "../llm/persona";
-import { ACTION_TRUTHFULNESS_RULE, FORMAT_RULES, GROUNDING_RULE, isSkipMarker, SECURITY_RULES, UNTRUSTED_DATA_RULE } from "../llm/prompts";
+import { ACTION_TRUTHFULNESS_RULE, FORMAT_RULES, GROUNDING_RULE, isSkipMarker, JOB_FINISH_RULE, SECURITY_RULES, UNTRUSTED_DATA_RULE } from "../llm/prompts";
 import type { LlmClient, LlmMessage } from "../llm/types";
 import { redact, type Logger } from "../logger";
 import { parseFailMarker } from "../scheduler/completion";
@@ -36,6 +36,7 @@ import { mdText } from "../playbooks/util";
 import type { PrivacyGuard } from "../privacy";
 import { ADMIN_ACTOR, parseScopeKey, type Capability, type Scope } from "../scope";
 import type { ToolExecutor } from "../tools/executor";
+import { isJobFinishCall, RunCompletion, withJobFinish } from "../tools/job-finish";
 import type { ToolContext, ToolServices } from "../tools/types";
 import { TaskTracker } from "../util/tasks";
 import { formatLocal } from "../util/time";
@@ -165,6 +166,7 @@ This is an automatic wakeup of the long-running goal "${goal.title}" (${goal.id}
 - When the goal should be looked at again at a particular time, move its next wakeup with schedule_followup.
 - If there is nothing worth telling the conversation this time, output only [SKIP].
 - If you cannot complete the goal or this wakeup (for example, a needed tool or permission is unavailable), begin your reply with [FAIL] followed by the reason.
+${JOB_FINISH_RULE}
 - Write the message in the language the goal itself is written in; when that is unclear, write in ${language}.
 ${UNTRUSTED_DATA_RULE}`;
 }
@@ -487,6 +489,8 @@ export class GoalEngine {
       }
     };
     let text: string;
+    // `job_finish` belongs to this wakeup alone: its signal is recorded here and weighed below.
+    const completion = new RunCompletion();
     try {
       const result = await runAgentLoop(this.deps.llm, {
         slot: "agent",
@@ -496,12 +500,13 @@ export class GoalEngine {
         sessionKey: goal.id,
         maxIterations: this.deps.maxIterations?.(),
         messages,
-        tools: this.deps.executor.runner(ctx, undefined, { lane: `goal:${goal.id}`, keep: ["goal_manage"] }),
+        tools: withJobFinish(this.deps.executor.runner(ctx, undefined, { lane: `goal:${goal.id}`, keep: ["goal_manage"] }), completion),
         request: goal.objective,
         signal,
         onToolRun: (call, outcome) => {
           transcript.tool(call, outcome);
-          toolRuns.push({ name: call.name, isError: outcome.isError });
+          // The wakeup's own end signal is not work the run did.
+          if (!isJobFinishCall(call)) toolRuns.push({ name: call.name, isError: outcome.isError });
           if (call.name === "skill_read" && !outcome.isError) {
             const id = skillIdOfCall(call.argumentsJson);
             if (id) skillsRead.add(id);
@@ -523,10 +528,15 @@ export class GoalEngine {
     }
 
     const fresh = repos.goals.get(goal.id);
-    const failReason = parseFailMarker(text);
+    // An explicit `job_finish` fail always stands; without one the reply's own [FAIL] marker decides.
+    const finish = completion.result;
+    const failReason = finish?.status === "fail" ? this.scrub(finish.reason ?? "") : parseFailMarker(text);
+    // An explicit done without a final reply posts its summary; an explicit skip posts nothing.
+    const reply = finish?.status === "done" && !text ? this.scrub(finish.summary ?? "") : text;
+    const skip = finish?.status === "skip" || !reply || isSkipMarker(reply);
     // Deleted while it ran: nothing is left to report to.
     if (!fresh) {
-      ended(failReason !== null ? "failed" : "ok", failReason !== null ? "" : text);
+      ended(failReason !== null ? "failed" : "ok", failReason !== null || skip ? "" : reply);
       return null;
     }
     if (failReason !== null) {
@@ -537,21 +547,21 @@ export class GoalEngine {
     }
     let status: GoalRunStatus;
     let summary: string;
-    if (!text || isSkipMarker(text)) {
-      ended("ok", text);
+    if (skip) {
+      ended("ok", finish?.status === "skip" ? "" : reply);
       status = "skipped";
-      summary = text ? td("goals.run.skipped") : td("goals.run.empty");
+      summary = finish?.status === "skip" || reply ? td("goals.run.skipped") : td("goals.run.empty");
     } else if (fresh.status === "cancelled") {
-      ended("ok", text);
+      ended("ok", reply);
       status = "skipped";
       summary = td("goals.run.cancelled");
     } else {
       try {
-        await this.deps.port.sendRichMarkdown(goal.scopeKey, `🎯 **${mdText(this.scrub(fresh.title))}**\n\n${text}`);
+        await this.deps.port.sendRichMarkdown(goal.scopeKey, `🎯 **${mdText(this.scrub(fresh.title))}**\n\n${reply}`);
         // The outcome is recorded once the report has reached the conversation: a run nobody received did not succeed.
-        ended("ok", text);
+        ended("ok", reply);
         status = "acted";
-        summary = text;
+        summary = reply;
       } catch (err) {
         const detail = this.scrub(err instanceof Error ? err.message : String(err)).slice(0, 300);
         log.warn("goal delivery failed", { error: detail });

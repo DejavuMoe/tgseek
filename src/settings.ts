@@ -191,6 +191,13 @@ export const runtimeSettingsSchema = z.strictObject({
   /** Private memory of one member command, in MiB. */
   sandboxCodeMaxMemMiB: z.number().int().min(256).max(4096).default(512),
   /**
+   * Disk quota of one member workspace, in MiB: everything a member's commands and writes keep there together. It
+   * is also the largest file one member command may write.
+   */
+  sandboxCodeDiskMiB: z.number().int().min(10).max(1024).default(50),
+  /** Commands one member may start with `sandbox_exec` within any 60 seconds; owners are never throttled. */
+  sandboxCodeExecPerMin: z.number().int().min(1).max(120).default(12),
+  /**
    * How skill changes written by the agent or the reflection job land:
    * `auto` applies them at once (with a revision and a revert button),
    * `confirm` keeps them as drafts until the owner approves.

@@ -107,11 +107,13 @@ The bot may suggest a requirement it read from the instruction (a path or an add
 | Nothing to post | It looked and found nothing worth sending |
 | Missing tool | A required tool is not available where it runs |
 | Step not done / step failed | A required tool was not called, or its call failed |
-| The model could not do it | The model answered `[FAIL]`; what it said goes only to the creator, in private |
+| The model could not do it | The model answered `[FAIL]` or called `job_finish` with `fail`; what it said goes only to the creator, in private |
 | Model without tools | The job needs tools and only a model without tool support answered |
 | Model error / timeout | The provider failed, or the run took too long |
 | Destination unavailable / post failed | The bot is not running on that platform, left the chat, may not post there, or the platform refused the message |
 | Post may have arrived | The send timed out or only part of a long message went out. It is never sent again by itself; **Run now** asks you first |
+
+An automated run (a job, a goal wakeup, a background task) may also end with the `job_finish` tool: `skip` and `fail` work like `[SKIP]` and `[FAIL]`, and a `fail` stands even when the reply looks normal; `done` never replaces a required tool. Only automated runs have this tool.
 
 A run that did not finish never counts as a success for the pause counter or for learning. The details of a run also list the tools it called and the tools it could not use, with the reason.
 
