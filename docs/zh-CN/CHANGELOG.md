@@ -6,6 +6,29 @@
 
 ## [Unreleased]
 
+## [v0.6.27] - 2026-12-20
+
+实时多模态修复、控制台细节和核心整治已完成。数据库结构沿用 `v16`，`@tgseek/sdk` 和 `create-tgseek-plugin` 仍为 `2.8.0`，官方 `plugins/` 指针更新到 `3a1e548`，并用 `feed-watch` 替代已退役的 `release-watch` 和 `rss-watch`。
+
+### 修复
+
+- **原生多模态请求**。Lyria `3.5` 和 `4` 的 Interactions 请求不再发送无效的 `audio/mpeg` 响应格式。Lyria 3.x 限制为单轮生成，Lyria 4 保留编辑兼容性。Gemini Omni 视频请求使用 `16:9` 或 `9:16`、小写 `4k`，时长分别限制为 3–15 秒，以及首尾帧插值的 3–10 秒。已知的 HTTP 400 和 422 失败会映射为安全诊断，不暴露提示词、凭据或服务商原始错误，并为不支持的端点保留安全回退。
+- **服务商探测与模型实测**。子端点探测按 `openai`、`openai-responses`、`anthropic` 或 `gemini` 协议隔离。手动的 `endpointCaps` 固定值与 TTL 运行时及探测结果 `detectedEndpointCaps` 分开保存，**重置**会把固定值恢复为自动。一套统一的模型 `testMode` 会隐藏不可实测的 `music`、`video`、`realtime`、`moderation` 和未接通 Gemini TTS 模型的**实测**按钮，批量探测保留每项的 `unsupported_kind` 结果。
+- **控制台布局**。所有 `Select` 弹层都使用浏览器顶层、`popover="manual"` 和符合严格 CSP 的可构造 `CSSStyleSheet`。`BarChart` 工具提示在所有抽屉和卡片中限制在视口内。
+- **验证题库**。`VerifyPoolCard` 编辑数字时不再对数值调用 `.trim()`。目标数量和轮换数量的增量反馈准确显示，实时补题轮询有明确上限。
+- **官方插件与渠道**。后台任务新增本地化的 `media_job` 徽章。核心 `BUILTIN_RETIREMENTS` 和官方插件子模块都退役 `release-watch` 与 `rss-watch`，由 `feed-watch` 替代。官方 Discord 与 Slack 插件为 `2.2.3`，飞书为 `2.2.2`，均支持 SDK `2.8.0`。
+- **核心整治**。私聊话题 lane 彼此隔离，`/new` 正确推进主线程水位线。`/usage` 按槽位拆分，并统计没有价格的媒体调用。流式分片和媒体标签中的密钥脱敏都能处理零宽字符。技能重新启用增加宽限期覆盖，双语路线图已刷新。
+
+### 配置变更
+
+- `compose.yaml` 无变更。
+- `.env.example` 固定到新镜像。固定版本部署请先更新 `.env` 里的 `TGSEEK_VERSION`，再拉取镜像并重建容器。
+
+```diff
+-TGSEEK_VERSION=v0.6.26
++TGSEEK_VERSION=v0.6.27
+```
+
 ## [v0.6.26] - 2026-12-19
 
 第三阶段完成了服务商管理与新一代多模态路线图。数据库结构沿用 `v16`，无需迁移。官方 `plugins/` 从 `a0c0bd9` 更新到 `d1562ab`，包含 `channel-telegram` 2.9.0。

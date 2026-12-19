@@ -2,7 +2,7 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `v0.6.26` released on `master`, schema `v16` (`tgseek.sqlite`, provider and model capabilities, probe history and media sessions). `@tgseek/sdk` and `create-tgseek-plugin` are at `2.8.0` (§4.1). The official plugins live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins); its `marketplace.json` lists their versions.
+> **Current baseline**: `v0.6.27` released on `master`, schema `v16` (`tgseek.sqlite`, provider and model capabilities, probe history and media sessions). `@tgseek/sdk` and `create-tgseek-plugin` are at `2.8.0` (§4.1). The official plugins live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins); its `marketplace.json` lists their versions.
 >
 > **Checks every release passes**: `pnpm run build:ui` · `pnpm run typecheck` · `pnpm test` · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run release:check` · in `plugins/`: `bun test` and `build-plugins.ts --check`.
 >
@@ -465,13 +465,13 @@ The official channel plugins also include `channel-discord`, `channel-slack` and
 
 ### 2.6 `v0.6.27` — Live Multimodal Fixes, Console Popover & Pool Fixes, Official Store Retirement & Core Hygiene
 
-Planned against `v0.6.26`. Schema `v16` stays unchanged.
+Released on 2026-12-20 against `v0.6.26`. Schema `v16` stays unchanged.
 
-- [ ] Correct the native Interactions request format for Lyria and the aspect ratio and resolution sent in Omni’s `VideoResponseFormat`. For HTTP 400 and 422, show known reasons without echoing prompts, credentials or raw provider errors.
-- [ ] Probe only the sub-endpoints of the selected protocol. Keep detected capabilities separate from operator pins. Use the same rules everywhere to decide which models can be tested and explain unavailable tests.
-- [ ] Open every console `Select` in the browser’s top layer so drawers and cards cannot clip its menu. In `VerifyPoolCard`, validate the numeric input even after it is cleared and retyped. Show how many questions were added or rotated and update the count as the pool refills or pauses.
-- [ ] Retire `release-watch` and `rss-watch` from the official store and direct users to `feed-watch`.
-- [ ] Give each DM topic its own turn queue, upstream session and `/new` boundary. Break down `/usage` by slot and flag unpriced calls, including media with no tokens. Mask secrets split by zero-width characters in logs, replies and media labels while keeping emoji intact in message text.
+- [x] Correct the native Interactions request format for Lyria and the aspect ratio and resolution sent in Omni’s `VideoResponseFormat`. Lyria 3.x stays single-turn while Lyria 4 keeps edit compatibility. For HTTP 400 and 422, show bounded reasons without echoing prompts, credentials or raw provider errors.
+- [x] Probe only the sub-endpoints of the selected protocol. Keep manual `endpointCaps` pins separate from TTL runtime and probe observations in `detectedEndpointCaps`, reset pins to Auto, and use one `testMode` policy for unavailable model tests and per-item `unsupported_kind` results.
+- [x] Open every console `Select` in the browser’s top layer and clamp `BarChart` tooltips so drawers and cards cannot clip their content. In `VerifyPoolCard`, validate numeric input after it is cleared and retyped, show target and rotation deltas, and keep refill polling bounded.
+- [x] Retire `release-watch` and `rss-watch` from the official store and direct users to `feed-watch`. Add the localized `media_job` badge and update official Discord and Slack to `2.2.3` and Feishu to `2.2.2` for SDK `2.8.0`.
+- [x] Give each DM topic its own turn queue, upstream session and `/new` boundary. Break down `/usage` by slot and flag unpriced calls, including media with no tokens. Mask secrets split by zero-width characters in logs, replies and media labels while keeping emoji intact in message text. Cover skill reactivation grace behavior and refresh the bilingual roadmap.
 
 ### 2.7 `v0.6.28` — Sandbox File Manager Overhaul
 
