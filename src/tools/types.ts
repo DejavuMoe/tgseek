@@ -47,7 +47,7 @@ export interface ToolServices {
   llm: LlmRegistry;
   /** Free fallback model selection (§5.5). */
   fallback: Pick<FallbackManager, "status" | "refresh" | "pin" | "setChain" | "disable">;
-  admins: Pick<AdminCache, "isAdmin" | "invalidate">;
+  admins: Pick<AdminCache, "get" | "isAdmin" | "knownAdmin" | "invalidate">;
   /** Owner identities per channel instance; ownership is never taken from model output. */
   owners: Pick<OwnerDirectory, "isOwner" | "isOwnerDm" | "dmScopes">;
   verification: Pick<VerificationService, "passManually">;

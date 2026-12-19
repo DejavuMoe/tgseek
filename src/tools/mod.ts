@@ -31,8 +31,20 @@ export async function assertModeratable(ctx: ToolContext, targetId: string): Pro
   if (liveStatus === "owner" || liveStatus === "admin") {
     throw new ToolError("Refused: the target is this group's creator or an admin.");
   }
-  if (liveStatus === null && (await admins.isAdmin(ctx.scope, targetId))) {
-    throw new ToolError("Refused: the target is this group's creator or an admin.");
+  if (liveStatus === null) {
+    const entry = await admins.get(ctx.scope);
+    if (entry.ids.has(targetId)) {
+      throw new ToolError("Refused: the target is this group's creator or an admin.");
+    }
+    if (!entry.listed) {
+      // Fail closed across all `listed === false` states: neither a channel error nor an
+      // unsupported administrator directory allows moderating when live member status is unknown.
+      throw new ToolError(
+        entry.fetchFailed
+          ? "Refused: cannot verify administrators (channel error)."
+          : "Refused: cannot verify administrators (channel does not report administrators).",
+      );
+    }
   }
 }
 
