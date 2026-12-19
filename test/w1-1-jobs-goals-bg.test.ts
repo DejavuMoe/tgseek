@@ -846,13 +846,81 @@ describe("W1-1 #5: expanded EVENT_WITHHELD_CAPS in GoalEngine & TaskRecovery", (
     expect(JSON.parse(byId.get("c_state")!.content)).toMatchObject({ goalId: eventGoal.id });
     expect(JSON.parse(byId.get("c_done")!.content)).toMatchObject({ updated: { id: eventGoal.id, status: "completed" } });
 
-    // Regular chat-only member outside a goal wakeup STILL cannot see or call goal_manage
+    // Regular chat-only member outside a goal wakeup STILL cannot see or call goal_manage,
+    // and goal_manage belongs to the `task` capability bundle (excluded by permission, not unavailable).
+    expect(w.executor.bundle("task")).toContain("goal_manage");
+    expect(w.executor.bundle("chat")).not.toContain("goal_manage");
     w.repos.acl.grant(GROUP_SCOPE, "user", TARGET, ["chat"], OWNER_ID);
     const plainMember = await w.ctxOf(TARGET, GROUP_SCOPE);
     expect(w.executor.visibleNames(plainMember)).not.toContain("goal_manage");
+    const availability = w.executor.explain(plainMember);
+    expect(availability.excluded.permission).toContain("goal_manage");
+    expect(availability.excluded.unavailable ?? []).not.toContain("goal_manage");
     const blocked = await w.callTool(plainMember, "goal_manage", { action: "get", goal_id: eventGoal.id });
     expect(blocked.isError).toBe(true);
     expect(blocked.content).toContain("may not use it");
+  });
+
+  test("event wakeup scoped goal_manage works for non-owner task/limited-mod creator without leaking mod tools and respects live revocation", async () => {
+    let phase = 0;
+    const seenToolNames: string[][] = [];
+    const toolResults: Array<{ id: string; content: string }> = [];
+    const w = makeWorld((p) => {
+      if (phase === 0) {
+        seenToolNames.push(p.tools?.map((t) => t.name) ?? []);
+        phase++;
+        return {
+          toolCalls: [
+            { id: "h_state", name: "goal_manage", argumentsJson: JSON.stringify({ action: "update_state", state_md: "Helper progress" }) },
+            { id: "h_mod", name: "mod_restrict", argumentsJson: JSON.stringify({ targetUserId: TARGET, durationSeconds: 60 }) },
+          ],
+        };
+      }
+      if (phase === 1) {
+        for (const m of p.messages) {
+          if (m.role === "tool" && m.toolCallId) toolResults.push({ id: m.toolCallId, content: String(m.content) });
+        }
+        // Revoke HELPER's `task` mid-wakeup before the next goal_manage call.
+        w.repos.acl.revoke(GROUP_SCOPE, "user", HELPER, ["task"]);
+        phase++;
+        return {
+          toolCalls: [
+            { id: "h_after_revoke", name: "goal_manage", argumentsJson: JSON.stringify({ action: "complete" }) },
+          ],
+        };
+      }
+      for (const m of p.messages) {
+        if (m.role === "tool" && m.toolCallId && !toolResults.some((r) => r.id === m.toolCallId)) {
+          toolResults.push({ id: m.toolCallId, content: String(m.content) });
+        }
+      }
+      return { text: "[SKIP]" };
+    });
+    const engine = new GoalEngine({
+      repos: w.repos, llm: w.llm, port: w.port, executor: w.executor, auth: w.auth, owners: w.owners,
+      services: () => w.services, privacy: w.privacy, timeZone: TZ, log: silentLog,
+    });
+    cleanup.push(() => engine.drain(1_000));
+    w.services.goals = engine;
+
+    w.repos.acl.grant(GROUP_SCOPE, "user", HELPER, ["chat", "task", "mod"], OWNER_ID, { mod: { only: ["mod_restrict"] } });
+    const helperGoal = engine.create({
+      scopeKey: GROUP_SCOPE, ownerId: HELPER, byOwner: false, title: "Helper event", objective: "Watch keyword",
+      eventTrigger: { keywords: ["ping"] },
+    });
+
+    const run = await engine.runGoal(helperGoal.id, "event", "Member said ping");
+    expect(run?.status).toBe("skipped");
+    expect(seenToolNames[0]).toContain("goal_manage");
+    expect(seenToolNames[0]).not.toContain("mod_restrict");
+    expect(seenToolNames[0]).not.toContain("job_manage");
+
+    const byId = new Map(toolResults.map((r) => [r.id, r.content]));
+    expect(JSON.parse(byId.get("h_state")!)).toMatchObject({ goalId: helperGoal.id });
+    expect(byId.get("h_mod")).toContain("may not use it");
+    expect(byId.get("h_after_revoke")).toContain("may not use it");
+    expect(w.repos.goals.get(helperGoal.id)).toMatchObject({ stateMd: "Helper progress", status: "active" });
+    expect(w.fake.callsOf("mute")).toHaveLength(0);
   });
 });
 

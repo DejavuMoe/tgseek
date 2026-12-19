@@ -434,11 +434,14 @@ export class GoalEngine {
     const cfg = repos.settings.getChat(goal.scopeKey);
     const creator = goal.ownerId !== ADMIN_ACTOR && cfg ? repos.acl.getUser(cfg.platform, goal.ownerId) : null;
     // An event wakeup carries text written by other members or webhooks: it never runs with owner authority,
-    // privileged capabilities (system/acl/code/mod/task), or limited mod tools. `goal_manage` remains available
-    // via `ctx.goalId` strictly for `get`, `update_state`, and `complete` on the current goal.
+    // privileged capabilities (system/acl/code/mod/task), or limited mod tools. When the creator holds
+    // task/system/owner authority, only `goal_manage` is passed as a scoped task tool (never `mod` tools),
+    // and its handler restricts it to `get`, `update_state`, and `complete` on the current goal.
     const untrusted = trigger === "event";
     const runCaps = untrusted ? new Set([...caps].filter((c) => !EVENT_WITHHELD_CAPS.has(c))) : caps;
-    const runTools = untrusted || !Object.keys(access.tools).length ? undefined : access.tools;
+    const runTools = untrusted
+      ? (isOwner || caps.has("task") || caps.has("system") ? { task: new Set(["goal_manage"]) } : undefined)
+      : (Object.keys(access.tools).length ? access.tools : undefined);
     const ctx: ToolContext = {
       caller: {
         id: goal.ownerId,

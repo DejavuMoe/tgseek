@@ -144,7 +144,7 @@ Groups decide only how much is sent with a request. Who may call a tool is decid
 
 | Tool | Group | Needs one of | Offered in | Only reads | What it is for |
 | --- | --- | --- | --- | --- | --- |
-| `goal_manage` | automation | `chat`, `task`, `system` | direct chat, group (more conditions in code) |  | Manage long-running goals: a goal wakes you automatically on its heartbeat interval or on a keyword / member-join event, so you keep working on it with your progress notes until it is done. |
+| `goal_manage` | automation | `task`, `system` | direct chat, group (more conditions in code) |  | Manage long-running goals: a goal wakes you automatically on its heartbeat interval or on a keyword / member-join event, so you keep working on it with your progress notes until it is done. |
 | `schedule_followup` | core | `chat`, `task`, `system` | direct chat, group (more conditions in code) |  | Schedule one wakeup for yourself: at that time you come back to the current conversation with this note and follow up (e.g. a reminder later, or checking a result after a while). |
 
 ## Secrets
