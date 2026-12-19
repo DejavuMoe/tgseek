@@ -6,6 +6,49 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.6.20] - 2026-12-19
+
+Twelve audited quality, learning, autonomous-safety, operations and console batches (W0-1 to W0-4, W1-1 to W1-4, R1 to R4), each with an independent review and regression tests.
+
+### Added
+
+- **Sandbox workbench in the console** (R4): **System & Security → Sandbox** (`#/system/sandbox`) has a summary bar (mode, kernel isolation and network, toolbox use, running jobs) and five views: **Settings & limits**, **Records & jobs** (kind, status and origin filters, search, a details drawer with the full command, output and changed files), **Workspace files** (breadcrumb, search, dotfiles hidden by default, sorting, 30 entries per page, preview drawer), **Toolbox** (usage bar, kind filter, search, automatically installed dependencies hidden by default) and **Snapshots**. An unsaved settings draft stays while the other views are open. **System & Security → General** keeps appearance, general settings and daily budgets.
+- **More health hints** (W1-4, R3): the dashboard, onboarding and `sys_status` also report `model_cooling` (a primary slot's model cooling down for more than 30 minutes), `stale_override`, `slot_kind_mismatch`, `plugin_hooks_degraded`, `vault_consumers_issue` and failed jobs that were paused (`jobs_attention.pausedFailed`). A channel instance has the new state `reconnecting`, and an enabled instance that is reconnecting or failed without reported problems gets a redacted `channel_problem` hint.
+- **Prompt and tool truth** (W1-2): the prompt names the platform and its formatting (plain-text guidance where the platform has no rich text) and the chat's model override; the runtime snapshot carries the search status, enabled plugins, active goals by owner, whether the sandbox is busy and the conversation's knowledge-base paths. A feature that is switched off or not configured is reported apart from a permission refusal, and tool errors carry structured metadata.
+- **`plugin_scope` for another conversation** (W1-2): an owner in their own direct chat may inspect and switch plugins for a group on the same channel instance (by scope key, `@username`, title or chat id); a moderator still manages only their own conversation.
+- **Clearer console** (W0-4): the knowledge base says why no embedding model serves the index; model slots show a cooling badge and the backup serving now; the vault tells a refused grant from a missing consumer; learning entries carry worded reasons and caller names.
+
+### Changed
+
+- **Model Playground page removed from the console** (R4): the sidebar entry, the System tab and the command-palette entry are gone, and the old `#/system/playground` address opens **General**. `POST /api/playground/run` stays as a backend route for scripts, the prompt evaluation and the end-to-end tests.
+- **Least-privilege agent jobs** (W1-1): an agent job created without an explicit `tools` list leaves out the high-privilege `OPT_IN_JOB_TOOLS` (`mod_*`, `tg_manage_*`, `tg_ban_*`, `tg_set_chat_permissions`, `sandbox_exec`, `sandbox_job_start`, `skill_create`, `skill_update`, `kb_share`, `memory_delete`, `goal_manage`, `schedule_followup`, `spawn_background_task`) and reports them as omitted; a creator who holds them names them in `tools` or `requires`. Existing jobs keep their frozen tools.
+- **Event wakeups of goals** (W1-1): an event wakeup withholds `system`, `acl`, `code`, `mod`, `task` and limited `mod` tools; it keeps only `goal_manage` scoped to the current goal (`get`, `update_state`, `complete`) when the creator holds `task` or `system`. `goal_manage` itself needs `task` or `system`.
+- **`[FAIL]` protocol** (W1-1): agent jobs, goals and background tasks mark a failed run with `[FAIL]` (or `[失败]`) on the first line, or the second after a short header; quoted, bulleted, fenced and mid-body mentions do not count. A skipped run keeps the job's failure count and last error.
+- **Sandbox file tools while a command runs** (W0-1): `sandbox_read_file`, `sandbox_list_files` and `sandbox_send_file` may run beside a foreground command in an owner workspace on Linux; every descriptor they open is verified afterwards through `/proc/self/fd`. Member workspaces and other hosts keep the exclusive lock.
+- **What a command changed** (R1): `.local`, `.pw`, `.tmp`, `.config`, `.npm`, `.bun`, `.cargo` and `.rustup` join the folders left out of the comparison, so browser and toolchain caches no longer push a workspace past the entry limit.
+- **Lessons** (W0-2): a lesson reaches a turn only when it matches by words, meaning or a named tool (operator-written lessons keep a bounded place); a correction, `/retry` or rephrase penalizes only the lessons it overlaps; a lesson is retired after at least three corrections and more than twice as many corrections as praise; an additive tool-schema change keeps proven tool lessons; the tool lesson cap is 20.
+- **Console layout** (R4): a split view fills the window above the log dock, sessions list 15 per page, all 17 sidebar links fit at 824 px, lessons of every scope are in one searchable list with 30 per page.
+
+### Fixed
+
+- **Sandbox** (W0-1): shell failures (non-zero exit, signals) reach the model instead of looking successful; the proxy environment is kept clean; under confirmed Landlock the protected-path command check no longer blocks harmless mentions. `sandbox_exec` documents POSIX `/bin/sh`, `.inbox/` and `$TGSEEK_SKILLS_DIR`.
+- **Gateway, moderation and SSRF** (W0-3): multimodal slots refuse a model of the wrong kind with a localized error; moderation fails closed with distinct messages when the admin list cannot be read; a dotless host name (`intranet`, `router`) is refused as internal before any lookup, also behind a `socks5h` proxy, and `.localdomain`, `.corp`, `.intranet` and `metadata.google.internal` are blocked; the JSON fallback reads only top-level balanced objects; unsaved `/model` overrides are honoured.
+- **Learning and memory** (W0-2, W1-3, R2): members cannot poison tool lessons, a provider failure backs off the vector queue without wiping it, reflection sees up to 200 lessons; episodes skip trivial chit-chat and deduplicate recurring job output; persona rules are deduplicated more precisely; automatic extraction keeps runtime switches, one-off errands and past events out of memory, gives short-lived events a two-day expiry and routes group rules through the ledger; text naming internal files, the key file or the database is refused; a retired lesson cannot return for seven days; autonomous skill drafting follows the autonomous-learning switch and its pending cap and fails closed without a transcript; repeated tool errors are deduplicated by summary in traces.
+- **Memory maintenance** (R1): the nightly consolidation works in batches of 25 with structured output, halves a batch that is cut off and reports why a chat was not tidied; compaction recovers an oversized segment by halving its input.
+- **Vault and access** (W0-4, W1-4): `POST /api/secrets/<name>/prune` takes an optional `refused` list (at most 100 names) and removes a named consumer only when approved local state confirms it never gets that kind of secret, never from the marketplace cache; `POST /api/secrets` refuses a newly added refused consumer. An ACL grant refuses an obvious user id of another platform.
+- **Plugins and channels** (W1-4, R3): plugin model calls count CJK tokens and sanitize their error class; memory-bridge refusals are worded apart; history readers carry `replyToUserId`; the plugin runtime view lists subscribed events and channel-driver tools; a channel's last inbound time survives a restart; ghost cooldowns are filtered and only live memories are counted on the dashboard; knowledge-base coverage falls back to the index model while the embedding slot cools.
+- **Guards** (W1-2): the claimed-action guard knows a persona's own name and more Chinese verbs, skips third-party reports and scans both ends of long replies; the denial correction still fires after an unrelated write; a job that hits the iteration limit is told to answer `[FAIL]`; limited moderators are checked with `accessFor()` on buttons and plugin commands.
+
+### Configuration Changes
+
+- `compose.yaml` has no changes. Schema stays at `v14`, `@tgseek/sdk` and `create-tgseek-plugin` stay at `2.5.1`, and the `plugins/` revision stays `ab9ab08`. No new runtime setting.
+- `.env.example` pins the new image. For pinned deployments update `TGSEEK_VERSION` in `.env` before pulling the image and recreating the container.
+
+```diff
+-TGSEEK_VERSION=v0.6.19
++TGSEEK_VERSION=v0.6.20
+```
+
 ## [v0.6.19] - 2026-12-19
 
 ### Fixed
