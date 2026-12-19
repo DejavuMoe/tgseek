@@ -6,6 +6,48 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.6.18] - 2026-12-19
+
+### Fixed
+
+- **Core concurrency and channel lifecycle** (CV-01 to CV-07, OP-41):
+  - `tgseek-pkg` downloads through an error-aware pipeline: a failure to open, write, drain or finish the file returns a `PkgError` at once, the partial file is removed after it is closed, and no error is left uncaught (CV-01).
+  - A channel instance's start callbacks are invalidated when it is stopped or replaced, so a late callback never fires after `stop()` or touches `lastInboundAt` (CV-02). A status a driver reported while starting (such as `awaiting_qr` with its QR code) is kept instead of being overwritten with `registered` (CV-04). An adapter refused by validation or registration after it was built is stopped exactly once and its routes are rolled back (CV-05).
+  - A goal reads its live row again after the asynchronous capability check, so a goal cancelled or deleted meanwhile never comes back as `paused`; editing its text or active hours during a timed run still advances `nextWakeAt`, because only `status`, `nextWakeAt`, `cadenceMin` and `eventTrigger` count as a scheduling change (CV-03).
+  - The semantic backfill tracks the ids it is embedding, so an entry is never embedded or saved twice while a change during the run still triggers another pass (CV-06), and its 5,000-entry queue cap holds for every insertion inside the page loop (CV-07).
+  - `composeChannelAdapter` forwards a driver's optional `setCommands`, so Telegram's command menu is published and cleared again (OP-41).
+  - Five unused internal declarations are removed (`HEALTH_HINT_CODES`, `SECRET_CONSUMER_KINDS`, `PlaybookRegistry.unregister`, `ConsolidationRunsRepo.list` and `pruneOlderThan`).
+- **Tools, records and memory**:
+  - `sys_inspect_chats` bounds list titles and entries, and a detail's configuration and messages, by structure, so its answer is always valid JSON under 32,000 characters; an oversized `config` is compacted before messages, memories and access rules are trimmed.
+  - A tool record cut to its size limit stays a valid `ToolAudit`: truncation is staged on UTF-8 bytes and keeps `calls` even with more than 400 MCP tools, a legacy truncated row is repaired when read, and a corrupt `audit_json` reads as `null` instead of failing the page; the console's tool-record view tolerates missing fields.
+  - An automatic extraction whose `UPDATE` or `SUPERSEDE` target changed or disappeared saves the fact as a new memory instead of dropping it (MK-03 follow-up).
+  - A sync source that is being removed answers `409` with its own code `KB_SOURCE_REMOVING` (MK-08 follow-up).
+  - The English workspace-snapshot cap message is shorter.
+- **Daily use**:
+  - `/retry` within five minutes counts as a sign that the earlier answer missed, without the rephrase test, and a skill named by the original `/skill` request is checked again when the turn starts: one switched off while the request waited is dropped with a notice.
+  - A member's sandbox command that leaves the workspace over its disk quota is recorded in `sandbox_runs` with `limit/disk` and its real exit code.
+  - A one-time job that was paused during a run cut off by a restart is closed as interrupted at startup: switching it on again answers `closed_missed`, and only its creator's **Run again** repeats it.
+  - The notice of an interrupted one-time job that was moved to another conversation, given to someone else or deleted carries no **Run again** button and explains why.
+- **Tests**: behavioural and integration tests bring the targeted core modules to 95–100 % coverage (among them `harden`, `keyfile`, `wiring`, the tool audit and `tool-audits` at 100 %, `system` 99.82 %, `socks` 99.66 %, `job-runner` 99.45 %, `routes` 98.44 %, `inbound` 97.73 %, `runner` 97.56 %, `agent-routes` 95.95 %, `index` 95.24 %), and two flaky waits in `web-admin-du80` and `plugin-hardening` are made deterministic.
+- **Official plugins** (`plugins/` `f63f1e9` → `ab9ab08`; 58 defects across all 14 plugins, OP-01 to OP-59, 518 plugin tests). Update them from **Plugins → Installed**:
+  - `kb-sync` `1.0.2`: a sitemap, GitHub tree or Notion listing that cannot be read completely fails the run instead of pruning local documents; paths keyed by query hash stay stable and rotate per run; Notion `429` honours `Retry-After` within a deadline margin.
+  - `webhook-ingress` `1.0.4`: retries are tracked per action with a pending lease of two minutes, history is bounded in UTF-8 bytes, the HMAC is verified over the raw bytes (a BOM included), several entries are deduplicated and an edit clears the receipt.
+  - `http-json-watch` `2.0.2` hashes values by type; `github-watch` `2.1.2` normalizes case and confirms only on evidence.
+  - `feed-watch` `1.0.3`, `release-watch` `2.0.2` and `rss-watch` `2.0.2`: releases are paginated across pages with a boundary cache keyed by the baseline anchor (kept only on skipped runs), full GUIDs are hashed with a deduplicated upgrade from older states, and comparisons look at the latest 500 entries. **Upgrade note**: RSS and Atom documents are now validated strictly as XML (a `DOCTYPE` and Unicode combining marks are accepted); a feed that is not well-formed fails its run instead of being read partly.
+  - Channel drivers `channel-discord` `2.2.1`, `channel-feishu` `2.2.0`, `channel-onebot` `2.1.1`, `channel-slack` `2.2.1`, `channel-telegram` `2.8.1`, `channel-wecom` `2.1.0`, `channel-weixin` `2.0.2`: responses are read with streaming byte limits, start-up is abort-safe, reconnects back off per stable session, and a direct-chat preview is adopted the same way across links, tables and truncation.
+  - Discord uses native timed mutes, orders roles correctly when unmuting, flags voice per message and recovers its gateway. Feishu falls back on an explicit rejection, returns `ChannelToolResult`, watches for missed pongs and handles `429` and token refresh. Slack keys messages by `(channel, ts)`, matches exact `<@ID>` mentions and honours mute expiry. Telegram falls back from a photo explicitly, keeps a contiguous update offset with poison-pill recovery, returns `ChannelToolResult` from native tools and scopes `draftUnsupported`. WeCom cleans up its socket, pins drafts, returns `ChannelToolResult`, validates `errcode 0` in app mode and can send documents. Weixin bounds and expires its reply contexts (migrating 2.0.1 state), checks response envelopes strictly and can send documents.
+  - **Upgrade notes**: `channel-onebot` scopes its reverse WebSocket to one connection generation, keeps a bounded persistent route cache and **refuses a destination that is neither a joined group nor a friend** instead of sending it as a private message; it treats a non-zero `group_all_shut` (NapCat `-1`) as muted and checks HTTP status codes. `channel-feishu` `2.2.0` and `channel-wecom` `2.1.0` need core `v0.6.13` or newer.
+
+### Configuration Changes
+
+- `compose.yaml` has no changes. Schema stays at `v14`, `@tgseek/sdk` and `create-tgseek-plugin` stay at `2.5.0`, and the `plugins/` revision moves from `f63f1e9` to `ab9ab08`. No new runtime setting.
+- `.env.example` pins the new image. For pinned deployments update `TGSEEK_VERSION` in `.env` before pulling the image and recreating the container.
+
+```diff
+-TGSEEK_VERSION=v0.6.17
++TGSEEK_VERSION=v0.6.18
+```
+
 ## [v0.6.17] - 2026-12-19
 
 ### Fixed
