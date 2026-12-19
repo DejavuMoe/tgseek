@@ -2,6 +2,7 @@
   import Badge from "../../components/Badge.svelte";
   import Empty from "../../components/Empty.svelte";
   import Icon from "../../components/Icon.svelte";
+  import type { IconName } from "../../components/icons.generated";
   import IdText from "../../components/IdText.svelte";
   import Notice from "../../components/Notice.svelte";
   import Section from "../../components/Section.svelte";
@@ -86,7 +87,7 @@
   }
   void load();
 
-  const CONSUMER_ICONS: Record<string, string> = { template: "layers", plugin: "box", tool: "zap", mcp: "plug", channel: "radio" };
+  const CONSUMER_ICONS: Record<string, IconName> = { template: "layers", plugin: "box", tool: "zap", mcp: "plug", channel: "radio" };
   const typeLabel = (type: string) => t(type === "template" ? "vault.type.template" : type === "plugin" ? "vault.type.plugin" : type === "tool" ? "vault.type.tool" : type === "mcp" ? "vault.type.mcp" : "vault.type.channel");
 
   /**
@@ -95,7 +96,7 @@
    * among them, so the vault would not release it there.
    */
   function consumerView(raw: string, secret: Secret) {
-    if (raw === "*") return { icon: "layers", label: t("vault.allTemplates"), title: t("vault.allTemplatesTip"), live: true, gone: false, refused: false };
+    if (raw === "*") return { icon: "layers" as IconName, label: t("vault.allTemplates"), title: t("vault.allTemplatesTip"), live: true, gone: false, refused: false };
     const id = /^(?:template|plugin|tool|mcp|channel):/.test(raw) ? raw : "template:" + raw;
     const type = id.slice(0, id.indexOf(":"));
     const found = [...(catalog?.consumers ?? []), ...live].find((consumer) => consumer.id === id);

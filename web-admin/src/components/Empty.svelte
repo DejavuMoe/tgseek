@@ -1,8 +1,9 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import Icon from "./Icon.svelte";
+  import type { IconName } from "./icons.generated";
 
-  let { title, hint = "", icon = "", action }: { title: string; hint?: string; icon?: string; action?: Snippet } = $props();
+  let { title, hint = "", icon, action }: { title: string; hint?: string; icon?: IconName; action?: Snippet } = $props();
 </script>
 
 <div class="empty">

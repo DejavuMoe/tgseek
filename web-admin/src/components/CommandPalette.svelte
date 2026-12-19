@@ -8,6 +8,7 @@
   import { EN, ZH } from "../lib/i18n/index";
   import { applyTheme, dialog, navigateSafely, route, setTerminal, terminal, type Route } from "../lib/ui.svelte";
   import Icon from "./Icon.svelte";
+  import type { IconName } from "./icons.generated";
 
   /**
    * Command palette: one search box that reaches every page, tab and console action. It matches the label in
@@ -22,14 +23,14 @@
     label: Key;
     params?: Record<string, string>;
     parent?: Key;
-    icon: string;
+    icon: IconName;
     group: "page" | "action";
     run: () => void;
     /** Extra words that should find it (an action's state, a route). */
     keywords?: string;
   }
 
-  const PAGES: Array<{ route: Route; label: Key; icon: string; tabs?: Array<[string, Key]> }> = [
+  const PAGES: Array<{ route: Route; label: Key; icon: IconName; tabs?: Array<[string, Key]> }> = [
     { route: "dashboard", label: "nav.dashboard", icon: "grid" },
     { route: "channels", label: "nav.channels", icon: "hub" },
     { route: "models", label: "nav.models", icon: "cpu" },

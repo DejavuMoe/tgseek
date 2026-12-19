@@ -159,10 +159,20 @@ export const MODEL_TAGS = [
 export type ModelTag = (typeof MODEL_TAGS)[number]["key"];
 
 type TaggedModel = {
+  modelId?: string;
   effectiveProtocol: string;
   effective: Pick<EffectiveCapabilities, "kind" | "vision" | "audioIn" | "videoIn"> & { interactions?: boolean; multiTurnImage?: boolean };
   capabilities?: ModelExtendedCaps;
 };
+/**
+ * A Gemini image model (`gemini-3-pro-image`, `gemini-nano-banana-3`) on the Gemini protocol, which has the
+ * Interactions endpoint: it edits an image over several turns unless that was stated off. Other image models on the
+ * same protocol (Imagen, for one) only draw, so the default follows the model name.
+ */
+function editsOverTurns(model: TaggedModel): boolean {
+  return model.effectiveProtocol === "gemini" && model.effective.kind === "image" && /^gemini-[\w.-]*(?:image|nano-banana)/i.test(model.modelId ?? "");
+}
+
 /**
  * What a row shows besides its kind: reading images on a model that is not a chat model (a chat row says it in its
  * main line), taking audio or video as it is, editing an image over several turns, the Interactions endpoint, and
@@ -170,7 +180,7 @@ type TaggedModel = {
  */
 export function modelTags(model: TaggedModel): ModelTag[] {
   const { effective } = model;
-  const stated = (key: "interactions" | "multiTurnImage") => effective[key] ?? model.capabilities?.[key] ?? false;
+  const stated = (key: "interactions" | "multiTurnImage") => effective[key] ?? model.capabilities?.[key] ?? (key === "multiTurnImage" && editsOverTurns(model));
   const on: Record<ModelTag, boolean> = {
     vision: effective.kind !== "chat" && effective.vision,
     audioIn: effective.audioIn === true,

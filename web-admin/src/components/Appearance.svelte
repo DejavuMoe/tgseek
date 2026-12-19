@@ -2,11 +2,12 @@
   import { LANGS, setLang, i18n, t } from "../lib/i18n.svelte";
   import { ACCENTS, applyAccent, applyTheme, theme, type Accent, type ThemePref } from "../lib/ui.svelte";
   import Icon from "./Icon.svelte";
+  import type { IconName } from "./icons.generated";
 
   /** Language, light/dark/system and accent colour controls (sidebar footer, login, System settings). */
   let { accents = true, labels = false }: { accents?: boolean; labels?: boolean } = $props();
 
-  const THEMES: Array<{ id: ThemePref; icon: string }> = [
+  const THEMES: Array<{ id: ThemePref; icon: IconName }> = [
     { id: "system", icon: "monitor" },
     { id: "light", icon: "sun" },
     { id: "dark", icon: "moon" },

@@ -4,6 +4,7 @@
   import { holdReducer, type HoldEvent, type HoldPhase } from "../lib/hold";
   import { untrack } from "svelte";
   import Icon from "./Icon.svelte";
+  import type { IconName } from "./icons.generated";
 
   /**
    * DU-41: a destructive action without a confirmation dialog or a toast. The button fills while it is held
@@ -23,7 +24,7 @@
     /** What the action means, as the tooltip. */
     hint?: string;
     doneLabel?: string;
-    icon?: string;
+    icon?: IconName;
     iconOnly?: boolean;
     disabled?: boolean;
     class?: string;
