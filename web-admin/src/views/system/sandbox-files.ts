@@ -40,6 +40,16 @@ export interface FilesSummary {
 
 export interface FilesListing { path: string; entries: FileEntry[]; truncated: boolean; summary?: FilesSummary }
 
+/**
+ * The panel's subtitle. Until the first listing arrives the owner workspace is assumed writable, so the read-only
+ * wording never flashes while it loads; once listed, the service's `writable` decides (a service before v0.6.28
+ * sends no summary and stays read-only).
+ */
+export function filesDescriptionKind(area: "owner" | "all", listing: Pick<FilesListing, "summary"> | null | undefined): "owner" | "readOnly" {
+  const writable = listing ? listing.summary?.writable === true : area === "owner";
+  return writable ? "owner" : "readOnly";
+}
+
 /** At most this many entries of a folder are listed (`SANDBOX_VIEW_MAX_ENTRIES`). */
 export const LISTING_CAP = 1000;
 /** A confirmation names this many paths, then "+N more". */
@@ -244,18 +254,27 @@ export function touches(path: string, gone: readonly string[]): boolean {
  * Sandbox → Files → Management log (v0.6.32): `GET /api/sandbox/files/audit` answers the newest records first, two per
  * operation (`pending` before it runs, then its result) sharing one `opId`. The console shows one row per operation:
  * the result when there is one, else the pending record as an operation that never reported back. A record carries
- * hashes of paths only; no row ever shows one.
+ * hashes of paths only; no row ever shows one. From v0.6.33 a record may also say its phase (`start` / `end`), how many
+ * items a move moved, where it moved them and which clean-up ran; a service before that sends none of these.
  */
 export interface AuditEntry {
-  opId: string; ts: number; phase?: string; actor: string; action: string; area?: string; count: number;
+  opId: string; ts: number; phase?: "start" | "end" | "" | string; actor: string; action: string; area?: string; count: number;
   pathHashes?: string[]; outcome: string; deletedCount: number; failedCount: number; freedBytes: number;
+  /** v0.6.33: what a move moved. */
+  movedCount?: number;
+  /** v0.6.33: where a move went. */
+  destination?: "temp" | "persistent" | "" | string;
+  /** v0.6.33: which clean-up of `tmp/` ran. */
+  cleanMode?: "expired" | "all" | "" | string;
 }
 export type AuditActor = "admin" | "scheduler" | "unknown";
-export type AuditAction = "delete" | "move" | "cleanTemp" | "cleanExpired" | "adoptTmp" | "unknown";
+export type AuditAction = "delete" | "move" | "moveToTemp" | "moveToPersistent" | "cleanTemp" | "cleanExpired" | "emptyTmp" | "adoptTmp" | "unknown";
 export type AuditOutcome = "ok" | "partial" | "conflict" | "error" | "pending" | "unknown";
 export interface AuditRow {
   key: string; ts: number; actor: AuditActor; action: AuditAction; outcome: AuditOutcome;
   count: number; deletedCount: number; failedCount: number; freedBytes: number;
+  /** Present only when the service said how many items a move moved (v0.6.33). */
+  movedCount?: number;
 }
 /** How many records the panel asks for: up to fifteen operations. */
 export const AUDIT_LIMIT = 30;
@@ -266,13 +285,19 @@ export function auditActor(actor: unknown): AuditActor {
   return actor === "admin" || actor === "scheduler" ? actor : "unknown";
 }
 
-/** The scheduler only ever removes expired files; an operator's clean-up may have been either kind (the record does not say). */
-export function auditAction(action: unknown, actor: AuditActor): AuditAction {
+/**
+ * The row's action. A v0.6.33 record says where a move went and which clean-up ran; without that, a move is a move, the
+ * scheduler only ever removes expired files and an operator's clean-up may have been either kind.
+ */
+export function auditAction(action: unknown, actor: AuditActor, detail: { destination?: unknown; cleanMode?: unknown } = {}): AuditAction {
   switch (action) {
     case "delete": return "delete";
-    case "move": return "move";
+    case "move": return detail.destination === "temp" ? "moveToTemp" : detail.destination === "persistent" ? "moveToPersistent" : "move";
     case "adopt-tmp": return "adoptTmp";
-    case "clean-temp": return actor === "scheduler" ? "cleanExpired" : "cleanTemp";
+    case "clean-temp":
+      if (detail.cleanMode === "all") return "emptyTmp";
+      if (detail.cleanMode === "expired") return "cleanExpired";
+      return actor === "scheduler" ? "cleanExpired" : "cleanTemp";
     default: return "unknown";
   }
 }
@@ -288,29 +313,61 @@ export function auditOutcome(outcome: unknown): AuditOutcome {
   }
 }
 
-/** One row per operation, newest first; a malformed record is skipped, never shown raw. */
-export function auditRows(entries: readonly unknown[] | null | undefined): AuditRow[] {
-  const groups = new Map<string, { pending?: Record<string, unknown>; result?: Record<string, unknown>; order: number }>();
+/** A record written before its operation ran: `phase: "start"`, or, from a service that writes no phase, `outcome: "pending"`. */
+export function isStartRecord(raw: { phase?: unknown; outcome?: unknown }): boolean {
+  if (raw.phase === "start") return true;
+  if (raw.phase === "end") return false;
+  return raw.outcome === "pending";
+}
+
+/** One operation's records after collapsing: the record it is shown by, and when it started. */
+export interface CollapsedAudit { key: string; entry: Record<string, unknown>; final: boolean; startTs: number }
+
+/**
+ * The records of one operation become one: its result when there is one, else the start record (an operation that a
+ * crash or a restart cut short, or whose result fell off the tail), so it stays visible. Records without an `opId`
+ * are never merged. Newest first, ties kept in the service's order; malformed records are skipped.
+ */
+export function collapseAuditEntries(entries: readonly unknown[] | null | undefined): CollapsedAudit[] {
+  const groups = new Map<string, { start?: Record<string, unknown>; result?: Record<string, unknown>; order: number }>();
   (entries ?? []).forEach((value, i) => {
     if (!value || typeof value !== "object" || Array.isArray(value)) return;
     const raw = value as Record<string, unknown>;
     const key = typeof raw.opId === "string" && raw.opId ? raw.opId : "#" + i;
     const group = groups.get(key) ?? { order: i };
-    if (raw.outcome === "pending") group.pending ??= raw;
+    if (isStartRecord(raw)) group.start ??= raw;
     else group.result ??= raw;
     groups.set(key, group);
   });
-  const rows: Array<AuditRow & { order: number }> = [];
-  for (const [key, { pending, result, order }] of groups) {
-    const raw = (result ?? pending)!;
-    const actor = auditActor(raw.actor);
-    rows.push({
-      key, order, ts: num(raw.ts) || num(pending?.ts), actor, action: auditAction(raw.action, actor),
-      outcome: result ? auditOutcome(result.outcome) : "pending",
-      count: num(raw.count), deletedCount: num(raw.deletedCount), failedCount: num(raw.failedCount), freedBytes: num(raw.freedBytes),
-    });
+  const out: Array<CollapsedAudit & { order: number; ts: number }> = [];
+  for (const [key, { start, result, order }] of groups) {
+    const entry = (result ?? start)!;
+    const startTs = num(start?.ts);
+    out.push({ key, entry, final: result !== undefined, startTs, order, ts: num(entry.ts) || startTs });
   }
-  return rows.sort((a, b) => b.ts - a.ts || a.order - b.order).map(({ order: _order, ...row }) => row);
+  return out.sort((a, b) => b.ts - a.ts || a.order - b.order).map(({ order: _order, ts: _ts, ...item }) => item);
+}
+
+/** One row per operation, newest first; a malformed record is skipped, never shown raw. */
+export function auditRows(entries: readonly unknown[] | null | undefined): AuditRow[] {
+  return collapseAuditEntries(entries).map(({ key, entry: raw, final, startTs }) => {
+    const actor = auditActor(raw.actor);
+    const row: AuditRow = {
+      key, ts: num(raw.ts) || startTs, actor, action: auditAction(raw.action, actor, { destination: raw.destination, cleanMode: raw.cleanMode }),
+      outcome: final ? auditOutcome(raw.outcome) : "pending",
+      count: num(raw.count), deletedCount: num(raw.deletedCount), failedCount: num(raw.failedCount), freedBytes: num(raw.freedBytes),
+    };
+    if (final && typeof raw.movedCount === "number" && Number.isFinite(raw.movedCount)) row.movedCount = num(raw.movedCount);
+    return row;
+  });
+}
+
+const MOVES: ReadonlySet<AuditAction> = new Set(["move", "moveToTemp", "moveToPersistent"]);
+const CLEANS: ReadonlySet<AuditAction> = new Set(["delete", "cleanTemp", "cleanExpired", "emptyTmp"]);
+
+/** A move of any destination. */
+export function isMoveAction(action: AuditAction): boolean {
+  return MOVES.has(action);
 }
 
 /** The facts a row's summary words: what was removed or moved, what failed, what was freed. Zero parts are left out. */
@@ -318,16 +375,25 @@ export type AuditPart = { kind: "deleted" | "moved" | "items" | "failed"; n: num
 
 export function auditSummary(row: AuditRow): AuditPart[] {
   const parts: AuditPart[] = [];
-  if (row.action === "delete" || row.action === "cleanTemp" || row.action === "cleanExpired") {
+  const move = isMoveAction(row.action);
+  if (CLEANS.has(row.action)) {
     if (row.outcome !== "pending") parts.push({ kind: "deleted", n: row.deletedCount });
     else if (row.count > 0) parts.push({ kind: "items", n: row.count });
-  } else if (row.action === "move") {
-    if (row.count > 0) parts.push(row.outcome === "pending" ? { kind: "items", n: row.count } : { kind: "moved", n: Math.max(0, row.count - row.failedCount) });
+  } else if (move) {
+    if (row.outcome === "pending") {
+      if (row.count > 0) parts.push({ kind: "items", n: row.count });
+    } else if (row.movedCount !== undefined) {
+      // The service counted what it moved (v0.6.33): say exactly that, even when nothing moved.
+      parts.push({ kind: "moved", n: row.movedCount });
+    } else if (row.count > 0) {
+      parts.push({ kind: "moved", n: Math.max(0, row.count - row.failedCount) });
+    }
   } else if (row.action === "unknown" && row.count > 0) {
     parts.push({ kind: "items", n: row.count });
   }
   if (row.failedCount > 0 && row.outcome !== "pending") parts.push({ kind: "failed", n: row.failedCount });
-  if (row.freedBytes > 0) parts.push({ kind: "freed", bytes: row.freedBytes });
+  // A move frees nothing: never word one as space freed.
+  if (row.freedBytes > 0 && !move) parts.push({ kind: "freed", bytes: row.freedBytes });
   return parts;
 }
 

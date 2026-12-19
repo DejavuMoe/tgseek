@@ -15,7 +15,7 @@
   import { latest } from "../../lib/request-guard";
   import { confirmAction, toast } from "../../lib/ui.svelte";
   import {
-    AUDIT_LIMIT, LISTING_CAP, auditRows, auditSummary, auditTone, chosenEntries, deleteRequest, dotCounts, dotToggle, emptyReason, expiryOf, footerCounts, gonePaths, headerState,
+    AUDIT_LIMIT, LISTING_CAP, auditRows, auditSummary, auditTone, chosenEntries, deleteRequest, dotCounts, dotToggle, emptyReason, expiryOf, filesDescriptionKind, footerCounts, gonePaths, headerState,
     inTmp, isSelectable, keepFailed, keepListed, moveOptions, pathPreview, previewSurvives, selectionTotals, tmpBar, toggleOne, toggleVisible, touches, visibleEntries,
     type AuditAction, type AuditActor, type AuditEntry, type AuditOutcome, type AuditPart, type AuditRow, type FileEntry, type FilesListing,
     type MoveDestination,
@@ -57,6 +57,8 @@
   const summary = $derived(listing?.summary);
   /** A service before v0.6.28 has no summary: everything stays read-only. */
   const writable = $derived(summary?.writable === true);
+  /** The owner workspace's wording while it loads, so the read-only copy never flashes first. */
+  const describe = $derived(filesDescriptionKind(area, listing));
   const bar = $derived(tmpBar(summary, dir));
   const areaOptions = $derived([
     { value: "owner" as const, label: t("sfiles.area.owner") },
@@ -67,8 +69,10 @@
     admin: "sfiles.audit.actor.admin", scheduler: "sfiles.audit.actor.scheduler", unknown: "sfiles.audit.actor.unknown",
   };
   const ACTION: Record<AuditAction, string> = {
-    delete: "sfiles.audit.action.delete", move: "sfiles.audit.action.move", cleanTemp: "sfiles.audit.action.cleanTemp",
-    cleanExpired: "sfiles.audit.action.cleanExpired", adoptTmp: "sfiles.audit.action.adoptTmp", unknown: "sfiles.audit.action.unknown",
+    delete: "sfiles.audit.action.delete", move: "sfiles.audit.action.move", moveToTemp: "sfiles.audit.action.moveToTemp",
+    moveToPersistent: "sfiles.audit.action.moveToPersistent", cleanTemp: "sfiles.audit.action.cleanTemp",
+    cleanExpired: "sfiles.audit.action.cleanExpired", emptyTmp: "sfiles.audit.action.emptyTmp", adoptTmp: "sfiles.audit.action.adoptTmp",
+    unknown: "sfiles.audit.action.unknown",
   };
   const OUTCOME: Record<AuditOutcome, string> = {
     ok: "sfiles.audit.outcome.ok", partial: "sfiles.audit.outcome.partial", conflict: "sfiles.audit.outcome.conflict",
@@ -340,7 +344,7 @@
   {/if}
 {/snippet}
 
-<Section title={t("sfiles.title")} description={writable ? t("sfiles.descOwner") : t("sfiles.desc")}>
+<Section title={t("sfiles.title")} description={describe === "owner" ? t("sfiles.descOwner") : t("sfiles.desc")}>
   {#if error}<Notice tone="danger">{error}</Notice>{/if}
   <!-- One row: where, the path, a search over this folder, the dotfiles, the order, and a refresh. -->
   <div class="toolbar sfiles-bar">

@@ -2515,7 +2515,16 @@ async function verifyViewport(page: Page, width: number, height: number, browser
     const [auditAnswer] = await Promise.all([auditCall(), auditToggle.click()]);
     assert.equal(auditAnswer.status(), 200, "the management log loads: " + await auditAnswer.text());
     assert.equal(new URL(auditAnswer.url()).searchParams.get("limit"), "30");
-    const auditJson = await auditAnswer.json() as { entries: Array<{ opId: string; action: string; outcome: string; pathHashes: string[] }> };
+    const auditJson = await auditAnswer.json() as {
+      entries: Array<{ opId: string; action: string; outcome: string; pathHashes: string[]; destination?: string; cleanMode?: string }>;
+    };
+    // A v0.6.33 service says which clean-up ran and where a move went; a v0.6.32 one does not. Word what it sent.
+    const cleanRecord = auditJson.entries.find((entry) => entry.action === "clean-temp" && entry.outcome === "success");
+    const cleanKey = cleanRecord?.cleanMode === "all" ? "sfiles.audit.action.emptyTmp"
+      : cleanRecord?.cleanMode === "expired" ? "sfiles.audit.action.cleanExpired" : "sfiles.audit.action.cleanTemp";
+    const moveKeyOf = (destination: string | undefined) => destination === "temp" ? "sfiles.audit.action.moveToTemp"
+      : destination === "persistent" ? "sfiles.audit.action.moveToPersistent" : "sfiles.audit.action.move";
+    const anyMove = (table: Record<string, string>) => new RegExp(["move", "moveToTemp", "moveToPersistent"].map((k) => table["sfiles.audit.action." + k]).join("|"));
     const ops = new Set(auditJson.entries.map((entry) => entry.opId));
     assert.ok(auditJson.entries.some((entry) => entry.action === "clean-temp" && entry.outcome === "success"), "the service recorded the clean-up");
     assert.equal(await auditToggle.getAttribute("aria-expanded"), "true");
@@ -2525,11 +2534,11 @@ async function verifyViewport(page: Page, width: number, height: number, browser
     assert.ok(ops.size >= 5, "adopt, two moves, a delete and a clean-up were recorded: " + ops.size);
     // Newest first: emptying tmp/ by the operator, with what it freed.
     const newest = auditRowsShown.first();
-    await newest.getByText(zh["sfiles.audit.action.cleanTemp"], { exact: true }).waitFor();
+    await newest.getByText(zh[cleanKey], { exact: true }).waitFor();
     await newest.getByText(zh["sfiles.audit.actor.admin"], { exact: true }).waitFor();
     await newest.getByText(zh["sfiles.audit.outcome.ok"], { exact: true }).waitFor();
     await newest.getByText(say(zh, "sfiles.audit.part.freed", { size: sizeText(emptiedResult.freedBytes) }), { exact: true }).waitFor();
-    assert.equal(await auditRowsShown.filter({ hasText: zh["sfiles.audit.action.move"] }).count() >= 2, true, "both moves are listed");
+    assert.equal(await auditRowsShown.filter({ hasText: anyMove(zh) }).count() >= 2, true, "both moves are listed");
     await auditRowsShown.filter({ hasText: zh["sfiles.audit.action.delete"] }).first().getByText(zh["sfiles.audit.outcome.ok"], { exact: true }).waitFor();
     await auditRowsShown.filter({ hasText: zh["sfiles.audit.action.adoptTmp"] }).first().waitFor();
     const auditText = await auditBox.innerText();
@@ -2543,10 +2552,77 @@ async function verifyViewport(page: Page, width: number, height: number, browser
     // Refresh reads it again.
     const [again] = await Promise.all([auditCall(), auditBox.getByRole("button", { name: zh["sact.refresh"], exact: true }).click()]);
     assert.equal(again.status(), 200);
+
+    // v0.6.33 records, whatever the service in this run writes: start and end records of one operation make one row,
+    // a start without an end stays as an interrupted operation, records without an opId stay apart, and each row says
+    // where a move went, which clean-up ran and how many items moved.
+    const richTs = Date.now() - 60_000;
+    const rich = (over: Record<string, unknown>) => ({
+      opId: "", ts: richTs, phase: "", actor: "admin", action: "delete", area: "owner", count: 1, pathHashes: [],
+      outcome: "pending", deletedCount: 0, failedCount: 0, freedBytes: 0, movedCount: 0, destination: "", cleanMode: "", ...over,
+    });
+    const richEntries = [
+      rich({ opId: "rich-t", ts: richTs + 9, phase: "end", outcome: "success", action: "move", destination: "temp", count: 3, movedCount: 3 }),
+      rich({ opId: "rich-t", ts: richTs + 8, phase: "start", action: "move", destination: "temp", count: 3 }),
+      rich({ opId: "rich-p", ts: richTs + 7, phase: "end", outcome: "partial", action: "move", destination: "persistent", count: 4, movedCount: 2, failedCount: 2 }),
+      rich({ opId: "rich-p", ts: richTs + 6, phase: "start", action: "move", destination: "persistent", count: 4 }),
+      rich({ opId: "rich-a", ts: richTs + 5, phase: "end", outcome: "success", action: "clean-temp", cleanMode: "all", deletedCount: 2, freedBytes: 4096 }),
+      rich({ opId: "rich-a", ts: richTs + 4, phase: "start", action: "clean-temp", cleanMode: "all" }),
+      rich({ opId: "rich-e", ts: richTs + 3, phase: "end", outcome: "success", actor: "scheduler", action: "clean-temp", cleanMode: "expired", deletedCount: 1, freedBytes: 2048 }),
+      rich({ opId: "rich-e", ts: richTs + 2, phase: "start", actor: "scheduler", action: "clean-temp", cleanMode: "expired" }),
+      rich({ opId: "rich-crash", ts: richTs + 1, phase: "start", action: "move", destination: "temp", count: 5 }),
+      rich({ opId: "", ts: richTs, phase: "end", outcome: "failed", action: "delete", count: 1, failedCount: 1 }),
+      rich({ opId: "", ts: richTs, phase: "end", outcome: "failed", action: "delete", count: 1, failedCount: 1 }),
+    ];
+    const richUrl = (url: URL) => url.pathname === "/api/sandbox/files/audit";
+    const richAnswer = (route: Route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ entries: richEntries }) });
+    await page.route(richUrl, richAnswer);
+    try {
+      const [richCall] = await Promise.all([auditCall(), auditBox.getByRole("button", { name: zh["sact.refresh"], exact: true }).click()]);
+      assert.equal(richCall.status(), 200);
+      const richRow = (n: number) => auditRowsShown.nth(n);
+      await richRow(0).getByText(zh["sfiles.audit.action.moveToTemp"], { exact: true }).waitFor();
+      assert.equal(await auditRowsShown.count(), 7, "one row per operation, two failed deletes without an opId kept apart");
+      const expectRow = async (n: number, table: Record<string, string>, action: string, outcome: string, parts: string[]) => {
+        const item = richRow(n);
+        await item.getByText(table["sfiles.audit.action." + action]!, { exact: true }).waitFor();
+        await item.getByText(table["sfiles.audit.outcome." + outcome]!, { exact: true }).waitFor();
+        for (const part of parts) await item.getByText(part, { exact: true }).waitFor();
+      };
+      const richRows = async (table: Record<string, string>) => {
+        await expectRow(0, table, "moveToTemp", "ok", [say(table, "sfiles.audit.part.moved", { n: 3 })]);
+        await expectRow(1, table, "moveToPersistent", "partial", [say(table, "sfiles.audit.part.moved", { n: 2 }), say(table, "sfiles.audit.part.failed", { n: 2 })]);
+        await expectRow(2, table, "emptyTmp", "ok", [say(table, "sfiles.audit.part.deleted", { n: 2 }), say(table, "sfiles.audit.part.freed", { size: sizeText(4096) })]);
+        await expectRow(3, table, "cleanExpired", "ok", [say(table, "sfiles.audit.part.deleted", { n: 1 }), say(table, "sfiles.audit.part.freed", { size: sizeText(2048) })]);
+        await expectRow(4, table, "moveToTemp", "pending", [say(table, "sfiles.audit.part.items", { n: 5 })]);
+        await expectRow(5, table, "delete", "error", [say(table, "sfiles.audit.part.failed", { n: 1 })]);
+        await expectRow(6, table, "delete", "error", [say(table, "sfiles.audit.part.failed", { n: 1 })]);
+        for (const n of [0, 1]) {
+          const text = await richRow(n).innerText();
+          assert.ok(!text.includes(table["sfiles.audit.part.freed"]!.replace("{size}", "").trim()), "a move never reads as space freed");
+          assert.ok(!text.includes(say(table, "sfiles.audit.part.deleted", { n: 0 })), "a move never reads as 0 removed");
+        }
+        const text = await auditBox.innerText();
+        assert.ok(!text.includes(String.fromCharCode(0xb7)), "no middle dot in the rich log");
+        assert.ok(!text.includes("rich-"), "no operation id is shown");
+      };
+      await richRows(zh);
+      await check("System / Sandbox files management log, v0.6.33 records");
+      await setLanguage("en");
+      await auditBox.getByRole("button", { name: en["sfiles.audit.title"], exact: true }).waitFor();
+      await richRows(en);
+      await setLanguage("zh-CN");
+      await auditToggle.waitFor();
+    } finally {
+      await page.unroute(richUrl, richAnswer);
+    }
+    const [realAgain] = await Promise.all([auditCall(), auditBox.getByRole("button", { name: zh["sact.refresh"], exact: true }).click()]);
+    assert.equal(realAgain.status(), 200, "the real log is read again");
+    await auditRowsShown.first().getByText(zh[cleanKey], { exact: true }).waitFor();
     // English.
     await setLanguage("en");
     await auditBox.getByRole("button", { name: en["sfiles.audit.title"], exact: true }).waitFor();
-    await auditRowsShown.first().getByText(en["sfiles.audit.action.cleanTemp"], { exact: true }).waitFor();
+    await auditRowsShown.first().getByText(en[cleanKey], { exact: true }).waitFor();
     await auditRowsShown.first().getByText(en["sfiles.audit.actor.admin"], { exact: true }).waitFor();
     await auditRowsShown.first().getByText(en["sfiles.audit.outcome.ok"], { exact: true }).waitFor();
     await auditRowsShown.first().getByText(say(en, "sfiles.audit.part.freed", { size: sizeText(emptiedResult.freedBytes) }), { exact: true }).waitFor();
@@ -2567,9 +2643,9 @@ async function verifyViewport(page: Page, width: number, height: number, browser
       selection.getByRole("button", { name: zh["sfiles.move.toTemp"], exact: true }).click(),
     ]);
     assert.equal(reread.status(), 200, "the log reloads after a write");
-    const latestOp = (await reread.json() as { entries: Array<{ action: string; outcome: string }> }).entries[0];
+    const latestOp = (await reread.json() as { entries: Array<{ action: string; outcome: string; destination?: string }> }).entries[0];
     assert.deepEqual(latestOp && [latestOp.action, latestOp.outcome], ["move", "success"], "the newest record is the move just made");
-    await auditRowsShown.first().getByText(zh["sfiles.audit.action.move"], { exact: true }).waitFor();
+    await auditRowsShown.first().getByText(zh[moveKeyOf(latestOp?.destination)], { exact: true }).waitFor();
     await closeToasts();
     rmSync(join(ownerDir, "tmp", prefix + "again.txt"), { force: true });
     await auditToggle.click();
@@ -2634,9 +2710,28 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   const ownerDir = join(sandboxBase, "owner");
   // An earlier size left tmp/ managed: forget that, so this size adopts it again from the banner.
   rmSync(join(sandboxBase, ".sandbox-meta-v1.json"), { force: true });
-  await tab(zh["sbw.parts"], zh["sbw.part.files"]);
-  await heading(zh["sfiles.title"]).waitFor();
+  // v0.6.33: while the owner workspace's first listing is held back, the subtitle already says it is writable; the
+  // read-only wording of the whole sandbox never flashes first.
+  {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    let heldCalls = 0;
+    const listingUrl = (url: URL) => url.pathname === "/api/sandbox/files";
+    const holdListing = async (route: Route) => { heldCalls++; await held; await route.continue(); };
+    await page.route(listingUrl, holdListing);
+    try {
+      await tab(zh["sbw.parts"], zh["sbw.part.files"]);
+      await heading(zh["sfiles.title"]).waitFor();
+      await visibleText(zh["sfiles.descOwner"]).waitFor();
+      assert.ok(heldCalls >= 1, "the first listing is still on its way");
+      assert.equal(await visibleText(zh["sfiles.desc"]).count(), 0, "no read-only subtitle while the owner workspace loads");
+    } finally {
+      release();
+      await page.unroute(listingUrl, holdListing);
+    }
+  }
   await visibleText(zh["sfiles.descOwner"]).waitFor();
+  assert.equal(await visibleText(zh["sfiles.desc"]).count(), 0, "the loaded owner workspace keeps its own subtitle");
   await sandboxFiles();
   await main.locator(".sfiles-bar").getByRole("button", { name: zh["sfiles.sort.modified"], exact: true }).click();
   await main.locator(".card").filter({ hasText: new RegExp(zh["sfiles.empty"] + "|" + zh["sfiles.noMatch"] + "|" + zh["sfiles.col.name"]) }).first().waitFor();
