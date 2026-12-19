@@ -104,6 +104,8 @@ export interface ProviderModel {
   /** When the model last answered a live test, and whether it passed; null before the first one (v0.6.25). */
   lastProbedAt?: number | null;
   lastProbeOk?: boolean | null;
+  /** How the row can be tested (v0.6.27; missing before: the console works it out, `modelTestMode`). */
+  testMode?: "live" | "presence" | "none" | "unsupported";
 }
 /** The stated multimodal abilities the console edits (`extendedSchema` in src/db/repo/providers.ts). */
 export type ExtendedCap = "audioIn" | "videoIn" | "interactions" | "multiTurnImage";
@@ -117,8 +119,10 @@ export type EndpointCaps = Partial<Record<ProviderEndpoint | "chatCompletions", 
 /** `POST /api/providers/<id>/probe-endpoints`: the stored and effective answers after it, and what stayed undecided. */
 export interface EndpointProbeReport {
   caps: EndpointCaps; effective: EndpointCaps;
+  /** What the probe found, apart from the pins (v0.6.27; missing before). */
+  detected?: EndpointCaps;
   /** Fixed English reasons from the service, by endpoint; never a provider's own text. */
-  errors: Partial<Record<ProviderEndpoint, string>>;
+  errors: Partial<Record<ProviderEndpoint | "chatCompletions", string>>;
 }
 export type MetaSource = "manual" | "provider" | "preset";
 /**
@@ -164,6 +168,8 @@ export interface EffectiveCapabilities {
   vision: boolean; documents: boolean; tools: boolean; streaming: boolean; reasoning: boolean; jsonSchema: boolean;
   /** Takes audio or video as it is (v0.6.25; missing before). */
   audioIn?: boolean; videoIn?: boolean;
+  /** Asked over the Interactions endpoint; edits an image over several turns (v0.6.27; missing before). */
+  interactions?: boolean; multiTurnImage?: boolean;
   fixedSampling: boolean;
   /** Null: not stated, the protocol decides. */
   nativeSearch: boolean | null;
@@ -187,6 +193,10 @@ export interface Provider {
   /** The pinned sub-endpoint answers and what applies with the defaults of the protocol and address (v0.6.25; missing before). */
   endpointCaps?: EndpointCaps;
   effectiveEndpointCaps?: EndpointCaps;
+  /** What a probe found, kept apart from the pins (v0.6.27; missing before: the console then shows no source). */
+  detectedEndpointCaps?: EndpointCaps;
+  /** The sub-endpoints that mean anything on this provider's protocol (v0.6.27; missing before: the console's own table). */
+  applicableEndpointCaps?: readonly string[] | Partial<Record<string, boolean | null>>;
 }
 export interface Slot {
   slot: SlotName; providerId: string; modelId: string;
@@ -1313,7 +1323,11 @@ export interface BackgroundTask {
   id: string; scopeKey: string; instanceId: string; chatId: string; title: string; prompt: string;
   status: BackgroundTaskStatus; steps: string[];
   startedAt: number | null; finishedAt: number | null; resultSummary: string | null; error: string | null;
+  /** The kind of stored task a restart may interrupt (`DURABLE_TASK_KINDS`); missing means a background task. */
+  kind?: DurableTaskKind | string;
 }
+/** `DURABLE_TASK_KINDS` in src/db/repo/durable-tasks.ts. */
+export type DurableTaskKind = "background" | "sandbox_job" | "scheduled_job" | "media_job";
 
 // ---- Console workbench (v0.6.22) ----
 

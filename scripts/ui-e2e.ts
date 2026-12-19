@@ -99,6 +99,9 @@ async function login(page: Page): Promise<string> {
 /** Optional directory for a screenshot of every checked screen (manual review only). */
 const SHOTS = process.env.UI_E2E_SCREENSHOTS;
 
+/** What the floating Select menu measured at each size (printed with the size's summary). */
+const selectMetrics: string[] = [];
+
 /** Same breakpoint as the console's stylesheet: at or below it the sidebar is a slide-over drawer. */
 const NARROW = 860;
 
@@ -392,16 +395,21 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await epToggle.click();
   const endpoints = goCard.getByRole("group", { name: say(zh, "ep.title", { id: "opencode-go" }), exact: true });
   await endpoints.waitFor();
+  const endpointCellCount = (key: string) => endpoints.locator(".ep-cell[data-endpoint='" + key + "']").count();
   const endpointStates = () => endpoints.locator(".ep-cell").evaluateAll((cells) => cells.map((cell) => {
     const { endpoint, state } = (cell as HTMLElement).dataset;
     return endpoint + ":" + state + ":" + cell.querySelector(".segmented [aria-pressed='true']")?.textContent;
   }));
   const [auto, on, off] = [zh["ep.pin.auto"], zh["ep.pin.on"], zh["ep.pin.off"]];
+  // v0.6.27: an OpenAI-style provider lists Chat Completions and no Interactions (that is the Gemini protocol's).
   assert.deepEqual(await endpointStates(), [
-    "responses:on:" + on, "decisions:auto:" + auto, "interactions:auto:" + auto, "files:off:" + off, "audioSpeech:auto:" + auto,
+    "chatCompletions:on:" + auto, "responses:on:" + on, "decisions:auto:" + auto, "files:off:" + off, "audioSpeech:auto:" + auto,
     "audioTranscriptions:auto:" + auto, "images:auto:" + auto, "embeddings:auto:" + auto, "models:on:" + auto,
-  ], "Every sub-endpoint shows what applies and what was pinned");
+  ], "Every sub-endpoint of the protocol shows what applies and what was pinned");
+  assert.equal(await endpointCellCount("interactions"), 0, "No Interactions row on an OpenAI-style provider");
   const endpointCell = (key: string) => endpoints.locator(".ep-cell[data-endpoint='" + key + "']");
+  // Two pins are set, so one button hands them all back.
+  await endpoints.getByRole("button", { name: zh["ep.reset"], exact: true }).waitFor();
   await endpointCell("responses").getByText(zh["ep.state.on"], { exact: true }).waitFor();
   await endpointCell("files").getByText(zh["ep.state.off"], { exact: true }).waitFor();
   await endpointCell("images").getByText(zh["ep.state.auto"], { exact: true }).waitFor();
@@ -436,7 +444,7 @@ async function verifyViewport(page: Page, width: number, height: number, browser
         chatCompletions: true, models: true, responses: true, decisions: false, interactions: null, files: false,
         audioSpeech: null, audioTranscriptions: null, images: null, embeddings: null,
       },
-      errors: { interactions: "Authentication or permission denied (HTTP 401)", files: UPSTREAM_TEXT },
+      errors: { embeddings: "Authentication or permission denied (HTTP 401)", files: UPSTREAM_TEXT },
     } });
   };
   await page.route(endpointProbe, answerEndpointProbe);
@@ -445,12 +453,27 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await page.unroute(endpointProbe, answerEndpointProbe);
   assert.deepEqual(probeMethods, ["POST "], "A probe is one request without a body");
   // The answers apply at once: the route that is missing shows as unsupported and pinned off.
-  assert.equal((await endpointStates())[1], "decisions:off:" + off, "A probe's answer shows without a reload");
-  await endpointCell("interactions").getByText(say(zh, "ep.err.auth", { status: 401 }), { exact: true }).waitFor();
+  assert.equal((await endpointStates())[2], "decisions:off:" + off, "A probe's answer shows without a reload");
+  await endpointCell("embeddings").getByText(say(zh, "ep.err.auth", { status: 401 }), { exact: true }).waitFor();
   await endpointCell("files").getByText(zh["ep.err.unknown"], { exact: true }).waitFor();
   assert.equal(await page.getByText(UPSTREAM_TEXT).count(), 0, "A reason the console does not know is never shown as it came");
   await endpoints.scrollIntoViewIfNeeded();
   await check("Models sub-endpoints probed", 4);
+  // Reset to Auto: one save with null for every pinned key and nothing else. The answer is given here, so the pins
+  // the fixture set stay for the next width.
+  const providerPut = (url: URL) => url.pathname === "/api/providers/opencode-go";
+  const resetBodies: unknown[] = [];
+  const answerReset = async (route: Route) => {
+    if (route.request().method() !== "PUT") return route.continue();
+    resetBodies.push(route.request().postDataJSON());
+    await route.fulfill({ json: { endpointCaps: {}, effectiveEndpointCaps: { chatCompletions: true, models: true, responses: null, decisions: null, interactions: null, files: null, audioSpeech: null, audioTranscriptions: null, images: null, embeddings: null } } });
+  };
+  await page.route(providerPut, answerReset);
+  await endpoints.getByRole("button", { name: zh["ep.reset"], exact: true }).click();
+  await endpoints.getByRole("button", { name: zh["ep.reset"], exact: true }).waitFor({ state: "detached" });
+  await page.unroute(providerPut, answerReset);
+  assert.deepEqual(resetBodies, [{ endpointCaps: { responses: null, files: null, decisions: null, models: null } }], "Reset sends null for each pinned key");
+  assert.deepEqual((await endpointStates()).map((state) => state.split(":")[2]), Array(9).fill(auto), "Every pin is Auto again");
 
   // Media settings: how a video reaches a model and the limits on generating media, in a drawer of their own.
   const mediaButton = main.getByRole("button", { name: zh["media.open"], exact: true });
@@ -532,6 +555,62 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await epToggle.click();
   await endpoints.waitFor({ state: "detached" });
   assert.equal(await epToggle.getAttribute("aria-expanded"), "false");
+
+  // v0.6.27 Track 3: the Gemini provider lists its own sub-endpoints only, and a row no live test reaches has no Test
+  // button (music and video are checked in the listing; realtime, moderation and Gemini speech have no test). The
+  // fixture's Gemini provider holds a music and a video model; four more are added to the service's answer here.
+  const EXTRA_GEMINI_MODELS = [
+    { modelId: "gemini-4-live", kind: "realtime" },
+    { modelId: "gemini-3.8-flash-tts", kind: "tts" },
+    { modelId: "omni-moderation-latest", kind: "moderation" },
+    { modelId: "gemini-3-pro-image", kind: "image", vision: true, capabilities: { interactions: true, multiTurnImage: true } },
+  ] as const;
+  type ProviderBody = { providers: Array<{ id: string; models: Array<Record<string, unknown> & { effective: Record<string, unknown> }> }> };
+  const withGeminiModels = await rewrite<ProviderBody>("/api/providers", (body) => ({
+    ...body,
+    providers: body.providers.map((provider) => provider.id !== MEDIA_PROVIDER ? provider : {
+      ...provider,
+      models: [...provider.models, ...EXTRA_GEMINI_MODELS.map((extra) => ({
+        ...provider.models[0]!, modelId: extra.modelId, displayName: "", lastProbedAt: null, lastProbeOk: null, cooldown: null, usage7d: null,
+        capabilities: "capabilities" in extra ? extra.capabilities : {},
+        effective: { ...provider.models[0]!.effective, kind: extra.kind, kindKnown: true, vision: "vision" in extra && extra.vision },
+      }))],
+    }),
+  }));
+  await visit(zh["nav.dashboard"]);
+  await visit(zh["nav.models"]);
+  const geminiCard = main.locator(".card").filter({ has: page.locator(".card-header .card-title").filter({ hasText: new RegExp("^" + MEDIA_PROVIDER + "$") }) });
+  async function checkGemini(lang: Record<string, string>, label: string) {
+    const rowOf = (id: string) => geminiCard.locator("tbody tr").filter({ hasText: id });
+    for (const id of [MUSIC_MODEL, VIDEO_MODEL, "gemini-4-live", "gemini-3.8-flash-tts", "omni-moderation-latest"]) {
+      await rowOf(id).first().waitFor();
+      assert.equal(await rowOf(id).getByRole("button", { name: say(lang, "probe.testNamed", { name: id }), exact: true }).count(), 0, id + " offers no Test button");
+      assert.equal(await rowOf(id).getByRole("button", { name: lang["probe.test"], exact: true }).count(), 0, id + " offers no Test button");
+    }
+    const imageRow = rowOf("gemini-3-pro-image");
+    await imageRow.getByRole("button", { name: say(lang, "probe.testNamed", { name: "gemini-3-pro-image" }), exact: true }).waitFor();
+    for (const key of ["slots.vision", "mtag.multiTurnImage", "mtag.interactions"]) await imageRow.locator(".model-tags").getByText(lang[key]!, { exact: true }).waitFor();
+    await rowOf("gemini-3.8-flash-tts").locator(".model-tags").getByText(lang["mtag.notWired"]!, { exact: true }).waitFor();
+    const toggle = geminiCard.getByRole("button", { name: lang["ep.toggle"], exact: true });
+    await toggle.click();
+    const panel = geminiCard.getByRole("group", { name: say(lang, "ep.title", { id: MEDIA_PROVIDER }), exact: true });
+    await panel.waitFor();
+    assert.deepEqual(await panel.locator(".ep-cell").evaluateAll((cells) => cells.map((cell) => (cell as HTMLElement).dataset.endpoint)),
+      ["interactions", "files", "images", "embeddings", "models"], "The Gemini protocol lists its own sub-endpoints only");
+    for (const key of ["ep.name.responses", "ep.name.decisions", "ep.name.chatCompletions"]) assert.equal(await panel.getByText(lang[key]!, { exact: true }).count(), 0, key + " is not shown on Gemini");
+    await panel.scrollIntoViewIfNeeded();
+    await check("Models Gemini rows and sub-endpoints (" + label + ")", 4);
+    await toggle.click();
+    await panel.waitFor({ state: "detached" });
+  }
+  await checkGemini(zh, "zh");
+  await setLanguage("en");
+  await checkGemini(en, "en");
+  await setLanguage("zh-CN");
+  await withGeminiModels();
+  await visit(zh["nav.dashboard"]);
+  await visit(zh["nav.models"]);
+  await geminiCard.locator("tbody tr").filter({ hasText: MUSIC_MODEL }).waitFor();
 
   // DU-91/98: the model drawer shows the stated kind, the price per million characters and the endpoint pasted into the address.
   await speechRow.getByRole("button", { name: zh["common.editNamed"].replace("{name}", SPEECH_MODEL), exact: true }).click();
@@ -1428,6 +1507,54 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await library.getByRole("cell", { name: zh["lang.zh"], exact: true }).waitFor();
   await library.getByRole("button", { name: zh["vpool.rotate"], exact: true }).scrollIntoViewIfNeeded();
   await check("Agent / Join verification question library", 2);
+  // v0.6.27 Track 3: the count field is a number input. Cleared, it says what it needs and both buttons wait; typed
+  // again, each button sends one request with that count, and nothing throws. The service's answers are given here
+  // (a newer one with what the request did, then an older one with the libraries only), so no question is written.
+  const countField = library.getByLabel(zh["vpool.count"], { exact: true });
+  const generateButton = library.getByRole("button", { name: zh["vpool.generate"], exact: true });
+  const rotateButton = library.getByRole("button", { name: zh["vpool.rotate"], exact: true });
+  await countField.fill("");
+  await library.getByText(say(zh, "vpool.countRange", { min: 1, max: 50 }), { exact: true }).waitFor();
+  assert.ok(await generateButton.isDisabled() && await rotateButton.isDisabled(), "A cleared count waits");
+  for (const typed of ["0", "51", "2.5"]) {
+    await countField.fill(typed);
+    assert.ok(await generateButton.isDisabled(), "A count of " + typed + " waits");
+  }
+  await countField.fill("");
+  await countField.pressSequentially("5");
+  assert.equal(await countField.inputValue(), "5");
+  let poolState = { locale: "zh-CN", size: 30, target: 30, modelReady: true, pausedUntil: 0 };
+  const poolPosts: unknown[] = [];
+  const poolPath = (url: URL) => url.pathname === "/api/verification/pool";
+  const answerPool = async (route: Route) => {
+    const request = route.request();
+    if (request.method() === "GET") return route.fulfill({ json: { libraries: [poolState] } });
+    const body = request.postDataJSON() as { action: "generate" | "rotate"; count: number };
+    poolPosts.push(body);
+    if (body.action === "generate") {
+      poolState = { ...poolState, target: poolState.target + body.count };
+      return route.fulfill({ json: { libraries: [poolState], addedTarget: body.count, size: poolState.size, target: poolState.target, pausedUntil: 0 } });
+    }
+    poolState = { ...poolState, size: poolState.size - body.count };
+    return route.fulfill({ json: { libraries: [poolState] } });
+  };
+  await page.route(poolPath, answerPool);
+  // The table shows the answered figures from the refresh on.
+  await library.getByRole("button", { name: zh["common.refresh"], exact: true }).click();
+  await library.getByRole("cell", { name: "30 / 30", exact: true }).waitFor();
+  await generateButton.click();
+  await page.locator(".toast").getByText(say(zh, "vpool.generatedTo", { added: 5, size: 30, target: 35 }), { exact: true }).waitFor();
+  await library.getByRole("cell", { name: "30 / 35", exact: true }).waitFor();
+  await closeToasts();
+  await rotateButton.click();
+  await page.locator(".toast").getByText(say(zh, "vpool.rotatedTo", { removed: 5, size: 25, target: 35 }), { exact: true }).waitFor();
+  await library.getByRole("cell", { name: "25 / 35", exact: true }).waitFor();
+  await closeToasts();
+  assert.deepEqual(poolPosts.map((body) => fields(body, "action", "count", "language")), [
+    { action: "generate", count: 5, language: "zh-CN" }, { action: "rotate", count: 5, language: "zh-CN" },
+  ], "Each button sends one request with the typed count");
+  await check("Agent / Question library after generate and rotate", 2);
+  await page.unroute(poolPath, answerPool);
   // Without a group as the scope the rules and the inspector say what to pick.
   await tab(zh["rbac.parts"], zh["rbac.part.rules"]);
   await visibleText(zh["rbac.rulesPick"]).waitFor();
@@ -1605,6 +1732,16 @@ async function verifyViewport(page: Page, width: number, height: number, browser
 
   // v0.6.4 runtime drawer: the retired plugin is on everywhere by default and was switched on in the group by the console.
   const runtimeTitle = (lang: Record<"prt.title", string>) => lang["prt.title"].replace("{name}", "Plugin " + RETIRED_PLUGIN_ID);
+  // v0.6.27 Track 3: enough conversations without a decision that the picker's menu is taller than the short card it
+  // sits in. The service's list gets eight more here, each with a two-line option (name and hint).
+  type ChatBody = { chats: Array<Record<string, unknown> & { scopeKey: string; chatId: string }> };
+  const PICK_TITLES = Array.from({ length: 8 }, (_, index) => "选择器验证会话 " + (index + 1) + " — Picker check " + "很长的会话名称".repeat(index % 3 + 1));
+  const withMoreChats = await rewrite<ChatBody>("/api/chats", (body) => ({
+    ...body,
+    chats: [...body.chats, ...PICK_TITLES.map((title, index) => ({
+      ...body.chats[0]!, scopeKey: "alpha:chat:" + (8100 + index), chatId: String(8100 + index), chatType: "group", title, isMember: true, lastMessageAt: Date.now() - index * 60_000,
+    }))],
+  }));
   await retiredPlugin.getByRole("button", { name: zh["inst.details"], exact: true }).click();
   const runtimeDrawer = page.getByRole("dialog", { name: runtimeTitle(zh), exact: true });
   await runtimeDrawer.getByText(zh["prt.where.everywhere"], { exact: true }).waitFor();
@@ -1614,6 +1751,81 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   // It is switched off: the figures of a running plugin are left out.
   assert.equal(await runtimeDrawer.getByText(zh["prt.run.title"], { exact: true }).count(), 0, "A stopped plugin shows no runtime figures");
   await check("Plugin runtime drawer");
+  // The conversation picker sits in the footer of a short card (overflow: hidden) in the drawer body (a scroller).
+  // Its open menu floats in the visible viewport: inside all four edges, at least 80 px tall, about 4 px from the
+  // trigger, and what is drawn at the first and the last visible option is that option, not the card over it.
+  const scopePicker = runtimeDrawer.getByRole("combobox", { name: zh["prt.where.pick"], exact: true });
+  await scopePicker.scrollIntoViewIfNeeded();
+  const drawerScroll = () => runtimeDrawer.locator(".drawer-body").evaluate((body) => ({ top: body.scrollTop, card: Math.round(body.querySelector(".prt-add")!.getBoundingClientRect().top) }));
+  async function menuGeometry() {
+    const listId = await scopePicker.getAttribute("aria-controls");
+    assert.ok(listId, "The open picker names its listbox");
+    const listbox = page.locator("#" + listId);
+    await listbox.waitFor({ state: "visible" });
+    // Two frames: the menu is placed after the options are in.
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    return listbox.evaluate((menu) => {
+      const box = menu.getBoundingClientRect();
+      const trigger = document.querySelector("[aria-controls='" + menu.id + "']")!.getBoundingClientRect();
+      const options = [...menu.querySelectorAll<HTMLElement>("[role=option]")];
+      const shown = options.filter((option) => {
+        const rect = option.getBoundingClientRect();
+        return rect.bottom > box.top + 2 && rect.top < box.bottom - 2;
+      });
+      const hit = (option: HTMLElement | undefined) => {
+        if (!option) return false;
+        const rect = option.getBoundingClientRect();
+        const x = rect.left + rect.width / 2;
+        const y = (Math.max(rect.top, box.top) + Math.min(rect.bottom, box.bottom)) / 2;
+        const element = document.elementFromPoint(x, y);
+        return Boolean(element && option.contains(element));
+      };
+      return {
+        top: Math.round(box.top), bottom: Math.round(box.bottom), left: Math.round(box.left), right: Math.round(box.right), height: Math.round(box.height),
+        innerWidth, innerHeight, options: options.length, shown: shown.length, side: menu.dataset.side ?? "",
+        gap: Math.round(menu.dataset.side === "above" ? trigger.top - box.bottom : box.top - trigger.bottom),
+        firstHit: hit(shown[0]), lastHit: hit(shown[shown.length - 1]), topLayer: menu.matches(":popover-open"),
+        scrolls: menu.scrollHeight > menu.clientHeight + 1,
+      };
+    });
+  }
+  const before = await drawerScroll();
+  await scopePicker.click();
+  const geometry = await menuGeometry();
+  const geometryProblems = [
+    geometry.top < 0 && "top " + geometry.top, geometry.left < 0 && "left " + geometry.left,
+    geometry.bottom > geometry.innerHeight && "bottom " + geometry.bottom + " > " + geometry.innerHeight,
+    geometry.right > geometry.innerWidth && "right " + geometry.right + " > " + geometry.innerWidth,
+    geometry.height <= 80 && "height " + geometry.height, geometry.options < 8 && "options " + geometry.options,
+    !geometry.firstHit && "first visible option is covered", !geometry.lastHit && "last visible option is covered",
+    !geometry.topLayer && "not in the top layer", Math.abs(geometry.gap - 4) > 1 && "gap " + geometry.gap,
+  ].filter(Boolean);
+  assert.deepEqual(geometryProblems, [], "Picker menu geometry at " + width + "×" + height + ": " + JSON.stringify(geometry));
+  await check("Plugin runtime drawer with the conversation picker open");
+  // Escape closes the menu only; the drawer stays.
+  await page.keyboard.press("Escape");
+  assert.equal(await scopePicker.getAttribute("aria-expanded"), "false", "Escape closes the menu");
+  assert.ok(await runtimeDrawer.isVisible(), "Escape on the menu leaves the drawer open");
+  // Open again, scroll the list to its end and pick the last conversation: the list scrolls, the drawer does not.
+  await scopePicker.click();
+  const reopened = await menuGeometry();
+  const lastTitle = PICK_TITLES.at(-1)!;
+  const listbox = page.locator("#" + await scopePicker.getAttribute("aria-controls"));
+  await listbox.evaluate((menu) => { menu.scrollTop = menu.scrollHeight; });
+  const lastHit = await listbox.getByRole("option", { name: new RegExp("^" + lastTitle) }).evaluate((option) => {
+    const rect = option.getBoundingClientRect();
+    const element = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    return Boolean(element && option.contains(element));
+  });
+  assert.ok(lastHit, "The last option, scrolled into the list, is what is drawn at its centre");
+  await listbox.getByRole("option", { name: new RegExp("^" + lastTitle) }).click();
+  await listbox.waitFor({ state: "hidden" });
+  await scopePicker.getByText(lastTitle, { exact: true }).waitFor();
+  assert.deepEqual(await drawerScroll(), before, "Picking from the menu never scrolls the drawer or moves its card");
+  assert.ok(await runtimeDrawer.getByRole("button", { name: zh["prt.where.addOff"], exact: true }).isEnabled(), "A picked conversation can be added");
+  selectMetrics.push(width + "×" + height + ": menu " + geometry.side + " " + geometry.left + "," + geometry.top + " " + (geometry.right - geometry.left) + "×" + geometry.height
+    + " in " + geometry.innerWidth + "×" + geometry.innerHeight + ", gap " + geometry.gap + "px, " + geometry.shown + "/" + geometry.options + " options visible, scrolls " + geometry.scrolls
+    + ", elementFromPoint first/last " + geometry.firstHit + "/" + geometry.lastHit + ", reopened " + reopened.side + " " + reopened.height + "px, last after scroll " + lastHit);
   if (width === 1440) {
     // The switch is saved at once: off, then on again.
     for (const next of ["false", "true"] as const) {
@@ -1627,6 +1839,7 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   }
   await runtimeDrawer.getByRole("button", { name: zh["common.done"], exact: true }).click();
   await runtimeDrawer.waitFor({ state: "detached" });
+  await withMoreChats();
   await withoutNewerVersion();
   // The running channel driver: how often it was mounted and what it adds; it has nothing to switch per conversation.
   await main.locator(".setting").filter({ hasText: "Plugin e2e-chan" }).getByRole("button", { name: zh["inst.details"], exact: true }).click();
@@ -1926,7 +2139,24 @@ async function verifyViewport(page: Page, width: number, height: number, browser
     await goalRow.waitFor({ state: "detached" });
     assert.equal(await page.locator(".toast").count(), 0, "A held delete shows no toast");
   }
+  // v0.6.27 Track 3: an interrupted image, music or video generation (`media_job`) is named, never shown raw. The
+  // fixture has a background task only; the list gets one media job here.
+  const MEDIA_JOB_TITLE = "生成一段背景音乐 — Generate a background track";
+  const withMediaJob = await rewrite<{ tasks: Array<Record<string, unknown>> }>("/api/background-tasks", (body) => ({
+    ...body,
+    tasks: [...body.tasks, { ...body.tasks[0], id: "e2eMediaJob0001", title: MEDIA_JOB_TITLE, kind: "media_job", status: "interrupted", steps: [], resultSummary: null, error: null }],
+  }));
   await tab(zh["auto.sections"], zh["auto.section.tasks"]);
+  const mediaJob = tableRows.filter({ hasText: MEDIA_JOB_TITLE });
+  await mediaJob.getByText(zh["task.kind.media_job"], { exact: true }).waitFor();
+  assert.equal(await main.getByText("media_job").count(), 0, "The raw kind never shows");
+  await check("Automation / Background tasks with a media job", 1);
+  await setLanguage("en");
+  await mediaJob.getByText(en["task.kind.media_job"], { exact: true }).waitFor();
+  assert.equal(await main.getByText("media_job").count(), 0, "The raw kind never shows (en)");
+  await check("Automation / Background tasks with a media job (en)", 1);
+  await setLanguage("zh-CN");
+  await withMediaJob();
   const task = tableRows.filter({ hasText: TASK_TITLE });
   await task.waitFor();
   await check("Automation / Background tasks", 1);
@@ -2287,6 +2517,7 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   if (narrow) assert.ok(tallies.scrollableTables > 0, "Narrow fixture must exercise horizontal table scrolling");
   console.log(size + ": 7 routes" + (narrow ? " via the navigation drawer" : "") + ", " + tallies.screens + " screen checks, "
     + tallies.tables + " table checks, " + tallies.scrollableTables + " horizontally scrollable table checks, 0 browser or layout errors");
+  for (const line of selectMetrics.splice(0)) console.log("  Select " + line);
 }
 
 const dataDir = mkdtempSync(join(tmpdir(), "tgseek-ui-e2e-"));
@@ -2304,6 +2535,12 @@ try {
           ...(width < 500 && { isMobile: true, hasTouch: true, deviceScaleFactor: 3 }),
         });
         try {
+          // A blocked style, script or image under the console's CSP is a browser error like any other.
+          await context.addInitScript(() => {
+            document.addEventListener("securitypolicyviolation", (event) => {
+              console.error("CSP violation: " + event.violatedDirective + " " + (event.blockedURI || "inline") + " at " + event.sourceFile + ":" + event.lineNumber);
+            });
+          });
           const page = await context.newPage();
           page.setDefaultTimeout(10_000);
           const errors: string[] = [];

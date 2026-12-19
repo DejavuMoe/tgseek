@@ -233,6 +233,20 @@ export function usagePurposeLabel(purpose: string): string {
   }
 }
 
+/**
+ * The kind of a stored task a restart may interrupt (`DURABLE_TASK_KINDS` in src/db/repo/durable-tasks.ts), never
+ * the raw value: an image, music or video generation (`media_job`) reads as "Media generation".
+ */
+export function durableTaskKindLabel(kind: string): string {
+  switch (kind) {
+    case "background": return t("task.kind.background");
+    case "sandbox_job": return t("task.kind.sandbox_job");
+    case "scheduled_job": return t("task.kind.scheduled_job");
+    case "media_job": return t("task.kind.media_job");
+    default: return t("task.kind.other");
+  }
+}
+
 /** Why an installed extension is no longer maintained, in plain words. */
 export function retirementText(retired: Retirement): string {
   if (retired.reason === "merged") return retired.replacedBy ? t("retired.merged", { id: retired.replacedBy }) : t("retired.mergedPlain");
