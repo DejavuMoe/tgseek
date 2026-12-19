@@ -2,7 +2,7 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `v0.6.28` released on `master`, schema `v16` (`tgseek.sqlite`, provider and model capabilities, probe history and media sessions). `@tgseek/sdk` and `create-tgseek-plugin` are at `2.8.0` (§4.1). The official plugins live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins); its `marketplace.json` lists their versions.
+> **Current baseline**: `v0.6.29` released on `master`, schema `v16` (`tgseek.sqlite`, provider and model capabilities, probe history and media sessions). `@tgseek/sdk` and `create-tgseek-plugin` are at `2.8.0` (§4.1). The official plugins live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins); its `marketplace.json` lists their versions.
 >
 > **Checks every release passes**: `pnpm run build:ui` · `pnpm run typecheck` · `pnpm test` · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run release:check` · in `plugins/`: `bun test` and `build-plugins.ts --check`.
 >
@@ -481,12 +481,21 @@ Released on 2026-12-20 against `v0.6.27`. Schema `v16` stays unchanged.
 - [x] Add guarded owner-only file management APIs with containment, symlink and no-clobber protections, ETag concurrency, operation locks and administrator audit records. Add multi-select move and confirmation-protected deletion with previews, while keeping the all-workspaces view read-only.
 - [x] Make the dotfile count a unified interactive toggle that works when every match is hidden, and provide accurate match and visibility counts. Add the `tmp/` status bar and retention setting to the Web Admin Console.
 
-### 2.8 `v0.6.29` — Unified Console Icon System & Motion Polish
+### 2.8 `v0.6.29` — Native Gemini TTS, OpenAI Image Edits, Task/Audit APIs & Lesson Ranking
+
+Released on 2026-12-20 against `v0.6.28`. Schema `v16` stays unchanged.
+
+- [x] Add native Gemini TTS with audio container validation, WAVE wrapping and character-based usage metering.
+- [x] Add native OpenAI image edits for reference images, consistent media credential redaction, and opt-in attached-image inputs for Lyria 3.5 music generation.
+- [x] Add redacted task projections, the read-only sandbox administrator audit API, and a bounded negative-feedback penalty to lesson ranking.
+- [x] Update official `channel-slack` to `2.2.4` and `channel-feishu` to `2.2.3`, and move the `plugins` pointer to `4d43f25`.
+
+### 2.9 `v0.6.30` — Unified Console Icon System & Motion Polish
 
 - [ ] Self-host the MIT-licensed `kubai-icons-static` icons. Render the layered SVGs as Svelte templates under the existing strict CSP, without `{@html}`.
 - [ ] Apply consistent, subtle hover animations across all console routes. Respect `prefers-reduced-motion` and keep keyboard focus visible without motion.
 
-### 2.9 `v0.7.0+` — Durable Turns, Proactive Feed, Routines & Guarded Write Connectors
+### 2.10 `v0.7.0+` — Durable Turns, Proactive Feed, Routines & Guarded Write Connectors
 
 The direction in §2.1 remains open. Resume suspended work after a restart or approval, let people set the urgency of proactive updates, and bring scheduled and event-driven work together as routines. Write connectors depend on explicit approval and a fresh permission check. Plugin HTTP access stays read-only until that work lands.
 

@@ -6,6 +6,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.6.29] - 2026-12-20
+
+Native Gemini TTS, OpenAI image editing, Lyria 3.5 image inputs, task and sandbox audit APIs, and lesson ranking are complete. Schema `v16` stays unchanged, and `@tgseek/sdk` and `create-tgseek-plugin` stay at `2.8.0`.
+
+### Added
+
+- **Native Gemini TTS.** `MultimodalClient` now supports Google Gemini TTS through `generateContent` with `responseModalities: ["AUDIO"]`, prebuilt voice mapping, pure-TypeScript RIFF/WAVE header wrapping for `audio/L16` PCM, containerized audio magic-byte validation, and character-based usage metering.
+- **OpenAI image editing.** Native OpenAI `/v1/images/edits` multipart requests are used when reference images are supplied to `gpt-image-1` or `gpt-image-2`, while pure text-to-image requests continue to use `/v1/images/generations`. Outbound prompt, lyrics and speech credentials are consistently redacted across all native OpenAI and Gemini media paths.
+- **Lyria 3.5 image inputs.** `media_generate_music` can opt in to attached reference images for `lyria-3.5` and `lyria-3-*`. It refuses cleanly before fetching when the model is `lyria-4` or when no images are attached.
+- **Tasks API projections.** `GET /api/tasks` and `GET /api/background-tasks` now expose narrow redacted task projections, including `kind: "background"` and active or recent `media_job` rows from `durable_tasks` with `steps: []`.
+- **Sandbox administrator audit API.** Authenticated read-only `GET /api/sandbox/files/audit` returns bounded, `O_NOFOLLOW`-guarded allowlisted entries from `.sandbox-admin-audit.jsonl` without exposing raw paths or file contents.
+- **Lesson ranking.** `LessonStore` applies a bounded ranking penalty to lessons whose net feedback is negative, when `correctedCount > praisedCount`.
+- **Official plugins.** At `4d43f25`, `channel-slack 2.2.4` adds `assistant.threads.setStatus` instance and per-thread backoff, clears status after reply or edit, and documents the `assistant:write` scope. `channel-feishu 2.2.3` aligns Chinese audio and video wording.
+
+### Configuration Changes
+
+- `compose.yaml` has no changes.
+- `.env.example` pins the new image.
+
+```diff
+-TGSEEK_VERSION=v0.6.28
++TGSEEK_VERSION=v0.6.29
+```
 ## [v0.6.28] - 2026-12-20
 
 The sandbox file manager overhaul is complete. Schema `v16` stays unchanged, and `@tgseek/sdk` and `create-tgseek-plugin` stay at `2.8.0`.

@@ -6,6 +6,29 @@
 
 ## [Unreleased]
 
+## [v0.6.29] - 2026-12-20
+
+原生 Gemini TTS、OpenAI 图像编辑、Lyria 3.5 图像输入、任务与沙箱审计 API，以及经验排序已经完成。数据库结构保持 `v16` 不变，`@tgseek/sdk` 和 `create-tgseek-plugin` 保持 `2.8.0`。
+
+### 新增
+
+- **原生 Gemini TTS。** `MultimodalClient` 通过 `generateContent` 和 `responseModalities: ["AUDIO"]` 支持 Google Gemini TTS，加入预置音色映射、纯 TypeScript 的 `audio/L16` PCM RIFF/WAVE 头封装、容器化音频魔数校验，以及按字符计量用量。
+- **OpenAI 图像编辑。** 为 `gpt-image-1` 或 `gpt-image-2` 提供参考图时，原生 OpenAI 请求使用 `/v1/images/edits` multipart；纯文字生成图像继续使用 `/v1/images/generations`。所有原生 OpenAI 和 Gemini 媒体路径统一脱敏外发的提示词、歌词和语音凭据。
+- **Lyria 3.5 图像输入。** `media_generate_music` 可以选择使用附加的参考图，支持 `lyria-3.5` 和 `lyria-3-*`。模型为 `lyria-4` 或没有附加图像时，会在获取图像前干净地拒绝。
+- **任务 API 投影。** `GET /api/tasks` 和 `GET /api/background-tasks` 现在提供窄化且脱敏的任务投影，包括 `kind: "background"`，以及来自 `durable_tasks` 的活动或近期 `media_job` 行，且 `steps: []`。
+- **沙箱管理员审计 API。** 经过认证的只读 `GET /api/sandbox/files/audit` 从 `.sandbox-admin-audit.jsonl` 返回有界、受 `O_NOFOLLOW` 保护的允许列表条目，不暴露原始路径或文件内容。
+- **经验排序。** 当经验的净反馈为负，即 `correctedCount > praisedCount` 时，`LessonStore` 会对其排序应用有界惩罚。
+- **官方插件。** 在 `4d43f25` 中，`channel-slack 2.2.4` 增加 `assistant.threads.setStatus`，支持实例级和线程级退避，在回复或编辑后清除状态，并补充 `assistant:write` 权限说明。`channel-feishu 2.2.3` 统一中文音频和视频措辞。
+
+### 配置变更
+
+- `compose.yaml` 无变更。
+- `.env.example` 固定到新的镜像版本。
+
+```diff
+-TGSEEK_VERSION=v0.6.28
++TGSEEK_VERSION=v0.6.29
+```
 ## [v0.6.28] - 2026-12-20
 
 沙盒文件管理器改造已完成。数据库结构沿用 `v16`，`@tgseek/sdk` 和 `create-tgseek-plugin` 仍为 `2.8.0`。
