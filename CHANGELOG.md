@@ -6,6 +6,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.6.24] - 2026-12-19
+
+Phase 1 of provider management keeps schema `v15` and SDK `2.7.0`. Existing installations need no migration.
+
+### Added
+
+- **Model discovery and management.** The catalog distinguishes ten model kinds, groups dated snapshots and follows Gemini and Anthropic pagination. Discovery now covers up to five pages and 2,000 models, up from 200. `UpstreamPicker` lets you search, filter by kind, collapse snapshots, import a selection and review saved models missing from the listing before removing them. `ModelDrawer` lets you override detected capabilities.
+- **Batch health checks (decision 2A).** Only chat, embedding and decision models receive live requests by default. Media checks use the listing unless you opt into supported billable tests. Models in use by a slot or its backups survive batch removal.
+- **OpenAI Decisions API.** The optional `decision` slot routes first-post spam review, profile inspection, self-service promise checks and memory write decisions through `DecisionClient` (`POST /v1/decisions`). It respects per-model protocol and base URL overrides. An unavailable endpoint can fall back to structured output. A live probe reports the endpoint failure directly.
+- **Official marketplace.** The `plugins/` revision advances from `d772740` to `a0c0bd9`, adding `edge-tts` 1.0.0 and updating `channel-weixin` to 2.1.1 to preserve the cursor across idle polls.
+
+### Fixed
+
+- Calls can override the slot temperature, including with zero, where the model permits sampling. Speech synthesis forwards valid `speed` values to `audio/speech`.
+
+### Configuration Changes
+
+- `compose.yaml` has no changes.
+- `.env.example` pins the new image. For pinned deployments, update `TGSEEK_VERSION` in `.env` before pulling the image and recreating the container.
+
+```diff
+-TGSEEK_VERSION=v0.6.23
++TGSEEK_VERSION=v0.6.24
+```
+
 ## [v0.6.23] - 2026-12-19
 
 Four batches, each with an independent review and regression tests: member network by destination (V23-1), named skills in scheduled jobs and goals with pending approvals in the console (V23-2), `@tgseek/sdk` `2.7.0` with guarded WebSockets for media providers (V23-3) and the console controls for all of it (V23-4). No migration: the schema stays `v15`.

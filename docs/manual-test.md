@@ -42,8 +42,8 @@ Run this checklist on a VPS after deploying `v0.6.x`. Quoted phrases (*"…"*) a
 | 1.1 | `docker compose up -d`, then `docker compose logs tgseek` | `tgseek starting`, `generated master key file`, one `ADMIN_AUTH_TOKEN: <token>` banner, `database ready` (`schemaTo: 15`), `web admin listening`, `tgseek ready` with `"channels":0` and `"providers":0`. No JSON line contains the token. |
 | 1.2 ⚠️ | `docker compose exec tgseek id`; `docker inspect -f '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}}' tgseek` | `uid=10001(tgseek) gid=10001(tgseek)`; `true [ALL] [no-new-privileges:true]`. |
 | 1.3 ⚠️ | `ls -l ./data` | `tgseek.sqlite` and `.secret_key` (`-rw-------`, 64 hex characters), owned by `10001`. |
-| 1.4 | `curl -s http://127.0.0.1:8787/api/healthz`; `docker inspect -f '{{.State.Health.Status}}' tgseek` | `{"ok":true,"version":"v0.6.23","setupRequired":true}`; `healthy` after the start period. |
-| 1.5 | `docker compose exec tgseek bun run /app/dist/index.js --version` | `v0.6.23 (<commit>)`. |
+| 1.4 | `curl -s http://127.0.0.1:8787/api/healthz`; `docker inspect -f '{{.State.Health.Status}}' tgseek` | `{"ok":true,"version":"v0.6.24","setupRequired":true}`; `healthy` after the start period. |
+| 1.5 | `docker compose exec tgseek bun run /app/dist/index.js --version` | `v0.6.24 (<commit>)`. |
 
 ---
 
@@ -75,6 +75,10 @@ Run this checklist on a VPS after deploying `v0.6.x`. Quoted phrases (*"…"*) a
 | 3.5 | **Models**: assign the optional slots `stt` (e.g. `whisper-1`), `tts`, `image` and `embedding` models of a provider that offers them, press **Test** on each | Every slot reports success; a slot you leave empty changes nothing. Clearing a slot removes the tools and behaviour that depend on it. |
 | 3.6 | With `stt` set, send the bot a voice note in a private chat | The bot answers what was said (the transcript is part of the turn, not stored as a file). Without `stt` the voice note is ignored. |
 | 3.7 | With `image` / `tts` set, ask *"Draw a blue circle"* and *"Say hello as a voice message"* | An image and a voice message arrive in the chat (on a channel that supports them); with the slot unset the model does not offer the tool. |
+| 3.8 | Use a test provider listing over 200 models across pages, all ten kinds and dated snapshots. Search for a late entry, filter by kind, expand a family, select several rows and import. Override vision and tool support in the model drawer and reload. | Later pages are searchable. Snapshots fold under their family. Only the selection is saved by `POST /api/providers/<id>/models/batch`. The overrides survive reload. |
+| 3.9 | Remove an entry from a short mock listing and refresh. Select the missing entry plus a slot's primary and backup models for batch removal. | The missing entry stays saved until confirmation. `DELETE /api/providers/<id>/models/batch` removes the unused entry and returns both protected models in `skippedInUse`. |
+| 3.10 | Run `POST /api/providers/<id>/models/probe-batch` against all ten kinds on a mock provider. Inspect requests, then repeat with `includeExpensive` enabled. | Only chat, embedding and decision run live by default. Image, STT and TTS join on opt-in. Music and video stay presence-only. Realtime and moderation report `unsupported`. |
+| 3.11 | Assign the optional `decision` slot, test it and trigger a profile check. Have the mock return 404 for `POST /v1/decisions`, repeat and clear the slot. | The live test sends one predicate and reports a missing endpoint as failure. Runtime classification can fall back to structured output. Clearing the slot restores the previous checks. |
 
 ---
 

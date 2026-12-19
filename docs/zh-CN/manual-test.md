@@ -42,8 +42,8 @@
 | 1.1 | `docker compose up -d`，然后 `docker compose logs tgseek` | `tgseek starting`、`generated master key file`、一条 `ADMIN_AUTH_TOKEN: <token>` 横幅、`database ready`（`schemaTo: 15`）、`web admin listening`、带 `"channels":0` 和 `"providers":0` 的 `tgseek ready`。没有任何 JSON 行包含令牌。 |
 | 1.2 ⚠️ | `docker compose exec tgseek id`；`docker inspect -f '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}}' tgseek` | `uid=10001(tgseek) gid=10001(tgseek)`；`true [ALL] [no-new-privileges:true]`。 |
 | 1.3 ⚠️ | `ls -l ./data` | `tgseek.sqlite` 和 `.secret_key`（`-rw-------`，64 个十六进制字符），属主 `10001`。 |
-| 1.4 | `curl -s http://127.0.0.1:8787/api/healthz`；`docker inspect -f '{{.State.Health.Status}}' tgseek` | `{"ok":true,"version":"v0.6.23","setupRequired":true}`；启动宽限期后为 `healthy`。 |
-| 1.5 | `docker compose exec tgseek bun run /app/dist/index.js --version` | `v0.6.23 (<commit>)`。 |
+| 1.4 | `curl -s http://127.0.0.1:8787/api/healthz`；`docker inspect -f '{{.State.Health.Status}}' tgseek` | `{"ok":true,"version":"v0.6.24","setupRequired":true}`；启动宽限期后为 `healthy`。 |
+| 1.5 | `docker compose exec tgseek bun run /app/dist/index.js --version` | `v0.6.24 (<commit>)`。 |
 
 ---
 
@@ -75,6 +75,10 @@
 | 3.5 | **模型**：为提供这些能力的服务商分配可选的 `stt`（如 `whisper-1`）、`tts`、`image`、`embedding` 模型，逐个点击**测试** | 每个槽位都报告成功；留空的槽位不改变任何行为。清除槽位后，依赖它的工具和功能随之消失。 |
 | 3.6 | 配置 `stt` 后，在私聊中给机器人发一条语音 | 机器人回答语音里说的内容（转写文字只作为本轮对话的一部分，不会保存成文件）。没有 `stt` 时语音被忽略。 |
 | 3.7 | 配置 `image` / `tts` 后，说 *"画一个蓝色的圆"* 和 *"用语音消息跟我问好"* | 聊天中收到图片和语音消息（通道需要支持）；槽位未配置时，模型看不到对应工具。 |
+| 3.8 | 准备分页列出超过 200 个模型、覆盖十种类型且有日期快照的测试服务商。搜索后几页的模型，按类型筛选，展开系列，多选导入。在模型抽屉中手动修改视觉和工具调用能力后刷新。 | 能搜到后续页的模型。快照可按系列折叠。`POST /api/providers/<id>/models/batch` 只保存所选项。刷新后仍保留手动设置。 |
+| 3.9 | 从较短的模拟列表中移除一项并刷新。选择缺失项和槽位的主模型、备用模型，批量移除。 | 确认前仍保留缺失项。`DELETE /api/providers/<id>/models/batch` 删除未使用项，并在 `skippedInUse` 中返回两个受保护的模型。 |
+| 3.10 | 在模拟服务商上用 `POST /api/providers/<id>/models/probe-batch` 检查十种类型。查看请求，再开启 `includeExpensive` 重试。 | 默认仅实测对话、嵌入和决策模型。开启后增加图片、转写和语音合成。音乐和视频始终只查列表。实时和审核类型返回 `unsupported`。 |
+| 3.11 | 配置可选的 `decision` 槽位，测试后触发资料检查。让模拟服务商对 `POST /v1/decisions` 返回 404，重复检查并清空槽位。 | 实测发送一道判断题，端点缺失时报告失败。运行时分类可退回结构化输出。清空槽位后恢复原有检查。 |
 
 ---
 
