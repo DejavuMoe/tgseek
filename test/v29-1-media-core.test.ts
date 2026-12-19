@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { SLOT_DEFAULTS } from "../src/config";
 import { MultimodalClient } from "../src/llm/multimodal";
 import { LlmRegistry } from "../src/llm/registry";
+import { registerSecret } from "../src/logger";
 import { mediaGenerateMusic } from "../src/tools/media";
 import { ToolError } from "../src/tools/types";
 import { freshRepos, silentLog } from "./helpers";
@@ -106,6 +107,24 @@ test("OpenAI reference images use images/edits and preserve legacy response_form
   expect((seen[1]!.body as FormData).get("response_format")).toBe("b64_json");
   await multimodal.generateImage("plain");
   expect(seen[2]!.path).toBe("/v1/images/generations");
+});
+
+test("media request bodies redact registered credentials across image generations, edits and Gemini TTS", async () => {
+  const credential = "sk-proj-123456789012";
+  registerSecret(credential);
+  const { seen, baseUrl } = server((_request, _body, path) => path.endsWith("generateContent")
+    ? Response.json({ candidates: [{ content: { parts: [{ inlineData: { mimeType: "audio/mpeg", data: Buffer.from("ID3audio").toString("base64") } }] } }] })
+    : Response.json({ data: [{ b64_json: PNG.toString("base64") }] }));
+  const image = { mimeType: "image/png", base64: PNG.toString("base64") };
+  const openai = client(baseUrl, "openai", "image", "gpt-image-2");
+  await openai.multimodal.generateImage(credential);
+  await openai.multimodal.generateImage(credential, { referenceImages: [image] });
+  const gemini = client(baseUrl, "gemini", "tts", "gemini-3.8-flash-tts");
+  await gemini.multimodal.synthesize(credential);
+  expect((seen[0]!.body as { prompt: string }).prompt).not.toContain(credential);
+  expect((seen[1]!.body as FormData).get("prompt")).not.toContain(credential);
+  const tts = seen[2]!.body as { contents: { parts: { text: string }[] }[] };
+  expect(tts.contents[0]!.parts[0]!.text).not.toContain(credential);
 });
 
 test("OpenAI rejects malformed or oversized reference images before fetch", async () => {
