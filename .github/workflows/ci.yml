@@ -37,7 +37,15 @@ jobs:
           version: ${{ env.MISE_VERSION }}
       - run: pnpm install --frozen-lockfile
       - name: Install headless Chromium
-        run: pnpm exec playwright install --with-deps chromium --only-shell
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
+          for attempt in 1 2; do
+            if pnpm exec playwright install --with-deps chromium --only-shell; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 1 ]; then sleep 5; fi
+          done
+          exit 1
       - name: Build Web Admin and run browser E2E
         run: pnpm run test:ui-e2e
       - run: pnpm run typecheck
