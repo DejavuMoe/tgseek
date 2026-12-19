@@ -256,6 +256,8 @@ export interface ReadOnlyHttpClientOptions {
   lookup?: LookupFn;
   /** Address policy; tests may relax it to reach a local server. */
   isAllowedIp?: (ip: string) => boolean;
+  /** Connect to the checked address while retaining the original host. Defaults on with the real fetch implementation. */
+  pin?: boolean;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
   /** Default response cap in bytes (4 MB). */
@@ -379,6 +381,7 @@ export async function waitForConnector<T>(signal: AbortSignal, start: () => Prom
 export class ReadOnlyHttpClient {
   readonly #lookup: LookupFn;
   readonly #isAllowedIp: (ip: string) => boolean;
+  readonly #pin: boolean;
   readonly #fetchImpl: typeof fetch;
   readonly #timeoutMs: number;
   readonly #maxBytes: number;
@@ -392,6 +395,7 @@ export class ReadOnlyHttpClient {
   constructor(opts: ReadOnlyHttpClientOptions = {}) {
     this.#lookup = opts.lookup ?? systemLookup;
     this.#isAllowedIp = opts.isAllowedIp ?? isPublicIp;
+    this.#pin = opts.pin ?? opts.fetchImpl === undefined;
     this.#fetchImpl = opts.fetchImpl ?? fetch;
     this.#timeoutMs = opts.timeoutMs ?? CONNECTOR_TIMEOUT_MS;
     this.#maxBytes = opts.maxBytes ?? CONNECTOR_MAX_BYTES;
@@ -608,17 +612,18 @@ export class ReadOnlyHttpClient {
       }
       const literal = url.hostname.replace(/^\[|\]$/g, "");
       const address = checkedAddress ?? (isIP(literal) ? literal : undefined);
-      const target = direct && address ? pinCheckedAddress(url, address) : url;
+      const pin = direct && this.#pin;
+      const target = pin && address ? pinCheckedAddress(url, address) : url;
       let res: Response;
       try {
         res = await this.#fetchImpl(target, {
           method,
           redirect: "manual",
           signal: abort,
-          headers: direct && address ? { ...headers, host: url.host } : headers,
+          headers: pin && address ? { ...headers, host: url.host } : headers,
           ...(method === "POST" && req.body !== undefined ? { body: req.body } : {}),
           ...(egress.proxy ? { proxy: egress.proxy } : {}),
-          ...(direct && address ? { tls: { serverName: url.hostname } } : {}),
+          ...(pin && address ? { tls: { serverName: url.hostname } } : {}),
         });
       } catch (err) {
         if (abort.aborted) throw new ConnectorError(msg("net.request.canceledHost", { host: url.host }));

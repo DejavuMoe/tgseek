@@ -340,7 +340,7 @@ const FAIL_CLOSED_RUNTIME_SETTINGS: RuntimeSettingsValues = {
   ...DEFAULT_RUNTIME_SETTINGS,
   webDirectAccess: "none",
   webProxy: null,
-  proxyRouting: { ...DEFAULT_RUNTIME_SETTINGS.proxyRouting, webAndPlugins: "proxy", sandbox: "proxy" },
+  proxyRouting: { ...DEFAULT_RUNTIME_SETTINGS.proxyRouting, webAndPlugins: "proxy", sandbox: "proxy", llm: "proxy", channelsDefault: "proxy" },
 };
 
 export class RuntimeSettingsError extends LocalizedError {

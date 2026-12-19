@@ -18,6 +18,7 @@ describe("v0.6.36 infrastructure security", () => {
     const http = new ReadOnlyHttpClient({
       lookup: async (host) => host === "rebind.example" ? ["203.0.113.10"] : [],
       isAllowedIp: () => true,
+      pin: true,
       fetchImpl: (async (url: URL, init: TestFetchInit) => {
         seen.push({ url: url.toString(), host: new Headers(init.headers).get("host"), serverName: init.tls?.serverName });
         return Response.json({ ok: true });
@@ -37,6 +38,7 @@ describe("v0.6.36 infrastructure security", () => {
     const http = new ReadOnlyHttpClient({
       lookup: async (host) => addresses[host] ?? [],
       isAllowedIp: () => true,
+      pin: true,
       fetchImpl: (async (url: URL) => {
         seen.push(url.toString());
         return url.hostname === "93.184.216.34"
@@ -50,6 +52,7 @@ describe("v0.6.36 infrastructure security", () => {
     addresses["b.example"] = ["127.0.0.1"];
     const rejected = new ReadOnlyHttpClient({
       lookup: async (host) => addresses[host] ?? [],
+      pin: true,
       fetchImpl: (async () => new Response(null, { status: 302, headers: { location: "https://b.example/final" } })) as unknown as typeof fetch,
     });
     await expect(rejected.requestJson({ url: "https://a.example/" })).rejects.toBeInstanceOf(BlockedUrlError);
@@ -60,6 +63,7 @@ describe("v0.6.36 infrastructure security", () => {
     const http = new ReadOnlyHttpClient({
       lookup: async () => ["2001:4860:4860::8888"],
       isAllowedIp: () => true,
+      pin: true,
       fetchImpl: (async (url: URL, init: TestFetchInit) => {
         seen.push({ url: url.toString(), host: new Headers(init.headers).get("host"), serverName: init.tls?.serverName });
         return Response.json({ ok: true });
@@ -69,6 +73,36 @@ describe("v0.6.36 infrastructure security", () => {
     expect(seen).toEqual([{ url: "https://[2001:4860:4860::8888]:8443/final", host: "v6.example:8443", serverName: "v6.example" }]);
   });
 
+  test("defaults pinning on for the real fetch and off for injected mocks", async () => {
+    const logicalUrls: string[] = [];
+    const mock = new ReadOnlyHttpClient({
+      lookup: async () => ["203.0.113.10"],
+      isAllowedIp: () => true,
+      fetchImpl: (async (url: URL) => {
+        logicalUrls.push(url.toString());
+        return Response.json({ ok: true });
+      }) as unknown as typeof fetch,
+    });
+    await mock.requestJson({ url: "https://rebind.example/mock" });
+    expect(logicalUrls).toEqual(["https://rebind.example/mock"]);
+
+    let host = "";
+    using server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch(request) {
+        host = request.headers.get("host") ?? "";
+        return Response.json({ ok: true });
+      },
+    });
+    const real = new ReadOnlyHttpClient({
+      lookup: async () => ["127.0.0.1"],
+      isAllowedIp: () => true,
+    });
+    await expect(real.requestJson({ url: `http://default-pin.example:${server.port}/real` })).resolves.toMatchObject({ data: { ok: true } });
+    expect(host).toBe(`default-pin.example:${server.port}`);
+  });
+
   test("keeps absent settings at defaults and fails closed for corrupt persisted settings", async () => {
     const fresh = freshRepos();
     closers.push(() => fresh.db.close());
@@ -76,11 +110,11 @@ describe("v0.6.36 infrastructure security", () => {
 
     fresh.settings.set(RUNTIME_SETTINGS_KEY, "{\"webDirectAccess\":\"all\"");
     const settings = new RuntimeSettings(fresh.settings);
-    expect(settings.values).toMatchObject({ webDirectAccess: "none", webProxy: null, proxyRouting: { webAndPlugins: "proxy", sandbox: "proxy" } });
+    expect(settings.values).toMatchObject({ webDirectAccess: "none", webProxy: null, proxyRouting: { webAndPlugins: "proxy", sandbox: "proxy", llm: "proxy", channelsDefault: "proxy" } });
     const router = new ProxyRouter({ settings, log: silentLog });
     await router.start();
     closers.push(() => router.stop());
-    expect(router.route("webAndPlugins").unavailable).toBe(true);
+    for (const domain of ["webAndPlugins", "sandbox", "llm", "channelsDefault"] as const) expect(router.route(domain).unavailable).toBe(true);
   });
 
   test("fails closed for schema-invalid settings and recovers after a valid update", async () => {
@@ -88,17 +122,18 @@ describe("v0.6.36 infrastructure security", () => {
     closers.push(() => repos.db.close());
     repos.settings.set(RUNTIME_SETTINGS_KEY, JSON.stringify({ proxyRouting: { webAndPlugins: "sometimes" } }));
     const settings = new RuntimeSettings(repos.settings);
-    expect(settings.values).toMatchObject({ webDirectAccess: "none", proxyRouting: { webAndPlugins: "proxy", sandbox: "proxy" } });
+    expect(settings.values).toMatchObject({ webDirectAccess: "none", proxyRouting: { webAndPlugins: "proxy", sandbox: "proxy", llm: "proxy", channelsDefault: "proxy" } });
     const router = new ProxyRouter({ settings, log: silentLog });
     await router.start();
     closers.push(() => router.stop());
-    expect(router.route("webAndPlugins").unavailable).toBe(true);
+    for (const domain of ["webAndPlugins", "sandbox", "llm", "channelsDefault"] as const) expect(router.route(domain).unavailable).toBe(true);
 
     settings.update({
       webDirectAccess: "owner",
-      proxyRouting: { ...settings.values.proxyRouting, webAndPlugins: "inherit", sandbox: "inherit" },
+      proxyRouting: { ...settings.values.proxyRouting, webAndPlugins: "inherit", sandbox: "inherit", llm: "inherit", channelsDefault: "inherit" },
     });
     await router.settled();
     expect(router.route("webAndPlugins")).toEqual({ remoteDns: false, unavailable: false, directAccess: "owner" });
+    for (const domain of ["sandbox", "llm", "channelsDefault"] as const) expect(router.route(domain).unavailable).toBe(false);
   });
 });
