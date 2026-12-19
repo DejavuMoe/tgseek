@@ -153,6 +153,10 @@ window.addEventListener("pagehide", () => { void flushRemovals(); });
 
 export interface ConfirmRequest {
   title: string; body?: string; confirmLabel?: string; danger?: boolean;
+  /** Names the request acts on (paths, ids), shown as a list under the body. */
+  items?: readonly string[];
+  /** A warning under the list, e.g. that folders go with everything in them. */
+  note?: string;
   resolve: (ok: boolean) => void;
 }
 /**

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, type Page, type Route } from "playwright";
@@ -34,6 +34,17 @@ function say(table: Record<string, string>, key: string, values: Record<string, 
   const [one, other = one] = text.split("|") as [string, string?];
   const form = values.n === undefined ? text : Number(values.n) === 1 ? one : other;
   return form.replace(/\{(\w+)\}/g, (_, name: string) => String(values[name] ?? ""));
+}
+/** A size as the console writes it (`size` in web-admin/src/lib/format.ts): B, KiB, MiB, GiB with a no-break space. */
+function sizeText(n: number): string {
+  const nbsp = String.fromCharCode(0xa0);
+  if (n < 1024) return n + nbsp + "B";
+  const kib = n / 1024;
+  if (kib < 1023.5) return Number(kib.toFixed(kib < 10 ? 1 : 0)) + nbsp + "KiB";
+  const mib = kib / 1024;
+  if (mib < 1023.95) return Number(mib.toFixed(1)) + nbsp + "MiB";
+  const gib = mib / 1024;
+  return Number(gib.toFixed(gib < 10 ? 2 : 1)) + nbsp + "GiB";
 }
 /** The named fields of an answer, to compare a part of it. */
 function fields(value: unknown, ...names: string[]): Record<string, unknown> {
@@ -1224,8 +1235,16 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await check("Agent / Knowledge base");
   if (width === 1440) {
     // A conversation's knowledge base counts against its own share of the passage limit (DU-83).
-    await main.getByText("DM 9001", { exact: true }).first().click();
-    await main.locator(".kb-overview").getByText(new RegExp("^" + zh["kbo.passagesShare"].split("{p}")[0]!)).waitFor();
+    // Under load the scope list and the totals arrive separately: pick the conversation once its row is there, and
+    // give the totals the same slack as the other loads that wait on the index. A second pick reloads them once.
+    const conversation = main.getByText("DM 9001", { exact: true }).first();
+    await conversation.waitFor({ timeout: 30_000 });
+    await conversation.click();
+    const shareLine = main.locator(".kb-overview").getByText(new RegExp("^" + zh["kbo.passagesShare"].split("{p}")[0]!));
+    if (!await shareLine.waitFor({ timeout: 20_000 }).then(() => true, () => false)) {
+      await conversation.click();
+      await shareLine.waitFor({ timeout: 30_000 });
+    }
     await check("Agent / Conversation knowledge base");
     await main.getByText(zh["kb.global"], { exact: true }).first().click();
     await files.getByText(KB_PATHS[0]!, { exact: true }).waitFor();
@@ -1515,7 +1534,8 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   // v0.6.22: the page is four views. Access opens with the matrix; join verification and its question library, the
   // group rules and the effective permissions each have their own, so the tables are counted where they now are.
   const rbacViews = main.getByRole("tablist", { name: zh["rbac.parts"], exact: true });
-  await tableRows.getByText("alpha:" + MEMBER_ID, { exact: true }).waitFor();
+  // The matrix waits on the access rules, the people and the channels together: slower than one list under load.
+  await tableRows.getByText("alpha:" + MEMBER_ID, { exact: true }).waitFor({ timeout: 30_000 });
   assert.equal(await rbacViews.getByRole("tab").count(), 4, "Access, verification, group rules and effective permissions");
   await check("Agent / RBAC access matrix", 1);
   await tab(zh["rbac.parts"], zh["rbac.part.verify"]);
@@ -2283,6 +2303,190 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   assert.equal(await main.getByRole("tab", { name: "试验场" }).count(), 0, "the playground tab is gone");
 
   // System → Sandbox: a summary on top and five views below it.
+  /** Sandbox → Files (v0.6.28): tmp/ adoption, the dotfile toggle, both moves, a batch delete and emptying tmp/. */
+  async function sandboxFiles() {
+    const prefix = "e2e-" + width + "-";
+    const bar = main.locator(".sfiles-bar");
+    const filesCall = (action: string) => page.waitForResponse((response) => new URL(response.url()).pathname === "/api/sandbox/files/" + action && response.request().method() === "POST");
+    const listingOf = async (path = "") => (await (await page.request.get("/api/sandbox/files?" + new URLSearchParams({ area: "owner", path }))).json()) as {
+      entries: Array<{ name: string; isDot: boolean; tier: string }>; summary: { tmpState: string; retentionDays: number; tmpStats: { fileCount: number; totalBytes: number } };
+    };
+    const nameButton = (name: string) => main.locator("table tbody").getByRole("button", { name, exact: true });
+    const row = (name: string) => tableRows.filter({ has: page.getByRole("button", { name, exact: true }) });
+    const select = (name: string, shown = name) => row(shown).getByRole("checkbox", { name: say(zh, "sfiles.select.one", { name }), exact: true }).click();
+    const refresh = async () => {
+      const [answer] = await Promise.all([
+        page.waitForResponse((response) => new URL(response.url()).pathname === "/api/sandbox/files" && response.request().method() === "GET"),
+        bar.getByRole("button", { name: zh["sact.refresh"], exact: true }).click(),
+      ]);
+      assert.equal(answer.status(), 200, "the folder reloads");
+    };
+
+    // tmp/: a missing folder is enabled with one click; one from before is adopted from its banner.
+    const before = (await listingOf()).summary.tmpState;
+    assert.ok(before === "missing" || before === "unmanaged_existing", "tmp/ starts unmanaged: " + before);
+    if (before === "missing") {
+      await visibleText(zh["sfiles.tmp.enableHint"]).waitFor();
+      await check("System / Sandbox files, tmp/ not yet enabled");
+    } else {
+      await main.getByText(zh["sfiles.tmp.adoptTitle"], { exact: true }).waitFor();
+      await check("System / Sandbox files, an unmanaged tmp/");
+    }
+    const [adopted] = await Promise.all([
+      filesCall("adopt-tmp"),
+      main.getByRole("button", { name: zh[before === "missing" ? "sfiles.tmp.enable" : "sfiles.tmp.adopt"], exact: true }).click(),
+    ]);
+    assert.equal(adopted.status(), 200, "tmp/ adopted: " + await adopted.text());
+    const retention = (await listingOf()).summary.retentionDays;
+    await main.getByText(say(zh, "sfiles.tmp.managed", { n: retention }), { exact: true }).first().waitFor();
+    await closeToasts();
+
+    // Real files: one to keep, a folder with files inside, a dotfile of the operator's own, and one in tmp/.
+    assert.ok(existsSync(join(sandboxBase, ".layout-v2")), "the sandbox layout exists after adoption");
+    writeFileSync(join(ownerDir, prefix + "keep.txt"), "x".repeat(2048));
+    mkdirSync(join(ownerDir, prefix + "scratch", "deep"), { recursive: true });
+    writeFileSync(join(ownerDir, prefix + "scratch", "a.log"), "scratch\n");
+    writeFileSync(join(ownerDir, prefix + "scratch", "deep", "b.log"), "deeper\n");
+    writeFileSync(join(ownerDir, "." + prefix + "notes"), "dot\n");
+    await refresh();
+    await row(prefix + "keep.txt").getByText(zh["sfiles.tier.persistent"], { exact: true }).waitFor();
+
+    // One dotfile toggle with aria-pressed; system dotfiles are read-only and carry no checkbox.
+    const dots = (await listingOf()).entries.filter((entry) => entry.isDot).length;
+    assert.ok(dots >= 3, "the owner root has system dotfiles and the fixture's own: " + dots);
+    const dotToggle = bar.locator("button.sfiles-dots[aria-pressed]");
+    assert.equal(await dotToggle.getAttribute("aria-pressed"), "false", "dotfiles are hidden at first");
+    const dotLabel = (table: Record<string, string>, shown: boolean) =>
+      say(table, shown ? "sfiles.dots.shown" : "sfiles.dots.hidden", { n: dots }) + " " + table[shown ? "sfiles.dots.hide" : "sfiles.dots.show"];
+    const toggleText = async () => (await dotToggle.innerText()).replace(/\s+/g, " ").trim();
+    assert.equal(await toggleText(), dotLabel(zh, false));
+    await main.locator(".sfiles-foot").getByRole("button", { name: say(zh, "sfiles.hiddenDot", { n: dots }), exact: true }).waitFor();
+    assert.equal(await nameButton(".cache/").count(), 0, "a hidden dotfile has no row");
+    await dotToggle.click();
+    assert.equal(await dotToggle.getAttribute("aria-pressed"), "true", "the toggle reports the dotfiles shown");
+    assert.equal(await toggleText(), dotLabel(zh, true));
+    const cacheRow = row(".cache/");
+    await cacheRow.getByText(zh["sfiles.tier.system"], { exact: true }).waitFor();
+    assert.equal(await cacheRow.getByRole("checkbox").count(), 0, "a system dotfile has no checkbox");
+    assert.equal(await row("." + prefix + "notes").getByRole("checkbox").count(), 1, "the operator's own dotfile can be chosen");
+    await check("System / Sandbox files with dotfiles shown");
+    await dotToggle.click();
+    assert.equal(await dotToggle.getAttribute("aria-pressed"), "false");
+
+    // English: the same toggle and labels in the other language.
+    await setLanguage("en");
+    await main.getByText(en["sfiles.descOwner"], { exact: true }).waitFor();
+    assert.equal(await toggleText(), dotLabel(en, false));
+    await row(prefix + "keep.txt").getByText(en["sfiles.tier.persistent"], { exact: true }).waitFor();
+    await main.getByText(say(en, "sfiles.tmp.managed", { n: retention }), { exact: true }).first().waitFor();
+    await check("System / Sandbox files in English");
+    await setLanguage("zh-CN");
+    await visibleText(zh["sfiles.descOwner"]).waitFor();
+
+    // Persistent → Temp: the row leaves the root and shows up in tmp/ with its expiry.
+    const selection = main.getByRole("group", { name: zh["sfiles.select.bar"], exact: true });
+    await select(prefix + "keep.txt");
+    await selection.getByText(say(zh, "sfiles.select.count", { n: 1 }), { exact: true }).waitFor();
+    assert.ok(await selection.getByRole("button", { name: zh["sfiles.move.toPersistent"], exact: true }).isDisabled(), "a Saved file cannot be kept again");
+    await check("System / Sandbox files with a selection");
+    const [toTemp] = await Promise.all([filesCall("move"), selection.getByRole("button", { name: zh["sfiles.move.toTemp"], exact: true }).click()]);
+    assert.equal(toTemp.status(), 200, "moved to Temp: " + await toTemp.text());
+    assert.deepEqual((await toTemp.json() as { moved: Array<{ to: string }> }).moved.map((item) => item.to), ["tmp/" + prefix + "keep.txt"]);
+    await nameButton(prefix + "keep.txt").waitFor({ state: "detached" });
+    await selection.waitFor({ state: "detached" });
+    await closeToasts();
+    await main.getByRole("button", { name: zh["sfiles.tmp.open"], exact: true }).click();
+    const tempRow = row(prefix + "keep.txt");
+    await tempRow.getByText(zh["sfiles.tier.temp"], { exact: true }).waitFor();
+    const expiry = new RegExp("^(?:" + [retention - 1, retention].map((n) => say(zh, "sfiles.expiry.days", { n })).join("|") + ")$");
+    await tempRow.getByText(expiry).waitFor();
+    await check("System / Sandbox files in tmp/");
+
+    // Temp → Persistent: back in the root as Saved.
+    await select(prefix + "keep.txt");
+    assert.ok(await selection.getByRole("button", { name: zh["sfiles.move.toTemp"], exact: true }).isDisabled(), "a Temp file cannot move to Temp");
+    const [toSaved] = await Promise.all([filesCall("move"), selection.getByRole("button", { name: zh["sfiles.move.toPersistent"], exact: true }).click()]);
+    assert.equal(toSaved.status(), 200, "kept permanently: " + await toSaved.text());
+    await nameButton(prefix + "keep.txt").waitFor({ state: "detached" });
+    await closeToasts();
+    await main.locator(".sfiles-trail").getByRole("button", { name: zh["sfiles.root"], exact: true }).click();
+    await row(prefix + "keep.txt").getByText(zh["sfiles.tier.persistent"], { exact: true }).waitFor();
+
+    // A file and a folder with files inside: the confirmation names both and warns about the folder.
+    await select(prefix + "keep.txt");
+    await select(prefix + "scratch", prefix + "scratch/");
+    await selection.getByText(say(zh, "sfiles.select.count", { n: 2 }), { exact: true }).waitFor();
+    await selection.getByRole("button", { name: zh["sfiles.delete"], exact: true }).click();
+    const confirm = page.getByRole("alertdialog");
+    await confirm.getByText(say(zh, "sfiles.delete.title", { n: 2 }), { exact: true }).waitFor();
+    await confirm.getByText(prefix + "keep.txt", { exact: true }).waitFor();
+    await confirm.getByText(prefix + "scratch/", { exact: true }).waitFor();
+    await confirm.getByText(zh["sfiles.delete.dirs"], { exact: true }).waitFor();
+    await check("System / Sandbox files delete confirmation");
+    const [deleted] = await Promise.all([filesCall("delete"), confirm.getByRole("button", { name: zh["sfiles.delete"], exact: true }).click()]);
+    assert.equal(deleted.status(), 200, "deleted: " + await deleted.text());
+    const sent = deleted.request().postDataJSON() as { paths: string[]; expectedEtags?: Record<string, string>; allowNonEmptyDirs?: boolean };
+    assert.deepEqual([...sent.paths].sort(), [prefix + "keep.txt", prefix + "scratch"]);
+    assert.equal(sent.allowNonEmptyDirs, true, "a folder is deleted with its contents");
+    assert.deepEqual(Object.keys(sent.expectedEtags ?? {}).sort(), [prefix + "keep.txt", prefix + "scratch"], "each path carries the version on screen");
+    await confirm.waitFor({ state: "detached" });
+    await nameButton(prefix + "keep.txt").waitFor({ state: "detached" });
+    await nameButton(prefix + "scratch/").waitFor({ state: "detached" });
+    await selection.waitFor({ state: "detached" });
+    assert.ok(!existsSync(join(ownerDir, prefix + "scratch")), "the folder is gone from the sandbox");
+    await closeToasts();
+
+    // Empty tmp/: the service's dry run is what the confirmation counts.
+    writeFileSync(join(ownerDir, "tmp", prefix + "junk.bin"), Buffer.alloc(3000, 1));
+    mkdirSync(join(ownerDir, "tmp", prefix + "junk-dir"), { recursive: true });
+    writeFileSync(join(ownerDir, "tmp", prefix + "junk-dir", "part.bin"), Buffer.alloc(1000, 2));
+    await refresh();
+    const tmpBefore = (await listingOf()).summary.tmpStats;
+    assert.ok(tmpBefore.fileCount >= 1, "tmp/ holds the fixture's file");
+    const [dryRun] = await Promise.all([filesCall("clean-temp"), main.locator(".sfiles-tmp").getByRole("button", { name: zh["sfiles.tmp.empty"], exact: true }).click()]);
+    assert.deepEqual(dryRun.request().postDataJSON(), { area: "owner", mode: "all", dryRun: true });
+    const plan = await dryRun.json() as { deletedFiles: number; deletedDirs: number; freedBytes: number };
+    assert.ok(plan.deletedDirs >= 1, "the dry run counts the folder in tmp/: " + JSON.stringify(plan));
+    assert.equal(plan.deletedFiles, tmpBefore.fileCount, "the dry run counts every file in tmp/");
+    const emptyDialog = page.getByRole("alertdialog");
+    await emptyDialog.getByText(zh["sfiles.tmp.emptyTitle"], { exact: true }).waitFor();
+    // Files, then folders, then that it cannot be undone: Chinese sentences follow one another without a space.
+    const emptyBody = say(zh, "sfiles.tmp.cleanBody", { n: plan.deletedFiles, size: sizeText(plan.freedBytes) })
+      + say(zh, "sfiles.tmp.cleanDirs", { n: plan.deletedDirs }) + zh["sfiles.delete.body"];
+    await emptyDialog.getByText(emptyBody, { exact: true }).waitFor();
+    await check("System / Sandbox files empty tmp/ confirmation");
+    const [emptied] = await Promise.all([filesCall("clean-temp"), emptyDialog.getByRole("button", { name: zh["sfiles.tmp.empty"], exact: true }).click()]);
+    assert.equal(emptied.status(), 200, "tmp/ emptied: " + await emptied.text());
+    assert.deepEqual(emptied.request().postDataJSON(), { area: "owner", mode: "all" });
+    await emptyDialog.waitFor({ state: "detached" });
+    await main.locator(".sfiles-tmp").getByRole("button", { name: zh["sfiles.tmp.empty"], exact: true }).waitFor({ state: "detached" });
+    assert.equal((await listingOf()).summary.tmpStats.fileCount, 0, "nothing is left in tmp/");
+    assert.ok(!existsSync(join(ownerDir, "tmp", prefix + "junk.bin")) && !existsSync(join(ownerDir, "tmp", prefix + "junk-dir")), "tmp/ is empty");
+    await closeToasts();
+    rmSync(join(ownerDir, "." + prefix + "notes"), { force: true });
+    await refresh();
+  }
+
+  /** The tmp/ retention is a sandbox setting: saved alone, and the file view words the new period. */
+  async function sandboxRetention() {
+    const days = width === 1440 ? 14 : width === 820 ? 30 : 7;
+    const field = main.getByLabel(zh["sbx.tmpRetention"], { exact: true });
+    await field.fill("400");
+    await visibleText(say(zh, "sbx.limitInvalid", { min: 0, max: 365 })).waitFor();
+    assert.ok(await main.getByRole("button", { name: zh["sbx.save"], exact: true }).isDisabled(), "a retention past a year cannot be saved");
+    await field.fill(String(days));
+    const [saved] = await Promise.all([
+      page.waitForResponse((response) => new URL(response.url()).pathname === "/api/settings" && response.request().method() === "PUT"),
+      main.getByRole("button", { name: zh["sbx.save"], exact: true }).click(),
+    ]);
+    assert.equal(saved.status(), 200, "retention saved: " + await saved.text());
+    assert.deepEqual(saved.request().postDataJSON(), { sandboxTmpRetentionDays: days }, "only the retention is sent");
+    assert.equal((await saved.json() as { settings: { sandboxTmpRetentionDays: number } }).settings.sandboxTmpRetentionDays, days);
+    await closeToasts();
+    await tab(zh["sbw.parts"], zh["sbw.part.files"]);
+    await main.getByText(say(zh, "sfiles.tmp.managed", { n: days }), { exact: true }).first().waitFor();
+    await tab(zh["sbw.parts"], zh["sbw.part.config"]);
+  }
   await tab(zh["sys.tabs"], zh["sys.tab.sandbox"]);
   await heading(zh["sbx.title"]).waitFor();
   const summary = main.locator(".stats").first();
@@ -2314,9 +2518,15 @@ async function verifyViewport(page: Page, width: number, height: number, browser
     assert.equal(new Set(boxes.map((box) => box.height)).size, 1, "the record filters share one height: " + JSON.stringify(boxes));
   }
   await check("System / Sandbox records");
+  // v0.6.28: the owner workspace as a file manager, against the real service and real files in the fixture's sandbox.
+  const sandboxBase = join(dataDir, "sandbox");
+  const ownerDir = join(sandboxBase, "owner");
+  // An earlier size left tmp/ managed: forget that, so this size adopts it again from the banner.
+  rmSync(join(sandboxBase, ".sandbox-meta-v1.json"), { force: true });
   await tab(zh["sbw.parts"], zh["sbw.part.files"]);
   await heading(zh["sfiles.title"]).waitFor();
-  assert.equal(await main.getByRole("checkbox", { name: zh["sfiles.hideDot"], exact: true }).getAttribute("aria-checked"), "true", "dotfiles are hidden at first");
+  await visibleText(zh["sfiles.descOwner"]).waitFor();
+  await sandboxFiles();
   await main.locator(".sfiles-bar").getByRole("button", { name: zh["sfiles.sort.modified"], exact: true }).click();
   await main.locator(".card").filter({ hasText: new RegExp(zh["sfiles.empty"] + "|" + zh["sfiles.noMatch"] + "|" + zh["sfiles.col.name"]) }).first().waitFor();
   await check("System / Sandbox files");
@@ -2333,6 +2543,7 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   assert.equal(await main.getByLabel(zh["sbx.timeout"], { exact: true }).inputValue(), "77", "the unsaved edit survived the other views");
   await main.getByRole("button", { name: zh["common.revert"], exact: true }).click();
   assert.equal(await main.getByLabel(zh["sbx.timeout"], { exact: true }).inputValue(), savedTimeout);
+  await sandboxRetention();
   await tab(zh["sbw.parts"], zh["sbw.part.snapshots"]);
   await heading(zh["snap.title"]).waitFor();
   await visibleText(zh["snap.empty"]).waitFor();

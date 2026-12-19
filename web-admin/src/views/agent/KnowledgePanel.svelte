@@ -124,7 +124,8 @@
         embeddingModel: docs ? docs.embeddingModel : (before?.embeddingModel ?? null),
         embeddingStatus: docs ? docs.embeddingStatus : before?.embeddingStatus,
         bindings: docs ? docs.bindings : (before?.bindings ?? []),
-        overview: totals,
+        // Totals are the same for every conversation: a failed or slow answer keeps the last one instead of hiding them.
+        overview: totals ?? before?.overview ?? null,
       }, Date.now());
     } catch (err) {
       if (ticket.current()) list = fail(list, ticket.gen, failure(err));
