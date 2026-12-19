@@ -44,6 +44,7 @@ import {
 } from "../skills/files";
 import { MAX_SKILL_BYTES, SkillError, type SkillManager, type SkillProposal, type SkillProposalResult } from "../skills/manager";
 import type { TaskTracker } from "../util/tasks";
+import { AUTONOMOUS_PENDING_CAP } from "./autonomous";
 import { LedgerError, type LearningLedger } from "./ledger";
 import { budgeted, LearningBudgetExceeded, screenLearnedFile, type LearningBudget } from "./safety";
 import { jaccard, termsOf } from "./text";
@@ -106,6 +107,8 @@ export interface SkillLifecycleDeps {
   budget: Pick<LearningBudget, "allow">;
   /** The `learningMode` runtime setting. */
   mode: () => LearningMode;
+  /** Whether learning from autonomous runs (`autonomousLearningEnabled`) is on. */
+  autonomousEnabled?: () => boolean;
   tasks?: TaskTracker;
   scrub?: (text: string) => string;
   /** Reads a script the owner's work wrote, from the owner's sandbox workspace (`SandboxRunner.readOwnerScript`). */
@@ -237,18 +240,35 @@ function simpleCommands(command: string, single: boolean): (string | null)[][] {
   return commands;
 }
 
-/** `dir/./a/../b` relative to the workspace, or null when it leaves it or is not a plain relative path. */
-function workspaceRelative(cwd: string, target: string): string | null {
-  if (target.startsWith("/") || target.startsWith("@")) return null;
-  const parts = cwd ? cwd.split("/") : [];
+/** Updates normalized `cwd` segments in place for `cd target`; false when `target` leaves the workspace. */
+function applyCdSegments(cwd: string[], target: string): boolean {
+  if (target.startsWith("/") || target.startsWith("@")) return false;
   for (const part of target.split("/")) {
     if (part === "" || part === ".") continue;
     if (part === "..") {
-      if (!parts.length) return null;
-      parts.pop();
-    } else parts.push(part);
+      if (!cwd.length) return false;
+      cwd.pop();
+    } else cwd.push(part);
   }
-  return parts.join("/");
+  return true;
+}
+
+/** Resolves `target` relative to `cwd` segments without mutating `cwd`, or null when it leaves the workspace. */
+function resolveFromCwd(cwd: readonly string[] | null, target: string): string | null {
+  if (cwd === null || target.startsWith("/") || target.startsWith("@")) return null;
+  let depth = cwd.length;
+  const tail: string[] = [];
+  for (const part of target.split("/")) {
+    if (part === "" || part === ".") continue;
+    if (part === "..") {
+      if (tail.length > 0) tail.pop();
+      else if (depth > 0) depth--;
+      else return null;
+    } else tail.push(part);
+  }
+  if (depth === 0) return tail.join("/");
+  const prefix = depth === cwd.length ? cwd.join("/") : cwd.slice(0, depth).join("/");
+  return tail.length ? `${prefix}/${tail.join("/")}` : prefix;
 }
 
 /**
@@ -259,10 +279,10 @@ function workspaceRelative(cwd: string, target: string): string | null {
  */
 export function executedPaths(command: string, depth = 0, single = false): Set<string> {
   const out = new Set<string>();
-  let cwd: string | null = "";
+  let cwd: string[] | null = [];
   const add = (target: string | null) => {
     if (target === null || cwd === null) return;
-    const rel = workspaceRelative(cwd, target);
+    const rel = resolveFromCwd(cwd, target);
     if (rel) out.add(rel);
   };
   for (const all of simpleCommands(command, single)) {
@@ -293,7 +313,7 @@ export function executedPaths(command: string, depth = 0, single = false): Set<s
     const name = program.split("/").at(-1)!;
     if (program === "cd") {
       const to = words[i + 1];
-      cwd = to === undefined || to === null || cwd === null ? null : workspaceRelative(cwd, to);
+      if (typeof to !== "string" || cwd === null || !applyCdSegments(cwd, to)) cwd = null;
       continue;
     }
     if (program.includes("/")) {
@@ -356,6 +376,7 @@ function stripHeredocs(command: string): string {
   const lines = command.split("\n");
   const kept: string[] = [];
   const pending: Array<{ delim: string; stripTabs: boolean }> = [];
+  const arithParens: number[] = [];
   for (const rawLine of lines) {
     const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
     if (pending.length > 0) {
@@ -367,6 +388,25 @@ function stripHeredocs(command: string): string {
     kept.push(line);
     for (let i = 0; i < line.length; i++) {
       const c = line[i]!;
+      if (arithParens.length > 0) {
+        if (c === "$" && line[i + 1] === "(" && line[i + 2] === "(") {
+          arithParens.push(0);
+          i += 2;
+        } else if (c === "(") {
+          arithParens[arithParens.length - 1]!++;
+        } else if (c === ")") {
+          const top = arithParens[arithParens.length - 1]!;
+          if (top > 0) {
+            arithParens[arithParens.length - 1] = top - 1;
+          } else if (line[i + 1] === ")") {
+            arithParens.pop();
+            i++;
+          } else {
+            arithParens.pop();
+          }
+        }
+        continue;
+      }
       if (c === "'") {
         const close = line.indexOf("'", i + 1);
         if (close < 0) break;
@@ -380,6 +420,12 @@ function stripHeredocs(command: string): string {
         i++;
       } else if (c === "#" && (i === 0 || /\s/.test(line[i - 1]!))) {
         break;
+      } else if (c === "$" && line[i + 1] === "(" && line[i + 2] === "(") {
+        arithParens.push(0);
+        i += 2;
+      } else if (c === "(" && line[i + 1] === "(") {
+        arithParens.push(0);
+        i++;
       } else if (c === "<" && line[i + 1] === "<" && line[i + 2] !== "<") {
         let j = i + 2;
         const stripTabs = line[j] === "-";
@@ -587,8 +633,8 @@ function splitTopLevelSteps(stripped: string): string[] | null {
 
 function inspectWriteCommand(
   cmd: ParsedWriteCommand,
-  cwd: string | null,
-): { written: string[]; invalidated: string[]; nextCwd: string | null; isSetup: boolean; isPipeSource: boolean } {
+  cwd: string[] | null,
+): { written: string[]; invalidated: string[]; nextCwd: string[] | null; isSetup: boolean; isPipeSource: boolean } {
   const { words, outRedirects } = cmd;
   let i = 0;
   for (;;) {
@@ -603,13 +649,14 @@ function inspectWriteCommand(
   }
   const program = words[i];
   const name = typeof program === "string" ? program.split("/").at(-1)! : null;
-  const resolve = (raw: string | null | undefined) => (typeof raw === "string" && cwd !== null ? workspaceRelative(cwd, raw) : null);
+  const resolve = (raw: string | null | undefined) => (typeof raw === "string" ? resolveFromCwd(cwd, raw) : null);
   const written: string[] = [];
   const invalidated: string[] = [];
 
   if (program === "cd") {
-    const nextCwd = resolve(words[i + 1]);
-    return { written, invalidated, nextCwd, isSetup: nextCwd !== null, isPipeSource: false };
+    const to = words[i + 1];
+    const ok = typeof to === "string" && cwd !== null && applyCdSegments(cwd, to);
+    return { written, invalidated, nextCwd: ok ? cwd : null, isSetup: ok, isPipeSource: false };
   }
 
   for (const target of outRedirects) {
@@ -703,7 +750,7 @@ function analyzeExecCommand(command: string, clean: boolean): { written: Set<str
   const invalidated = new Set<string>();
   const ran = new Set<string>();
 
-  let scanCwd: string | null = "";
+  let scanCwd: string[] | null = [];
   for (const cmd of tokenizeForWrites(stripped)) {
     const info = inspectWriteCommand(cmd, scanCwd);
     scanCwd = info.nextCwd;
@@ -724,7 +771,7 @@ function analyzeExecCommand(command: string, clean: boolean): { written: Set<str
   // code 0 is the shell's own exit code. Unsafe compounds (`||`, `|`, subshells, `; true`) stay rejected (AL-26).
   const steps = splitTopLevelSteps(stripped);
   if (!steps || steps.length < 2) return { written, invalidated, ran };
-  let cwd: string | null = "";
+  let cwd: string[] | null = [];
   const preWritten = new Set<string>();
   for (const step of steps.slice(0, -1)) {
     const cmds = tokenizeForWrites(step);
@@ -763,7 +810,7 @@ function analyzeExecCommand(command: string, clean: boolean): { written: Set<str
     for (const p of [...info.written, ...info.invalidated]) finalWrites.add(p);
   }
   for (const p of finalExecuted) {
-    const rel = workspaceRelative(cwd, p);
+    const rel = resolveFromCwd(cwd, p);
     if (rel && !finalWrites.has(rel)) ran.add(rel);
   }
   return { written, invalidated, ran };
@@ -798,7 +845,7 @@ export function scriptsWrittenAndRun(turn: SessionTurn): TestedScript[] {
     if (!name) continue;
     if (SCRIPT_WRITE_TOOLS.has(name)) {
       const raw = argOf(args, "path")?.trim();
-      const rel = raw ? workspaceRelative("", raw) : null;
+      const rel = raw ? resolveFromCwd([], raw) : null;
       if (!rel) continue;
       // Even a failed write may have changed the file: whatever ran before is no longer what is there.
       const entry = state.get(rel);
@@ -1118,6 +1165,7 @@ export class SkillLifecycle {
   /** Queues the check for a freshly written episode. Never throws. */
   onEpisode(episode: NewEpisode & { id: number }, turns: readonly SessionTurn[]): void {
     if (!this.mode() || this.deps.enabledFor?.(episode.scopeKey) === false) return;
+    if (isAutonomousLane(episode.laneKey) && this.deps.autonomousEnabled?.() === false) return;
     const run = () => this.considerEpisode(episode, turns).then(() => undefined);
     const failed = (err: unknown) => this.deps.log?.debug("skill drafting failed", { episode: episode.id, err });
     if (this.deps.tasks) this.deps.tasks.spawn(run, failed);
@@ -1134,15 +1182,23 @@ export class SkillLifecycle {
     if (!this.mode() || this.deps.enabledFor?.(episode.scopeKey) === false) return { skipped: "off" };
     const authority = episode.authority as { owner?: boolean };
     const isAutonomous = isAutonomousLane(episode.laneKey);
+    if (isAutonomous && this.deps.autonomousEnabled?.() === false) return { skipped: "autonomous-off" };
     if (!episode.callerId || authority.owner === false) return { skipped: "not-owner" };
     if (!isAutonomous && authority.owner !== true) return { skipped: "not-owner" };
     const instanceId = parseScopeKey(episode.scopeKey)?.instanceId;
     if (!instanceId) return { skipped: "no-instance" };
     const { outcomes, episodes, learningEvents, owners, sessionEvents } = this.deps.repos;
-    if (isAutonomous && owners && !owners.isOwner(instanceId, episode.callerId)) return { skipped: "not-owner" };
+    if (isAutonomous) {
+      if (!owners) return { skipped: "no-owner-directory" };
+      if (!owners.isOwner(instanceId, episode.callerId)) return { skipped: "not-owner" };
+    }
     const turnOutcomes = outcomes.byTurns(turns.map((turn) => turn.turnId));
-    if (isAutonomous && authority.owner !== true) {
-      if (turns.length === 0 || turnOutcomes.length !== turns.length || !turnOutcomes.every((o) => isOwnerAutonomousOutcome(o, episode.callerId!))) {
+    if (isAutonomous) {
+      const outcomeByTurn = new Map(turnOutcomes.map((o) => [o.turnId, o]));
+      if (turns.length === 0 || !turns.every((t) => {
+        const o = outcomeByTurn.get(t.turnId);
+        return o !== undefined && isOwnerAutonomousOutcome(o, episode.callerId!);
+      })) {
         return { skipped: "not-owner" };
       }
     }
@@ -1152,17 +1208,21 @@ export class SkillLifecycle {
     if (qualifying.length === 0) return { skipped: "no-qualifying-turn" };
     const isOwnerEarlier = (other: Episode): boolean => {
       const otherAuth = other.authority as { owner?: unknown };
-      if (otherAuth.owner === true) return true;
       if (otherAuth.owner === false) return false;
-      if (!isAutonomousLane(other.laneKey)) return false;
+      if (!isAutonomousLane(other.laneKey)) return otherAuth.owner === true;
+      if (this.deps.autonomousEnabled?.() === false) return false;
       if (sessionEvents && other.firstEventId > 0 && other.lastEventId >= other.firstEventId) {
         const otherTurns = sessionEvents.laneRange(other.laneKey, other.firstEventId - 1, other.lastEventId);
-        if (otherTurns.length > 0) {
+        if (otherTurns.length > 0 && otherTurns.length === other.turnCount) {
           const otherOutcomes = outcomes.byTurns(otherTurns.map((t) => t.turnId));
-          return otherOutcomes.length === otherTurns.length && otherOutcomes.every((o) => isOwnerAutonomousOutcome(o, episode.callerId!));
+          const byTurn = new Map(otherOutcomes.map((o) => [o.turnId, o]));
+          return otherTurns.every((t) => {
+            const o = byTurn.get(t.turnId);
+            return o !== undefined && isOwnerAutonomousOutcome(o, episode.callerId!);
+          });
         }
       }
-      return isAutonomous && other.laneKey === episode.laneKey;
+      return false;
     };
     const earlier = episodes
       .recentOfCaller(instanceId, episode.callerId)
@@ -1172,7 +1232,12 @@ export class SkillLifecycle {
     const cluster = new Set([episode.id, ...similar.map((e) => e.id)]);
     const blocked = () => {
       if ([episode, ...similar].some(e => this.deps.enabledFor?.(e.scopeKey) === false)) return "off";
-      if (isAutonomous && owners && !owners.isOwner(instanceId, episode.callerId!)) return "not-owner";
+      if (isAutonomous) {
+        if (this.deps.autonomousEnabled?.() === false) return "autonomous-off";
+        if (!owners) return "no-owner-directory";
+        if (!owners.isOwner(instanceId, episode.callerId!)) return "not-owner";
+        if (learningEvents.countPendingBySource("autonomous") >= AUTONOMOUS_PENDING_CAP) return "autonomous-pending-cap";
+      }
       const now = this.now();
       let today = 0;
       for (const event of learningEvents.all({ kind: "skill", since: now - 30 * DAY_MS })) {

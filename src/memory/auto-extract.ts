@@ -254,7 +254,7 @@ export interface AutoExtractDeps {
   signal?: AbortSignal;
 }
 
-const ISO_DATE_RE = /\b(\d{4})-(\d{2})-(\d{2})\b/g;
+const ISO_DATE_RE = /\b(\d{4})-(\d{2})-(\d{2})(?![0-9-])/g;
 
 /**
  * True when an `event` memory explicitly names one or more ISO calendar dates (`YYYY-MM-DD`) and every one of them

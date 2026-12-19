@@ -26,10 +26,6 @@ import { GLOBAL_SCOPE_KEY } from "../scope";
 export const GLOBAL_RULE_CAP = 10;
 /** The longest a memory may be, a merged rule included. */
 export const RULE_MAX_CHARS = 300;
-/** A rule this much like a persona sentence (and saying "no" where it does) repeats it. */
-const PERSONA_SAME = 0.75;
-/** A rule whose own terms are this much contained in a persona sentence/clause repeats it. */
-const PERSONA_CONTAIN = 0.8;
 /** Two rules this alike are about the same thing. */
 const RELATED = 0.25;
 /** A merged text keeps at least this share of each rule's terms, else the plain join is used. */
@@ -92,11 +88,10 @@ function hasNewNumber(ruleNumbers: ReadonlySet<string>, piece: string): boolean 
   return false;
 }
 
-function containment(terms: ReadonlySet<string>, other: ReadonlySet<string>): number {
-  if (terms.size === 0) return 0;
-  let shared = 0;
-  for (const term of terms) if (other.has(term)) shared++;
-  return shared / terms.size;
+function allContained(terms: ReadonlySet<string>, other: ReadonlySet<string>): boolean {
+  if (terms.size === 0 || other.size < terms.size) return false;
+  for (const term of terms) if (!other.has(term)) return false;
+  return true;
 }
 
 /**
@@ -146,9 +141,9 @@ function clausePieces(sentence: string): Array<{ text: string; negated: boolean 
 }
 
 /**
- * The persona layer that already says a rule, or null. Matches either a nearly identical sentence/clause (Jaccard)
- * or asymmetric containment (when a short rule is embedded inside a longer persona sentence or clause), while
- * preserving negation parity and refusing rules that introduce distinct numbers absent from the persona piece.
+ * The persona layer that already says a rule, or null. Requires full term containment inside a persona sentence or
+ * clause (no new qualifying CJK or English terms beyond what the persona already states), while preserving negation
+ * parity and refusing rules that introduce distinct numbers absent from the persona piece.
  * Lexical only: no model, no index.
  */
 export function personaRepeat(layers: Record<PersonaLayer, string>, text: string): PersonaLayer | null {
@@ -162,8 +157,7 @@ export function personaRepeat(layers: Record<PersonaLayer, string>, text: string
         if (negated !== no || hasNewNumber(ruleNumbers, piece)) continue;
         const other = termsOf(piece);
         if (other.size < MIN_TERMS) continue;
-        if (jaccard(terms, other) >= PERSONA_SAME) return layer;
-        if ((terms.size >= 4 || other.size >= terms.size) && containment(terms, other) >= PERSONA_CONTAIN) return layer;
+        if (allContained(terms, other)) return layer;
       }
     }
   }
