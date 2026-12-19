@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes, timingSafeEqual } from "node:crypto";
-import { chmodSync, closeSync, existsSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, fsyncSync, linkSync, lstatSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { registerSecret, type Logger } from "../logger";
 
@@ -52,25 +52,30 @@ export function deriveMasterKeys(masterHex: string): MasterKeys {
   }
 }
 
-/** Writes a new key with mode 0600 through a temporary file and an atomic rename. */
-function createKeyFile(path: string, dataDir: string): string {
+/** Publish only a complete file. A hard link cannot replace a concurrent winner. */
+function createKeyFile(path: string, dataDir: string): string | undefined {
   const hex = randomBytes(32).toString("hex");
   const tmp = join(dataDir, `${KEY_FILE_NAME}.${randomBytes(6).toString("hex")}.tmp`);
-  let fd: number | undefined;
   try {
-    fd = openSync(tmp, "wx", KEY_FILE_MODE);
-    writeSync(fd, `${hex}\n`);
-    fsyncSync(fd);
-    closeSync(fd);
-    fd = undefined;
-    // The umask can only narrow the mode; make it exact before the file becomes visible.
-    chmodSync(tmp, KEY_FILE_MODE);
-    if (existsSync(path)) throw new KeyfileError(`${path} appeared while it was being created; refusing to overwrite it.`);
-    renameSync(tmp, path);
+    const fd = openSync(tmp, "wx", KEY_FILE_MODE);
+    try {
+      try {
+        writeFileSync(fd, `${hex}\n`);
+        chmodSync(tmp, KEY_FILE_MODE);
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+      try {
+        linkSync(tmp, path);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === "EEXIST") return undefined;
+        throw err;
+      }
+    } finally {
+      rmSync(tmp, { force: true });
+    }
   } catch (err) {
-    if (fd !== undefined) closeSync(fd);
-    rmSync(tmp, { force: true });
-    if (err instanceof KeyfileError) throw err;
     throw new KeyfileError(`Could not create ${path}: ${err instanceof Error ? err.message : String(err)}`);
   }
   return hex;
@@ -89,7 +94,7 @@ function createKeyFile(path: string, dataDir: string): string {
 export function loadOrCreateMasterKey(dataDir: string, options: LoadMasterKeyOptions): { keys: MasterKeys; created: boolean } {
   const path = join(dataDir, KEY_FILE_NAME);
   const { log } = options;
-  const stat = lstatSync(path, { throwIfNoEntry: false });
+  let stat = lstatSync(path, { throwIfNoEntry: false });
 
   if (!stat) {
     if (options.hasEncryptedData) {
@@ -99,12 +104,15 @@ export function loadOrCreateMasterKey(dataDir: string, options: LoadMasterKeyOpt
       );
     }
     const hex = createKeyFile(path, dataDir);
-    registerSecret(hex);
-    log?.info("generated master key file", { path, mode: "0600" });
-    return { keys: deriveMasterKeys(hex), created: true };
+    if (hex !== undefined) {
+      registerSecret(hex);
+      log?.info("generated master key file", { path, mode: "0600" });
+      return { keys: deriveMasterKeys(hex), created: true };
+    }
+    stat = lstatSync(path, { throwIfNoEntry: false });
   }
 
-  if (!stat.isFile()) throw new KeyfileError(`${path} must be a regular file.`);
+  if (!stat?.isFile()) throw new KeyfileError(`${path} must be a regular file.`);
   if (process.platform !== "win32" && (stat.mode & 0o077) !== 0) {
     try {
       chmodSync(path, KEY_FILE_MODE);

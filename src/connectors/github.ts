@@ -353,7 +353,7 @@ export class GitHubReadOnlyClient {
     }
     const bytes = Buffer.from(body.content.replace(/\s+/g, ""), "base64");
     const truncated = bytes.byteLength > cap;
-    const content = new TextDecoder("utf-8").decode(truncated ? bytes.subarray(0, cap) : bytes);
+    const content = new TextDecoder("utf-8", { fatal: false }).decode(bytes.subarray(0, cap), { stream: truncated });
     return { ok: true, path: String(body.path ?? path), sha: String(body.sha ?? ""), size: size || bytes.byteLength, content, truncated };
   }
 }

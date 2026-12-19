@@ -4,7 +4,8 @@
  * and a table are left out because reading them out helps nobody.
  */
 import { parseMarkdown, type InlineNode, type MarkdownBlock } from "./markdown-ast";
-import { renderPlainText } from "./renderer";
+import { htmlToPlain } from "./html";
+import { renderRichHtml } from "./renderer";
 
 function inlineSpoken(nodes: InlineNode[]): InlineNode[] {
   const out: InlineNode[] = [];
@@ -37,5 +38,7 @@ export function spokenText(markdown: string): string {
   // text and the sender still hides what is between them): such an answer is not spoken at all.
   if (/<\s*(?:tg-spoiler\b|span\b[^>]*tg-spoiler|blockquote\b[^>]*expandable)/i.test(markdown)) return "";
   const document = parseMarkdown(markdown);
-  return renderPlainText({ ...document, blocks: blocksSpoken(document.blocks) }).replace(/\n{3,}/g, "\n\n").trim();
+  // Only normalized pre elements remain here. Literal tags inside inline code are escaped.
+  const { html } = renderRichHtml({ ...document, blocks: blocksSpoken(document.blocks) });
+  return htmlToPlain(html.replace(/<pre>[\s\S]*?<\/pre>/g, " ")).replace(/\n{3,}/g, "\n\n").trim();
 }
