@@ -97,7 +97,7 @@ export type SnapshotActor = Pick<SandboxActor, "scope" | "caller" | "isOwnerDm">
 export interface SnapshotDeps {
   settings: Pick<RuntimeSettings, "values">;
   sandbox: Pick<SandboxRunner, "canUse">
-    & Partial<Pick<SandboxRunner, "environment" | "toolboxSummary">>
+    & Partial<Pick<SandboxRunner, "environment" | "toolboxSummary" | "files">>
     & { workspaceBusy?: boolean | ((actor: SnapshotActor) => boolean); snapshots?: { readonly workspaceBusy: boolean } };
   multimodal: Pick<MultimodalClient, "configured">;
   vault: Pick<SecretsVault, "configured">;
@@ -126,6 +126,9 @@ function sandboxSnapshot(deps: Pick<SnapshotDeps, "settings" | "sandbox">, actor
     timeoutMaxSec: isOwner ? SANDBOX_TIMEOUT_MAX_SEC : s.sandboxCodeTimeoutSec,
     mountEnabled: isOwner && s.sandboxMountEnabled,
   };
+  if (available && isOwner && s.sandboxTmpRetentionDays && deps.sandbox.files?.managed()) {
+    snapshot.tmpRetentionDays = s.sandboxTmpRetentionDays;
+  }
   const toolbox = available ? deps.sandbox.toolboxSummary?.() ?? undefined : undefined;
   if (toolbox) snapshot.toolbox = toolbox;
   const env = available ? deps.sandbox.environment?.() : undefined;

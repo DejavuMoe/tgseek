@@ -12,6 +12,7 @@ import { SandboxEgress, type SandboxRoute } from "../web/sandbox-proxy";
 import { launcherInstalled, launcherPath, probeLauncher, type SandboxCapabilities } from "./launcher";
 import { GIB, ToolboxManager, toolboxEnvironment, toolboxSearchPaths, type ToolboxSummary } from "./toolbox";
 import { SkillScriptMirror, SKILLS_DIR_ENV, type ScriptSet } from "./skill-scripts";
+import { SandboxFiles } from "./files";
 import { WorkspaceSnapshotManager } from "./snapshots";
 
 export const SANDBOX_DIR = "sandbox";
@@ -32,14 +33,12 @@ export const SANDBOX_VIEW_MAX_ENTRIES = 1000;
 export const SANDBOX_VIEW_MAX_BYTES = 262_144;
 export const SANDBOX_VIEW_AREAS = ["owner", "all"] as const;
 export type SandboxViewArea = (typeof SANDBOX_VIEW_AREAS)[number];
-export interface SandboxViewEntry {
-  /** As shown: a registered secret in the name is masked, and such an entry cannot be opened by this name. */
+export type SandboxViewEntry = ReturnType<SandboxFiles["listing"]>["entries"][number];
+export interface ListedEntry {
   name: string;
-  /** The name was masked: the console lists the entry and offers nothing to open. */
-  masked?: true;
-  type: "file" | "dir" | "symlink" | "other";
+  type: SandboxEntry["type"];
   size: number;
-  mtimeMs: number;
+  info: Stats;
 }
 const MAX_ARTIFACT_BYTES = 10 * 1024 * 1024;
 /** An owner may send what a channel takes at most (`MAX_MEDIA_BYTES` of the action port): a video, a recording. */
@@ -67,7 +66,7 @@ const TRUNCATED = "\n[truncated]";
 const JOB_DIAG_READ_BYTES = 16_384;
 const JOB_DIAG_MAX_BYTES = 4_096;
 
-const PROTECTED_FILE = /^(?:\.secret_key$|tgseek\.sqlite)/i;
+const PROTECTED_FILE = /^(?:\.sandbox-(?:meta|admin-audit)|\.secret_key$|tgseek\.sqlite)/i;
 const PROTECTED_STORAGE_PATH = /(^|[\\/])data[\\/](?:plugins|skills|memory)([\\/]|$)/i;
 const PROTECTED_COMMAND_RE = /\.secret_key|tgseek\.sqlite/i;
 /**
@@ -85,11 +84,11 @@ export class SandboxError extends Error {
 
 export type SandboxSettings = Pick<RuntimeSettingsValues, "sandboxMode" | "sandboxTimeoutSec" | "sandboxMaxOutputBytes" |
   "sandboxMountEnabled" | "sandboxCodeTimeoutSec" | "sandboxCodeMaxOutputBytes" | "sandboxCodeAllowNetwork"> &
-  Partial<Pick<RuntimeSettingsValues, "sandboxCodeAllowedHosts" | "sandboxEnv" | "sandboxMaxProcs" | "sandboxMaxCpuSec" | "sandboxMaxMemMiB" |
+  Partial<Pick<RuntimeSettingsValues, "sandboxTmpRetentionDays" | "sandboxCodeAllowedHosts" | "sandboxEnv" | "sandboxMaxProcs" | "sandboxMaxCpuSec" | "sandboxMaxMemMiB" |
     "sandboxCodeMaxProcs" | "sandboxCodeMaxCpuSec" | "sandboxCodeMaxMemMiB" | "sandboxToolboxMaxGiB" | "sandboxCodeDiskMiB" | "sandboxCodeExecPerMin">>;
 
 /** A workspace directory opened to create files in it (`openWriteDir`). */
-interface WriteDir {
+export interface WriteDir {
   /** Its canonical path. */
   real: string;
   /** The path that reaches `name` inside it: through its descriptor on Linux, so a swapped segment is not followed. */
@@ -510,6 +509,7 @@ export class SandboxRunner {
   /** Its manifest, size cap and removal (TB-3, TB-4). */
   readonly tools: ToolboxManager;
   readonly snapshots: WorkspaceSnapshotManager;
+  readonly files: SandboxFiles;
   private startingJobs = 0;
   private jobGeneration = 0;
   private readonly base: string;
@@ -527,7 +527,14 @@ export class SandboxRunner {
     this.base = path.resolve(opts.dataDir, SANDBOX_DIR);
     this.root = path.join(this.base, "owner");
     this.toolbox = path.join(this.base, SANDBOX_TOOLBOX_DIR);
-    const busy = () => this.running.has(this.root) || this.startingJobs > 0 || this.jobProcs.size > 0;
+    this.files = new SandboxFiles({
+      root: this.root, ensureLayout: () => this.ensureLayout(), ensureRoot: () => this.ensureRoot(),
+      busy: () => this.running.size > 0 || this.snapshots.workspaceBusy, now: opts.now ?? Date.now,
+      days: () => opts.settings().sandboxTmpRetentionDays ?? DEFAULT_RUNTIME_SETTINGS.sandboxTmpRetentionDays,
+      clean: name => this.clean(name), protected: hasProtectedSegment,
+      open: (dir, create) => this.openWriteDir(this.root, dir, create),
+    });
+    const busy = () => this.files.busy || this.running.has(this.root) || this.startingJobs > 0 || this.jobProcs.size > 0;
     this.tools = new ToolboxManager({
       toolbox: this.toolbox,
       maxBytes: () => Math.floor((opts.settings().sandboxToolboxMaxGiB ?? DEFAULT_RUNTIME_SETTINGS.sandboxToolboxMaxGiB) * GIB),
@@ -539,6 +546,7 @@ export class SandboxRunner {
       // Before v2 migration even "snapshots/.tmp-*" belongs to the old workspace.
       ready: () => lstatSync(this.base, { throwIfNoEntry: false })?.isDirectory() === true && existsSync(path.join(this.base, ".layout-v2")),
       owner: () => this.ensureRoot(),
+      invalidateTmp: () => this.files.invalidate(),
       toolbox: this.tools,
       busy,
     });
@@ -604,6 +612,7 @@ export class SandboxRunner {
   }
 
   private isProtectedCommand(command: string): boolean {
+    if (/\.sandbox-(?:meta|admin-audit)/i.test(command)) return true;
     if (!PROTECTED_COMMAND_RE.test(command)) return false;
     return this.isolated ? PROTECTED_PATH_COMMAND_RE.test(command) : true;
   }
@@ -703,6 +712,7 @@ export class SandboxRunner {
       if (existing && !existing.isDirectory()) throw new SandboxError("Invalid sandbox workspace directory.");
       mkdirSync(dir, { recursive: true, mode: 0o700 });
     }
+    if (root === this.root) this.files.ensureManagedTmp();
     this.ensureToolbox();
     return root;
   }
@@ -1465,7 +1475,7 @@ export class SandboxRunner {
     allowedRoots: readonly string[],
     limit: number,
     label: string,
-  ): { entries: Array<{ name: string; type: SandboxEntry["type"]; size: number; mtimeMs: number }>; truncated: boolean } {
+  ): { entries: ListedEntry[]; truncated: boolean } {
     const realRoots = canonicalRoots(allowedRoots);
     if (realRoots.length === 0) throw new SandboxError(`Directory not found: ${label}`);
 
@@ -1515,12 +1525,12 @@ export class SandboxRunner {
         this.verifyLinuxFd(dirFd, st, realRoots, "dir");
         const fdDir = `/proc/self/fd/${dirFd}`;
         const dirents = readdirSync(fdDir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-        const entries: Array<{ name: string; type: SandboxEntry["type"]; size: number; mtimeMs: number }> = [];
+        const entries: ListedEntry[] = [];
         for (const entry of dirents.slice(0, limit)) {
           const info = lstatSync(`${fdDir}/${entry.name}`, { throwIfNoEntry: false });
           if (!info) continue;
           const type: SandboxEntry["type"] = info.isFile() ? "file" : info.isDirectory() ? "dir" : info.isSymbolicLink() ? "symlink" : "other";
-          entries.push({ name: entry.name, type, size: type === "file" ? info.size : 0, mtimeMs: info.mtimeMs });
+          entries.push({ name: entry.name, type, size: type === "file" ? info.size : 0, info });
         }
         return { entries, truncated: dirents.length > limit };
       } finally {
@@ -1537,12 +1547,12 @@ export class SandboxRunner {
     const postReal = realpathSync(dir);
     assertConfinedPath(postReal, realRoots, "Directory escapes the sandbox workspace through a link.");
     if (postReal !== realDir) throw new SandboxError("Directory changed before it could be listed.");
-    const entries: Array<{ name: string; type: SandboxEntry["type"]; size: number; mtimeMs: number }> = [];
+    const entries: ListedEntry[] = [];
     for (const name of names.slice(0, limit)) {
       const info = lstatSync(path.join(realDir, name), { throwIfNoEntry: false });
       if (!info) continue;
       const type: SandboxEntry["type"] = info.isFile() ? "file" : info.isDirectory() ? "dir" : info.isSymbolicLink() ? "symlink" : "other";
-      entries.push({ name, type, size: type === "file" ? info.size : 0, mtimeMs: info.mtimeMs });
+      entries.push({ name, type, size: type === "file" ? info.size : 0, info });
     }
     return { entries, truncated: names.length > limit };
   }
@@ -1956,28 +1966,15 @@ export class SandboxRunner {
    * It works while a command runs and while the sandbox is off, creates nothing, and never follows a link out of the
    * tree (`resolveSandboxPath`). A tree that does not exist yet is an empty one.
    */
-  browse(area: SandboxViewArea, relPath = ".", maxEntries = SANDBOX_VIEW_MAX_ENTRIES): { path: string; entries: SandboxViewEntry[]; truncated: boolean } {
+  browse(area: SandboxViewArea, relPath = ".", maxEntries = SANDBOX_VIEW_MAX_ENTRIES) {
     const root = this.viewRoot(area);
     const dir = resolveSandboxPath(root, relPath);
     const display = path.relative(root, dir).split(path.sep).join("/") || ".";
-    if (display === "." && !lstatSync(dir, { throwIfNoEntry: false })) {
-      return { path: display, entries: [], truncated: false };
-    }
     const limit = clamp(maxEntries, 1, SANDBOX_VIEW_MAX_ENTRIES);
-    const listed = this.listConfinedDir(dir, [root], limit, relPath);
-    const entries: SandboxViewEntry[] = [];
-    for (const item of listed.entries) {
-      if (PROTECTED_FILE.test(item.name)) continue;
-      const shown = this.clean(item.name);
-      entries.push({
-        name: shown,
-        ...(shown !== item.name ? { masked: true as const } : {}),
-        type: item.type,
-        size: item.size,
-        mtimeMs: Math.round(item.mtimeMs),
-      });
-    }
-    return { path: display, entries, truncated: listed.truncated };
+    const listed = display === "." && !lstatSync(dir, { throwIfNoEntry: false })
+      ? { entries: [], truncated: false }
+      : this.listConfinedDir(dir, [root], limit, relPath);
+    return this.files.listing(area, display, listed);
   }
 
   /** The start of a file as redacted text for the console, or `binary` when it is not text. */
@@ -2001,8 +1998,9 @@ export class SandboxRunner {
 
   /** Resets the owner workspace even when execution is disabled. */
   resetWorkspace(): void {
-    if (this.running.has(this.root) || this.startingJobs || this.jobProcs.size || this.snapshots.busy) throw new SandboxError("The owner sandbox workspace has a running command or snapshot operation.");
+    if (this.snapshots.workspaceBusy) throw new SandboxError("The owner sandbox workspace has a running command or snapshot operation.");
     this.ensureLayout();
+    this.files.invalidate();
     rmSync(this.root, { recursive: true, force: true });
     this.ensureRoot();
   }
