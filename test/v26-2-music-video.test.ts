@@ -1,0 +1,279 @@
+import { afterEach, expect, spyOn, test } from "bun:test";
+import { mediaJobsFor, mediaSessionReplyAnnotation } from "../src/agent/media-jobs";
+import type { ChatAction, OutboundMedia, OutboundOptions } from "../src/channels/types";
+import { SLOT_DEFAULTS } from "../src/config";
+import { ActionTokenStore } from "../src/format/action-tokens";
+import { requestInteraction } from "../src/llm/interactions";
+import { MAX_GENERATED_MUSIC_BYTES, MAX_GENERATED_VIDEO_BYTES, MultimodalClient } from "../src/llm/multimodal";
+import { LlmRegistry } from "../src/llm/registry";
+import { registerSecret } from "../src/logger";
+import { mediaGenerateMusic, mediaGenerateVideo } from "../src/tools/media";
+import { modConfigChat } from "../src/tools/mod";
+import { ToolError } from "../src/tools/types";
+import { freshRepos, GROUP_ID, GROUP_SCOPE, INSTANCE, makePort, makeServices, OWNER_DM, OWNER_ID, PLATFORM, silentLog, toolCtx } from "./helpers";
+
+const mp3 = Buffer.from("ID3-song").toString("base64");
+const mp4 = Buffer.from("0000ftypisom").toString("base64");
+const wav = { type: "audio", mimeType: "audio/wav", base64: Buffer.from("RIFF0000WAVE").toString("base64"), durationSec: 3 } as const;
+const images = Array.from({ length: 6 }, (_, n) => ({
+  type: "image", mimeType: "image/gif", base64: Buffer.from("GIF89a" + n).toString("base64"),
+} as const));
+const cleanup: (() => unknown)[] = [];
+afterEach(async () => {
+  while (cleanup.length) await cleanup.pop()!();
+});
+
+function fixture(reply?: (path: string, model: string) => Response) {
+  const repos = freshRepos();
+  cleanup.push(() => repos.db.close());
+  repos.settings.ensureChat({ instanceId: INSTANCE, platform: PLATFORM, chatId: GROUP_ID, chatType: "group", title: "Group" });
+  const seen: { path: string; body: { model: string; input?: { type: string; data?: string; text?: string }[] } }[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    async fetch(req) {
+      const path = new URL(req.url).pathname;
+      const body = await req.json() as typeof seen[number]["body"];
+      seen.push({ path, body });
+      if (reply) return reply(path, body.model);
+      const music = body.model === "lyria-4";
+      return Response.json({
+        id: "turn-" + seen.length, steps: [{ type: "model_output", content: [
+          { type: "thought", text: "hidden" }, { type: "text", text: "Chorus <b>song</b> lyric-secret-8462" },
+          { type: music ? "audio" : "video", data: music ? mp3 : mp4 },
+        ] }], usage: { total_input_tokens: 7, total_output_tokens: 11 },
+      });
+    },
+  });
+  cleanup.push(() => server.stop(true));
+  repos.providers.upsert({ id: "google", protocol: "gemini", enabled: true, baseUrl: server.url.href + "v1/", extraHeaders: {}, apiKey: "test" });
+  for (const [slot, modelId] of [["music", "lyria-4"], ["video", "gemini-omni-1.2-flash"]] as const) {
+    repos.providers.assignSlot({ slot, modelId, providerId: "google", ...SLOT_DEFAULTS[slot] });
+  }
+  const llm = new LlmRegistry(repos, silentLog);
+  const multimodal = new MultimodalClient(llm, repos);
+  const { port, fake } = makePort(repos);
+  const sent: { media: OutboundMedia; opts?: OutboundOptions }[] = [];
+  const uploads: { chatId: string; action: ChatAction; threadId?: string }[] = [];
+  fake.port.sendMedia = async (_, media, opts) => String(700 + sent.push({ media, opts }));
+  fake.port.sendChatAction = async (chatId, action, threadId) => { uploads.push({ chatId, action, threadId }); };
+  const services = makeServices(repos, port, { multimodal, llm });
+  const owner = toolCtx(services, { scopeKey: GROUP_SCOPE });
+  owner.turn = { triggerMessageId: "42", threadId: "6" };
+  const member = toolCtx(services, { scopeKey: GROUP_SCOPE, callerId: "7" });
+  const actions = new ActionTokenStore({ repo: repos.actionTokens });
+  const jobs = mediaJobsFor(repos);
+  jobs.register(actions);
+  return { repos, llm, seen, sent, uploads, fake, services, multimodal, owner, member, jobs, actions };
+}
+
+for (const [kind, tool, flag, action] of [
+  ["music", mediaGenerateMusic, "allowMemberMusic", "upload_audio"],
+  ["video", mediaGenerateVideo, "allowMemberVideo", "upload_video"],
+] as const) {
+  test(`4A: only owners toggle ${kind}, third member call hits quota and revocation is immediate`, async () => {
+    const { owner, member, services, seen, repos } = fixture();
+    const mod = toolCtx(services, { scopeKey: GROUP_SCOPE, callerId: "8", caps: ["chat", "mod"] });
+    const visible = (ctx: typeof owner) => services.tools.visibleNames(ctx).includes(tool.name);
+    const run = (ctx: typeof owner) => tool.execute({ prompt: "generate" }, ctx);
+    expect(visible(owner)).toBeTrue();
+    await run(owner);
+    expect(visible(member)).toBeFalse();
+    await expect(run(member)).rejects.toThrow("unavailable");
+    await expect(modConfigChat.execute({ [flag]: true }, mod)).rejects.toThrow("owner");
+    await modConfigChat.execute(modConfigChat.schema.parse({ [flag]: true }), owner);
+    await modConfigChat.execute({ selfRemind: true }, mod);
+    expect(repos.settings.getChat(GROUP_SCOPE)?.[flag]).toBeTrue();
+    expect(visible(member)).toBeTrue();
+    expect((kind === "music" ? mediaGenerateVideo : mediaGenerateMusic).visible!(member)).toBeFalse();
+    await expect(run(toolCtx(services, { callerId: "7" }))).rejects.toThrow("unavailable");
+    await expect(run(toolCtx(services, { scopeKey: GROUP_SCOPE, callerId: "7", caps: [] }))).rejects.toThrow("unavailable");
+    await run(member);
+    await run(member);
+    await expect(run(member)).rejects.toThrow("daily");
+    await expect(modConfigChat.execute({ [flag]: false }, mod)).rejects.toThrow("owner");
+    await modConfigChat.execute({ [flag]: false }, owner);
+    expect(visible(member)).toBeFalse();
+    await expect(run(member)).rejects.toThrow("unavailable");
+    expect(seen).toHaveLength(3);
+    expect(repos.usage.summarize(0).byPurpose[0]).toMatchObject({ purpose: "media", calls: 3 });
+    expect(repos.usage.summarize(0).bySlot[0]).toMatchObject({ slot: kind, inputTokens: 21, outputTokens: 33 });
+  });
+
+  test(`${kind} edits stay with the caller, conversation, model and media kind`, async () => {
+    const { owner, member, repos, seen, multimodal } = fixture();
+    await tool.execute({ prompt: "original" }, owner);
+    const root = repos.mediaSessions.getByMessage(GROUP_SCOPE, "701")!;
+    expect(root).toMatchObject({ mediaKind: kind, ownerUserId: OWNER_ID, interactionId: "turn-1", parentId: null });
+    expect(mediaSessionReplyAnnotation(repos, GROUP_SCOPE, "701", OWNER_ID)).toContain(tool.name + " with session_id=" + root.id);
+    expect(mediaSessionReplyAnnotation(repos, GROUP_SCOPE, "701", "7")).toBeNull();
+    await modConfigChat.execute({ [flag]: true }, owner);
+    const edit = { prompt: "continue", session_id: root.id };
+    await expect(tool.execute(edit, member)).rejects.toThrow("expired");
+    await expect((kind === "music" ? mediaGenerateVideo : mediaGenerateMusic).execute(edit, owner)).rejects.toThrow("expired");
+    const opts = { sessionId: root.id, scopeKey: OWNER_DM, callerId: OWNER_ID };
+    await expect(kind === "music" ? multimodal.generateMusic("edit", opts) : multimodal.generateVideo("edit", opts)).rejects.toThrow("expired");
+    expect(seen).toHaveLength(1);
+    await tool.execute(edit, owner);
+    expect(seen[1]!.body).toMatchObject({ previous_interaction_id: "turn-1" });
+    expect(repos.mediaSessions.getByMessage(GROUP_SCOPE, "702")?.parentId).toBe(root.id);
+  });
+
+  for (const outcome of ["done", "failed", "cancelled"] as const) {
+    test(`${action} refreshes every 4.5 seconds and clears on ${outcome}`, async () => {
+      const { owner, jobs, actions, uploads, fake, repos } = fixture();
+      using timers = spyOn(globalThis, "setInterval");
+      using clears = spyOn(globalThis, "clearInterval");
+      const ready = Promise.withResolvers<void>();
+      const finish = Promise.withResolvers<void>();
+      const pending = jobs.run(owner, kind, async (signal) => {
+        ready.resolve();
+        await finish.promise;
+        signal.throwIfAborted();
+        if (outcome === "failed") throw new Error("failed generation");
+      }, async () => true, action);
+      await ready.promise;
+      const index = timers.mock.calls.findIndex(([, ms]) => ms === 4500);
+      const tick = timers.mock.calls[index]![0] as () => void;
+      tick();
+      expect(uploads).toEqual(Array(2).fill({ chatId: GROUP_ID, action, threadId: "6" }));
+      await expect(tool.execute({ prompt: "duplicate" }, owner)).rejects.toThrow("already");
+      const other = toolCtx(owner.services, { scopeKey: OWNER_DM });
+      await expect((kind === "music" ? mediaGenerateVideo : mediaGenerateMusic).execute({ prompt: "parallel" }, other)).rejects.toThrow("already");
+      if (outcome === "cancelled") {
+        const data = fake.sent[0]!.opts!.buttons![0]![0]!.data!;
+        await actions.get(data)!.run(owner.scope, OWNER_ID);
+        tick();
+        expect(uploads).toHaveLength(2);
+      }
+      finish.resolve();
+      if (outcome === "done") expect(await pending).toBeTrue();
+      else await expect(pending).rejects.toThrow(outcome);
+      expect(clears).toHaveBeenCalledWith(timers.mock.results[index]!.value);
+      expect(repos.durableTasks.list()[0]?.status).toBe(outcome);
+    });
+  }
+}
+
+test("Lyria sends only opted-in audio, returns a titled track and safely quotes the song plan", async () => {
+  registerSecret("lyric-secret-8462");
+  const { owner, seen, sent, uploads, fake } = fixture();
+  owner.turn!.audio = [wav];
+  await mediaGenerateMusic.execute({
+    prompt: "piano", title: "Dawn", lyrics: "sunrise", duration_sec: 45, use_reference_audio: true,
+  }, owner);
+  expect(seen[0]).toMatchObject({ path: "/v1beta/interactions", body: {
+    model: "lyria-4", response_modalities: ["text", "audio"], input: [
+      { type: "audio", mime_type: "audio/wav", data: wav.base64 }, { type: "text", text: "piano\nDuration: 45 seconds.\nLyrics:\nsunrise" },
+    ],
+  } });
+  expect(uploads[0]?.action).toBe("upload_audio");
+  expect(sent[0]).toMatchObject({ media: { kind: "audio", filename: "music.mp3", title: "Dawn", performer: "Lyria", mime: "audio/mpeg" },
+    opts: { replyTo: "42", threadId: "6" } });
+  const followup = fake.sent[1]!;
+  expect(followup.text).toContain("<blockquote expandable>Chorus &lt;b&gt;song&lt;/b&gt;");
+  expect(followup.text).not.toContain("lyric-secret-8462");
+  expect(followup.text).not.toContain("hidden");
+  expect(followup.opts).toMatchObject({ replyTo: "701", threadId: "6" });
+  await mediaGenerateMusic.execute({ prompt: "jazz", instrumental: true }, owner);
+  expect(seen[1]!.body.input).toEqual([{ type: "text", text: expect.stringContaining("Instrumental") }]);
+});
+
+test("instrumental input rejects invalid magic, mismatches, excess size and out-of-range duration before dispatch", async () => {
+  const { multimodal, seen, owner } = fixture();
+  await expect(mediaGenerateMusic.execute({ prompt: "test", use_reference_audio: true }, owner)).rejects.toThrow("Attach");
+  for (const durationSec of [2, 301, NaN]) {
+    await expect(multimodal.generateMusic("test", { referenceAudio: { ...wav, durationSec } })).rejects.toThrow("3 to 300");
+  }
+  for (const base64 of [mp4, mp3, Buffer.from("OggS").toString("base64"), "a".repeat(14_000_000)]) {
+    await expect(multimodal.generateMusic("test", { referenceAudio: { ...wav, base64 } })).rejects.toThrow(ToolError);
+  }
+  expect(seen).toHaveLength(0);
+  await multimodal.generateMusic("test", { referenceAudio: { mimeType: "audio/mpeg", base64: mp3, durationSec: 300 } });
+  expect(seen).toHaveLength(1);
+});
+
+for (const status of [404, 405, 501]) {
+  test(`Lyria HTTP ${status} replays the signed model audio, never the user reference`, async () => {
+    const { repos, seen, owner, services } = fixture((path, model) => model === "gemini-omni-1.2-flash"
+      ? Response.json({ outputs: [{ data: mp4 }] }) : path.endsWith("/interactions") ? new Response(null, { status })
+      : Response.json({ candidates: [{ content: { parts: [{ inlineData: { data: mp3 }, thoughtSignature: "opaque" }] } }] }));
+    await mediaGenerateMusic.execute({ prompt: "jazz" }, owner);
+    const root = repos.mediaSessions.getByMessage(GROUP_SCOPE, "701")!;
+    expect(root).toMatchObject({ transport: "generateContent", thoughtSignature: "opaque" });
+    owner.turn!.audio = [wav];
+    const edit = { prompt: "longer", session_id: root.id, use_reference_audio: true };
+    await mediaGenerateMusic.execute(edit, owner);
+    expect(seen.map((r) => r.path)).toEqual(["/v1beta/interactions", ...Array(2).fill("/v1beta/models/lyria-4:generateContent")]);
+    expect(seen[2]!.body).toMatchObject({ contents: [
+      { role: "model", parts: [{ inlineData: { data: mp3, mimeType: "audio/mpeg" }, thoughtSignature: "opaque" }] },
+      { role: "user", parts: [{ inlineData: { data: wav.base64, mimeType: "audio/wav" } }, { text: "longer" }] },
+    ], generationConfig: { responseModalities: ["TEXT", "AUDIO"] } });
+    services.multimodal = new MultimodalClient(services.llm, repos);
+    await expect(mediaGenerateMusic.execute(edit, owner)).rejects.toThrow("original audio");
+    expect(seen).toHaveLength(3);
+    expect((await services.multimodal.generateVideo("test")).transport).toBe("interactions");
+  });
+}
+
+test("Omni orders six reference images by keyframe, applies format controls and replies in thread", async () => {
+  const { owner, seen, sent, uploads, multimodal } = fixture();
+  owner.turn!.images = images;
+  const args = { prompt: "timelapse", first_frame_index: 3, last_frame_index: 0, duration_sec: 8,
+    resolution: "1080p", aspect_ratio: "16:9", caption: "Dusk" } as const;
+  await mediaGenerateVideo.execute(args, owner);
+  expect(seen[0]).toMatchObject({ path: "/v1beta/interactions", body: {
+    model: "gemini-omni-1.2-flash", response_modalities: ["video"],
+    generation_config: { video_config: { duration: "8s", resolution: "1080p", aspect_ratio: "16:9" } },
+  } });
+  expect(seen[0]!.body.input!.slice(0, -1).map((v) => v.data)).toEqual([3, 1, 2, 4, 5, 0].map((n) => images[n]!.base64));
+  expect(uploads[0]?.action).toBe("upload_video");
+  expect(sent[0]).toMatchObject({ media: { kind: "video", mime: "video/mp4", filename: "video.mp4", caption: "Dusk", durationSec: 8 },
+    opts: { replyTo: "42", threadId: "6" } });
+  await expect(multimodal.generateVideo("test", { referenceImages: [...images, images[0]!] })).rejects.toThrow("six");
+  await expect(mediaGenerateVideo.execute({ ...args, last_frame_index: 3 }, owner)).rejects.toThrow("different");
+  owner.turn!.images = images.slice(0, 2);
+  await expect(mediaGenerateVideo.execute(args, owner)).rejects.toThrow("outside");
+  await expect(mediaGenerateVideo.execute({ prompt: "test", last_frame_index: 2 }, owner)).rejects.toThrow("outside");
+  expect(seen).toHaveLength(1);
+});
+
+test("native Omni uses response_format and video never falls back to generateContent", async () => {
+  const { llm, repos, multimodal, seen } = fixture(() => new Response(null, { status: 404 }));
+  const target = llm.resolve("video");
+  target.provider.baseUrl = "https://generativelanguage.googleapis.com/v1";
+  await requestInteraction(repos, target, {
+    input: [{ type: "text", text: "drive" }], response_modalities: ["video"], videoConfig: { duration: "4s", resolution: "4K" },
+  }, async (_, body) => {
+    expect(body).toMatchObject({ response_format: { type: "video", duration: "4s", resolution: "4K" } });
+    return { outputs: [{ data: mp4 }] };
+  });
+  await expect(multimodal.generateVideo("test")).rejects.toThrow(ToolError);
+  expect(seen.map((r) => r.path)).toEqual(["/v1beta/interactions"]);
+});
+
+test("media type follows magic, including M4A and MOV session metadata, not provider labels", async () => {
+  let valid = false;
+  const { owner, repos, sent } = fixture((_, model) => Response.json({ outputs: [{
+    data: valid ? Buffer.from(model === "lyria-4" ? "0000ftypM4A " : "0000ftypqt  ").toString("base64") : "AAAA",
+  }] }));
+  for (const tool of [mediaGenerateMusic, mediaGenerateVideo]) await expect(tool.execute({ prompt: "test" }, owner)).rejects.toThrow(ToolError);
+  expect(sent).toHaveLength(0);
+  valid = true;
+  for (const tool of [mediaGenerateMusic, mediaGenerateVideo]) await tool.execute({ prompt: "test" }, owner);
+  expect(sent.map((r) => r.media.filename)).toEqual(["music.m4a", "video.mov"]);
+  expect(repos.mediaSessions.getByMessage(GROUP_SCOPE, "701")?.meta.mimeType).toBe("audio/mp4");
+  expect(repos.mediaSessions.getByMessage(GROUP_SCOPE, "702")?.meta.mimeType).toBe("video/quicktime");
+});
+
+test("decoded audio and video caps reject one byte over 32 and 48 MiB within the JSON allowance", async () => {
+  expect(MAX_GENERATED_MUSIC_BYTES).toBe(32 * 1024 * 1024);
+  expect(MAX_GENERATED_VIDEO_BYTES).toBe(48 * 1024 * 1024);
+  const { multimodal } = fixture((_, model) => {
+    const music = model === "lyria-4";
+    const bytes = Buffer.alloc((music ? MAX_GENERATED_MUSIC_BYTES : MAX_GENERATED_VIDEO_BYTES) + 1);
+    bytes.write(music ? "ID3" : "0000ftypisom");
+    return Response.json({ outputs: [{ data: bytes.toString("base64") }] });
+  });
+  await expect(multimodal.generateMusic("test")).rejects.toThrow("size limit");
+  await expect(multimodal.generateVideo("test")).rejects.toThrow("size limit");
+}, 20_000);

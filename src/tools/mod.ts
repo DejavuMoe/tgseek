@@ -241,7 +241,7 @@ export const modInspectUser = defineTool({
 export const modConfigChat = defineTool({
   name: "mod_config_chat",
   description:
-    "View or change this group's settings: join verification on/off and timeout, the avatar/bio spam check on join, wake keywords, whether a member's next messages after an answer count as addressed to the bot (engagement), random reply probability and cooldown, quiet hours, the language of the bot's own notices, whether answers are shown while they are written, what members may have the bot do to themselves at their own request (mute them, remove them from the group, delete their own recent messages, remind them), and whether members may ask the moderators for an action by an approval request. With no fields it only returns the current settings. " +
+    "View or change this group's settings: join verification on/off and timeout, the avatar/bio spam check on join, wake keywords, whether a member's next messages after an answer count as addressed to the bot (engagement), random reply probability and cooldown, quiet hours, the language of the bot's own notices, whether answers are shown while they are written, what members may have the bot do to themselves at their own request (mute them, remove them from the group, delete their own recent messages, remind them), and whether members may ask the moderators for an action by an approval request. Only an owner can enable or disable music or video generation for members. With no fields it only returns the current settings. " +
     "When someone makes a vague request like \"learn to chime in\", \"talk more\", \"talk less\" or \"keep it down at night\": first call it once without arguments to see the current values, then pick concrete values and apply them directly (for chiming in, randomReplyProb 0.05–0.15 and randomCooldownSec 300–900 are typical; for starting topics when the group goes quiet, create an active_chat job with job_manage instead), and finally say exactly what you changed. " +
     "Quiet hours only pause random replies and proactive topics; when @-mentioned, replied to, or a wake keyword matches, the bot answers as usual.",
   schema: z.object({
@@ -308,6 +308,8 @@ export const modConfigChat = defineTool({
       .boolean()
       .optional()
       .describe("Lets every member who may talk to the bot set a few reminders for themselves in this group (self_remind): the bot posts the member's own note back at the time they asked for. false (default) turns it off."),
+    allowMemberMusic: z.boolean().optional().describe("Owner only. Allow members with chat access to generate music here (default off)."),
+    allowMemberVideo: z.boolean().optional().describe("Owner only. Allow members with chat access to generate videos here (default off)."),
     allowModRequests: z
       .boolean()
       .optional()
@@ -318,6 +320,9 @@ export const modConfigChat = defineTool({
   phase: 1,
   async execute(args, ctx) {
     const { repos } = ctx.services;
+    if (!ctx.caller.isOwner && (args.allowMemberMusic !== undefined || args.allowMemberVideo !== undefined)) {
+      throw new ToolError("Only an owner may change member access to music or video generation.");
+    }
     const patch = Object.fromEntries(Object.entries(args).filter(([, v]) => v !== undefined));
     const cfg =
       Object.keys(patch).length > 0
@@ -344,6 +349,8 @@ export const modConfigChat = defineTool({
         selfKick: cfg.selfKick,
         selfDeleteMaxMin: cfg.selfDeleteMaxMin,
         selfRemind: cfg.selfRemind,
+        allowMemberMusic: cfg.allowMemberMusic === true,
+        allowMemberVideo: cfg.allowMemberVideo === true,
         allowModRequests: cfg.allowModRequests === true,
       },
     };

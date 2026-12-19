@@ -307,7 +307,7 @@ test("Files refusal cools down locally, retries after expiry and scrubs media ec
   expect(paths.filter(path => path.endsWith("/files"))).toHaveLength(2);
 });
 
-function inboundFixture(native: boolean, imageTool = false) {
+function inboundFixture(native: boolean, imageTool = false, generationOnly = false) {
   const repos = freshRepos();
   cleanup.push(() => repos.db.close());
   const { port, channels } = makePort(repos);
@@ -325,12 +325,14 @@ function inboundFixture(native: boolean, imageTool = false) {
   const pipeline = new InboundPipeline({
     timeZone: "Asia/Shanghai", repos, port, llm, auth, admins, executor,
     services: makeServices(repos, port, { admins, channels, tools: executor, multimodal: {
-      configured: slot => slot === "stt" || (slot === "image" && imageTool),
+      configured: slot => generationOnly ? slot === "music" || slot === "video" : slot === "stt" || (slot === "image" && imageTool),
       transcribe: async (_, opts) => {
         transcribed.push(opts.mime);
         return { text: "heard", latencyMs: 1 };
       },
       synthesize: async () => { throw new Error("unexpected speech request"); },
+      generateMusic: async () => { throw new Error("unexpected music request"); },
+      generateVideo: async () => { throw new Error("unexpected video request"); },
       generateImage: async () => { throw new Error("unexpected image request"); },
     } }),
     verification: { startMemberVerification: async () => {}, startJoinRequestVerification: async () => {}, cancelOnLeave: async () => {}, handleAnswer: async () => {} },
@@ -354,6 +356,23 @@ test("a text-only model skips video and only downloads images for an enabled ima
     expect(images).toBe(imageTool ? 1 : 0);
     expect(f.turn?.images?.length ?? 0).toBe(images);
     expect(JSON.stringify(f.llm.calls[0]?.messages)).toContain("video cannot be read directly");
+  }
+});
+
+test("text-only chat can retain music and video references for the foreground tools without sending them to the chat model", async () => {
+  const f = inboundFixture(false, false, true);
+  await f.pipeline.handle({ type: "message", message: inbound({
+    text: "make a song and video", kind: "media",
+    images: [{ mime: "image/gif", load: async () => Buffer.from("GIF89a") }],
+    attachments: [{ kind: "audio", mime: "audio/mpeg", load: async () => Buffer.from("ID3-sample") }],
+  }) });
+  expect(await f.tasks.idle(5000)).toBeTrue();
+  expect(f.turn?.images).toHaveLength(1);
+  expect(f.turn?.audio).toHaveLength(1);
+  expect(f.transcribed).toHaveLength(0);
+  for (const part of [f.turn!.images![0]!, f.turn!.audio![0]!]) {
+    expect(JSON.stringify(f.llm.calls[0]?.messages)).not.toContain(part.base64);
+    expect(JSON.stringify(f.turn)).not.toContain(part.base64);
   }
 });
 
