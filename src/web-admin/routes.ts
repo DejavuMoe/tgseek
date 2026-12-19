@@ -52,7 +52,8 @@ import { recallMemories } from "../memory/search";
 import { loadPersona } from "../llm/persona";
 import type { LlmRegistry, ModelCooldown } from "../llm/registry";
 import { LlmError } from "../llm/types";
-import type { MultimodalClient } from "../llm/multimodal";
+import { MEDIA_PROBE_SLOTS, type MultimodalClient } from "../llm/multimodal";
+import { PLUGIN_MEDIA_KINDS } from "../llm/plugin-media";
 import { log, redact, registerSecret } from "../logger";
 import { describeTemplate, PlaybookRunner, type PlaybookRunnerDeps, type PlaybookRegistry, TemplateError, validateTemplateParams } from "../playbooks";
 import { type JobControl, JobRunningError } from "../scheduler/jobs";
@@ -461,6 +462,7 @@ const slotInput = z.object({
   fallbacks: z.array(modelRefInput).max(MAX_SLOT_FALLBACKS).optional(),
 });
 const optionalSlotInput = slotInput.partial({ temperature: true, maxTokens: true, timeoutMs: true });
+const generationSlotInput = optionalSlotInput.extend({ maxTokens: integer.nonnegative().optional() });
 const multimodalSlot = z.enum(MULTIMODAL_SLOTS);
 
 const MASK_SHORT = "••••";
@@ -819,8 +821,6 @@ function activeCooldowns(deps: Pick<WebAdminDeps, "repos" | "llm" | "fallback">)
     return repos.providers.getModel(entry.target.slice(0, slash), entry.target.slice(slash + 1)) !== null;
   });
 }
-
-const PLUGIN_MEDIA_KINDS = ["tts", "stt", "image"] as const;
 
 /** The speech, transcription and image backends of running plugins, per slot; empty where no client offers them. */
 function pluginMediaProviders(deps: Pick<WebAdminDeps, "multimodal">) {
@@ -2016,7 +2016,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
           return json({ ok: true, kind, steps: [{ name: kind, ok: true, latencyMs }] });
         } catch (err) {
           if (!(err instanceof ToolError) && !(err instanceof LlmError)) throw err;
-          if (MULTIMODAL_SLOTS.some((slot) => slot === kind) && !mediaProbeSkipped(err)) repos.providers.recordModelProbe(id, modelId, false);
+          if (MEDIA_PROBE_SLOTS.some((slot) => slot === kind) && !mediaProbeSkipped(err)) repos.providers.recordModelProbe(id, modelId, false);
           return json({ ok: false, kind, steps: [{ name: kind, ok: false, latencyMs: Math.round(performance.now() - started), detail: redact(errorText(err, locale)).slice(0, 300) }] });
         }
       }
@@ -2149,7 +2149,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
           if (!ids) return answer(true, "unverified");
           return ids.has(modelId) ? answer(true, note) : answer(false, "not_listed");
         };
-        const media = deps.multimodal ? MULTIMODAL_SLOTS.find((slot) => slot === kind) : undefined;
+        const media = deps.multimodal ? MEDIA_PROBE_SLOTS.find((slot) => slot === kind) : undefined;
         const decision = kind === "decision";
         // No test of this kind exists here (music, video): its presence is what can be said.
         const untested = !media && !decision && kind !== "chat";
@@ -2314,8 +2314,10 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     if (!id && !action && method === "GET") return json({ slots: repos.providers.listSlots() });
     if (id && !action && method === "PUT") {
       const slot = validate(z.enum(MODEL_SLOTS), id);
-      // A speech, image, embedding or decision slot has an endpoint of its own: its generation settings may be left out.
-      const input = await read(req, slot === "decision" || multimodalSlot.safeParse(slot).success ? optionalSlotInput : slotInput);
+      // Music and video have no token budget. Accept their zero default on a settings round trip.
+      const schema = slot === "music" || slot === "video" ? generationSlotInput
+        : slot === "decision" || multimodalSlot.safeParse(slot).success ? optionalSlotInput : slotInput;
+      const input = await read(req, schema);
       found(repos.providers.get(input.providerId));
       for (const backup of input.fallbacks ?? []) found(repos.providers.get(backup.providerId));
       // DU-98: a slot takes only models of its kind (the model's stated kind, else its name). What the slot already

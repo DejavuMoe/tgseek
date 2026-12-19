@@ -18,7 +18,7 @@ import type { ChannelDriver, ChannelToolSpec, Plugin, PluginCommandSpec, PluginK
 export { z } from "zod";
 
 // Channels: everything a driver implements or receives.
-export { ChannelFormatError, ChannelToolResult, MAX_REACTION_CHARS, MAX_REACTIONS_PER_EVENT, OUTBOUND_MEDIA_KINDS, SERVICE_MESSAGE_KINDS } from "./channel";
+export { CHAT_ACTIONS, ChannelFormatError, ChannelToolResult, MAX_REACTION_CHARS, MAX_REACTIONS_PER_EVENT, OUTBOUND_MEDIA_KINDS, SERVICE_MESSAGE_KINDS } from "./channel";
 export type {
   ButtonRows,
   ChannelCapabilities,
@@ -28,7 +28,9 @@ export type {
   ChannelIdentity,
   ChannelMember,
   ChannelModeration,
+  ChannelPort,
   ChannelUserProfile,
+  ChatAction,
   InboundAction,
   InboundAttachment,
   InboundAttachmentKind,

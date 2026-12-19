@@ -351,7 +351,7 @@ test("the active embedding slot indexes old facts and updates hybrid recall afte
   expect(repos.memories.hasEmbeddings(GROUP_SCOPE, openai.model, Date.now())).toBe(false);
 });
 
-test("the authenticated Web Admin API assigns, probes and clears all four optional slots", async () => {
+test("the authenticated Web Admin API assigns and clears multimodal slots and probes supported endpoints", async () => {
   const { llm, multimodal, repos } = fixture();
   const { owners, jobs } = makeServices(repos, makePort(repos).port);
   const username = "admin";
@@ -381,11 +381,26 @@ test("the authenticated Web Admin API assigns, probes and clears all four option
     });
     expect(saved.status).toBe(200);
     expect(await saved.json()).toMatchObject({ slot, providerId: "gateway", modelId: slot });
-    expect((await fetch(url + "/test", { method: "POST", headers })).status).toBe(200);
+    const probe = await fetch(url + "/test", { method: "POST", headers });
+    if (slot === "music" || slot === "video") {
+      expect(probe.status).toBe(400);
+      expect(await probe.json()).toMatchObject({ error: expect.stringContaining(slot) });
+    } else expect(probe.status).toBe(200);
   }
   // DU-98: a slot takes only a model of its kind. A known name of another kind is refused, an unknown name is let through,
   // and a kind the operator stated wins over the name.
   const put = (slot: string, body: object) => fetch(base + "llm/slots/" + slot, { method: "PUT", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(body) });
+  for (const [slot, modelId, wrong] of [["music", "lyria-4", "gemini-omni-1.2"], ["video", "gemini-omni-1.2", "lyria-4"]] as const) {
+    const valid = { providerId: "gateway", modelId, ...SLOT_DEFAULTS[slot] };
+    expect((await put(slot, valid)).status).toBe(200);
+    for (const bad of [wrong, "claude-sonnet-4-6", "dall-e-3"]) {
+      const refused = await put(slot, { ...valid, modelId: bad });
+      expect(refused.status).toBe(400);
+      expect(await refused.json()).toMatchObject({ code: "MODEL_KIND", field: "providerId" });
+    }
+    expect((await put(slot, { ...valid, fallbacks: [{ providerId: "gateway", modelId: wrong }] })).status).toBe(400);
+    expect(repos.providers.getSlot(slot)).toMatchObject(valid);
+  }
   for (const modelId of ["text-embedding-3-small", "whisper-1", "claude-sonnet-4-6"]) {
     const refused = await put("tts", { providerId: "gateway", modelId });
     expect(refused.status).toBe(400);

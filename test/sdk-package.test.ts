@@ -193,7 +193,7 @@ describe("the npm packages in an empty project", () => {
     const seen = JSON.parse(result.stdout) as { sdk: string[]; testing: string[]; version: string };
     expect(seen.version).toBe(SDK_VERSION);
     expect(seen.sdk).toEqual(Object.keys(contract).sort());
-    expect(seen.testing).toEqual(expect.arrayContaining(["TEST_CHAT", "TEST_DM", "TEST_USER", "createTestHost"]));
+    expect(seen.testing).toEqual(expect.arrayContaining(["TEST_CHAT", "TEST_DM", "TEST_USER", "createTestHost", "createTestChannelPort"]));
   });
 
   test("the scaffolder's command line lists the templates and refuses a bad id", async () => {

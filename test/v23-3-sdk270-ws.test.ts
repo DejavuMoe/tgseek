@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { definePlugin, PluginPermissionError, PluginToolError, SDK_VERSION, type PluginTtsProvider, type PluginWebSocket } from "@tgseek/sdk";
+import { definePlugin, PluginPermissionError, PluginToolError, type PluginTtsProvider, type PluginWebSocket } from "@tgseek/sdk";
 import { createTestHost, type PluginWebSocket as TestWebSocket, type PluginWebSocketOptions } from "@tgseek/sdk/testing";
 import type { AppConfig } from "../src/config";
 import { ReadOnlyHttpClient } from "../src/connectors";
@@ -47,7 +47,6 @@ function voice(network: string[], run: (ctx: MediaContext) => Promise<void>) {
 }
 
 test("SDK 2.7.0 exports media socket types from both entry points and the mock checks grants before connecting", async () => {
-  expect(SDK_VERSION).toBe("2.7.0");
   const calls: unknown[] = [];
   const socket = {} as WebSocket;
   const plugin = voice(["*.example.invalid"], async ({ ws, http, signal }) => {

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { SettingsRepo } from "../db/repo/settings";
-import type { ModelKind, ModelMeta, ModelSlotName, Protocol, ProviderModel } from "../db/repo/providers";
+import { MULTIMODAL_SLOTS, type ModelKind, type ModelMeta, type ModelSlotName, type Protocol, type ProviderModel } from "../db/repo/providers";
 import { catalogModelId, MAX_CATALOG_OVERLAY_ROWS, parseModelsDevCatalog } from "./model-catalog-parse";
 import { MODEL_CATALOG, MODEL_CATALOG_DATE, type CatalogRow } from "./model-catalog.data";
 
@@ -152,7 +152,7 @@ export function mediaKindOf(modelId: string): Exclude<ModelKind, "chat"> | null 
 
 /** The kind of model a slot takes: the text slots take chat models, each optional slot its own kind. */
 export function slotKind(slot: ModelSlotName): ModelKind {
-  return slot === "decision" || slot === "stt" || slot === "tts" || slot === "image" || slot === "embedding" ? slot : "chat";
+  return slot === "decision" ? slot : MULTIMODAL_SLOTS.find((name) => name === slot) ?? "chat";
 }
 
 /**

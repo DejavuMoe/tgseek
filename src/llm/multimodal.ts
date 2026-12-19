@@ -1,6 +1,6 @@
 import { SLOT_DEFAULTS } from "../config";
 import type { Repos } from "../db/repo";
-import { MULTIMODAL_SLOTS, type ModelKind, type ModelRef } from "../db/repo/providers";
+import type { ModelKind, ModelRef } from "../db/repo/providers";
 import { msg } from "../i18n";
 import { type Logger, redact } from "../logger";
 import type { MemoryEmbedder } from "../memory/search";
@@ -17,7 +17,10 @@ import { retryAfterHeadersMs } from "./retry-hint";
 import { usageErrorClass, type UsageErrorClass } from "./error-class";
 import { LlmError } from "./types";
 import type { LlmUsage, MultimodalSlotName, ResolvedTarget } from "./types";
-import type { PluginMediaBackend, PluginMediaKind, PluginMediaProviderInfo, PluginMediaProviders } from "./plugin-media";
+import { PLUGIN_MEDIA_KINDS, type PluginMediaBackend, type PluginMediaKind, type PluginMediaProviderInfo, type PluginMediaProviders } from "./plugin-media";
+
+/** Only endpoints with a real test request may report a successful live probe. */
+export const MEDIA_PROBE_SLOTS = [...PLUGIN_MEDIA_KINDS, "embedding"] as const;
 
 export const MAX_TRANSCRIPTION_BYTES = 10 * 1024 * 1024;
 /** Token counts a media call reports, and for speech the characters it read aloud. */
@@ -234,8 +237,9 @@ export class MultimodalClient {
    * the same way. Only with no chosen plugin does the slot's own model decide.
    */
   configured(slot: MultimodalSlotName, scopeKey?: string): boolean {
-    if (slot !== "embedding") {
-      const plugin = this.chosenPlugin(slot);
+    const kind = PLUGIN_MEDIA_KINDS.find((name) => name === slot);
+    if (kind) {
+      const plugin = this.chosenPlugin(kind);
       if (plugin) return scopeKey === undefined || plugin.backend.enabledIn?.(scopeKey) !== false;
     }
     try {
@@ -250,7 +254,8 @@ export class MultimodalClient {
    * model list, which may be a speech or an embedding model no slot uses yet.
    */
   async probe(kind: Exclude<ModelKind, "chat">, signal?: AbortSignal, model?: ModelRef): Promise<{ ok: true; latencyMs: number }> {
-    const slot = MULTIMODAL_SLOTS.find((name) => name === kind);
+    const slot = MEDIA_PROBE_SLOTS.find((name) => name === kind);
+    if (kind === "music" || kind === "video") throw new ToolError(msg("llm.media.noProbe", { slot: kind }));
     if (!slot) throw new ToolError(msg("llm.media.failed", { slot: kind }));
     let target: ResolvedTarget | undefined;
     if (model) {
