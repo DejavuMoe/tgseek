@@ -1155,6 +1155,32 @@ function applyV14(db: Db): void {
   db.run("CREATE INDEX IF NOT EXISTS idx_jobs_delivery ON scheduled_jobs(delivery_scope_key) WHERE delivery_scope_key IS NOT NULL");
 }
 
+function applyV16(db: Db): void {
+  addColumn(db, "providers", "endpoint_caps_json", "TEXT NOT NULL DEFAULT '{}'");
+  addColumn(db, "provider_models", "capabilities_json", "TEXT NOT NULL DEFAULT '{}'");
+  addColumn(db, "provider_models", "last_probed_at", "INTEGER");
+  addColumn(db, "provider_models", "last_probe_ok", "INTEGER CHECK (last_probe_ok IN (0, 1))");
+  db.run(`CREATE TABLE IF NOT EXISTS media_sessions (
+    id TEXT PRIMARY KEY,
+    scope_key TEXT NOT NULL,
+    owner_user_id TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    media_kind TEXT NOT NULL,
+    provider_id TEXT NOT NULL,
+    model_id TEXT NOT NULL,
+    transport TEXT NOT NULL,
+    interaction_id TEXT,
+    thought_signature TEXT,
+    parent_id TEXT,
+    meta_json TEXT NOT NULL DEFAULT '{}',
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+  )`);
+  db.run("CREATE UNIQUE INDEX IF NOT EXISTS idx_media_sessions_msg ON media_sessions (scope_key, message_id)");
+  db.run("CREATE INDEX IF NOT EXISTS idx_media_sessions_exp ON media_sessions (expires_at)");
+  db.run("CREATE INDEX IF NOT EXISTS idx_media_sessions_scope ON media_sessions (scope_key, created_at DESC)");
+}
+
 export const MIGRATIONS: readonly Migration[] = [
   { version: 1, name: "init", sql: V1_INIT },
   { version: 2, name: "memory-v4", sql: V2_MEMORY },
@@ -1176,6 +1202,7 @@ export const MIGRATIONS: readonly Migration[] = [
       PRIMARY KEY (scope_key, sender_id, message_id)
     ) WITHOUT ROWID;
   ` },
+  { version: 16, name: "provider-capabilities-media-sessions", sql: "SELECT 1;", apply: applyV16 },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]?.version ?? 0;
