@@ -17,6 +17,8 @@ import { pluginPackage } from "../test/plugin-bundles";
 
 export const USERNAME = "ui-operator";
 export const PASSWORD = "ui-fixture-passphrase-0042";
+/** The key of both model providers: no answer the console receives may carry it. */
+export const PROVIDER_KEY = "local-fixture-model-key";
 export const TASK_TITLE = "后台巡检任务 — Long background research " + "长标题与多行结果".repeat(10);
 export const ENDED_JOB_TITLE = "已结束的一次性提醒";
 export const PERSONA_REPEAT_RULE = "Never invent facts, links or numbers.";
@@ -89,7 +91,11 @@ export async function seedStorage(dataDir: string, baseUrl: string): Promise<voi
     repos.settings.set("marketplace.sources", JSON.stringify([{ ...OFFICIAL_SOURCE, enabled: false }]));
 
     for (const id of ["opencode-go", "deepseek"]) {
-      repos.providers.upsert({ id, protocol: "openai", baseUrl, apiKey: "local-fixture-model-key", extraHeaders: {}, enabled: true });
+      repos.providers.upsert({
+        id, protocol: "openai", baseUrl, apiKey: PROVIDER_KEY, extraHeaders: {}, enabled: true,
+        // v0.6.25: the first provider has one sub-endpoint pinned on and one pinned off; the rest is left to the service.
+        ...(id === "opencode-go" && { endpointCaps: { responses: true, files: false } }),
+      });
     }
     for (const [index, modelId] of MODEL_IDS.entries()) {
       const providerId = index < 3 ? "opencode-go" : "deepseek";
@@ -99,7 +105,12 @@ export async function seedStorage(dataDir: string, baseUrl: string): Promise<voi
     repos.providers.upsertModel({
       providerId: "opencode-go", modelId: SPEECH_MODEL, displayName: "", protocol: null, baseUrl: baseUrl.replace(/\/+$/, "") + "/audio/speech",
       supportsVision: null, enabled: true, kind: "tts", pricePerMChars: 15,
+      // v0.6.25: one multimodal ability is stated; the others were never stated.
+      capabilities: { interactions: false },
     });
+    // v0.6.25: two saved models were tested before: one passed a few minutes ago, the one with the long name failed.
+    repos.providers.recordModelProbe("opencode-go", MODEL_IDS[0], true, Date.now() - 3 * 60_000);
+    repos.providers.recordModelProbe("opencode-go", LONG_MODEL, false, Date.now() - 2 * 3_600_000);
     const assignments = {
       chat: MODEL_IDS[0], guard: LONG_MODEL, digest: MODEL_IDS[3], planner: LONG_MODEL,
       stt: MODEL_IDS[2], tts: MODEL_IDS[3], image: UNBROKEN_MODEL, embedding: MODEL_IDS[4],
