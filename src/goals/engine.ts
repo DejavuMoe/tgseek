@@ -30,7 +30,7 @@ import { personaFor } from "../llm/persona";
 import { ACTION_TRUTHFULNESS_RULE, FORMAT_RULES, GROUNDING_RULE, isSkipMarker, JOB_FINISH_RULE, SECURITY_RULES, UNTRUSTED_DATA_RULE } from "../llm/prompts";
 import type { LlmClient, LlmMessage } from "../llm/types";
 import { redact, type Logger } from "../logger";
-import { parseFailMarker } from "../scheduler/completion";
+import { checkRunSkills, parseFailMarker, skillInstruction } from "../scheduler/completion";
 import { inDailyWindow, nextDailyTime } from "../scheduler/schedule";
 import { mdText } from "../playbooks/util";
 import type { PrivacyGuard } from "../privacy";
@@ -335,6 +335,10 @@ export class GoalEngine {
     const cadenceMin = input.cadenceMin ?? 0;
     assertCadence(cadenceMin);
     assertSettings(input.settings);
+    if (input.settings?.skills) {
+      const checked = checkRunSkills(this.deps.services(), input.scopeKey, input.settings.skills);
+      if (checked.error) throw new GoalError(checked.error);
+    }
     if (this.deps.repos.goals.countActive(input.scopeKey) >= MAX_ACTIVE_GOALS_PER_SCOPE) {
       throw new GoalError(msg("goals.error.limitCreate", { max: MAX_ACTIVE_GOALS_PER_SCOPE }), 409);
     }
@@ -359,7 +363,16 @@ export class GoalEngine {
     if (next.title !== undefined && !(next.title = next.title.trim())) throw new GoalError(msg("goals.error.emptyTitle"));
     if (next.objective !== undefined && !(next.objective = next.objective.trim())) throw new GoalError(msg("goals.error.emptyObjective"));
     if (next.cadenceMin !== undefined) assertCadence(next.cadenceMin);
+    // Editing the hours alone (including from the console) keeps the named skills. [] explicitly clears them.
+    if (next.settings && next.settings.skills === undefined && goal.settings.skills) {
+      next.settings = { ...next.settings, skills: goal.settings.skills };
+    }
     assertSettings(next.settings);
+    const skills = next.settings?.skills ?? goal.settings.skills;
+    if (skills && next.status === undefined) {
+      const checked = checkRunSkills(this.deps.services(), goal.scopeKey, skills);
+      if (checked.error) throw new GoalError(checked.error);
+    }
     const now = this.now();
     const status = next.status ?? goal.status;
     const cadence = next.cadenceMin ?? goal.cadenceMin;
@@ -460,6 +473,15 @@ export class GoalEngine {
       goalId: goal.id,
       ...(untrusted ? { untrustedInput: true } : {}),
     };
+    const skills = checkRunSkills(ctx.services, scope.key, goal.settings.skills);
+    if (skills.error) return this.recordFailure(goal, trigger, timed, td(skills.error.key, skills.error.params), startedAt);
+    const keep = ["goal_manage"];
+    if (skills.ids.length) {
+      if (!ctx.services.tools.visibleNames(ctx).includes("skill_read")) {
+        return this.recordFailure(goal, trigger, timed, td("jobs.fail.missingDependency", { tools: "skill_read" }), startedAt);
+      }
+      keep.push("skill_read");
+    }
     const target = cfg ? (cfg.chatType === "private" ? "the private chat" : `"${cfg.title}"`) : `conversation ${goal.scopeKey}`;
     const messages = this.prompt(goal, trigger, target, eventContext, this.deps.snapshot?.(ctx), this.deps.lessons?.(ctx, `${goal.title} ${goal.objective}`));
 
@@ -500,7 +522,7 @@ export class GoalEngine {
         sessionKey: goal.id,
         maxIterations: this.deps.maxIterations?.(),
         messages,
-        tools: withJobFinish(this.deps.executor.runner(ctx, undefined, { lane: `goal:${goal.id}`, keep: ["goal_manage"] }), completion),
+        tools: withJobFinish(this.deps.executor.runner(ctx, undefined, { lane: `goal:${goal.id}`, keep }), completion),
         request: goal.objective,
         signal,
         onToolRun: (call, outcome) => {
@@ -648,6 +670,7 @@ export class GoalEngine {
       GROUNDING_RULE,
     ].join("\n");
     const body = [
+      ...(goal.settings.skills?.length ? [skillInstruction(goal.settings.skills)] : []),
       `Goal: ${goal.title}`,
       `Objective:\n${goal.objective}`,
       `Success criteria:\n${goal.successCriteria || "(not set)"}`,

@@ -13,7 +13,7 @@ import {
   ScheduleError,
 } from "../scheduler/schedule";
 import { ADMIN_ACTOR, type Capability, instanceIdOfScope, type Scope, scopeFromKey } from "../scope";
-import { mayHavePosted, requirementLabel } from "../scheduler/completion";
+import { checkRunSkills, mayHavePosted, requirementLabel } from "../scheduler/completion";
 import { type EnabledJob, JobRunningError } from "../scheduler/jobs";
 import { inferRequirements, NEVER_IN_JOBS } from "../scheduler/review";
 import { FAILURE_NOTICES_OFF, MAX_JOB_REQUIREMENTS, type JobRequirement } from "../db/repo/jobs";
@@ -128,6 +128,7 @@ function jobView(job: ScheduledJob, ctx: ToolContext) {
     // DU-108: an agent job runs in one conversation (its tools, memory and workspace) and may post to another.
     runsIn: agent ? place(job.scopeKey) : undefined,
     postsTo: agent && job.deliveryScopeKey ? place(job.deliveryScopeKey) : undefined,
+    skills: agent ? job.params.skills : undefined,
     tools: agent ? job.allowedTools.length : undefined,
     // The arguments of a requirement (a file in the creator's workspace) are the creator's.
     requires: job.requires.length ? (mine ? job.requires.map(requirementLabel) : job.requires.map((req) => req.tool)) : undefined,
@@ -248,8 +249,8 @@ function findJob(ctx: ToolContext, ref: string | undefined): ScheduledJob {
 const ChatRef = z.coerce.string().trim().min(1).max(200);
 
 const Schema = z.object({
-  action: z.enum(["create", "update", "list", "pause", "resume", "delete", "run_now", "templates", "check"]),
-  jobId: z.string().trim().optional().describe("Required for update / pause / resume / delete / run_now: the job id or at least its last 6 characters; check: one job, default every job here"),
+  action: z.enum(["create", "update", "list", "get", "pause", "resume", "delete", "run_now", "templates", "check"]),
+  jobId: z.string().trim().optional().describe("Required for get / update / pause / resume / delete / run_now: the job id or at least its last 6 characters; check: one job, default every job here"),
   kind: z
     .enum(JOB_KINDS)
     .optional()
@@ -278,6 +279,8 @@ const Schema = z.object({
     .max(MAX_JOB_REQUIREMENTS)
     .optional()
     .describe("agent only: tools every run must call successfully, or the run fails and is not reported as done (e.g. the file a report is built from). Checked before each run; [] clears"),
+  skills: z.array(z.string().trim().min(1).max(64)).max(5).optional()
+    .describe("agent only: distinct skill IDs enabled where the job runs. Read them first on every run using skill_read. [] clears."),
   tools: z.array(z.string().trim().min(1).max(64)).max(200).optional().describe("agent only: the exact tools the job may use (default on create: least-privilege set of tools you may use where it runs, excluding high-privilege tools like moderation, shell execution, skill/goal creation, kb_share and memory_delete; pass tools explicitly if needed)"),
   failureTarget: z.string().trim().max(200).optional().describe(
     "Where failed runs are told: 'default' (the creator's private chat), 'off' (console only), or, owner only, a private chat or group of this channel",
@@ -406,10 +409,11 @@ interface ToolPlan {
  * An agent job's tool list and requirements (DU-108, DU-109, SEC-03), checked against what its creator may use where
  * it runs. On create without explicit `tools`, high-privilege `OPT_IN_JOB_TOOLS` are omitted by default (unless named
  * in `requires`). Nothing is widened on its own: `current` (null when creating) keeps only what is still allowed there;
- * a tool is added only when `tools` or `requires` names it, and only by the creator or an owner (`mayWiden`).
+ * only the creator or an owner can add tools via `tools`, `requires` or named skills (`skill_read` only).
  */
 function planTools(ctx: ToolContext, jobCtx: ToolContext, input: {
   current: string[] | null;
+  needsSkillRead: boolean;
   tools?: string[];
   requires?: JobRequirement[];
   existingRequires: JobRequirement[];
@@ -429,6 +433,13 @@ function planTools(ctx: ToolContext, jobCtx: ToolContext, input: {
     allowed = current === null
       ? [...frozen].filter((name) => !OPT_IN_JOB_TOOLS.test(name))
       : current.filter((name) => frozen.has(name));
+  }
+  if (input.needsSkillRead) {
+    if (!frozen.has("skill_read")) throw new ToolError("Named skills require skill_read where the job runs.");
+    if (!allowed.includes("skill_read")) {
+      if (!input.mayWiden) throw new ToolError("Only the job's creator or an owner can add skill_read to it.");
+      allowed.push("skill_read");
+    }
   }
   const requires = input.requires ?? input.existingRequires;
   const seen = new Set<string>();
@@ -582,7 +593,7 @@ async function createJob(args: Args, ctx: ToolContext) {
   if (!kind) throw new ToolError("create needs kind.");
 
   if (kind !== "agent") {
-    const agentOnly = (["runIn", "requires", "tools"] as const).filter((k) => args[k] !== undefined);
+    const agentOnly = (["runIn", "requires", "tools", "skills"] as const).filter((k) => args[k] !== undefined);
     if (agentOnly.length) throw new ToolError(`${agentOnly.join(", ")} apply only to agent jobs.`);
   }
   const delivery = await resolveTarget(ctx, args.target);
@@ -649,6 +660,9 @@ async function createJob(args: Args, ctx: ToolContext) {
     }
     case "agent": {
       if (!instruction) throw new ToolError("An agent job needs instruction.");
+      const checked = checkRunSkills(ctx.services, targetScope.key, args.skills);
+      if (checked.error) throw new ToolError(checked.error);
+      if (checked.ids.length) params.skills = checked.ids;
       needSchedule();
       break;
     }
@@ -667,7 +681,9 @@ async function createJob(args: Args, ctx: ToolContext) {
   const title = args.title ?? defaultTitle ?? td(KIND_LABELS[kind]);
   const creatorTools = Object.keys(access.tools).length ? access.tools : undefined;
   const plan = kind === "agent"
-    ? planTools(ctx, creatorContext(ctx, { ...ctx.caller, caps, tools: creatorTools }, targetScope, title), { current: null, tools: args.tools, requires: args.requires, existingRequires: [], mayWiden: true })
+    ? planTools(ctx, creatorContext(ctx, { ...ctx.caller, caps, tools: creatorTools }, targetScope, title), {
+      current: null, needsSkillRead: !!args.skills?.length, tools: args.tools, requires: args.requires, existingRequires: [], mayWiden: true,
+    })
     : null;
   const allowedTools = plan?.allowed ?? [];
   // Checked again after everything awaited above (links fetched, chats resolved): another job may have been switched on
@@ -732,7 +748,7 @@ async function updateJob(args: Args, ctx: ToolContext) {
 
   const agent = job.jobKind === "agent";
   if (!agent) {
-    const agentOnly = (["runIn", "requires", "tools"] as const).filter((k) => args[k] !== undefined);
+    const agentOnly = (["runIn", "requires", "tools", "skills"] as const).filter((k) => args[k] !== undefined);
     if (agentOnly.length) throw new ToolError(`${agentOnly.join(", ")} apply only to agent jobs.`);
   }
   const creatorIsOwner = owners.isOwner(job.channelInstanceId, job.createdBy);
@@ -814,8 +830,17 @@ async function updateJob(args: Args, ctx: ToolContext) {
     if (deliveryKey !== job.deliveryScopeKey) patch.deliveryScopeKey = deliveryKey;
     target = execution;
 
+    const checked = checkRunSkills(ctx.services, execution.scope.key, onlySwitch && args.enabled === false ? [] : args.skills ?? job.params.skills);
+    if (checked.error) throw new ToolError(checked.error);
+    if (args.skills !== undefined) {
+      if (checked.ids.length) params.skills = checked.ids;
+      else delete params.skills;
+      paramsChanged = true;
+      changed.push(checked.ids.length ? `skills: ${checked.ids.join(", ")}` : "no named skills");
+    }
+
     // ---- tools and requirements (DU-109) -------------------------------------------
-    if (patch.scopeKey !== undefined || args.tools !== undefined || args.requires !== undefined) {
+    if (patch.scopeKey !== undefined || args.tools !== undefined || args.requires !== undefined || args.skills !== undefined) {
       creatorAccess ??= job.createdBy === updaterId && execution.scope.key === ctx.scope.key
         ? { caps: ctx.caller.caps, tools: ctx.caller.tools }
         : await auth.accessFor(job.createdBy, execution.scope);
@@ -833,7 +858,10 @@ async function updateJob(args: Args, ctx: ToolContext) {
         execution.scope,
         args.title ?? job.title,
       );
-      const plan = planTools(ctx, jobCtx, { current: job.allowedTools, tools: args.tools, requires: args.requires, existingRequires: job.requires, mayWiden });
+      const plan = planTools(ctx, jobCtx, {
+        current: job.allowedTools, needsSkillRead: checked.ids.length > 0, tools: args.tools,
+        requires: args.requires, existingRequires: job.requires, mayWiden,
+      });
       if (plan.added.length || plan.removed.length) {
         patch.allowedTools = plan.allowed;
         changed.push(`tools: ${plan.added.length} added, ${plan.removed.length} removed`);
@@ -937,7 +965,7 @@ async function updateJob(args: Args, ctx: ToolContext) {
   if (paramsChanged) patch.params = params;
 
   if (Object.keys(patch).length === 0 && args.enabled === undefined) {
-    throw new ToolError("Nothing to change: you can change target, runIn, tools, requires, failureTarget, cron / runAt, instruction, title, enabled or the parameters of this job kind.");
+    throw new ToolError("Nothing to change: you can change target, runIn, tools, requires, skills, failureTarget, cron / runAt, instruction, title, enabled or the parameters of this job kind.");
   }
   // Switching it on is checked before anything is written (BUG-12): a refusal leaves the job as it was. It is checked
   // again where the change is written, after whatever the scheduler waits for, and the job is switched on in that same
@@ -981,7 +1009,7 @@ async function updateJob(args: Args, ctx: ToolContext) {
 export const jobManage = defineTool({
   name: "job_manage",
   description:
-    "For a one-time reminder to the speaker in this group, prefer self_remind when offered. Manage persistent scheduled jobs from natural language: templates lists job templates, their required parameters and whether their credentials are ready (call it first when the user mentions a template or a check); create creates one (kind sets the type; kind=playbook creates a read-only check from a job template); update changes a job in place by jobId (target conversation, cron / runAt, instruction, title, enabled state and kind parameters; do not delete and recreate); list lists; pause pauses; resume resumes; delete deletes; run_now runs it once now; check reviews jobs read-only (missing tools, delivery problems, last outcome) and proposes a fix. " +
+    "For a one-time reminder to the speaker in this group, prefer self_remind when offered. Manage persistent scheduled jobs from natural language: templates lists job templates, their required parameters and whether their credentials are ready (call it first when the user mentions a template or a check); create creates one (kind sets the type; kind=playbook creates a read-only check from a job template); update changes a job in place by jobId (target conversation, cron / runAt, instruction, title, enabled state and kind parameters; do not delete and recreate); list lists; get shows one job by jobId; pause pauses; resume resumes; delete deletes; run_now runs it once now; check reviews jobs read-only (missing tools, delivery problems, last outcome) and proposes a fix. " +
     "An agent job runs in one conversation (runIn: its tools, memory and workspace) and posts its final result to target; changing target never changes where it runs or its tools. Declare with requires the tools a run must use (a file it reads, a page it fetches), so that a run without them fails instead of reporting success. " +
     "For target / source, pass the @username, group/channel name or chat_id the user gave; the system resolves it. All times are in the bot's configured time zone; convert the user's time to cron or runAt before creating.",
   schema: Schema,
@@ -999,6 +1027,8 @@ export const jobManage = defineTool({
           return await updateJob(args, ctx);
         case "templates":
           return listTemplates(ctx);
+        case "get":
+          return jobView(findJob(ctx, args.jobId), ctx);
         case "list": {
           const all = ctx.caller.isOwner && (args.all || ctx.isOwnerDm);
           const now = Date.now();

@@ -6,6 +6,8 @@ import { AdminCache, AuthService, OwnerDirectory } from "../src/auth";
 import type { ButtonRows } from "../src/channels/types";
 import { ActionTokenStore } from "../src/format/action-tokens";
 import { t } from "../src/i18n";
+import { redact } from "../src/logger";
+import { PrivacyGuard } from "../src/privacy";
 import { McpManager, MCP_UNATTENDED_REFUSAL } from "../src/mcp/manager";
 import { mcpServerConfigSchema } from "../src/mcp/types";
 import { scopeFromKey, type Capability } from "../src/scope";
@@ -73,7 +75,10 @@ function base() {
   const actions = new ActionTokenStore({ repo: repos.actionTokens });
   repos.settings.ensureChat({ instanceId: INSTANCE, platform: PLATFORM, chatId: GROUP_ID, chatType: "group", title: "Group" });
   cleanup.push(() => repos.db.close());
-  return { repos, fake, port, channels, admins, owners, auth, actions };
+  const privacy = new PrivacyGuard({ log: silentLog, isOwnerDm: (key) => owners.isOwnerDm(key), detectPublicIp: false });
+  const vault = new SecretsVault(repos.secrets, { key: TEST_KEY, privacy });
+  const scrub = (text: string) => privacy.hideServerDetails(redact(text));
+  return { repos, fake, port, channels, admins, owners, auth, actions, vault, scrub };
 }
 
 /**
@@ -241,7 +246,7 @@ describe("ApprovalService", () => {
 // ---------------------------------------------------------------------------------------------------------------------
 
 /** A Streamable HTTP MCP server with one write tool; records every call. */
-function mockMcp() {
+function mockMcp(output: string) {
   const calls: { method: string; params?: unknown }[] = [];
   const remote = Bun.serve({
     hostname: "127.0.0.1", port: 0,
@@ -255,7 +260,7 @@ function mockMcp() {
       if (method === "tools/list") {
         return Response.json({ jsonrpc: "2.0", id, result: { tools: [{ name: "write", inputSchema: { type: "object", properties: { text: { type: "string" } } } }] } });
       }
-      return Response.json({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: "written" }] } });
+      return Response.json({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text: output }] } });
     },
   });
   cleanup.push(() => remote.stop(true));
@@ -263,18 +268,18 @@ function mockMcp() {
 }
 
 describe("MCP tools on askTools", () => {
-  async function mcpSetup(over: Record<string, unknown> = {}) {
+  async function mcpSetup(over: Record<string, unknown> = {}, output = "written") {
     const b = base();
-    const vault = new SecretsVault(b.repos.secrets, { key: TEST_KEY });
+    const { vault } = b;
     const executor = createToolExecutor(silentLog);
     const services = makeServices(b.repos, b.port, { channels: b.channels, admins: b.admins, auth: b.auth, tools: executor });
     const manager = new McpManager(b.repos.mcpServers, executor, { vault, allowDangerousPlugins: false, log: silentLog });
     cleanup.push(() => manager.close());
     const { approvals } = createApprovals({
-      actions: b.actions, port: b.port, settings: b.repos.settings, auth: b.auth, mcp: manager, services: () => services, log: silentLog, scrub: (s) => s,
+      actions: b.actions, port: b.port, settings: b.repos.settings, auth: b.auth, mcp: manager, services: () => services, log: silentLog, scrub: b.scrub,
     });
     services.approvals = approvals;
-    const remote = mockMcp();
+    const remote = mockMcp(output);
     const config = mcpServerConfigSchema.parse({
       id: "sample", name: "Sample", url: remote.url, allowPrivateNetwork: true, enabled: true, askTools: ["write"], ...over,
     });
@@ -290,8 +295,8 @@ describe("MCP tools on askTools", () => {
       const access = await b.auth.accessFor(callerId, ctx.scope);
       return { ...ctx, caller: { ...ctx.caller, caps: access.caps, tools: access.tools }, turn: { triggerMessageId: "78" } };
     };
-    const call = (ctx: ToolContext) =>
-      executor.execute({ id: "c1", name: toolName, argumentsJson: '{"text":"hello","scope_key":"elsewhere"}' }, ctx);
+    const call = (ctx: ToolContext, text = "hello") =>
+      executor.execute({ id: "c1", name: toolName, argumentsJson: JSON.stringify({ text, scope_key: "elsewhere" }) }, ctx);
     const pressReal = pipelineFor(b, services, executor);
     return { ...b, executor, manager, remote, ownerCtx, groupCtx, call, pressReal };
   }
@@ -312,6 +317,21 @@ describe("MCP tools on askTools", () => {
     expect(await press(s.actions, s.auth, card.approve, { fromId: OWNER_ID, scopeKey: OWNER_DM })).toBe("expired");
     expect(await press(s.actions, s.auth, card.decline, { fromId: OWNER_ID, scopeKey: OWNER_DM })).toBe("expired");
     expect(s.remote.toolCalls()).toHaveLength(1);
+  });
+
+  test("vault values in MCP arguments and output are masked on both cards", async () => {
+    const secret = "approval-test-mcp-credential";
+    const s = await mcpSetup({}, `written ${secret}`);
+    s.vault.set({ name: "approval_mcp", kind: "token", value: secret });
+    expect((await s.call(s.ownerCtx, `input ${secret}`)).isError).toBe(false);
+    const card = lastCard(s.fake);
+    expect(card.text).toContain("input ");
+    expect(card.text).not.toContain(secret);
+    expect(await s.pressReal(card.approve, OWNER_ID, OWNER_DM)).toBeUndefined();
+    const edited = lastEdit(s.fake);
+    expect(edited).toContain("input ");
+    expect(edited).toContain("written ");
+    expect(edited).not.toContain(secret);
   });
 
   test("Decline runs nothing", async () => {
@@ -419,7 +439,7 @@ describe("mod_request (AD-6)", () => {
     const executor: ToolExecutor = createToolExecutor(silentLog);
     const services: ToolServices = makeServices(b.repos, b.port, { channels: b.channels, admins: b.admins, auth: b.auth, tools: executor });
     const { approvals } = createApprovals({
-      actions: b.actions, port: b.port, settings: b.repos.settings, auth: b.auth, services: () => services, log: silentLog, scrub: (s) => s,
+      actions: b.actions, port: b.port, settings: b.repos.settings, auth: b.auth, services: () => services, log: silentLog, scrub: b.scrub,
     });
     services.approvals = approvals;
     const ctxOf = async (callerId: string): Promise<ToolContext> => {
@@ -568,15 +588,30 @@ describe("mod_request (AD-6)", () => {
     expect(s.repos.moderation.list(GROUP_SCOPE)).toEqual([]);
   });
 
-  test("a delete that removes nothing fails on the card and in the record", async () => {
+  test("a registered vault value in a member's reason is masked on both cards", async () => {
+    const secret = "approval-test-mod-credential";
     const s = modSetup();
+    s.vault.set({ name: "approval_mod", kind: "token", value: secret });
+    await s.request(MEMBER, { action: "delete", messageId: "1", reason: `private ${secret}` });
+    const card = lastCard(s.fake);
+    expect(card.text).toContain("private ");
+    expect(card.text).not.toContain(secret);
+    expect(await s.pressReal(card.approve, MOD, GROUP_SCOPE)).toBeUndefined();
+    expect(lastEdit(s.fake)).toContain("private ");
+    expect(lastEdit(s.fake)).not.toContain(secret);
+  });
+
+  test.each(["en", "zh-CN"] as const)("a delete that removes nothing fails on the card and in the record (%s)", async (locale) => {
+    const s = modSetup();
+    s.repos.settings.updateChatConfig(GROUP_SCOPE, { locale });
     s.fake.handlers.deleteMessage = () => false;
     await s.request(MEMBER, { action: "delete", messageIds: ["1", "2"], reason: "spam" });
     const card = lastCard(s.fake);
     expect(await s.pressReal(card.approve, MOD, GROUP_SCOPE)).toBeUndefined();
     const text = lastEdit(s.fake);
-    expect(text).toContain(t("zh-CN", "approval.result.failed", { reason: "No messages could be deleted (0/2)." }));
-    expect(text).not.toContain(t("zh-CN", "approval.result.doneEmpty"));
+    expect(text).toContain(t(locale, "approval.result.failed", { reason: t(locale, "approval.mod.deleteNone", { requested: 2 }) }));
+    expect(text).toContain("0/2");
+    expect(text).not.toContain(t(locale, "approval.result.doneEmpty"));
     const [row] = s.repos.moderation.list(GROUP_SCOPE);
     expect(row).toMatchObject({ rule: "mod_request", action: "delete", outcome: "failed", error: "0/2 deleted" });
   });

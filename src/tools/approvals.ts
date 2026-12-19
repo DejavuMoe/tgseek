@@ -18,7 +18,7 @@
 import { z } from "zod";
 import type { ApprovalDecision, ApprovalExecutor, ApprovalRefusal, ApprovalService } from "../agent/approvals";
 import { ChannelUnsupportedError } from "../channels/action-port";
-import { t } from "../i18n";
+import { LocalizedError, msg, t } from "../i18n";
 import type { Logger } from "../logger";
 import { assertModeratable, modDeleteBatch, modPinMessage, modRestrict } from "./mod";
 import { describeUser } from "./resolve";
@@ -227,7 +227,7 @@ export function registerModRequestApprovals(approvals: Pick<ApprovalService, "ha
       if (result && result.submittedForDeletion === 0) {
         // Nothing went: the card and the record both say it failed.
         record("failed", `0/${result.requested} deleted`);
-        throw new ToolError(`No messages could be deleted (0/${result.requested}).`);
+        throw new LocalizedError(msg("approval.mod.deleteNone", { requested: result.requested }));
       }
       if (result && result.submittedForDeletion < result.requested) {
         // Some went: the card shows the count and the record keeps it as a partial failure, never a clean "done".

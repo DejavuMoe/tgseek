@@ -36,6 +36,7 @@ export interface GoalEventTrigger {
 
 /** Settings of a goal beside its schedule and its trigger (`settings_json`, schema v12). */
 export interface GoalSettings {
+  skills?: string[];
   /**
    * DU-21: the daily window (`HH:MM`, the service's time zone, may wrap midnight) in which the goal wakes on its own.
    * Outside it a timed wakeup waits for the window to open and an event does not wake the goal.
@@ -47,10 +48,14 @@ const GOAL_HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 /** Only what a goal's settings may hold, in its stored form; anything malformed is left out. */
 export function normalizeGoalSettings(value: unknown): GoalSettings {
-  const hours = (value as { activeHours?: unknown } | null | undefined)?.activeHours as { start?: unknown; end?: unknown } | null | undefined;
-  if (!hours || typeof hours.start !== "string" || typeof hours.end !== "string") return {};
-  if (!GOAL_HHMM_RE.test(hours.start) || !GOAL_HHMM_RE.test(hours.end) || hours.start === hours.end) return {};
-  return { activeHours: { start: hours.start, end: hours.end } };
+  const { activeHours: hours, skills } = (value ?? {}) as GoalSettings;
+  const settings: GoalSettings = {};
+  if (hours && typeof hours.start === "string" && typeof hours.end === "string"
+    && GOAL_HHMM_RE.test(hours.start) && GOAL_HHMM_RE.test(hours.end) && hours.start !== hours.end) {
+    settings.activeHours = { start: hours.start, end: hours.end };
+  }
+  if (Array.isArray(skills) && skills.length && skills.every((id) => typeof id === "string")) settings.skills = skills;
+  return settings;
 }
 
 export interface Goal {
