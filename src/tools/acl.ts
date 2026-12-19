@@ -225,6 +225,9 @@ export const aclGrant = defineTool({
   async execute(args, ctx) {
     const scopeKey = resolveScope(ctx, args.targetScopeKey);
     const subjectId = storedSubjectId(ctx, scopeKey, args.subjectType, args.subjectId);
+    const allowed = await delegableBy(ctx);
+    const denied = args.capabilities.filter((c) => !allowed.includes(c));
+    if (denied.length) throw new ToolError(`Not allowed to grant: ${denied.join(", ")} (you can grant only the chat/mod capabilities you hold in full, without a limit).`);
     if (args.subjectType === "user") {
       const instanceId = instanceIdOfScope(scopeKey) ?? ctx.scope.instanceId;
       const fallbackPlatform = ctx.services.repos.settings.getChat(scopeKey)?.platform;
@@ -235,9 +238,6 @@ export const aclGrant = defineTool({
         );
       }
     }
-    const allowed = await delegableBy(ctx);
-    const denied = args.capabilities.filter((c) => !allowed.includes(c));
-    if (denied.length) throw new ToolError(`Not allowed to grant: ${denied.join(", ")} (you can grant only the chat/mod capabilities you hold in full, without a limit).`);
     const limits = modLimits(ctx, args);
     const scopeType = scopeTypeOf(scopeKey);
     if (args.capabilities.includes("mod")) {

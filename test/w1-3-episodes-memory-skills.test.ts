@@ -106,7 +106,7 @@ describe("W1-3.1 · episodes failure detection, cron dedup and trivial chitchat 
   test("outlineOf marks [FAIL] replies as failed even when all tool calls succeeded", () => {
     for (const reply of [
       "[FAIL] upstream search returned 0 results",
-      "`[FAIL]` API timeout after 30s",
+      "[失败] API timeout after 30s",
       "[FAILED]: rate limited by provider",
       "  [FAILURE] authentication expired",
     ]) {
@@ -120,6 +120,18 @@ describe("W1-3.1 · episodes failure detection, cron dedup and trivial chitchat 
       });
       const outline = outlineOf(repos.sessionEvents.laneRange(job.laneKey, 0))!;
       expect(outline.outcome).toBe("failed");
+    }
+
+    // Inline-code `[FAIL]` prose (not a real failure marker) stays done.
+    {
+      const repos = freshRepos();
+      const job: Lane = { scopeKey: OWNER_DM, callerId: OWNER_ID, laneKey: "job:daily-ai" };
+      writeTurn(repos, job, T0 - HOUR, {
+        ask: "Explain the failure marker",
+        reply: "`[FAIL]` is the marker",
+        auth: null,
+      });
+      expect(outlineOf(repos.sessionEvents.laneRange(job.laneKey, 0))!.outcome).toBe("done");
     }
 
     // Earlier [FAIL] followed by a clean last reply is not marked failed.

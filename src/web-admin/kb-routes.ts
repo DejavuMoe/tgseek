@@ -17,6 +17,7 @@ import { KbImportError, type KbImporter } from "../kb/import";
 import { isReservedNote, kbConversationShare, KbIndexError, type KbIndex } from "../kb/index";
 import { redact } from "../logger";
 import { KB_MAX_FILE_BYTES, KB_MAX_PATH, KnowledgeBaseError, type KnowledgeBase } from "../memory/kb";
+import { OPENCODE_GO_BASE_URLS } from "../llm/presets";
 import { GLOBAL_SCOPE_KEY, isValidScopeKey } from "../scope";
 import { requestLocale } from "./auth";
 
@@ -159,6 +160,30 @@ async function dispatch(req: Request, url: URL, rest: string[], deps: KbApiDeps)
   const query = (key: string) => url.searchParams.get(key);
   const model = () => deps.embeddingModel?.() ?? null;
   const embeddingStatus = () => embeddingStatusOf(deps);
+  const indexKeyFor = (target: string): string | null => {
+    const slash = target.indexOf("/");
+    if (slash <= 0 || slash >= target.length - 1) return null;
+    const providerId = target.slice(0, slash);
+    const modelId = target.slice(slash + 1);
+    const provider = repos.providers?.get(providerId);
+    if (!provider) return null;
+    const saved = repos.providers?.getModel(providerId, modelId);
+    const protocol = saved?.protocol ?? provider.protocol;
+    const baseUrl =
+      saved?.baseUrl ??
+      (saved?.protocol && provider.id === "opencode-go" ? OPENCODE_GO_BASE_URLS[saved.protocol] : provider.baseUrl);
+    return JSON.stringify([provider.id, protocol, Bun.hash(baseUrl).toString(16), modelId]);
+  };
+  const coverageFor = (scopeKey: string, activeModel: string | null, status: EmbeddingStatusView) => {
+    if (activeModel) return repos.kb.coverage(scopeKey, activeModel);
+    if (!status.model) return repos.kb.coverage(scopeKey, null);
+    const derived = indexKeyFor(status.model);
+    if (derived) {
+      const cov = repos.kb.coverage(scopeKey, derived);
+      if (cov.embedded > 0) return cov;
+    }
+    return repos.kb.coverage(scopeKey, status.model);
+  };
 
   if (rest.length === 0 && method === "GET") {
     return json({ notes: kb.list(validate(scopeInput, query("scope"), "scope")) });
@@ -182,11 +207,13 @@ async function dispatch(req: Request, url: URL, rest: string[], deps: KbApiDeps)
     // What is indexed where, and how far the embeddings are.
     case "overview": {
       if (method !== "GET") return null;
-      const embeddingModel = model();
+      const activeModel = model();
+      const status = embeddingStatus();
+      const embeddingModel = activeModel ?? status.model;
       const scopes = [...new Set([KB_GLOBAL_SCOPE, ...repos.kb.documentScopes()])].map((scopeKey) => ({
         scopeKey,
         documents: repos.kb.countDocuments(scopeKey),
-        ...repos.kb.coverage(scopeKey, embeddingModel),
+        ...coverageFor(scopeKey, activeModel, status),
       }));
       const maxChunks = deps.maxChunks?.() ?? null;
       return json({
@@ -196,7 +223,7 @@ async function dispatch(req: Request, url: URL, rest: string[], deps: KbApiDeps)
         // What one conversation's knowledge base may hold (DU-83); `global` is bounded by `maxChunks` alone.
         conversationMaxChunks: maxChunks === null ? null : kbConversationShare(maxChunks),
         embeddingModel,
-        embeddingStatus: embeddingStatus(),
+        embeddingStatus: status,
         indexing: deps.index !== undefined,
       });
     }
@@ -206,11 +233,13 @@ async function dispatch(req: Request, url: URL, rest: string[], deps: KbApiDeps)
       const scope = validate(scopeInput, query("scope"), "scope");
       // The list is what the index knows; a file changed by hand shows up after this sync.
       deps.index?.syncScope(scope);
+      const activeModel = model();
+      const status = embeddingStatus();
       return json({
         documents: repos.kb.listDocuments(scope).map(documentView),
-        coverage: repos.kb.coverage(scope, model()),
-        embeddingModel: model(),
-        embeddingStatus: embeddingStatus(),
+        coverage: coverageFor(scope, activeModel, status),
+        embeddingModel: activeModel ?? status.model,
+        embeddingStatus: status,
         bindings: scope === KB_GLOBAL_SCOPE ? repos.kb.listBindings() : repos.kb.boundPaths(scope).map((path) => ({ path, scopeKey: scope })),
       });
     }
@@ -241,7 +270,7 @@ async function dispatch(req: Request, url: URL, rest: string[], deps: KbApiDeps)
       const index = need(deps.index);
       const result = index.syncScope(scope);
       index.tick();
-      return json({ ...result, coverage: repos.kb.coverage(scope, model()) });
+      return json({ ...result, coverage: coverageFor(scope, model(), embeddingStatus()) });
     }
 
     // A file as the request body; where it goes and what it is called travel in the query.
@@ -294,9 +323,11 @@ async function dispatch(req: Request, url: URL, rest: string[], deps: KbApiDeps)
         threshold: input.threshold,
         related: input.related,
       });
+      const activeModel = model();
+      const status = embeddingStatus();
       return json({
-        embeddingModel: model(),
-        embeddingStatus: embeddingStatus(),
+        embeddingModel: activeModel ?? status.model,
+        embeddingStatus: status,
         hits: hits.map((hit) => ({
           chunkId: hit.chunk.id,
           scopeKey: hit.chunk.scopeKey,

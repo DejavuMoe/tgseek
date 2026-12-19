@@ -580,6 +580,7 @@ async function main(): Promise<void> {
     playbooks: new PlaybookRunner(playbookRunnerDeps),
     playbookRegistry: playbooks,
     maxIterations: () => settings.values.chatMaxIterations,
+    snapshot: snapshotFor,
     lessons: (ctx, query) => learning.autonomousLessons(ctx, query),
     autonomous: (run) => learning.autonomous.runEnded(run),
     budget: budgetGuard,
@@ -708,7 +709,7 @@ async function main(): Promise<void> {
     // Native tools of running instances (e.g. `tg_manage_topic`), offered only in that instance's chats.
     executor,
   );
-  const channelManager = new ChannelManager({ drivers: channelDrivers, repo: repos.channels, channels, log: log.child({ mod: "channels" }) });
+  const channelManager = new ChannelManager({ drivers: channelDrivers, repo: repos.channels, channels, settings: repos.settings, log: log.child({ mod: "channels" }) });
   const playground = new Playground({ llm, repos, skills });
   const pluginWebhooks = new PluginWebhookRegistry();
   const kernel = createKernel(
@@ -727,6 +728,7 @@ async function main(): Promise<void> {
     dataDir: config.dataDir,
     manager: plugins,
     repos,
+    channelDrivers,
     log: log.child({ mod: "plugin-engine" }),
     // An uninstalled plugin is switched on nowhere; with its data purged, the sources its importers filled go too
     // (the documents they delivered stay in the knowledge base until the operator removes them).
