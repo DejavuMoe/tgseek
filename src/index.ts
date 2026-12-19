@@ -36,6 +36,7 @@ import { createPromiseCheck, SelfServiceGuide } from "./agent/self-service-guide
 import { AccessGuide } from "./agent/access-guide";
 import { BudgetGuard } from "./agent/budget-guard";
 import { BudgetExhaustedError, BudgetService } from "./llm/budget";
+import { DecisionClient } from "./llm/decisions";
 import { chatLocale, setDefaultLocale } from "./i18n";
 import { containsRegisteredSecret, log, redact, setLogLevel, setLogViewRedactor } from "./logger";
 import { mcpResourceImporter } from "./mcp/kb-importer";
@@ -169,6 +170,12 @@ async function main(): Promise<void> {
   // Daily model budgets: the registry refuses a request once one is used up, and the entry points ask first.
   const budget = new BudgetService({ usage: repos.usage, settings: () => settings.values, timeZone: config.timeZone });
   llm.budget = budget;
+  const decisions = new DecisionClient({
+    llm,
+    resolveTarget: () => llm.resolveDecisionTarget(),
+    budget,
+    recordUsage: (ev) => repos.usage.record(ev),
+  });
   // The operator's switch of each provider's own web search (DU-36), read per request.
   llm.nativeSearchPolicy = (providerId) => nativeSearchPolicy(settings.values.nativeSearchProviders, providerId);
   const budgetGuard = new BudgetGuard({
@@ -210,6 +217,7 @@ async function main(): Promise<void> {
   );
   const profiles = new ProfileInspector({
     llm,
+    decisions,
     slotAvailable: (slot) => llm.describeSlot(slot) !== null,
     slotSupportsVision: (slot) => slotSupportsVision(repos.providers, slot),
     sessionKey: "profile-inspect",
@@ -497,6 +505,7 @@ async function main(): Promise<void> {
   const learning = createLearning({
     repos,
     llm,
+    decisions,
     slotAvailable: (slot) => llm.usable(slot),
     searchAvailable: () => search.status().provider !== null,
     settings,
@@ -540,7 +549,7 @@ async function main(): Promise<void> {
   selfService.register();
   services.selfService = selfService;
   services.promiseCheck = createPromiseCheck({
-    settings: repos.settings, llm, signal: shutdown.signal, scrub: (text) => privacy.forModel(text, false),
+    settings: repos.settings, llm, decisions, signal: shutdown.signal, scrub: (text) => privacy.forModel(text, false),
     available: () => llm.servingSlot("fast") === "fast" && llm.usable("fast"),
     allow: () => learning.budget.allow(),
   });
@@ -675,6 +684,7 @@ async function main(): Promise<void> {
     rules: groupRules,
     budget: budgetGuard,
     llm,
+    decisions,
     auth,
     admins,
     executor,

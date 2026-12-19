@@ -14,6 +14,7 @@ import { LEDGER_PENDING_MS } from "../db/repo/learning-events";
 import { LESSON_RETIRED_RETENTION_MS, type Lesson } from "../db/repo/lessons";
 import type { ActionTokenStore } from "../format/action-tokens";
 import { t } from "../i18n";
+import type { DecisionPort } from "../llm/decisions";
 import type { LlmClient, ModelSlotName } from "../llm/types";
 import { redact, type Logger } from "../logger";
 import { AutoExtractService, type AutoExtractDeps } from "../memory/auto-extract";
@@ -40,6 +41,7 @@ export const SIGNAL_CHECK_MS = 5 * 60_000;
 export interface LearningWiringDeps {
   repos: Repos;
   llm: LlmClient;
+  decisions?: DecisionPort;
   /** Whether a request on the slot can be served (by its own model or a stand-in). */
   slotAvailable: (slot: ModelSlotName) => boolean;
   settings: { readonly values: RuntimeSettingsValues };
@@ -161,6 +163,7 @@ export function createLearning(deps: LearningWiringDeps): Learning {
   const autoExtract = new AutoExtractService({
     repos,
     llm,
+    decisions: deps.decisions,
     slotAvailable: deps.slotAvailable,
     enabled: () => values().factLearningMode !== "off",
     mode: () => values().factLearningMode,
