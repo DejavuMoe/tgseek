@@ -133,6 +133,17 @@ test("a reply to a generated image supplies the session hint and passes the refe
   expect(JSON.stringify(llm.calls[0]?.messages)).toContain("session_id=" + session.id);
   expect(received).toEqual([{ type: "image", mimeType: "image/gif", base64: image.toString("base64") }]);
   expect(repos.mediaSessions.getByMessage(OWNER_DM, "88")?.parentId).toBe(session.id);
+  repos.acl.grant(GROUP_SCOPE, "role", "everyone", ["chat"], OWNER_ID);
+  const groupImage = repos.mediaSessions.create({ ...source, scopeKey: GROUP_SCOPE, ownerUserId: "7" });
+  for (const from of ["8", "7"]) {
+    const before = llm.calls.length;
+    await pipeline.handle({ type: "message", message: inbound({ chatType: "group", from, text: "make it blue", replyTo: {
+      messageId: "77", fromSelf: true, sender: sender("999", { isBot: true }),
+    } }) });
+    expect(await tasks.idle(5000)).toBeTrue();
+    expect(llm.calls.length).toBeGreaterThan(before);
+    expect(JSON.stringify(llm.calls[before]!.messages).includes(groupImage.id)).toBe(from === "7");
+  }
 });
 
 test("admin probes persist confirmed endpoint and live model results, including per-model Decisions overrides", async () => {
@@ -203,4 +214,13 @@ test("admin probes persist confirmed endpoint and live model results, including 
     expect.objectContaining({ modelId: "judge", capabilities: { audioIn: true, videoIn: false }, lastProbeOk: false, lastProbedAt: expect.any(Number) }),
     expect.objectContaining({ modelId: "picture", lastProbeOk: null, lastProbedAt: null }),
   ]) });
+  expect((await call(models, "PUT", { modelId: "judge", capabilities: { audioIn: null } })).status).toBe(200);
+  expect(repos.providers.getModel("p", "judge")?.capabilities).toEqual({ videoIn: false });
+  expect((await call("providers/p", "PUT", { enabled: false })).status).toBe(200);
+  expect(repos.providers.get("p")?.endpointCaps.files).toBeNull();
+  expect((await call("providers/p", "PUT", { protocol: "openai" })).status).toBe(200);
+  expect(repos.providers.get("p")?.endpointCaps).toEqual({});
+  repos.providers.updateEndpointCaps("p", { files: false });
+  expect((await call("providers", "POST", { id: "p", protocol: "openai", baseUrl: "http://other.invalid/v1" })).status).toBe(200);
+  expect(repos.providers.get("p")?.endpointCaps).toEqual({});
 });

@@ -135,7 +135,8 @@ test("after a cache miss, supplied images remain unsigned user input", async () 
     scopeKey: GROUP_SCOPE, ownerUserId: "7", messageId: "77", mediaKind: "image",
     providerId: "google", modelId, transport: "generateContent", thoughtSignature: "old",
   });
-  const opts = { sessionId: session.id, scopeKey: GROUP_SCOPE };
+  const opts = { sessionId: session.id, scopeKey: GROUP_SCOPE, callerId: "7" };
+  await expect(multimodal.generateImage("edit", { ...opts, callerId: "8", referenceImages: [image] })).rejects.toThrow("expired");
   await expect(multimodal.generateImage("edit", opts)).rejects.toThrow("original image");
   await multimodal.generateImage("edit", { ...opts, referenceImages: [image] });
   expect(seen).toHaveLength(1);
@@ -151,9 +152,18 @@ test("delivered images branch within one chat, keep original bytes and refuse ex
   await run({ prompt: "first" });
   const root = repos.mediaSessions.getByMessage(GROUP_SCOPE, "701")!;
   expect(root).toMatchObject({ ownerUserId: "7", interactionId: "turn-1", parentId: null });
-  expect(mediaSessionReplyAnnotation(repos, GROUP_SCOPE, "701")).toContain(root.id);
-  expect(mediaSessionReplyAnnotation(repos, OWNER_DM, "701")).toBeUndefined();
+  expect(mediaSessionReplyAnnotation(repos, GROUP_SCOPE, "701", "7")).toContain(root.id);
+  expect(mediaSessionReplyAnnotation(repos, OWNER_DM, "701", "7")).toBeNull();
   const edit = { prompt: "second", session_id: root.id, resolution: "4K", send_original: true };
+  const missing = new ToolError("This image session is missing or expired in this conversation. Generate a fresh image.");
+  for (const callerId of ["8", null, ""]) {
+    expect(mediaSessionReplyAnnotation(repos, GROUP_SCOPE, "701", callerId)).toBeNull();
+    const other = toolCtx(services, { scopeKey: GROUP_SCOPE, callerId });
+    await expect(mediaGenerateImage.execute(mediaGenerateImage.schema.parse(edit), other)).rejects.toThrow(missing);
+  }
+  await expect(multimodal.generateImage("edit", { scopeKey: GROUP_SCOPE, sessionId: root.id })).rejects.toThrow(missing);
+  await expect(run({ ...edit, session_id: crypto.randomUUID() })).rejects.toThrow(missing);
+  expect(seen).toHaveLength(1);
   await run(edit);
   await run({ ...edit, prompt: "branch" });
   for (const id of ["702", "703"]) expect(repos.mediaSessions.getByMessage(GROUP_SCOPE, id)?.parentId).toBe(root.id);
@@ -171,8 +181,8 @@ test("delivered images branch within one chat, keep original bytes and refuse ex
   repos.providers.assignSlot({ slot: "image", providerId: "google", modelId: "another-image", ...SLOT_DEFAULTS.image });
   await expect(run(edit)).rejects.toThrow("unavailable");
   repos.db.query("UPDATE media_sessions SET expires_at=0 WHERE id=?").run(root.id);
-  expect(mediaSessionReplyAnnotation(repos, GROUP_SCOPE, "701")).toBeUndefined();
-  await expect(multimodal.generateImage("again", { scopeKey: GROUP_SCOPE, sessionId: root.id })).rejects.toThrow("expired");
+  expect(mediaSessionReplyAnnotation(repos, GROUP_SCOPE, "701", "7")).toBeNull();
+  await expect(multimodal.generateImage("again", { scopeKey: GROUP_SCOPE, callerId: "7", sessionId: root.id })).rejects.toThrow(missing);
   expect(seen).toHaveLength(3);
 });
 

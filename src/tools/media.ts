@@ -116,7 +116,7 @@ export const mediaGenerateImage = defineTool({
     const referenceImages = ctx.turn?.images;
     const { repos } = ctx.services;
     return mediaJobsFor(repos).run(ctx, "image", (signal) => multimodal.generateImage(privacy.forModel(args.prompt, false), {
-      signal, subject: toolBudget(ctx), scopeKey, sessionId: args.session_id, referenceImages,
+      signal, subject: toolBudget(ctx), scopeKey, callerId: ctx.caller.id, sessionId: args.session_id, referenceImages,
       resolution: args.resolution, aspectRatio: args.aspect_ratio,
     }), async ({ bytes, mime, providerId, modelId, transport, interactionId, thoughtSignature }) => {
       const extension = mime === "image/jpeg" ? "jpg" : mime.split("/")[1];
