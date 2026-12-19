@@ -7,7 +7,7 @@
  * from the trusted `ToolContext`.
  */
 import { z } from "zod";
-import { TOOL_NAME_RE } from "../plugins/ids";
+import { isValidPluginToolName } from "../plugins/ids";
 import type { ScopeType } from "../scope";
 import type { AnyToolSpec } from "../tools/executor";
 import { imageMime, MAX_IMAGE_BYTES, MAX_IMAGES_PER_TURN } from "../llm/media";
@@ -44,7 +44,7 @@ export interface ToolBindings {
 /** Shape checks of a plugin tool; throws with a message naming the plugin and the tool. */
 export function validatePluginTool(spec: PluginToolSpec, pluginId: string): void {
   const where = `plugin ${pluginId}: tool ${String(spec?.name)}`;
-  if (typeof spec?.name !== "string" || !TOOL_NAME_RE.test(spec.name) || spec.name.startsWith("sys_")) throw new Error(`${where}: invalid name`);
+  if (typeof spec?.name !== "string" || !isValidPluginToolName(spec.name)) throw new Error(`${where}: invalid name or a prefix reserved for core tools`);
   if (!Array.isArray(spec.anyOf) || !spec.anyOf.length) throw new Error(`${where}: anyOf needs at least one capability`);
   if (!(spec.schema instanceof z.ZodObject)) throw new Error(`${where}: schema must be a z.object`);
   if (typeof spec.execute !== "function") throw new Error(`${where}: execute must be a function`);

@@ -28,6 +28,7 @@ import { FallbackManager } from "./llm/fallback";
 import { loadCatalogOverlay, MAX_CATALOG_RESPONSE_BYTES } from "./llm/model-catalog";
 import { setLlmEgress } from "./llm/adapters/http";
 import { MultimodalClient } from "./llm/multimodal";
+import { PluginMediaProviders } from "./llm/plugin-media";
 import { rememberChatSearchDialect } from "./llm/search-dialects";
 import { Playground } from "./llm/playground";
 import { LlmRegistry } from "./llm/registry";
@@ -179,7 +180,13 @@ async function main(): Promise<void> {
     tasks: { spawn: (fn, onError) => tasks.spawn(fn, onError) },
     log: log.child({ mod: "budget" }),
   });
-  const multimodal = new MultimodalClient(llm, repos, log.child({ mod: "multimodal" }), { voice: () => settings.values.ttsVoice });
+  // Speech, transcription and image backends of running plugins (DU-31); the operator picks one per slot (`mediaPlugins`).
+  const pluginMedia = new PluginMediaProviders();
+  const multimodal = new MultimodalClient(llm, repos, log.child({ mod: "multimodal" }), {
+    voice: () => settings.values.ttsVoice,
+    plugins: pluginMedia,
+    pluginFor: (kind) => settings.values.mediaPlugins[kind],
+  });
   const fallback = new FallbackManager({
     repos,
     llm,
@@ -639,6 +646,7 @@ async function main(): Promise<void> {
     skills,
     search,
     kbImporters: kbSync,
+    media: pluginMedia,
   };
   const commands = new CommandRouter({ repos, port, profiles: profileStore, hooks: pluginHooks, scrub: redactOutbound, log: log.child({ mod: "commands" }),
     stopTurn: (scope, callerId, threadId) => inbound.stopTurn(scope, callerId, threadId),

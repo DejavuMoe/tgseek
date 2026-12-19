@@ -73,6 +73,15 @@ export interface ChannelCapabilities {
   supportsButtons: boolean;
   /** Restrict / ban / delete-for-others style moderation actions. */
   supportsModeration: boolean;
+  /**
+   * Streamed previews (`sendDraft`) are shown while an answer is written. Optional and informative: the core still
+   * checks whether the port has `sendDraft`. Since SDK 2.6.0.
+   */
+  supportsStreamingDrafts?: boolean;
+  /** Emoji reactions can be set on a message (`react`). Optional and informative. Since SDK 2.6.0. */
+  supportsReactions?: boolean;
+  /** Polls can be posted and stopped (`sendPoll` / `stopPoll`). Optional and informative. Since SDK 2.6.0. */
+  supportsPolls?: boolean;
 }
 
 /** The bot's own account on a channel instance. */
@@ -109,6 +118,12 @@ export interface OutboundOptions {
   /** Send without a notification sound, where supported. */
   silent?: boolean;
   buttons?: ButtonRows;
+  /**
+   * When finalizing a streamed preview sent via `sendDraft`, carries that draft's id so a driver that edits previews
+   * into the final message can adopt the exact draft without guessing. Set on the first message of the final answer
+   * only; later chunks of a long answer never carry it. Since SDK 2.6.0.
+   */
+  draftId?: number;
 }
 
 /** Kinds of media a channel can upload (`OutboundMedia.kind`). */

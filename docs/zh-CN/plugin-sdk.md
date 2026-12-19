@@ -2,7 +2,7 @@
 
 [English](../plugin-sdk.md) | 简体中文
 
-> **状态**：SDK `2.5.1`（npm 上的 `@tgseek/sdk`，API v2），插件清单 `schemaVersion: 2`，数据库 schema `v14`（插件相关的表 `installed_plugins`、`channel_instances`、`plugin_kv` 自 `v1` 起就有；`plugin_scopes` 和 `kb_sources` 自 `v9` 起）。默认最低核心版本为 `0.6.4`。声明了 `names` 或 `descriptions` 的插件需要 `0.6.9`。使用新增通道接口的驱动须在 `package.json` 中将 `tgseek.minCoreVersion` 设为 `0.6.13`。导入 `PluginHttpError`、`BUTTONS_PER_ROW` 或 `STORAGE_KEY_CHARS`（`2.5.0` 新增）的插件须将它设为 `0.6.14`。
+> **状态**：SDK `2.6.0`（npm 上的 `@tgseek/sdk`，API v2），插件清单 `schemaVersion: 2`，数据库 schema `v14`（插件相关的表 `installed_plugins`、`channel_instances`、`plugin_kv` 自 `v1` 起就有；`plugin_scopes` 和 `kb_sources` 自 `v9` 起）。默认最低核心版本为 `0.6.4`。声明了 `names` 或 `descriptions` 的插件需要 `0.6.9`。使用新增通道接口的驱动须在 `package.json` 中将 `tgseek.minCoreVersion` 设为 `0.6.13`。导入 `PluginHttpError`、`BUTTONS_PER_ROW` 或 `STORAGE_KEY_CHARS`（`2.5.0` 新增）的插件须将它设为 `0.6.14`。用到 `2.6.0` 新增内容（`PluginLlmError`、`RESERVED_TOOL_PREFIXES`、`isValidPluginToolName`、语音合成、语音转写或图片提供者、`OutboundOptions.draftId`）的插件须将它设为 `0.6.21`。
 > **范围**：功能插件和通道驱动插件，以 ES 模块的形式在运行时安装。基于 MCP 的远程插件在[路线图](roadmap.md)上，尚未实现。
 > **参考**：[权限条目、上限和错误码](../reference/plugin-permissions.md)以及 [SDK 的全部声明](../reference/plugin-api.md)由代码生成。本页讲各部分如何配合。
 
@@ -27,6 +27,7 @@ SDK 只给插件作者一个小接口，而不是核心的内部实现，所以�
 | 读取和保存记忆 | `api.memory.search` / `save` | `storage`：`memory` | 插件已打开开关的某个会话的事实。保存走核心的写入路径，标记为 `plugin:<id>`，可以在学习记录里撤销。个人档案和所有者规则不可触及。 |
 | 附带技能 | `api.skill(spec)` | `automation`：`skills` | 在插件打开开关的地方提供的 `SKILL.md` 文本，插件停止时随之消失。只是提示词文本。 |
 | 提供联网搜索 | `api.provide("search", provider)` | `automation`：`provider:search` | 多一个管理员可以为 `web_search` 选择的搜索后端。 |
+| 提供语音合成、语音转写或图片 | `api.ttsProvider`、`api.sttProvider`、`api.imageProvider` | `automation`：`provider:tts`、`provider:stt`、`provider:image` | 管理员可以为 `tts`、`stt` 或 `image` 槽位选择的后端。与搜索后端一样只有只读 HTTP、没有工具；核心对传入的内容脱敏、检查返回的内容，并记录每次调用。 |
 | 为知识库提供文档 | `api.provide("kb-importer", importer)` | `automation`：`provider:kb-import` | 插件只负责抓取文档；核心按管理员设定的计划检查、转换、索引和删除它们。 |
 | 增加任务模板（playbook） | `api.playbook(def)` | `automation`：`playbook:<id>` | 与核心的 playbook 共用执行器：只读采集、可选的模型分析、原子提交状态。 |
 | 运行后台任务 | `api.every(ms, fn)` | `automation`：`interval` | 间隔至少 60 秒，不会重叠执行，插件停止时结束。 |
@@ -177,18 +178,18 @@ export default definePlugin({
 | 权限域 | 条目 | 允许的操作 |
 | --- | --- | --- |
 | `channel` | 平台 id（`telegram`） | 为该平台调用 `api.channel()`。 |
-| `tools` | 工具名（`notes_add`），不支持通配符，不能以 `sys_` 开头 | 用该名字调用 `api.tool()`，以及通道实例的原生工具。 |
+| `tools` | 工具名（`notes_add`），不支持通配符，不能以核心工具族的前缀开头（`RESERVED_TOOL_PREFIXES`） | 用该名字调用 `api.tool()`，以及通道实例的原生工具。 |
 | `storage` | `plugin`、`chat`、`chat-history`、`memory` | `api.storage` 和通道实例存储（`plugin`）；`ctx.storage`（`chat`）；`api.history`（`chat-history`）；`api.memory`（`memory`）。 |
 | `network` | 主机名（`api.github.com`）、`*.example.com` 或 `*` | 向这些主机发请求。`*.example.com` 覆盖子域名，不含 `example.com` 本身。 |
 | `secrets` | 保险箱密钥类型（`github_pat`）或 `*` | 使用该类型的密钥，前提是管理员还把这个密钥授权给了 `plugin:<id>`（通道实例则是 `channel:<instanceId>`）。 |
-| `automation` | `interval`、`webhook`、`notify`、`observe:message`、`event:member`、`event:reaction`、`llm`、`provider:search`、`provider:kb-import`、`skills`、`learning-signal`、`playbook:<id>`、`command:<name>` | `PluginApi` 中对应的成员（§5.2）。 |
+| `automation` | `interval`、`webhook`、`notify`、`observe:message`、`event:member`、`event:reaction`、`llm`、`provider:search`、`provider:kb-import`、`provider:tts`、`provider:stt`、`provider:image`、`skills`、`learning-signal`、`playbook:<id>`、`command:<name>` | `PluginApi` 中对应的成员（§5.2）。 |
 
 ### 3.2 风险等级
 
 | 等级 | 含义 |
 | --- | --- |
 | `safe` | 工具、自己的存储、定时任务和 playbook。没有任何东西离开服务，插件也读不到别人没交给它的东西。 |
-| `standard` | 访问网络、接收入站 Webhook、主动发消息、响应命令、调用模型、读取历史或记忆、响应成员变化或表情回应、附带技能，或提供搜索或知识库文档。 |
+| `standard` | 访问网络、接收入站 Webhook、主动发消息、响应命令、调用模型、读取历史或记忆、响应成员变化或表情回应、附带技能，或提供搜索、知识库文档、语音合成、语音转写或图片。 |
 | `elevated` | 使用保险箱密钥、接入聊天平台，或读取它打开开关的会话里的每一条消息（`observe:message`）。 |
 
 清单可以声明比权限所需更高的等级，但不能更低：宿主显示和比较时，取声明的等级与权限对应等级中较高的一个。
@@ -281,7 +282,8 @@ export default definePlugin({
 | `command(spec)` | 注册斜杠命令（§5.6）。 |
 | `on(event, handler)` | 订阅 `message`、`member`、`reaction` 或 `action`（§5.7）。 |
 | `skill(spec)` | 随插件附带一个技能（§5.10）。 |
-| `provide(kind, provider)` | 注册一个 `search` 后端或 `kb-importer`（§5.11）。 |
+| `provide(kind, provider)` | 注册一个 `search` 后端、`kb-importer`，或 `tts` / `stt` / `image` 后端（§5.11）。 |
+| `ttsProvider(p)`、`sttProvider(p)`、`imageProvider(p)` | 注册语音合成、语音转写或图片后端（§5.11）。SDK 2.6.0 起。 |
 | `playbook(def)` | 注册 playbook；id 遵循 `^[a-z][a-z0-9-]{1,63}$`。 |
 | `channel(driver)` | 注册通道驱动（§6）。 |
 | `every(ms, fn, { immediate? })` | 后台循环；`ms ≥ 60_000`。`fn(signal)` 会拿到一个在插件停止时触发的 `AbortSignal`。出错只记日志，循环继续。 |
@@ -302,7 +304,7 @@ export default definePlugin({
 
 | 字段 | 说明 |
 | --- | --- |
-| `name` | `^[a-z][a-z0-9_]{2,47}$`；不能以 `sys_` 开头；在核心和所有插件中唯一；须列在 `permissions.tools` 里。 |
+| `name` | `^[a-z][a-z0-9_]{2,47}$`；不能以核心工具族的前缀开头（`RESERVED_TOOL_PREFIXES`：`sys_`、`mod_`、`acl_`、`sandbox_`、`self_`、`memory_`、`kb_`、`skill_`、`job_`、`goal_`、`session_`、`chat_`、`context_`、`media_`；SDK 2.6.0 起，`sys_` 一开始就保留，可用 `isValidPluginToolName(name)` 检查）；在核心和所有插件中唯一；须列在 `permissions.tools` 里。清单检查、运行时和模拟宿主都会拒绝保留前缀，`api.tool` 和通道驱动的原生工具都一样，所以插件永远无法冒充核心工具。 |
 | `description`、`schema` | 模型看到的内容。`schema` 是 zod 对象，未知字段会被去掉。 |
 | `anyOf` | **必填**且非空：调用者至少要有其中一种能力（`chat`、`mod`、`acl`、`task`、`code`、`system`）。需要 `system` 的工具只在所有者私聊里可用。 |
 | `scopes` | 默认 `["chat", "dm"]`，另有 `channel`、`global`。 |
@@ -435,7 +437,17 @@ const { text } = await api.llm.generate({
 
 `api.llm.generate` 运行服务的 `fast` 模型（或它的替补），不带工具，也接触不到会话：模型看到的正是插件发送的内容。一次调用最多 40 条消息、48 000 个字符。发送的内容和返回的内容里，已登记的密钥都会被遮盖。
 
-每次调用都按用途 `plugin:<id>` 记入用量，并计入插件的每日 token 额度：默认 200 000 个 token，管理员可以在**运行情况 → 模型额度**里改成别的数（`0` 表示不允许调用）。额度用完后，`generate` 会抛出 `PluginBudgetError`，直到服务时区的午夜；`api.llm.budget()` 返回 `limit`、`used` 和 `remaining`。请捕获这个错误，用平实的话告诉调用者。剩余额度必须够这次调用发送的内容（大约四个字符算一个 token），同一个插件的调用一个接一个地执行，提供方没有报告用量的调用按这个估算计费。提供方的失败到达插件时是一个 `PluginToolError`，只说明调用失败，有 HTTP 状态码时带上状态码；细节在服务的日志里。
+每次调用都按用途 `plugin:<id>` 记入用量，并计入插件的每日 token 额度：默认 200 000 个 token，管理员可以在**运行情况 → 模型额度**里改成别的数（`0` 表示不允许调用）。额度用完后，`generate` 会抛出 `PluginBudgetError`，直到服务时区的午夜；`api.llm.budget()` 返回 `limit`、`used` 和 `remaining`。请捕获这个错误，用平实的话告诉调用者。剩余额度必须够这次调用发送的内容（大约四个字符算一个 token），同一个插件的调用一个接一个地执行，提供方没有报告用量的调用按这个估算计费。提供方的失败到达插件时是一个 `PluginLlmError`（属于 `PluginToolError`，SDK 2.6.0 起），带有类型化的 `errorClass`（`rate-limit`、`timeout`、`server`、`auth`、`bad-request`、`budget`、`unavailable` 或 `other`）、`retryable`（`rate-limit`、`timeout` 和 `server` 为 true），提供方回了状态码时还有 `status`。它的消息只由这些内容组成，绝不包含提供方说的话；细节在服务的日志里。这里的 `budget` 指服务自身的每日额度；插件自己的额度用完仍是 `PluginBudgetError`。
+
+```ts
+try {
+  return (await api.llm.generate(request)).text;
+} catch (err) {
+  if (err instanceof PluginBudgetError) throw new PluginToolError("The daily summary budget is used up.");
+  if (err instanceof PluginLlmError && err.retryable) throw new PluginToolError("The model is busy; try again in a minute.");
+  throw err;
+}
+```
 
 为某个会话（`scopeKey`）发起的调用，需要插件在那里打开了开关。
 
@@ -470,9 +482,16 @@ api.skill({
 
 `api.learning.signal({ scopeKey, outcome, turnId? | messageId?, note? })` 报告一轮对话的工作结果如何（工具调用的 `ctx.turn.id` 指明是哪一轮）。这份报告作为来自不可信内容的证据，与该轮的追踪记录保存在一起。管理员可以在那里查看；学习过程从不读取它，所以插件无法教给智能体任何经验。该轮未知、属于其他会话，或插件在那里关闭时，返回 `false`。
 
-### 5.11 提供者：搜索与知识库导入器
+### 5.11 提供者：搜索、知识库导入器与媒体
 
 **搜索。** `api.provide("search", { name, search(query, ctx) })` 增加一个管理员可以在**系统与安全 → 联网搜索**（**插件**）里选择的后端。`search` 收到 `{ query, count, freshness?, site? }` 和一个只读的 `ctx.http`，在 20 秒内返回最多 `count` 条 `{ title, url, snippet?, publishedAt? }` 结果。核心在插件看到查询之前先对它脱敏，并把结果当作不可信数据处理，与它自己的后端完全一样。一个插件只提供一个搜索后端。
+
+**语音合成、语音转写与图片**（SDK 2.6.0，核心 ≥ `0.6.21`）。`api.ttsProvider({ id?, name, voices?, synthesize(request, ctx) })`、`api.sttProvider({ id?, name, transcribe(request, ctx) })` 和 `api.imageProvider({ id?, name, generate(request, ctx) })`（也可用 `api.provide("tts" | "stt" | "image", provider)`）增加一个管理员可以为 `tts`、`stt` 或 `image` 槽位选择的后端（运行时设置 `mediaPlugins`，即 `{ tts, stt, image }`，每项是插件 id 或 `null`）。每种都需要各自的权限（`provider:tts`、`provider:stt`、`provider:image`，等级 `standard`），一个插件每种最多提供一个后端。
+
+- 与搜索后端一样，提供者拿到只读的 `ctx.http`（对 `permissions.network` 中的主机发 `GET`、`HEAD` 和 GraphQL 查询）和 `ctx.signal`，没有工具。只接受 `POST` 请求的服务，功能插件无法访问。
+- `synthesize` 收到 `{ text, voice?, format?, speed? }`（音色是它在 `voices` 里列出的一个，或者在它列出时用管理员设置的音色），返回 `{ bytes, mime, format }`，`format` 为 `mp3`、`opus` 或 `wav`。`transcribe` 收到 `{ bytes, mime, filename?, language? }`（最多 10 MiB），返回 `{ text, language? }`。`generate` 收到 `{ prompt, size?, aspectRatio? }`，返回 `{ bytes, mime, revisedPrompt? }`。
+- 核心在插件看到文本和提示词之前先遮盖已登记的机密，并检查每个返回：最多 16 MiB；音频的开头字节必须是它声明的 `format`，MIME 类型与之相符；图片须是 GIF、JPEG、PNG 或 WebP，MIME 类型与字节相符；转写文本和改写后的提示词像任何不可信文本一样遮盖。一次调用最多 60 秒。插件抛出的内容永远不会到达调用者：调用者只会看到槽位自己的固定错误。
+- 每次调用都记入用量：提供方 `plugin:<id>`、模型为 `id`（默认 `default`）、用途 `media`，并计入服务的每日额度（语音合成按朗读的文本计）。关闭了该插件的会话不会向它发送任何内容。所选插件没有运行时，由槽位的模型（如有）提供服务。
 
 **知识库导入器。** 插件抓取文档，其余一切由核心完成。
 
@@ -587,6 +606,8 @@ ctx.inbound.dispatch({ type: "message", message: { ...base, text, mentionsSelf: 
 **入站附件。** 除 `images` 外，规范化后的 `InboundMessage`（以及它的 `replyTo`）可以带 `attachments: InboundAttachment[]`，涵盖语音、音频、视频、动图、文档和贴纸。`InboundAttachment` 包含 `kind`、可选的 `mime`、`filename`、`size` 和 `durationSec`，以及一个懒加载的 `load(signal?)`，用来把字节下载到内存；请在 `load` 里自行限制大小，平台提供大小时也请填写 `size`。核心自己从不把字节写入磁盘：文档只在一次对话轮次里被读取（文本摘录；调用者可以使用沙盒时，还会在其沙盒工作区的 `.inbox/` 里保存一份副本），历史里只保存元数据。
 
 **流式草稿与停止**（核心 ≥ `0.6.3`）。`port.sendDraft(chatId, draftId, message, opts?)` 是可选的，用来在回答生成期间显示或更新一个临时预览（私聊里核心最快每 250 毫秒调用一次）。它返回 `Promise<boolean | "stopped">`：`true` 表示预览已显示，`false` 表示这个会话不能显示预览（核心随后改用“正在输入”），`"stopped"` 表示读者在平台上停止了这份草稿，例如点了 Telegram 的停止按钮。收到 `"stopped"` 时，核心结束生成，并把已写出的部分作为回复发送，不会发出错提示。这个约定双向兼容：早于 `0.6.3` 的核心把 `"stopped"` 当作“已显示”，仍然返回 `true` 或 `false` 的插件继续可用，只是无法报告停止。在群里核心不调用 `sendDraft`，而是通过 `edit` 编辑它的“思考中”消息，所以请如实声明 `supportsEdit`。
+
+**定稿到确切的草稿**（SDK 2.6.0，核心 ≥ `0.6.21`）。发送流式回复的最终答案时，第一次 `send` 带有 `opts.draftId`：它定稿的那份草稿的 id。把预览改成最终消息的驱动可以直接采用这份草稿，而不必猜最新的一份；长答案后面的分段永远不带它，旧版核心也从不设置它。`ChannelCapabilities` 还多了三个可选的、仅供参考的标志：`supportsStreamingDrafts`、`supportsReactions` 和 `supportsPolls`。核心仍然按端口实际具有的方法（`sendDraft`、`react`、`sendPoll`）来判断。
 
 **纯文本平台上的链接**（核心 ≥ `0.6.3`）。对声明 `richFormat: "plain"` 的驱动，核心会把每个网页链接的地址以 `标题 (https://…)` 的形式附在文字里。纯文本驱动不用做任何事，也不要自己改写链接。
 
@@ -728,7 +749,7 @@ test("a note is saved for the conversation of the call", async () => {
 | 在某处打开或关闭插件 | `enabledIn` 选项、`host.enable(scopeKey)`、`host.disable(scopeKey)` |
 | 应答插件的 HTTP 和模型调用 | `http` 和 `llm` 选项；`host.llmCalls`、`host.llmUsed`、`llmBudget` |
 | 准备历史和记忆 | `host.seedHistory(…)`、`host.seedMemory(…)`、`host.memories(scopeKey)`、`memoryMode` |
-| 运行一个提供者 | `host.search(query)`、`host.fetchKb(importerId, source, previous?)` |
+| 运行一个提供者 | `host.search(query)`、`host.fetchKb(importerId, source, previous?)`、`host.synthesize(text)`、`host.transcribe(request)`、`host.generateImage(prompt)` |
 | 发送 Webhook、运行定时任务 | `host.webhook(request)`、`host.tick()` |
 | 运行一个通道驱动实例 | `host.channel({ config, secrets, http })`：它的 `adapter`、派发出的 `events`、出站的 `requests` |
 

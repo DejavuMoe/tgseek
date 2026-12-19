@@ -9,7 +9,7 @@ import { z } from "zod";
 /** Major version of the SDK surface; bumped only on a breaking change. */
 export const SDK_API_VERSION = 2;
 /** The SDK release these declarations describe (additive since `2.0`). */
-export const SDK_VERSION = "2.5.1";
+export const SDK_VERSION = "2.6.0";
 /** The first core release that serves this SDK version. */
 export const SDK_MIN_CORE_VERSION = "0.6.4";
 /**
@@ -88,6 +88,20 @@ export const RESERVED_COMMANDS: readonly string[] = [
   "learned", "new", "retry", "skill", "model", "think", "usage",
 ];
 
+/**
+ * Name prefixes of the core's own tool families: a plugin tool (`api.tool`, a channel driver's native tools) cannot
+ * start with one, so a plugin can never pass for a core tool in the model's catalogue, a job's tool list or an access
+ * rule. Since SDK 2.6.0 (`sys_` was reserved from the start).
+ */
+export const RESERVED_TOOL_PREFIXES: readonly string[] = [
+  "sys_", "mod_", "acl_", "sandbox_", "self_", "memory_", "kb_", "skill_", "job_", "goal_", "session_", "chat_", "context_", "media_",
+];
+
+/** Whether a plugin may name a tool `name`: the naming rule, and no reserved prefix of a core tool family. */
+export function isValidPluginToolName(name: string): boolean {
+  return typeof name === "string" && TOOL_NAME_RE.test(name) && !RESERVED_TOOL_PREFIXES.some((prefix) => name.startsWith(prefix));
+}
+
 export function isValidPluginId(id: string): boolean {
   return PLUGIN_ID_RE.test(id) && !RESERVED_PLUGIN_IDS.includes(id);
 }
@@ -99,6 +113,8 @@ export const AUTOMATION_ENTRIES = [
   "interval", "webhook", "notify",
   "observe:message", "event:member", "event:reaction",
   "llm", "provider:search", "provider:kb-import", "skills", "learning-signal",
+  // Since SDK 2.6.0: speech, transcription and image providers (DU-31).
+  "provider:tts", "provider:stt", "provider:image",
 ] as const;
 export const MAX_PERMISSION_ENTRIES = 100;
 
@@ -110,7 +126,7 @@ export const SHA256_RE = /^[a-f0-9]{64}$/;
 
 const ENTRY_RULES: Record<PermissionDomain, (entry: string) => boolean> = {
   channel: (entry) => PLATFORM_ID_RE.test(entry),
-  tools: (entry) => TOOL_NAME_RE.test(entry) && !entry.startsWith("sys_"),
+  tools: (entry) => isValidPluginToolName(entry),
   storage: (entry) => (STORAGE_SCOPES as readonly string[]).includes(entry),
   network: (entry) => entry === "*" || (entry.length <= 253 && HOST_RE.test(entry)),
   secrets: (entry) => entry === "*" || SECRET_KIND_RE.test(entry),
@@ -194,7 +210,10 @@ export function normalizePermissions(input: Partial<PluginPermissions> | undefin
 export const RISK_RANK: Record<PluginRisk, number> = { safe: 0, standard: 1, elevated: 2 };
 
 /** `automation` and `storage` entries that reach into conversations or the agent: at least `standard`. */
-const STANDARD_AUTOMATION = new Set<string>(["webhook", "notify", "event:member", "event:reaction", "llm", "provider:search", "provider:kb-import", "skills", "learning-signal"]);
+const STANDARD_AUTOMATION = new Set<string>([
+  "webhook", "notify", "event:member", "event:reaction", "llm", "provider:search", "provider:kb-import", "skills", "learning-signal",
+  "provider:tts", "provider:stt", "provider:image",
+]);
 const STANDARD_STORAGE = new Set<string>(["chat-history", "memory"]);
 
 /** The lowest tier that honestly describes a permission set. */
