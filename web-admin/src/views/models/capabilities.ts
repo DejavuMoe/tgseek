@@ -2,7 +2,7 @@
  * What a provider's sub-endpoints and a model's stated multimodal abilities look like to the console (v0.6.25).
  * Nothing here reads the page or the dictionary, so the tests import it as it is.
  */
-import type { EndpointCaps, ExtendedCap, ModelExtendedCaps, ProviderEndpoint } from "../../lib/types";
+import type { EndpointCaps, ExtendedCap, ModelExtendedCaps, ModelExtendedCapsPatch, ProviderEndpoint } from "../../lib/types";
 
 /** A provider's sub-endpoints in the order the console lists them, each with the dictionary key of its name. */
 export const PROVIDER_ENDPOINTS = [
@@ -58,12 +58,13 @@ export type Stated = "auto" | "yes" | "no";
 export const statedOf = (value: boolean | null | undefined): Stated => (value === true ? "yes" : value === false ? "no" : "auto");
 /**
  * The abilities to send with a model: only those that differ from what is stored. The service merges them into the
- * row and has no way to take a stated one back, so "auto" is never sent; `undefined` when nothing changed.
+ * row, and null takes a stated one back: that is what "auto" sends for an ability that was stated. `undefined` when
+ * nothing changed.
  */
-export function extendedCapsPatch(stored: ModelExtendedCaps | undefined, form: Record<ExtendedCap, Stated>): ModelExtendedCaps | undefined {
-  const patch: ModelExtendedCaps = {};
+export function extendedCapsPatch(stored: ModelExtendedCaps | undefined, form: Record<ExtendedCap, Stated>): ModelExtendedCapsPatch | undefined {
+  const patch: ModelExtendedCapsPatch = {};
   for (const { key } of EXTENDED_CAPS) {
-    if (form[key] !== "auto" && form[key] !== statedOf(stored?.[key])) patch[key] = form[key] === "yes";
+    if (form[key] !== statedOf(stored?.[key])) patch[key] = form[key] === "auto" ? null : form[key] === "yes";
   }
   return Object.keys(patch).length ? patch : undefined;
 }

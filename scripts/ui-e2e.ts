@@ -415,9 +415,9 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   const unpinnedCaps = await unpinned.json() as { endpointCaps: Record<string, unknown>; effectiveEndpointCaps: Record<string, unknown> };
   assert.deepEqual([unpinnedCaps.endpointCaps.decisions, unpinnedCaps.effectiveEndpointCaps.decisions], [null, null], "Auto clears the pin");
   await endpointCell("decisions").getByText(zh["ep.state.auto"], { exact: true }).waitFor();
-  // The probe. The fixture's provider is on loopback, which the service refuses to probe, so the answer is given
-  // here in the service's own shape: one route found missing, one refused for the key, and one reason that is not
-  // one of the service's four sentences, which the page must not repeat.
+  // The probe. What the fixture's provider would answer says little, and a real probe would leave its findings for
+  // the next width, so the answer is given here in the service's own shape: one route found missing, one refused
+  // for the key, and one reason that is not one of the service's four sentences, which the page must not repeat.
   const UPSTREAM_TEXT = "upstream said sk-not-a-real-key-0042";
   const endpointProbe = (url: URL) => url.pathname === "/api/providers/opencode-go/probe-endpoints";
   const probeMethods: string[] = [];
@@ -537,41 +537,53 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await modelDrawer.locator(".field").filter({ hasText: zh["mdrawer.kind"] }).locator(".origin[data-origin='manual']").getByText(zh["mdrawer.tag.manual"], { exact: true }).waitFor();
   await modelDrawer.locator(".field").filter({ hasText: zh["mdrawer.cap.tools"] }).locator(".origin[data-origin='auto']").getByText(zh["mdrawer.tag.auto"], { exact: true }).waitFor();
   assert.equal(await modelDrawer.locator(".origin").count(), 8, "Kind, vision and six capabilities each name their origin");
-  // v0.6.25 V25-4: four multimodal abilities beside the capabilities. One that was never stated offers "auto"; the
-  // service keeps a stated one for good, so that one only switches between the two answers.
+  // v0.6.25 V25-4: four multimodal abilities beside the capabilities. Each offers "auto" (nothing stated) and the two
+  // answers, whether it was stated before or not: the fixture stated one, the other three never were.
   const extra = (key: "audioIn" | "videoIn" | "interactions" | "multiTurnImage") => modelDrawer.getByRole("combobox", { name: zh[`mdrawer.ext.${key}`], exact: true });
+  const stated = [zh["mdrawer.visionAuto"], zh["mdrawer.yes"], zh["mdrawer.no"]];
+  const optionTexts = async () => (await page.getByRole("option").allTextContents()).map((text) => text.trim());
   await modelDrawer.getByRole("heading", { name: zh["mdrawer.extTitle"], exact: true }).waitFor();
-  for (const key of ["audioIn", "videoIn"] as const) await extra(key).getByText(zh["mdrawer.visionAuto"], { exact: true }).waitFor();
+  await modelDrawer.getByText(zh["mdrawer.extDesc"], { exact: true }).waitFor();
+  for (const key of ["audioIn", "videoIn", "multiTurnImage"] as const) await extra(key).getByText(zh["mdrawer.visionAuto"], { exact: true }).waitFor();
   await extra("interactions").getByText(zh["mdrawer.no"], { exact: true }).waitFor();
-  // The first width states the fourth one below; the later widths find it stated.
-  await extra("multiTurnImage").getByText(width === 1440 ? zh["mdrawer.visionAuto"] : zh["mdrawer.yes"], { exact: true }).waitFor();
   await extra("interactions").click();
-  assert.deepEqual((await page.getByRole("option").allTextContents()).map((text) => text.trim()), [zh["mdrawer.yes"], zh["mdrawer.no"]], "A stated ability cannot go back to auto");
+  assert.deepEqual(await optionTexts(), stated, "A stated ability can go back to auto");
   await page.getByRole("option", { name: zh["mdrawer.no"], exact: true }).click();
   await extra("audioIn").click();
-  assert.equal(await page.getByRole("option").count(), 3, "An ability that was never stated offers auto");
+  assert.deepEqual(await optionTexts(), stated, "An ability that was never stated offers the same three");
   await page.getByRole("option", { name: zh["mdrawer.visionAuto"], exact: true }).click();
   await extra("multiTurnImage").scrollIntoViewIfNeeded();
   await check("Model drawer (speech), multimodal abilities", 4);
   await modelDrawer.locator(".field-note").scrollIntoViewIfNeeded();
   await check("Model drawer (speech)", 4);
-  if (width === 1440) {
-    // One service serves every width: the ability is stated once. Only what changed goes with the model.
-    await extra("multiTurnImage").click();
-    await page.getByRole("option", { name: zh["mdrawer.yes"], exact: true }).click();
-    const [savedModel] = await Promise.all([
+  // Stating an ability sends that ability alone; setting it back to auto sends null, and the service forgets it.
+  // Every width states one and takes it back, so each starts from what the fixture stated.
+  const saveModel = async () => {
+    const [response] = await Promise.all([
       page.waitForResponse((r) => new URL(r.url()).pathname === "/api/providers/opencode-go/models" && r.request().method() === "POST"),
       modelDrawer.getByRole("button", { name: zh["common.save"], exact: true }).click(),
     ]);
-    assert.equal(savedModel.status(), 200, "Saving the model failed: " + await savedModel.text());
-    assert.deepEqual((savedModel.request().postDataJSON() as { capabilities?: unknown }).capabilities, { multiTurnImage: true }, "Only the ability that changed is sent");
-    assert.deepEqual((await savedModel.json() as { capabilities: unknown }).capabilities, { interactions: false, multiTurnImage: true }, "The stated abilities are kept together");
+    assert.equal(response.status(), 200, "Saving the model failed: " + await response.text());
     await modelDrawer.waitFor({ state: "detached" });
     await closeToasts();
-  } else {
-    await modelDrawer.locator(".drawer-header").getByRole("button", { name: zh["common.close"], exact: true }).click();
-    await modelDrawer.waitFor({ state: "detached" });
-  }
+    return { sent: (response.request().postDataJSON() as { capabilities?: unknown }).capabilities, kept: (await response.json() as { capabilities: unknown }).capabilities };
+  };
+  await extra("multiTurnImage").click();
+  await page.getByRole("option", { name: zh["mdrawer.yes"], exact: true }).click();
+  assert.deepEqual(await saveModel(), { sent: { multiTurnImage: true }, kept: { interactions: false, multiTurnImage: true } }, "Only the ability that changed is sent, and it is kept beside the other");
+  await speechRow.getByRole("button", { name: zh["common.editNamed"].replace("{name}", SPEECH_MODEL), exact: true }).click();
+  await modelDrawer.waitFor();
+  await extra("multiTurnImage").getByText(zh["mdrawer.yes"], { exact: true }).waitFor();
+  await extra("multiTurnImage").click();
+  assert.deepEqual(await optionTexts(), stated, "A saved ability still offers auto");
+  await page.getByRole("option", { name: zh["mdrawer.visionAuto"], exact: true }).click();
+  assert.deepEqual(await saveModel(), { sent: { multiTurnImage: null }, kept: { interactions: false } }, "Auto clears the stated ability and leaves the other");
+  await speechRow.getByRole("button", { name: zh["common.editNamed"].replace("{name}", SPEECH_MODEL), exact: true }).click();
+  await modelDrawer.waitFor();
+  await extra("multiTurnImage").getByText(zh["mdrawer.visionAuto"], { exact: true }).waitFor();
+  await extra("interactions").getByText(zh["mdrawer.no"], { exact: true }).waitFor();
+  await modelDrawer.locator(".drawer-header").getByRole("button", { name: zh["common.close"], exact: true }).click();
+  await modelDrawer.waitFor({ state: "detached" });
 
   // v0.6.24 V24-3: the upstream picker, the tools above a long catalog and the batch health check. The fixture's
   // provider has no /models endpoint, so its listing is put into the service's own answer here; adding, removing
