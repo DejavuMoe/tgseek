@@ -14,7 +14,7 @@ import { freshRepos, GROUP_ID, GROUP_SCOPE, INSTANCE, makePort, makeServices, OW
 
 const mp3 = Buffer.from("ID3-song").toString("base64");
 const mp4 = Buffer.from("0000ftypisom").toString("base64");
-const wav = { type: "audio", mimeType: "audio/wav", base64: Buffer.from("RIFF0000WAVE").toString("base64"), durationSec: 3 } as const;
+const wav = { type: "audio", mimeType: "audio/wav", base64: wavFile(3).toString("base64"), durationSec: 3 } as const;
 const images = Array.from({ length: 6 }, (_, n) => ({
   type: "image", mimeType: "image/gif", base64: Buffer.from("GIF89a" + n).toString("base64"),
 } as const));
@@ -188,7 +188,7 @@ test("instrumental input rejects invalid magic, mismatches, excess size and out-
     await expect(multimodal.generateMusic("test", { referenceAudio: { ...wav, base64 } })).rejects.toThrow(ToolError);
   }
   expect(seen).toHaveLength(0);
-  await multimodal.generateMusic("test", { referenceAudio: { mimeType: "audio/mpeg", base64: mp3, durationSec: 300 } });
+  await multimodal.generateMusic("test", { referenceAudio: { mimeType: "audio/mpeg", base64: mp3File(12500).toString("base64"), durationSec: 300 } });
   expect(seen).toHaveLength(1);
 });
 
@@ -250,17 +250,53 @@ test("short or long WAV and MP3 are refused before fetch even when the platform 
   expect(seen).toHaveLength(0);
 });
 
-test("missing duration fails closed on truncated WAV chunks, ID3 tags and MP3 frames", async () => {
+test("platform duration cannot rescue truncated WAV chunks, ID3 tags or MP3 frames", async () => {
   const { multimodal, seen } = fixture();
   const noRate = wavFile(5);
   noRate.writeUInt32LE(0, 38);
+  const truncated = wavFile(5).subarray(0, -1);
+  truncated.writeUInt32LE(truncated.length - 8, 4);
+  const invalid = wavFile(5);
+  invalid.writeUInt16LE(0, 32);
+  const duplicate = Buffer.concat([invalid.subarray(0, 46), wavFile(5).subarray(22)]);
+  duplicate.writeUInt32LE(duplicate.length - 8, 4);
   for (const [mimeType, bytes] of [
-    ["audio/wav", noRate], ["audio/wav", wavFile(5).subarray(0, -1)],
+    ["audio/wav", noRate], ["audio/wav", duplicate], ["audio/wav", truncated],
     ["audio/mpeg", Buffer.from("ID3")], ["audio/mpeg", mp3File(209).subarray(0, -1)],
   ] as const) {
-    const referenceAudio = { mimeType, base64: bytes.toString("base64") };
-    await expect(multimodal.generateMusic("test", { referenceAudio })).rejects.toThrow("duration");
+    for (const durationSec of [undefined, 10]) {
+      const referenceAudio = { mimeType, base64: bytes.toString("base64"), durationSec };
+      await expect(multimodal.generateMusic("test", { referenceAudio })).rejects.toThrow("duration");
+    }
   }
+  expect(seen).toHaveLength(0);
+});
+
+test("a forged WAV byte rate cannot shrink 1000 seconds to five", async () => {
+  const { multimodal, seen } = fixture();
+  const bytes = wavFile(1000);
+  bytes.writeUInt32LE(1_600_000, 38);
+  const referenceAudio = { mimeType: "audio/wav", base64: bytes.toString("base64") };
+  await expect(multimodal.generateMusic("test", { referenceAudio })).rejects.toThrow("duration");
+  expect(seen).toHaveLength(0);
+});
+
+test("the first WAV data chunk determines duration even when both precede fmt", async () => {
+  const { multimodal, seen } = fixture();
+  const long = wavFile(1000);
+  const bytes = Buffer.concat([long.subarray(0, 22), long.subarray(46), wavFile(5).subarray(46), long.subarray(22, 46)]);
+  bytes.writeUInt32LE(bytes.length - 8, 4);
+  const referenceAudio = { mimeType: "audio/wav", base64: bytes.toString("base64") };
+  await expect(multimodal.generateMusic("test", { referenceAudio })).rejects.toThrow("3 to 300");
+  expect(seen).toHaveLength(0);
+});
+
+test("a streaming WAV header cannot use platform duration in place of a measured duration", async () => {
+  const { multimodal, seen } = fixture();
+  const bytes = wavFile(5);
+  bytes.writeUInt32LE(0xffffffff, 4);
+  const referenceAudio = { mimeType: "audio/wav", base64: bytes.toString("base64"), durationSec: 10 };
+  await expect(multimodal.generateMusic("test", { referenceAudio })).rejects.toThrow("duration");
   expect(seen).toHaveLength(0);
 });
 
