@@ -6,6 +6,27 @@
 
 ## [Unreleased]
 
+## [v0.6.26] - 2026-12-19
+
+第三阶段完成了服务商管理与新一代多模态路线图。数据库结构沿用 `v16`，无需迁移。官方 `plugins/` 从 `a0c0bd9` 更新到 `d1562ab`，包含 `channel-telegram` 2.9.0。
+
+### 新增
+
+- **通道 SDK**。`@tgseek/sdk@2.8.0` 和 `create-tgseek-plugin@2.8.0` 为 `OutboundMedia` 增加可选字段 `title`、`performer`、`thumbnail`，并新增可选方法 `ChannelPort.sendChatAction`。`ActionPort` 对标题和表演者脱敏，校验缩略图为不超过 200 KiB 的 JPEG 或 PNG，尽力发送活动状态。旧驱动没有该方法时回退到 `sendTyping`。
+- **Lyria 4**。`media_generate_music` 通过 `v1beta` Interactions API 请求生成 30–300 秒的音乐。端点不可用时，`generateContent` 可用 `thoughtSignature` 重放缓存音频。参考音频仅限纯器乐 WAV 或 MP3。核心从文件字节校验格式、测量时长，无法测量或不在 3–300 秒范围内则拒绝。Telegram 用 `sendAudio` 发送音乐，以可折叠的回复显示返回的歌词。
+- **Gemini Omni 1.2**。`media_generate_video` 通过 Interactions 生成 3–15 秒的视频，最多使用六张参考图，可指定首尾帧进行插值。输出上限为 48 MiB，Telegram 通过 `sendVideo` 发送。
+- **控制台与权限（4A）**。模型页可为 `music` 和 `video` 分别配置 Gemini 模型和备用模型，默认超时为 300 秒和 240 秒。实测会触发生成，因此两个槽位都不提供实测按钮。默认仅所有者可用，各群可通过 `allowMemberMusic` 和 `allowMemberVideo` 分别向成员开放。每日配额在同一实例内按成员和类型跨群计算。
+
+### 配置变更
+
+- `compose.yaml` 无变更。
+- `.env.example` 固定到新镜像。固定版本部署请先更新 `TGSEEK_VERSION`，再拉取镜像并重建容器。
+
+```diff
+-TGSEEK_VERSION=v0.6.25
++TGSEEK_VERSION=v0.6.26
+```
+
 ## [v0.6.25] - 2026-12-19
 
 第二阶段新增媒体会话与服务商能力管理。首次启动前请备份 `tgseek.sqlite`。一次追加式迁移将数据库结构从 `v15` 升至 `v16`。SDK 保持 `2.7.0`，`plugins/` 保持 `a0c0bd9`。

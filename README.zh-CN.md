@@ -7,7 +7,7 @@
 - **运行时**：TypeScript + Bun（`bun build --target=bun` 打包产物）+ `bun:sqlite`（WAL）。运行时依赖只有三个：`zod`、`croner`、`cordis`。
 - **容器**：`ghcr.io/dejavumoe/tgseek`（`linux/amd64`、`linux/arm64`），基于 `debian:13-slim`，以非 root 用户 `tgseek`（`10001:10001`）运行，根文件系统只读、去除全部 capabilities、开启 `no-new-privileges`。
 - **与平台无关的核心**：核心不含任何聊天平台代码。每个平台都是运行时从插件市场安装的通道插件；一个插件可以把多个机器人账号作为独立的通道实例运行。
-- **模型网关**：OpenAI Chat Completions 与 Responses、Anthropic、Gemini 四种协议，十个服务商预设（一等支持 [OpenCode Go](https://opencode.ai/docs/go/)），免费备用模型链、多模态视觉，以及可选的语音转文字、文字转语音、图片生成和向量嵌入槽位。
+- **模型网关**：OpenAI Chat Completions 与 Responses、Anthropic、Gemini 四种协议，十个服务商预设（一等支持 [OpenCode Go](https://opencode.ai/docs/go/)），免费备用模型链、多模态视觉，以及可选的语音转文字、文字转语音、图片生成、音乐生成、视频生成和向量嵌入槽位。
 - **工具链**：pnpm；版本由 [mise](https://mise.jdx.dev/) 在 `mise.toml` 中固定，开发、CI 和镜像构建共用。
 
 参见 [文档中心](docs/zh-CN/README.md)、[工程规范](docs/zh-CN/spec.md) 和 [路线图](docs/zh-CN/roadmap.md)。AI 编程代理请先读 [AGENTS.md](AGENTS.md)。
@@ -56,6 +56,7 @@
 | **定时任务** | `digest`、`web_push`、`mod_curfew`、`active_chat`、`agent`、`playbook` 任务可用自然语言或后台创建，重启后自动恢复。每次运行都会重新核对创建者当前的权限；连续失败五次自动暂停。智能体任务可以在一个会话中运行、发到另一个会话（限所有者、同一账号），声明必须使用的工具，并如实报告每次运行怎样结束；失败时私下告知创建者。 |
 | **只读 Playbook** | 确定性采集 → 可选的模型研判 → 渲染投递 → 原子提交状态。连接器在协议层只读（`GET`/`HEAD`、GraphQL `query`）。官方 Playbook 插件：GitHub 安全巡检、HTTP JSON 监视，以及订阅监控（RSS / Atom 订阅源和 GitHub 版本发布）。 |
 | **富文本输出与视觉** | Markdown 按各平台格式（HTML、Markdown 方言或纯文本）编译，表格适配 CJK 宽度；平台允许时流式预览；按钮经 RBAC 校验。聊天和网页中的图片可由四种协议的视觉模型理解（只在内存中处理，每轮最多 8 张）。支持原生音视频输入的 Gemini 和 OpenAI Responses 模型可直接理解音视频。无法直接读取语音时，可用 `stt` 转写。配置 `tts` 和 `image` 后，机器人可以发送语音和图片。在原对话里回复自己生成的图片即可继续编辑。 |
+| **音乐与视频** | 在**模型**页为 `music` 和 `video` 槽位分别配置 Lyria 4 和 Gemini Omni 1.2。默认仅所有者能生成音乐和视频。可在各群中分别向成员开放，在媒体设置中调整每日限额。 |
 
 ### 官方通道插件
 
@@ -77,7 +78,7 @@
 
 - **概览**——首次运行清单（包括每个群里谁可以和机器人对话，以及一条测试消息）、健康提示、通道健康、24 小时 / 7 天用量、任务，以及停靠在每个页面底部的实时日志终端。
 - **通道**——按平台分组的实例：依据插件 schema 生成的设置表单、绑定到保险箱的凭据、代理模式、Webhook 与 WebSocket 地址、启动 / 停止 / 重启、所有者配对与手动绑定。
-- **模型**——六个文本槽位（`chat`，以及可选的 `guard`、`digest`、`planner`、`fast` 和 `agent`；空着的 `digest`、`planner`、`fast` 或 `agent` 由替补应答，最终落到 `chat`）和四个可选的多模态槽位（`stt`、`tts`、`image`、`embedding`）、服务商及按模型覆盖、连通性探测、按用途统计的用量。
+- **模型**——六个文本槽位（`chat`，以及可选的 `guard`、`digest`、`planner`、`fast` 和 `agent`；空着的 `digest`、`planner`、`fast` 或 `agent` 由替补应答，最终落到 `chat`）和六个可选的多模态槽位（`stt`、`tts`、`image`、`music`、`video`、`embedding`）、服务商及按模型覆盖、连通性探测、按用途统计的用量。
 - **智能体与权限**——人设分层与按会话覆盖、技能、记忆（按会话、按人、可恢复的已归档记忆、工作记录）、知识库（导入、段落、检索测试、共享、只按知识库回答）、授权矩阵、入群验证。
 - **扩展**——带权限审阅的插件市场、已安装插件、MCP 服务器，以及对不再维护的插件和技能的提示。
 - **自动化**——定时任务（立即运行、试运行、带每次运行结果和工具的历史、检查与可预览的修复、模板向导）、长期**目标**（创建、编辑笔记与触发条件、立即运行、暂停、运行记录）和实时的**后台任务**监控（可取消）。
@@ -153,7 +154,7 @@ docker compose logs tgseek
 | `ADMIN_WEB_BIND` | `0.0.0.0` | 后台在容器内监听的地址。 |
 | `ADMIN_WEB_PORT` | `8787` | 后台端口（同时承载通道 Webhook / WebSocket 入口）。 |
 | `ADMIN_WEB_TRUST_PROXY_BIND` | `true` | 确认非回环监听位于宿主机回环端口映射或反向代理之后。设为 `false` 时，非回环监听会阻止启动。 |
-| `TGSEEK_VERSION` | `v0.6.25` | `compose.yaml` 使用的镜像标签（服务本身不读取）。 |
+| `TGSEEK_VERSION` | `v0.6.26` | `compose.yaml` 使用的镜像标签（服务本身不读取）。 |
 
 `DATA_DIR`（`/data`）由镜像设置，只有在 Docker 之外运行打包产物时才需要修改。其余一切——模型服务商、通道、频率限制、Web 代理与路由、直连访问、敏感值、日志级别、凭据——都保存在数据库中，在后台编辑。v0.4 之前的旧环境变量都会被忽略。
 

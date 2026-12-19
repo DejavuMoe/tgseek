@@ -42,8 +42,8 @@
 | 1.1 | `docker compose up -d`，然后 `docker compose logs tgseek` | `tgseek starting`、`generated master key file`、一条 `ADMIN_AUTH_TOKEN: <token>` 横幅、`database ready`（`schemaTo: 16`）、`web admin listening`、带 `"channels":0` 和 `"providers":0` 的 `tgseek ready`。没有任何 JSON 行包含令牌。 |
 | 1.2 ⚠️ | `docker compose exec tgseek id`；`docker inspect -f '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}}' tgseek` | `uid=10001(tgseek) gid=10001(tgseek)`；`true [ALL] [no-new-privileges:true]`。 |
 | 1.3 ⚠️ | `ls -l ./data` | `tgseek.sqlite` 和 `.secret_key`（`-rw-------`，64 个十六进制字符），属主 `10001`。 |
-| 1.4 | `curl -s http://127.0.0.1:8787/api/healthz`；`docker inspect -f '{{.State.Health.Status}}' tgseek` | `{"ok":true,"version":"v0.6.25","setupRequired":true}`；启动宽限期后为 `healthy`。 |
-| 1.5 | `docker compose exec tgseek bun run /app/dist/index.js --version` | `v0.6.25 (<commit>)`。 |
+| 1.4 | `curl -s http://127.0.0.1:8787/api/healthz`；`docker inspect -f '{{.State.Health.Status}}' tgseek` | `{"ok":true,"version":"v0.6.26","setupRequired":true}`；启动宽限期后为 `healthy`。 |
+| 1.5 | `docker compose exec tgseek bun run /app/dist/index.js --version` | `v0.6.26 (<commit>)`。 |
 
 ---
 
@@ -82,6 +82,10 @@
 | 3.12 | 在**模型**页探测缺少 Files 的模拟服务商，随后更换地址，只设置 Responses。实测一个已保存的模型并刷新。 | 子端点探测不生成内容、不上传文件。新地址只保留本次指定的标记。刷新后仍显示模型实测结果和时间。 |
 | 3.13 | 将 OpenAI Responses 视频模式设为 `auto`，上传后取消。再让模拟服务商返回 Files 不可用，确保沙箱有 FFmpeg。 | 取消后模拟服务商仍收到对应文件的 DELETE 请求。回退时会说明只使用了短预览。 |
 | 3.14 | 在群里生成图片，创建者回复要求修改并以原文件发送。换另一名成员尝试沿用同一会话。再启动一个任务并在中途重启服务。 | 只有创建者可以延续编辑会话。原图以文档发送。重启后任务标记为中断，不会再次发起生成请求。 |
+| 3.15 | 在模型页配置 Gemini 音乐和视频槽位，保存后重新打开。 | 默认超时分别为 300 秒和 240 秒，备用模型各自保存。两个槽位都没有实测按钮。 |
+| 3.16 | 在使用 `channel-telegram` 2.9.0 的测试群中，指定曲名生成音乐，模拟返回带歌词的结果。分别附上 3 秒和 2 秒的纯器乐 WAV 作参考。 | 前者以音频发送，带曲名和可折叠歌词。后者在请求服务商前被拒绝。 |
+| 3.17 | 用两张不同图片指定首尾帧生成视频。再分别测试七张参考图和超过 48 MiB 的模拟输出。 | 首次通过 `sendVideo` 发送。参考图过多或输出过大时拒绝发送。 |
+| 3.18 | ⚠️ 以普通成员身份请求音乐和视频，然后仅开放音乐，将每日音乐限额设为一次，生成后换到同一实例的另一个已开放群重试。 | 默认两项都不可用。开放音乐后视频仍不可用，换群也不能突破当日音乐限额。 |
 
 ---
 
