@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { applicableEndpointCaps, clearEndpointObservations } from "../../llm/endpoint-caps";
 import type { Db } from "../client";
 
 export const PROTOCOLS = ["openai", "anthropic", "gemini", "openai-responses"] as const;
@@ -65,6 +66,15 @@ function sanitizeCaps<T extends z.ZodObject>(schema: T, value: unknown): z.infer
     }
   }
   return clean as z.infer<T>;
+}
+
+function endpointPins(protocol: Protocol, value: unknown, existing: ProviderEndpointCaps = {}): ProviderEndpointCaps {
+  const merged = { ...existing, ...sanitizeCaps(endpointSchema, value) };
+  const pins: ProviderEndpointCaps = {};
+  for (const key of applicableEndpointCaps(protocol)) {
+    if (typeof merged[key] === "boolean") pins[key] = merged[key];
+  }
+  return pins;
 }
 
 function parseCaps(raw: string): unknown {
@@ -293,7 +303,7 @@ function toProvider(row: ProviderRow): StoredProvider {
     apiKey: row.api_key,
     apiKeys: parseKeys(row.api_keys_json).filter((key) => key !== row.api_key),
     extraHeaders: headers,
-    endpointCaps: sanitizeCaps(endpointSchema, parseCaps(row.endpoint_caps_json)),
+    endpointCaps: endpointPins(row.protocol as Protocol, parseCaps(row.endpoint_caps_json)),
     enabled: row.enabled === 1,
     updatedAt: row.updated_at,
   };
@@ -401,10 +411,11 @@ export class ProvidersRepo {
         api_key: p.apiKey,
         api_keys_json: JSON.stringify(apiKeys),
         extra_headers_json: JSON.stringify(p.extraHeaders),
-        endpoint_caps_json: JSON.stringify({ ...baseCaps, ...sanitizeCaps(endpointSchema, p.endpointCaps) }),
+        endpoint_caps_json: JSON.stringify(endpointPins(p.protocol, p.endpointCaps, baseCaps)),
         enabled: p.enabled ? 1 : 0,
         now: Date.now(),
       });
+    if (!existing || existing.protocol !== p.protocol || existing.baseUrl !== p.baseUrl) clearEndpointObservations(p.id);
     const saved = this.get(p.id);
     if (!saved) throw new Error(`provider ${p.id} was not saved`);
     return saved;
@@ -413,7 +424,7 @@ export class ProvidersRepo {
   updateEndpointCaps(providerId: string, patch: ProviderEndpointCaps): boolean {
     const current = this.get(providerId);
     if (!current) return false;
-    const caps = { ...current.endpointCaps, ...sanitizeCaps(endpointSchema, patch) };
+    const caps = endpointPins(current.protocol, patch, current.endpointCaps);
     return this.db.query("UPDATE providers SET endpoint_caps_json = ?, updated_at = ? WHERE id = ?")
       .run(JSON.stringify(caps), Date.now(), providerId).changes > 0;
   }
@@ -476,6 +487,7 @@ export class ProvidersRepo {
   }
 
   delete(id: string): boolean {
+    clearEndpointObservations(id);
     return this.db.query("DELETE FROM providers WHERE id = $id").run({ id }).changes > 0;
   }
 

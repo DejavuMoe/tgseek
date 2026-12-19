@@ -150,6 +150,13 @@ export function mediaKindOf(modelId: string): Exclude<ModelKind, "chat"> | null 
   return null;
 }
 
+export function modelTestMode(kind: ModelKind, protocol: Protocol): "live" | "presence" | "none" {
+  if (kind === "music" || kind === "video") return "presence";
+  if (kind === "realtime" || kind === "moderation") return "none";
+  if (kind === "chat" || protocol === "openai" || protocol === "openai-responses") return "live";
+  return protocol === "gemini" && kind !== "tts" && kind !== "decision" ? "live" : "none";
+}
+
 /** The kind of model a slot takes: the text slots take chat models, each optional slot its own kind. */
 export function slotKind(slot: ModelSlotName): ModelKind {
   return slot === "decision" ? slot : MULTIMODAL_SLOTS.find((name) => name === slot) ?? "chat";
@@ -273,9 +280,13 @@ export function modelCapabilities(
   const exact = catalogRow(modelId);
   const family = exact ?? (kind === "chat" ? familyRow(modelId) : undefined);
   const id = classificationId(modelId);
+  const live = kind === "realtime" && /(?:^|\/)gemini-4-live$/.test(id);
   const vision = row?.supportsVision ?? listedVision ?? (
     kind === "chat" ? has(family, "v") ?? nameSaysVision(visionHint(provider), modelId)
     : kind === "decision" ? /(?:^|[-_/:])gpt-[5-9](?:\.\d+)?-luna(?:$|[-_.:])/.test(id)
+    : kind === "realtime" ? live
+    : kind === "moderation" ? /(?:^|\/)omni-moderation-latest$/.test(id)
+    : kind === "music" ? /(?:^|\/)lyria-(?:3\.5|3-clip-preview)$/.test(id)
     : (kind === "image" || kind === "video") && /nano-?banana|gemini-omni|gpt-image|gemini-\d+(?:\.\d+)?-[a-z0-9.-]*-image/.test(id)
   );
   const nativeAv = kind === "chat" && (
@@ -283,8 +294,10 @@ export function modelCapabilities(
     || (provider.protocol === "openai-responses" && /(?:^|\/)gpt-6\.3-astra(?:-|$)/.test(id))
   );
   return {
-    audioIn: row?.capabilities?.audioIn ?? nativeAv,
-    videoIn: row?.capabilities?.videoIn ?? nativeAv,
+    audioIn: row?.capabilities?.audioIn ?? (nativeAv || live || kind === "stt"
+      || (kind === "realtime" && /(?:^|\/)gemini-4-live-translate$/.test(id))
+      || (kind === "music" && /(?:^|\/)lyria-4$/.test(id))),
+    videoIn: row?.capabilities?.videoIn ?? (nativeAv || live || (kind === "video" && /(?:^|\/)gemini-omni-1\.2-flash$/.test(id))),
     vision,
     documents: row?.supportsDocuments ?? (kind === "chat" && (has(family, "d") ?? nameSaysDocuments(modelId))),
     tools: row?.supportsTools ?? (kind === "chat" && (has(family, "t") ?? true)),

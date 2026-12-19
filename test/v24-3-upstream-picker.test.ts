@@ -458,8 +458,13 @@ describe("POST /api/providers/<id>/models/probe-batch (decision 2A)", () => {
     const h = probes();
     await h.login();
     const results = await h.run({ modelIds: ALL });
-    // One answer per model, in the order asked.
     expect(results.map((r) => r.modelId)).toEqual(ALL);
+    for (const modelId of ["gpt-4o-realtime-preview", "omni-moderation-latest"]) {
+      expect((await h.call(models + "/" + modelId + "/test", "POST")).status).toBe(400);
+      expect(results.find((r) => r.modelId === modelId)).toMatchObject({
+        modelId, ok: false, mode: "unsupported", latencyMs: 0, reason: "unsupported_kind",
+      });
+    }
     const of = (id: string) => results.find((r) => r.modelId === id)!;
 
     for (const id of CHAT) expect(of(id)).toEqual({ modelId: id, kind: "chat", ok: true, mode: "live", latencyMs: 100 });
@@ -468,8 +473,6 @@ describe("POST /api/providers/<id>/models/probe-batch (decision 2A)", () => {
     expect(of("whisper-1")).toMatchObject({ kind: "stt", ok: true, mode: "presence", skippedExpensive: true });
     expect(of("gpt-4o-mini-tts")).toMatchObject({ kind: "tts", ok: true, mode: "presence", skippedExpensive: true });
     expect(of("sora-2")).toMatchObject({ kind: "video", ok: true, mode: "presence", skippedExpensive: true });
-    expect(of("gpt-4o-realtime-preview")).toEqual({ modelId: "gpt-4o-realtime-preview", kind: "realtime", ok: false, mode: "unsupported", latencyMs: 0, reason: "unsupported_kind" });
-    expect(of("omni-moderation-latest")).toMatchObject({ kind: "moderation", ok: false, mode: "unsupported", reason: "unsupported_kind" });
 
     expect(h.text.sort()).toEqual(CHAT);
     expect(h.media).toEqual([["embedding", "text-embedding-3-small"]]);
@@ -544,9 +547,9 @@ describe("POST /api/providers/<id>/models/probe-batch (decision 2A)", () => {
 
     // A provider of another protocol has no such endpoint: said without a request.
     h.repos.providers.upsert({ id: GATEWAY, protocol: "anthropic", baseUrl: upstream.baseUrl, apiKey: "k", extraHeaders: {}, enabled: true });
-    const [other] = await h.run({ modelIds: ["acme-judge-1"] });
-    expect(other).toMatchObject({ kind: "decision", ok: false, mode: "live", latencyMs: 0 });
-    expect(other!.detail).toContain("OpenAI");
+    expect(await h.run({ modelIds: ["acme-judge-1"] })).toEqual([
+      { modelId: "acme-judge-1", kind: "decision", ok: false, mode: "unsupported", latencyMs: 0, reason: "unsupported_kind" },
+    ]);
     expect(upstream.requests).toHaveLength(1);
     expect(h.text).toEqual([]);
   });
@@ -574,7 +577,7 @@ describe("POST /api/providers/<id>/models/probe-batch (decision 2A)", () => {
     expect(of("sora-2")).toMatchObject({ kind: "video", ok: true, mode: "presence", reason: "no_live_probe" });
     expect(of("sora-2").skippedExpensive).toBeUndefined();
     // Nothing here tests a realtime model, whatever was asked.
-    expect(of("gpt-4o-realtime-preview")).toMatchObject({ ok: false, mode: "unsupported" });
+    expect(of("gpt-4o-realtime-preview")).toMatchObject({ ok: false, mode: "unsupported", latencyMs: 0, reason: "unsupported_kind" });
   });
 
   test("asks at most three models at a time", async () => {
@@ -656,6 +659,8 @@ describe("POST /api/providers/<id>/models/probe-batch (decision 2A)", () => {
     expect((await h.call(models + "/probe-batch", "POST", { modelIds: Array.from({ length: 31 }, (_, index) => "m-" + index) })).status).toBe(400);
     expect((await h.call(models + "/probe-batch", "POST", { modelIds: ["chat-0", "chat-0"] })).status).toBe(400);
     expect((await h.call(models + "/probe-batch", "POST", { modelIds: ["chat-0"], includeExpensive: "yes" })).status).toBe(400);
+    expect((await h.call(models + "/probe-batch", "POST", { modelIds: ["chat-0", "gpt-image-1", "never-saved"], includeExpensive: true })).status).toBe(400);
+    expect(h.listings()).toBe(0);
     expect((await h.call(models + "/probe-batch", "GET")).status).toBe(404);
     expect((await h.call("providers/nobody/models/probe-batch", "POST", body)).status).toBe(404);
     expect(h.text).toEqual([]);
