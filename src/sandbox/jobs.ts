@@ -301,7 +301,10 @@ export class SandboxJobManager {
     const running = [...this.active.values()].map((job) => ({ ...job.view }));
     const ids = new Set(running.map((job) => job.id));
     const recent = this.deps.tasks
-      ? this.deps.tasks.list({ kind: "sandbox_job", limit: 100 }).map(viewOf)
+      ? this.deps.tasks.list({
+        kind: "sandbox_job", limit: Math.max(100, limit),
+        ...(reader && !reader.isOwnerDm && reader.caller.id !== null ? { scopeKey: reader.scope.key, callerId: reader.caller.id } : {}),
+      }).map(viewOf)
       : [...this.finished].reverse();
     return [...running, ...recent.filter((job) => !ids.has(job.id))]
       .filter((job) => this.mayRead(reader, job))
@@ -376,7 +379,7 @@ export class SandboxJobManager {
     // The log is one stream of stdout and stderr: recorded as stdout, the first and the last 4 KiB (D14).
     const head = log ? this.clean(log.head) : "";
     const tail = log ? this.clean(log.tail) : "";
-    const how = exit.stopped ? "stopped"
+    const how = exit.logFailed ? "log write failed" : exit.stopped ? "stopped"
       : exit.limitExceeded ? `stopped at the ${exit.limitExceeded} limit`
       : exit.timedOut ? "timed out"
       : exit.exitCode === 0 ? "finished (exit 0)" : `failed (exit ${exit.exitCode ?? "none"})`;
