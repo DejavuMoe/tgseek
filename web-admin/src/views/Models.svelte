@@ -19,14 +19,18 @@
   import { createPoller } from "../lib/poller";
   import { latest } from "../lib/request-guard";
   import type {
-    BatchProbeResult, CatalogStatus, ModelBatchRemoval, ModelKind, ModelRef, Overview, PluginMediaKind, PluginMediaProviders, Preset, Protocol, Provider, ProviderModel,
-    ProvidersResponse, ProxyRouting, Slot, SlotName, TextSlotName,
+    BatchProbeResult, CatalogStatus, EndpointCaps, ModelBatchRemoval, ModelKind, ModelRef, Overview, PluginMediaKind, PluginMediaProviders, Preset, Protocol, Provider, ProviderModel,
+    ProvidersResponse, ProxyRouting, RuntimeSettingsValues, Slot, SlotName, TextSlotName,
   } from "../lib/types";
   import { confirmAction, toast } from "../lib/ui.svelte";
   import {
     BASE_MODEL_KINDS, fitsSlot, ISOLATED_MODEL_KINDS, isEndpointSlot, isMultimodalSlot, kindUncertain, MODEL_KINDS, modelKindBadge, modelKindLabel, OPTIONAL_TEXT_SLOTS,
     protocolLabel, proxyModeLabel, servesDecisions, slotHint, slotLabel, slotModelKind, slotNameLabel, SLOT_ROWS, usageErrorClassLabel,
   } from "./labels";
+  import { lastProbe } from "./models/capabilities";
+  import EndpointPanel from "./models/EndpointPanel.svelte";
+  import { mediaSettingsOf, type MediaSettings } from "./models/media";
+  import MediaDrawer from "./models/MediaDrawer.svelte";
   import ModelDrawer from "./models/ModelDrawer.svelte";
   import ProviderDrawer from "./models/ProviderDrawer.svelte";
   import FallbackDrawer from "./models/FallbackDrawer.svelte";
@@ -42,8 +46,8 @@
   let modelKinds = $state<readonly ModelKind[]>(BASE_MODEL_KINDS);
   let goUrls = $state<Record<Protocol, string>>({} as Record<Protocol, string>);
   let routing = $state<ProxyRouting | null>(null);
-  /** What the settings answer carries for this page: the proxy routes and the plugins chosen for the media slots. */
-  type SettingsPart = { settings: { proxyRouting: ProxyRouting; mediaPlugins?: MediaChoice } };
+  /** What the settings answer carries for this page: the proxy routes, the plugins chosen for the media slots and the media settings. */
+  type SettingsPart = { settings: Partial<RuntimeSettingsValues> & { proxyRouting: ProxyRouting; mediaPlugins?: MediaChoice } };
   type MediaChoice = Record<PluginMediaKind, string | null>;
   const NO_MEDIA_PLUGINS: PluginMediaProviders = { tts: [], stt: [], image: [] };
   /** Running plugins that registered a speech, transcription or image backend; empty when the service does not say. */
@@ -52,6 +56,9 @@
   let mediaPlugins = $state<MediaChoice | null>(null);
   /** The media slot whose choice is being saved. */
   let mediaSaving = $state<PluginMediaKind | "">("");
+  /** Video understanding and the media generation limits (v0.6.25), with the owners' exemption they follow; null until the settings arrived. */
+  let media = $state<{ values: MediaSettings; ownersExempt: boolean } | null>(null);
+  const mediaOf = (settings: Partial<RuntimeSettingsValues>) => ({ values: mediaSettingsOf(settings), ownersExempt: settings.budgetOwnersExempt ?? true });
   let overview = $state<Overview | null>(null);
   /** Set by the first successful load: until then a failure shows an error with a retry, not empty tables. */
   let loaded = $state(false);
@@ -88,6 +95,7 @@
     model: { provider: Provider; model: ProviderModel | null };
     upstream: { provider: Provider };
     fallback: { readonly _?: never };
+    media: { readonly _?: never };
   };
   let overlay = $state<Overlay<Overlays>>(none);
   const closeOverlay = () => { overlay = none; };
@@ -103,7 +111,7 @@
       mediaProviders = p.data.pluginMediaProviders ?? NO_MEDIA_PLUGINS;
       modelKinds = p.data.modelKinds ?? BASE_MODEL_KINDS;
       if (pre) { presets = pre.data.presets; goUrls = pre.data.opencodeGoBaseUrls; }
-      if (s) { routing = s.data.settings.proxyRouting; mediaPlugins = s.data.settings.mediaPlugins ?? null; }
+      if (s) { routing = s.data.settings.proxyRouting; mediaPlugins = s.data.settings.mediaPlugins ?? null; media = mediaOf(s.data.settings); }
       if (o) overview = o.data;
       loaded = true;
       loadedAt = p.at;
@@ -170,6 +178,7 @@
         routing = s.value.settings.proxyRouting;
         // A choice being saved is newer than this answer.
         if (!mediaSaving) mediaPlugins = s.value.settings.mediaPlugins ?? null;
+        media = mediaOf(s.value.settings);
       }
       if (o.status === "fulfilled") { overview = o.value; overviewError = ""; } else overviewError = errorText(o.reason);
       error = "";
@@ -342,6 +351,15 @@
     } catch (err) {
       if (mine()) probes[key] = { s: "failed", detail: errorText(err) };
     }
+    // The service keeps the outcome of a saved model's live test: its row shows the new mark.
+    if (!slot) void load();
+  }
+
+  /** Providers whose sub-endpoint panel is open. */
+  let endpointsOpen = $state<Record<string, boolean>>({});
+  /** A manual answer or a probe changed a provider's sub-endpoints: whatever object stands for it now takes them. */
+  function setEndpoints(providerId: string, endpointCaps: EndpointCaps, effectiveEndpointCaps: EndpointCaps) {
+    providers = providers.map((item) => (item.id === providerId ? { ...item, endpointCaps, effectiveEndpointCaps } : item));
   }
 
   async function toggleProvider(provider: Provider, enabled: boolean) {
@@ -493,6 +511,8 @@
     } finally {
       setHealth(provider.id, { running: false });
     }
+    // A live check is kept as the model's last test.
+    void load();
   }
   function healthSummary(state: Health): string {
     const all = Object.values(state.results);
@@ -561,6 +581,15 @@
   {#if r?.s === "failed" && r.detail}<span class="cell-error clamp-3" title={r.detail}>{r.detail}</span>{/if}
 {/snippet}
 
+<!-- A saved model's last live test (v0.6.25): a small mark beside its name; when it ran is in the tooltip. -->
+{#snippet probeMark(model: ProviderModel)}
+  {@const last = lastProbe(model)}
+  {#if last}
+    {@const text = t(last.ok ? "probe.lastOk" : "probe.lastFail", { when: relative(last.at, now) })}
+    <span class="probe-mark" class:ok={last.ok} class:bad={!last.ok} role="img" aria-label={text} title={text + "\n" + datetimeFull(last.at)}><Icon name={last.ok ? "check" : "x"} size={12} /></span>
+  {/if}
+{/snippet}
+
 <!-- One model's answer in the batch health check: its latency, "listed, not tested", or why it failed. -->
 {#snippet healthResult(providerId: string, modelId: string)}
   {@const r = healthOf(providerId).results[modelId]}
@@ -620,6 +649,10 @@
   {#if error}{@render retry("warn", t("common.loadFailedWith", { error }))}{/if}
 
   <Section title={t("slots.title")} description={t("slots.desc")}>
+    {#snippet actions()}
+      <!-- The drawer starts from the saved settings: without them it would show defaults as if they were saved. -->
+      <button class="btn sm" type="button" disabled={!media} onclick={() => (overlay = openOverlay("media", {}))}><Icon name="settings" size={14} />{t("media.open")}</button>
+    {/snippet}
     <div class="card table-scroll">
       <table class="table">
         <thead><tr><th>{t("slots.col.slot")}</th><th>{t("slots.col.model")}</th><th class="cell-nowrap">{t("slots.col.params")}</th><th class="cell-actions">{t("common.actions")}</th></tr></thead>
@@ -871,6 +904,7 @@
         <div class="card-band">
           <span>{t("catalog.title")} <span class="tnum">{provider.models.length}</span></span>
           <div class="row-actions catalog-actions">
+            <button class="btn ghost sm" type="button" aria-expanded={endpointsOpen[provider.id] === true} onclick={() => (endpointsOpen[provider.id] = !endpointsOpen[provider.id])}><Icon name="hub" size={14} />{t("ep.toggle")}</button>
             {#if provider.models.length}
               <button class="btn ghost sm" type="button" aria-expanded={healthOf(provider.id).open} onclick={() => setHealth(provider.id, { open: !healthOf(provider.id).open })}><Icon name="activity" size={14} />{t("mhealth.check")}</button>
             {/if}
@@ -878,6 +912,11 @@
             <button class="btn ghost sm" type="button" onclick={() => (overlay = openOverlay("model", { provider, model: null }))}><Icon name="plus" size={14} />{t("catalog.custom")}</button>
           </div>
         </div>
+        {#if endpointsOpen[provider.id]}
+          <div class="catalog-tools">
+            <EndpointPanel {provider} onchange={(caps, effective) => setEndpoints(provider.id, caps, effective)} />
+          </div>
+        {/if}
         {#if provider.models.length && healthOf(provider.id).open}
           {@const state = healthOf(provider.id)}
           <div class="catalog-tools health-bar">
@@ -919,7 +958,7 @@
                     {#if manyModels(provider)}<td class="cell-check"><Checkbox hideLabel label={t("upstream.selectNamed", { id: model.modelId })} checked={viewOf(provider.id).selected.includes(model.modelId)} onchange={(on) => choose(provider, [model.modelId], on)} /></td>{/if}
                     <td class="cell-primary">
                       <div class="cell">
-                        <span class="cell-title"><IdText text={model.modelId} mono={false} /></span>
+                        <span class="cell-title model-line"><IdText text={model.modelId} mono={false} />{@render probeMark(model)}</span>
                         {#if model.displayName}<span class="cell-sub">{model.displayName}</span>{/if}
                         {@render healthResult(provider.id, model.modelId)}
                         {#if coolingOf(provider.id, model.modelId)}{@const rest = coolingOf(provider.id, model.modelId)!}
@@ -994,6 +1033,8 @@
   <ModelDrawer provider={overlay.provider} model={overlay.model} {goUrls} kinds={modelKinds} onclose={closeOverlay} onsaved={closeAndReload} />
 {:else if overlay.kind === "upstream"}
   <UpstreamPicker provider={overlay.provider} onclose={closeAndReload} />
+{:else if overlay.kind === "media" && media}
+  <MediaDrawer current={media.values} ownersExempt={media.ownersExempt} onclose={closeOverlay} onsaved={(settings) => { media = mediaOf(settings); closeOverlay(); }} />
 {/if}
 
 <style>
@@ -1009,6 +1050,11 @@
   /* Three actions do not fit one line of a phone: they wrap inside the band instead of leaving the card. */
   .card-band > .catalog-actions { flex-shrink: 1; flex-wrap: wrap; min-width: 0; }
   .health-bar { background: var(--bg-subtle); }
+  /* The last live test of a saved model: a small round mark that stays on the line of the model's name. */
+  .model-line { flex-wrap: nowrap; }
+  .probe-mark { display: inline-grid; place-items: center; flex-shrink: 0; width: 16px; height: 16px; border-radius: var(--r-full); }
+  .probe-mark.ok { background: var(--ok-soft); color: var(--ok-fg); }
+  .probe-mark.bad { background: var(--danger-soft); color: var(--danger-fg); }
   .cell-check { width: 1%; padding-right: 0; }
   @media (max-width: 860px) {
     .catalog-tools { padding-inline: 16px; }
