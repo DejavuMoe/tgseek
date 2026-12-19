@@ -66,7 +66,7 @@ export interface ReplyStreamOptions {
  * therefore held back until something follows it. Text in scripts without
  * spaces ends in no such run and is shown as it comes.
  */
-const UNFINISHED_TOKEN_RE = /[A-Za-z0-9._:/@+=%~#?&-]+$/;
+const UNFINISHED_TOKEN_RE = /[A-Za-z0-9._:/@+=%~#?&\p{Cf}-]+$/u;
 
 /** The part of an unfinished answer that is safe to show: everything up to the last unfinished token. */
 export function settledText(text: string): string {
