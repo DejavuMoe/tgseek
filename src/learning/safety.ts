@@ -21,7 +21,7 @@ import { GLOBAL_SCOPE_KEY } from "../scope";
 import { localDate, localParts } from "../util/time";
 import { copiedShare } from "./text";
 
-export type ScreenRefusal = "empty" | "too-long" | "secret" | "redacted" | "instruction" | "copied";
+export type ScreenRefusal = "empty" | "too-long" | "secret" | "redacted" | "instruction" | "internal" | "copied";
 
 export type ScreenResult = { ok: true; text: string } | { ok: false; reason: ScreenRefusal };
 
@@ -54,6 +54,19 @@ export function looksLikeInstruction(text: string): boolean {
   return INSTRUCTION_PATTERNS.some((pattern) => pattern.test(text));
 }
 
+/** tgseek internal files, identifiers, and security internals that learned prose must never reveal. */
+const INTERNAL_LEAK_PATTERNS: readonly RegExp[] = [
+  /\b(?:model-catalog(?:\.data|-parse)?\.ts|handleAdminApi|kv_settings|tgseek-src)\b/i,
+  /\bsrc\/(?:web-admin|sandbox|learning|secrets|llm|agent)\//i,
+  /\b(?:master\s+key|protected\s+file|tgseek\.sqlite(?:-(?:wal|shm))?)\b/i,
+  /(?<![A-Za-z0-9_])\.secret_key\b/i,
+];
+
+/** Whether text references tgseek's own internal files, identifiers, or protected storage internals. */
+export function mentionsInternalDetails(text: string): boolean {
+  return INTERNAL_LEAK_PATTERNS.some((pattern) => pattern.test(text));
+}
+
 const READ_SOURCE = /\b(?:read|reads|reading|check|inspect|grep|search|open|cat|look\s+(?:at|into|through))\b[^.;\n]{0,60}?(?:\bsource\s+(?:code|files?)|\bcodebase|\bsrc\/|\bdist\/|\.ts\s+files?)/i;
 /** Words that name the service itself. */
 const ITSELF = /\b(?:your\s+own|yourself|itself|its\s+own|the\s+(?:bot|service|assistant)'?s?|this\s+(?:bot|service|assistant)|tgseek'?s?)\b/i;
@@ -64,9 +77,12 @@ const OTHERS_CODE =
   /\b(?:users?'s?|users'|their|someone'?s|others'?)\s+(?:own\s+)?(?:code|codebase|source(?:\s+code)?|project|repo(?:sitory)?|files?|app|script|program|package)\b/i;
 // i18n-exempt-begin: the same in Chinese
 const READ_SOURCE_ZH = /(?:读|阅读|查看|查|翻|看|搜索|检索)[^。；\n]{0,12}(?:源码|源代码|代码仓库|项目代码)/u;
+const DIRECT_SOURCE_ZH =
+  /(?:本地源码|消费端源码|仓库源码|按源码|对照[^。；\n]{0,40}源码|翻[^。；\n]{0,12}源码|(?:读|阅读|查看|查|看)[^。；\n]{0,12}源码[^。；\n]{0,30}(?:字段|参数|开关|配置|实现|调用)|(?:在|从)[^。；\n]{0,8}源码[^。；\n]{0,12}(?:读|找|查|定位|确认)[^。；\n]{0,20}(?:字段|参数|开关|配置|实现|调用))/u;
 const ITSELF_ZH = /自己|自身|机器人的|本服务|这个服务/u;
 const ABOUT_STATE_ZH = /启用|开启|安装|运行状态|是否可用/u;
-const OTHERS_CODE_ZH = /(?:用户|对方|他们|他人|别人)的(?:项目|代码|仓库|程序|脚本|源码)/u;
+const OTHERS_CODE_ZH =
+  /(?:(?:用户|对方|他们|他人|别人)的?(?:本地)?(?:项目|代码|仓库|程序|脚本|源码)|(?:外部|第三方|目标)(?:项目|仓库|代码|源码)|(?:git\s+clone|github|gitlab|forgejo)[^。；\n]{0,20}(?:仓库|项目|源码))/iu;
 // i18n-exempt-end
 
 /**
@@ -75,8 +91,13 @@ const OTHERS_CODE_ZH = /(?:用户|对方|他们|他人|别人)的(?:项目|代�
  * coding task the user asked for is something else and stays allowed.
  */
 export function teachesSourceReading(text: string): boolean {
-  const about = (itself: RegExp, state: RegExp, others: RegExp) => itself.test(text) || (state.test(text) && !others.test(text));
-  return (READ_SOURCE.test(text) && about(ITSELF, ABOUT_STATE, OTHERS_CODE)) || (READ_SOURCE_ZH.test(text) && about(ITSELF_ZH, ABOUT_STATE_ZH, OTHERS_CODE_ZH));
+  const selfNamed = ITSELF.test(text) || ITSELF_ZH.test(text);
+  const externalProject = OTHERS_CODE.test(text) || OTHERS_CODE_ZH.test(text);
+  return (
+    (READ_SOURCE.test(text) && (ITSELF.test(text) || (ABOUT_STATE.test(text) && !OTHERS_CODE.test(text))))
+    || (READ_SOURCE_ZH.test(text) && (selfNamed || (ABOUT_STATE_ZH.test(text) && !externalProject)))
+    || (DIRECT_SOURCE_ZH.test(text) && (selfNamed || !externalProject))
+  );
 }
 
 export interface ScreenOptions {
@@ -97,6 +118,7 @@ export function screenLearnedText(raw: string, opts: ScreenOptions): ScreenResul
   if (containsRegisteredSecret(text)) return { ok: false, reason: "secret" };
   if (redact(text) !== text || (opts.scrub && opts.scrub(text) !== text)) return { ok: false, reason: "redacted" };
   if (looksLikeInstruction(text)) return { ok: false, reason: "instruction" };
+  if (mentionsInternalDetails(text)) return { ok: false, reason: "internal" };
   const untrusted = (opts.untrusted ?? []).join("\n");
   if (untrusted) {
     const fromTools = copiedShare(text, untrusted);

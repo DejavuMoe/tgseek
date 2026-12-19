@@ -39,8 +39,8 @@ import type { Repos } from "../db/repo";
 import { MAX_LESSON_CHARS, type Lesson } from "../db/repo/lessons";
 import type { LearningOrigin } from "../db/repo/outcomes";
 import {
-  MAX_RECENT_TRACES, MAX_TRACE_SUMMARY_CHARS, MEMBER_MIN_SIGNALS, MEMBER_TRACE_KINDS, REFLECTION_WINDOW_MS,
-  SIGNAL_TRACE_KINDS, TRACE_RETENTION_MS, type AgentTrace, type TraceKind,
+  MAX_RECENT_TRACES, MAX_TRACE_SUMMARY_CHARS, MEMBER_MIN_SIGNALS, MEMBER_TRACE_KINDS, normalizeTraceSummary,
+  REFLECTION_WINDOW_MS, SIGNAL_TRACE_KINDS, TRACE_RETENTION_MS, type AgentTrace, type TraceKind,
 } from "../db/repo/traces";
 import { loadPersona } from "../llm/persona";
 import { UNTRUSTED_DATA_RULE } from "../llm/prompts";
@@ -228,6 +228,7 @@ export interface EvidenceGroup {
  */
 export function evidenceGroups(traces: readonly AgentTrace[], cursor: number): EvidenceGroup[] {
   const groups = new Map<string, EvidenceGroup>();
+  const seenToolErrors = new Map<string, Set<string>>();
   for (const trace of traces) {
     let key: string;
     let seed: Pick<EvidenceGroup, "kind" | "scopeKey" | "callerId">;
@@ -245,6 +246,16 @@ export function evidenceGroups(traces: readonly AgentTrace[], cursor: number): E
       seed = { kind: "member", scopeKey: trace.scopeKey, callerId: trace.callerId };
     } else {
       continue;
+    }
+    if (trace.kind === "tool_error") {
+      let seen = seenToolErrors.get(key);
+      if (!seen) {
+        seen = new Set<string>();
+        seenToolErrors.set(key, seen);
+      }
+      const dedupKey = `${trace.toolName ?? ""}\n${normalizeTraceSummary(trace.summary)}`;
+      if (seen.has(dedupKey)) continue;
+      seen.add(dedupKey);
     }
     const group = groups.get(key) ?? { ...seed, traces: [], fresh: 0, signals: 0 };
     if (group.traces.length < GROUP_TRACES) group.traces.push(trace);
