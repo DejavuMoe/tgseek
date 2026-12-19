@@ -133,7 +133,7 @@ Groups decide only how much is sent with a request. Who may call a tool is decid
 | `chat_send_poll` | media | `chat` | group (more conditions in code) |  | Start a poll (type=regular) or a quiz (type=quiz, needs correct_option_index) in the current group. |
 | `media_generate_image` | media | `chat` | group, direct chat (more conditions in code) |  | Generate an image here or edit a replied-to image using its session_id. |
 | `media_generate_speech` | media | `chat` | group, direct chat (more conditions in code) |  | Turn text into a voice message and send it to the current conversation. |
-| `media_generate_music` | media | `chat` | group, direct chat (more conditions in code) |  | Generate music here or refine your own track with session_id. |
+| `media_generate_music` | media | `chat` | group, direct chat (more conditions in code) |  | Generate music here (~30–300 seconds, depending on model). |
 | `media_generate_video` | media | `chat` | group, direct chat (more conditions in code) |  | Generate a video with up to six attached images or edit or extend your own video with session_id. |
 
 ## Background tasks

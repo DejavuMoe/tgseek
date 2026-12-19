@@ -6,6 +6,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.6.27] - 2026-12-20
+
+The live multimodal fixes, console polish and core hygiene pass are complete. Schema `v16` stays unchanged, `@tgseek/sdk` and `create-tgseek-plugin` stay at `2.8.0`, and the official `plugins/` pointer moves to `3a1e548` with `feed-watch` replacing the retired `release-watch` and `rss-watch` entries.
+
+### Fixed
+
+- **Native multimodal requests.** Lyria `3.5` and `4` Interactions requests omit the invalid `audio/mpeg` response format. Lyria 3.x is guarded to single-turn generation, while Lyria 4 keeps edit compatibility. Gemini Omni video requests use `16:9` or `9:16`, lowercase `4k`, and bounded durations of 3–15 seconds or 3–10 seconds for frame interpolation. Known HTTP 400 and 422 failures map to privacy-safe diagnostics without exposing prompts, credentials or raw provider errors, with guarded fallbacks for unsupported routes.
+- **Provider probing and model tests.** Sub-endpoint probes are scoped to `openai`, `openai-responses`, `anthropic` or `gemini`. Manual `endpointCaps` pins are separate from TTL-based runtime and probe observations in `detectedEndpointCaps`, and **Reset** returns pins to Auto. A unified model `testMode` hides `Test` buttons for non-probable `music`, `video`, `realtime`, `moderation` and unwired Gemini TTS models, while batch probes preserve each item's `unsupported_kind` result.
+- **Console layout.** Every `Select` popover uses the browser top layer with `popover="manual"` and a constructable `CSSStyleSheet` that remains compatible with the strict CSP. `BarChart` tooltips clamp to the viewport across drawers and cards.
+- **Verification pool.** `VerifyPoolCard` no longer calls `.trim()` on a numeric edit value. Target and rotation deltas are shown accurately, and live refill polling stays bounded.
+- **Official plugins and channels.** `media_job` is localized in background tasks. `release-watch` and `rss-watch` are retired in core `BUILTIN_RETIREMENTS` and the official plugins submodule, with `feed-watch` as the replacement. The official Discord and Slack plugins are `2.2.3`, Feishu is `2.2.2`, and all support SDK `2.8.0`.
+- **Core hygiene.** DM topic lanes now stay isolated and `/new` advances the main-thread watermark correctly. `/usage` breaks down slots and counts unpriced media calls. Secret scrubbing handles zero-width characters across streaming chunks and media labels. Skill reactivation has grace-period coverage, and the bilingual roadmap is refreshed.
+
+### Configuration Changes
+
+- `compose.yaml` has no changes.
+- `.env.example` pins the new image. For pinned deployments, update `TGSEEK_VERSION` in `.env` before pulling the image and recreating the container.
+
+```diff
+-TGSEEK_VERSION=v0.6.26
++TGSEEK_VERSION=v0.6.27
+```
+
 ## [v0.6.26] - 2026-12-19
 
 Phase 3 completes the provider management and multimodal roadmap. Schema `v16` stays unchanged. The official `plugins/` pointer moves from `a0c0bd9` to `d1562ab`, shipping `channel-telegram` 2.9.0.

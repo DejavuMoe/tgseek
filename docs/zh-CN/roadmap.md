@@ -2,7 +2,7 @@
 
 [English](../roadmap.md) | 简体中文
 
-> **当前基线**：`master` 已发布 **`v0.6.26`**，数据库结构 `v16`（`tgseek.sqlite`，服务商与模型能力、探测记录和媒体会话）。`@tgseek/sdk` 和 `create-tgseek-plugin` 为 `2.8.0`（§4.1）。官方插件在 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)，各插件的版本见那里的 `marketplace.json`。
+> **当前基线**：`master` 已发布 **`v0.6.27`**，数据库结构 `v16`（`tgseek.sqlite`，服务商与模型能力、探测记录和媒体会话）。`@tgseek/sdk` 和 `create-tgseek-plugin` 为 `2.8.0`（§4.1）。官方插件在 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)，各插件的版本见那里的 `marketplace.json`。
 >
 > **每次发版都要通过的检查**：`pnpm run build:ui` · `pnpm run typecheck` · `pnpm test` · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run release:check` · `plugins/` 下的 `bun test` 与 `build-plugins.ts --check`。
 >
@@ -465,13 +465,13 @@ DU-108 至 DU-112 和 DU-114 已经实现，并由真实进程加脚本模型和
 
 ### 2.6 `v0.6.27` — 修复多模态实测问题、控制台弹层和验证题库，调整官方商店并修整核心
 
-计划基于 `v0.6.26`，沿用数据库结构 `v16`。
+已于 2026-12-20 基于 `v0.6.26` 发布，沿用数据库结构 `v16`。
 
-- [ ] 修正 Lyria 的原生 Interactions 请求格式，以及 Omni 的 `VideoResponseFormat` 中的宽高比和分辨率。遇到 HTTP 400 或 422 时只说明已知原因，避免回显提示词、凭据或服务商的原始错误。
-- [ ] 只探测所选协议的子端点。探测结果与管理员手动指定的能力分开保存。各处按同一套规则判断模型能否实测，并说明无法测试的原因。
-- [ ] 控制台所有 `Select` 菜单都在浏览器顶层打开，避免被抽屉和卡片裁切。`VerifyPoolCard` 按数值校验题量，清空再输入也能正常操作。显示实际新增或轮换的题数，随补题进度和暂停状态更新。
-- [ ] 官方商店下架 `release-watch` 和 `rss-watch`，引导用户改用 `feed-watch`。
-- [ ] 私聊按话题分开排队、使用独立的上游会话，`/new` 只重置当前话题。`/usage` 按槽位统计，标明未定价的调用，包括零 Token 的媒体调用。日志、回复和媒体标签都要遮盖被零宽字符拆开的密钥，正文保留完整的组合表情。
+- [x] 修正 Lyria 的原生 Interactions 请求格式，以及 Omni 的 `VideoResponseFormat` 中的宽高比和分辨率。Lyria 3.x 保持单轮，Lyria 4 保留编辑兼容性。遇到 HTTP 400 或 422 时只说明有界的已知原因，避免回显提示词、凭据或服务商的原始错误。
+- [x] 只探测所选协议的子端点。把手动 `endpointCaps` 固定值与 TTL 运行时及探测结果 `detectedEndpointCaps` 分开保存，支持将固定值重置为自动，并用统一的 `testMode` 处理不可实测模型及逐项 `unsupported_kind` 结果。
+- [x] 控制台所有 `Select` 菜单都在浏览器顶层打开，并限制 `BarChart` 工具提示，避免抽屉和卡片裁切内容。`VerifyPoolCard` 清空再输入时仍按数值校验，显示题量和轮换增量，实时补题轮询有明确上限。
+- [x] 官方商店下架 `release-watch` 和 `rss-watch`，引导用户改用 `feed-watch`。新增本地化 `media_job` 徽章，官方 Discord 与 Slack 更新为 `2.2.3`，飞书更新为 `2.2.2`，支持 SDK `2.8.0`。
+- [x] 私聊按话题分开排队、使用独立的上游会话，`/new` 只重置当前话题。`/usage` 按槽位统计，标明未定价的调用，包括零 Token 的媒体调用。日志、回复和媒体标签都能遮盖被零宽字符拆开的密钥，同时保留正文中的完整组合表情。补上技能重新启用宽限期覆盖，并刷新双语路线图。
 
 ### 2.7 `v0.6.28` — 改版沙盒文件管理器
 
