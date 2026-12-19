@@ -13,7 +13,7 @@
   import Stats, { type StatItem } from "../components/Stats.svelte";
   import { api, ApiError, enc, errorText, peek } from "../lib/api";
   import { type AsyncState, dataOf, errorOf, fail, idle, loading, settle } from "../lib/async-state";
-  import { codeList, compact, dayLabel, money, datetime, datetimeFull, duration, joinList, list, ms, percent, relative, usageHours } from "../lib/format";
+  import { codeList, compact, dayLabel, money, datetime, datetimeFull, duration, joinList, list, ms, oneLine, percent, relative, usageHours } from "../lib/format";
   import { t } from "../lib/i18n.svelte";
   import { createPoller, type PollTicket } from "../lib/poller";
   import type {
@@ -433,8 +433,9 @@
     if (!have.channels) return { label, value: "—", sub: t("common.loadFailed") };
     if (channels.length === 0) return { label, value: t("dash.kpi.channelsNone"), dot: "off", sub: t("dash.kpi.channelsNoneSub") };
     const enabled = channels.filter((c) => c.enabled);
-    const running = channels.filter((c) => c.running).length;
-    const offline = enabled.filter((c) => !c.running).map((c) => c.name);
+    // Online means connected: an instance that is starting, waiting for a scan or dialling again is not there yet.
+    const running = enabled.filter((c) => c.state === "running").length;
+    const offline = enabled.filter((c) => c.state !== "running").map((c) => c.name);
     const lastMsg = lastInbound ? t("dash.kpi.lastMsg", { when: relative(lastInbound, now) }) : t("dash.kpi.noMsg");
     if (enabled.length === 0) return { label, value: t("dash.kpi.allDisabled"), dot: "off", sub: lastMsg };
     if (offline.length === 0) return { label, value: t("dash.kpi.online", { n: running }), dot: "ok", sub: lastMsg };
@@ -614,7 +615,8 @@
             </span>
             <span class="tile-meta"><Badge outline title={channel.platform}>{driverName(channel.platform)}</Badge><span class="mono fg-2 truncate" title={channel.id}>{channel.id}</span></span>
             <span class="tile-foot fg-2">
-              {#if failure}<span class="danger-fg truncate" title={failure}>{failure}</span>
+              {#if channel.state === "reconnecting"}<span class="warn-fg truncate" title={failure || undefined}>{failure ? oneLine(failure) : t("dash.channels.reconnecting")}</span>
+              {:else if failure}<span class="danger-fg truncate" title={failure}>{failure}</span>
               {:else if channel.health?.lastInboundAt}<span title={datetimeFull(channel.health.lastInboundAt)}>{t("dash.channels.lastMsg", { when: relative(channel.health.lastInboundAt, now) })}</span>
               {:else}{t("dash.channels.noMsg")}{/if}
             </span>

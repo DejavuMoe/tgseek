@@ -248,6 +248,15 @@ async function verifyViewport(page: Page, width: number, height: number, browser
     await assertMenuClosed("close button");
   } else {
     assert.ok(await page.locator("header.mobile-bar").isHidden(), "Wide layout has no mobile top bar");
+    // A short laptop window: every link of the sidebar is in view without scrolling the list.
+    await page.setViewportSize({ width, height: 824 });
+    const nav = await sidebar.locator(".nav").evaluate((element) => ({
+      links: element.querySelectorAll("a").length, scroll: element.scrollHeight, client: element.clientHeight,
+      last: [...element.querySelectorAll("a")].at(-1)?.getBoundingClientRect().bottom ?? 0, bottom: element.getBoundingClientRect().bottom,
+    }));
+    await page.setViewportSize({ width, height });
+    assert.equal(nav.links, 17, "Sidebar lists every link of the three groups");
+    assert.ok(nav.scroll <= nav.client && nav.last <= nav.bottom, "Sidebar links must fit a window 824px high: " + JSON.stringify(nav));
   }
 
   await visit(zh["nav.channels"]);
@@ -488,6 +497,32 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   // How long the turn took is in its header.
   await turnCard.getByText(zh["sess.took"].replace("{time}", "12s"), { exact: true }).waitFor();
   await check("Agent / Transcript replay");
+  // Side by side the frame fills the window: the page does not scroll, the list and the workspace do, and the frame
+  // ends above the log dock whether that is closed or open. Stacked (860px and below) the page scrolls instead.
+  if (!narrow) {
+    const frame = () => page.evaluate(() => {
+      const scroller = document.querySelector("main.main")!;
+      const split = document.querySelector(".split")!.getBoundingClientRect();
+      const dock = document.querySelector("section.terminal")!.getBoundingClientRect();
+      return { pageScroll: scroller.scrollHeight - scroller.clientHeight, split: Math.round(split.height), under: Math.round(split.bottom - dock.top) };
+    });
+    const closed = await frame();
+    assert.equal(closed.pageScroll, 0, "the sessions page does not scroll beside its panes");
+    assert.ok(closed.under <= 0, "the split ends above the log dock");
+    const dockToggle = page.locator("section.terminal .term-toggle");
+    await dockToggle.click();
+    await page.locator("section.terminal .term-body").waitFor();
+    const open = await frame();
+    assert.ok(open.split < closed.split, "the split gives way to the open log dock");
+    // At its smallest height (400px) the frame stops shrinking and the page scrolls instead.
+    if (open.split > 400) {
+      assert.ok(open.under <= 0, "the open log dock covers nothing of the split");
+      assert.equal(open.pageScroll, 0, "no second scrollbar beside the open log dock");
+    }
+    await check("Agent / Transcript replay above the open log dock");
+    await dockToggle.click();
+    await page.locator("section.terminal .term-body").waitFor({ state: "detached" });
+  }
   await tab(zh["sess.tabs"], zh["sess.tab.episodes"]);
   await visibleText(EPISODE_TITLE).waitFor();
   await check("Agent / Work records");
@@ -563,6 +598,20 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await lessons.getByText(LESSON_TEXT, { exact: true }).waitFor();
   await lessons.getByText(zh["lsn.mirror"], { exact: true }).waitFor();
   await check("Agent / Global lessons");
+  // Every scope together: the global lesson and a conversation's own in one list, each naming its scope.
+  await lessons.getByRole("combobox", { name: zh["lsn.scope"], exact: true }).click();
+  await page.getByRole("option", { name: new RegExp("^" + zh["lsn.scope.all"]) }).click();
+  await lessons.getByText(MEMBER_LESSON, { exact: true }).waitFor();
+  await lessons.getByText(LESSON_TEXT, { exact: true }).waitFor();
+  assert.equal(await lessons.getByText(zh["lsn.mirror"], { exact: true }).count(), 0, "the mirror note belongs to the global scope only");
+  const lessonSearch = lessons.getByRole("searchbox", { name: zh["lsn.search"], exact: true });
+  await lessonSearch.fill(MEMBER_LESSON);
+  await lessons.getByText(LESSON_TEXT, { exact: true }).waitFor({ state: "detached" });
+  await lessons.getByText(MEMBER_LESSON, { exact: true }).waitFor();
+  await check("Agent / Lessons of every scope, searched");
+  await lessonSearch.fill("no lesson says this");
+  await lessons.getByText(zh["lsn.noMatch"], { exact: true }).waitFor();
+  await lessonSearch.fill("");
   await lessons.getByRole("combobox", { name: zh["lsn.scope"], exact: true }).click();
   await page.getByRole("option", { name: new RegExp("^" + GROUP_TITLE) }).click();
   await lessons.getByText(MEMBER_LESSON, { exact: true }).waitFor();
@@ -842,6 +891,71 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await visibleText(zh["gen.limits"]).waitFor();
   assert.equal(await main.getByRole("combobox", { name: zh["learn.fact"], exact: true }).count(), 0, "the learning settings live on the Learning page only");
   await check("System / General");
+  // The sandbox has a tab of its own: General keeps appearance, the general settings and the budgets.
+  assert.equal(await main.getByText(zh["sbx.ownerTitle"], { exact: true }).count(), 0, "the sandbox settings are not on General");
+  assert.equal(await main.getByText(zh["sact.title"], { exact: true }).count(), 0, "the sandbox records are not on General");
+  if (width >= 1440) {
+    const generalHeight = await main.evaluate((element) => element.scrollHeight);
+    assert.ok(generalHeight < 2500, "System / General stays a short page: " + generalHeight + "px");
+  }
+  // A link to the model playground of earlier versions opens General.
+  await page.evaluate(() => { location.hash = "#/system/playground"; });
+  await main.getByRole("tablist", { name: zh["sys.tabs"], exact: true }).getByRole("tab", { name: zh["sys.tab.general"], exact: true, selected: true }).waitFor();
+  assert.equal(await main.getByRole("tab", { name: "试验场" }).count(), 0, "the playground tab is gone");
+
+  // System → Sandbox: a summary on top and five views below it.
+  await tab(zh["sys.tabs"], zh["sys.tab.sandbox"]);
+  await heading(zh["sbx.title"]).waitFor();
+  const summary = main.locator(".stats").first();
+  await summary.getByText(zh["sbw.sum.mode"], { exact: true }).waitFor();
+  await summary.getByText(zh["sbx.mode.ownerDm"], { exact: true }).waitFor();
+  await summary.getByText(zh["sbw.sum.jobs"], { exact: true }).waitFor();
+  await visibleText(zh["sbx.ownerTitle"]).waitFor();
+  await check("System / Sandbox settings");
+  // An edit is kept while another view is open, and says so beside the views.
+  const timeout = main.getByLabel(zh["sbx.timeout"], { exact: true });
+  const savedTimeout = await timeout.inputValue();
+  await timeout.fill("77");
+  await tab(zh["sbw.parts"], new RegExp("^" + zh["sbw.part.activity"]));
+  await heading(zh["sact.title"]).waitFor();
+  await main.locator(".sbw-parts").getByText(zh["sbw.unsaved"], { exact: true }).waitFor();
+  await visibleText(zh["sact.noJobs"]).waitFor();
+  await visibleText(zh["sact.empty"]).waitFor();
+  // The three filters, the search and the refresh share one row at a desktop width; no filter takes the row for itself.
+  const filters = main.locator(".sact-bar");
+  const boxes = await filters.locator(":scope > *").evaluateAll((items) => items.map((item) => {
+    const box = item.getBoundingClientRect();
+    return { top: Math.round(box.top + box.height / 2), width: Math.round(box.width), height: Math.round(box.height), select: item.classList.contains("select") };
+  }));
+  const barWidth = Math.round((await filters.boundingBox())?.width ?? 0);
+  assert.equal(boxes.filter((box) => box.select).length, 3, "kind, result and origin filters");
+  for (const box of boxes.filter((item) => item.select)) assert.ok(box.width <= 240 && box.width < barWidth, "a filter is as wide as its choice, not the row: " + box.width + "px of " + barWidth + "px");
+  if (!narrow) {
+    assert.equal(new Set(boxes.map((box) => box.top)).size, 1, "the record filters sit on one line: " + JSON.stringify(boxes));
+    assert.equal(new Set(boxes.map((box) => box.height)).size, 1, "the record filters share one height: " + JSON.stringify(boxes));
+  }
+  await check("System / Sandbox records");
+  await tab(zh["sbw.parts"], zh["sbw.part.files"]);
+  await heading(zh["sfiles.title"]).waitFor();
+  assert.equal(await main.getByRole("checkbox", { name: zh["sfiles.hideDot"], exact: true }).getAttribute("aria-checked"), "true", "dotfiles are hidden at first");
+  await main.locator(".sfiles-bar").getByRole("button", { name: zh["sfiles.sort.modified"], exact: true }).click();
+  await main.locator(".card").filter({ hasText: new RegExp(zh["sfiles.empty"] + "|" + zh["sfiles.noMatch"] + "|" + zh["sfiles.col.name"]) }).first().waitFor();
+  await check("System / Sandbox files");
+  await tab(zh["sbw.parts"], zh["sbw.part.toolbox"]);
+  await heading(zh["tbx.title"]).waitFor();
+  const bar = main.locator("progress.share-bar.wide");
+  await bar.waitFor();
+  const barBox = await bar.evaluate((element) => ({ width: element.getBoundingClientRect().width, room: element.parentElement!.clientWidth, height: element.getBoundingClientRect().height }));
+  assert.ok(barBox.width >= barBox.room - 41, "the toolbox bar spans its card: " + JSON.stringify(barBox));
+  assert.equal(barBox.height, 8, "the toolbox bar is 8px tall");
+  await check("System / Sandbox toolbox");
+  // Back on the settings the edit is still there; it is reverted, nothing is saved.
+  await tab(zh["sbw.parts"], zh["sbw.part.config"]);
+  assert.equal(await main.getByLabel(zh["sbx.timeout"], { exact: true }).inputValue(), "77", "the unsaved edit survived the other views");
+  await main.getByRole("button", { name: zh["common.revert"], exact: true }).click();
+  assert.equal(await main.getByLabel(zh["sbx.timeout"], { exact: true }).inputValue(), savedTimeout);
+  await tab(zh["sbw.parts"], zh["sbw.part.snapshots"]);
+  await heading(zh["snap.title"]).waitFor();
   await visibleText(zh["snap.empty"]).waitFor();
   const snapshotName = "before-upgrade-" + "x".repeat(33);
   const snapshotNote = "升级前的工作区";
@@ -973,11 +1087,6 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await check("System / Web search with a plugin backend");
   await main.getByRole("button", { name: zh["common.revert"], exact: true }).click();
   await visibleText(zh["srch.pluginNone"]).waitFor({ state: "detached" });
-  await tab(zh["sys.tabs"], zh["sys.tab.playground"]);
-  await main.getByPlaceholder(zh["pg.messagePlaceholder"]).fill("浏览器验证试验场");
-  await main.getByRole("button", { name: zh["pg.run"], exact: true }).click();
-  await visibleText("已收到。").waitFor();
-  await check("System / Playground");
 
   const terminal = page.locator("section.terminal");
   await terminal.locator(".term-toggle").click();

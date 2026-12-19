@@ -12,7 +12,8 @@
   /** The turn-by-turn replay of one conversation; the conversation is chosen in the list beside it. */
   let { scope }: { scope: string } = $props();
 
-  const PAGE = 30;
+  /** Turns per page: a turn is a tall card, so a short page keeps the workspace light; older ones load on request. */
+  const PAGE = 15;
 
   let turns = $state<SessionTurn[]>([]);
   let nextBefore = $state<number | null>(null);
@@ -129,6 +130,8 @@
   .sess-took { font-size: var(--text-sm); white-space: nowrap; }
   .sess-pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 360px; overflow: auto; }
   .more { display: flex; justify-content: center; }
+  /* A turn's card is the whole world of what is laid out inside it: nothing in it can size the workspace or the page. */
+  .sess > :global(article.card) { contain: layout; }
   @media (max-width: 860px) {
     .sess-ev { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   }

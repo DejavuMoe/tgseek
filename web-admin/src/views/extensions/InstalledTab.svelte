@@ -286,6 +286,7 @@
 
 {#snippet pluginRow(p: PluginView)}
   {@const state = lifecycle(p)}
+  {@const up = state === "active" || state === "reloading" || state === "mounting"}
   {@const st = stateMeta(state)}
   {@const risk = p.risk ? riskMeta(p.risk) : null}
   {@const src = p.kind === "extension" && p.source ? sourceMeta(p.source) : null}
@@ -330,10 +331,11 @@
       {:else if p.error}
         <span class="plugin-note danger"><Icon name="alert" size={14} /><span>{p.error}</span></span>
       {/if}
-      {#if p.lastMountedAt || p.lastStoppedAt}
+      <!-- A plugin that runs again shows when it started; the stop before that start is history, not its state. -->
+      {#if p.lastMountedAt || (p.lastStoppedAt && !up)}
         <span class="setting-desc plugin-times">
           {#if p.lastMountedAt}<span class="tnum" title={datetime(p.lastMountedAt)}>{t("inst.lastMounted", { when: relative(p.lastMountedAt) })}</span>{/if}
-          {#if p.lastStoppedAt}<span class="tnum" title={datetime(p.lastStoppedAt)}>{t("inst.lastStopped", { when: relative(p.lastStoppedAt) })}</span>{/if}
+          {#if p.lastStoppedAt && !up}<span class="tnum" title={datetime(p.lastStoppedAt)}>{t("inst.lastStopped", { when: relative(p.lastStoppedAt) })}</span>{/if}
         </span>
       {/if}
       {#if p.permissions && PERMISSION_DOMAINS.some((domain) => p.permissions?.[domain].length)}

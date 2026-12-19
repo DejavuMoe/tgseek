@@ -9,23 +9,15 @@
   import Setting from "../../components/Setting.svelte";
   import Switch from "../../components/Switch.svelte";
   import { api, errorText } from "../../lib/api";
-  import { dataOf, fail, idle, loading as pending, settle, type AsyncState } from "../../lib/async-state";
   import { LANGS, t } from "../../lib/i18n.svelte";
   import { latest } from "../../lib/request-guard";
-  import type { ContextBudget, Locale, LogLevel, RuntimeSettingsValues, SandboxEnvironment, SandboxMode } from "../../lib/types";
+  import type { ContextBudget, Locale, LogLevel, RuntimeSettingsValues } from "../../lib/types";
   import { confirmAction, hashParams, markUnsaved, toast } from "../../lib/ui.svelte";
   import { logLevelLabel } from "../labels";
-  import SandboxActivityPanel from "./SandboxActivityPanel.svelte";
-  import SandboxFilesPanel from "./SandboxFilesPanel.svelte";
-  import ToolboxPanel from "./ToolboxPanel.svelte";
-  import SnapshotsPanel from "./SnapshotsPanel.svelte";
-
-  let toolboxRevision = $state(0);
-  let workspaceRevision = $state(0);
 
   type Settings = RuntimeSettingsValues;
 
-  /** What the service last answered. Each of the three forms below compares itself with it. */
+  /** What the service last answered. Each of the two forms below compares itself with it. */
   const requests = latest({ abortPrevious: false });
   let settings = $state<{ gen: number; values: Settings } | null>(null);
   const saved = $derived(settings?.values ?? null);
@@ -57,41 +49,6 @@
   const CHAT_ITER = { presets: [8, 15, 30, 50], recommended: 15 } as const;
   const BG_ITER = { presets: [30, 50, 80, 100], recommended: 50 } as const;
 
-  interface SandboxForm {
-    mode: SandboxMode; timeoutSec: number; mountEnabled: boolean;
-    /** Size cap of the shared toolbox in GiB; a cleared number input binds null. */
-    toolboxMaxGiB: number | null;
-    codeTimeoutSec: number; codeOutputKib: number; codeAllowNetwork: boolean;
-    /** Per-command limits; a cleared number input binds null (the field then shows its error). */
-    maxProcs: number | null; maxCpuSec: number | null; maxMemMiB: number | null;
-    codeMaxProcs: number | null; codeMaxCpuSec: number | null; codeMaxMemMiB: number | null;
-    /** `sandboxEnv` as `NAME=value` lines. */
-    env: string;
-  }
-  /** Same bounds and defaults as src/settings.ts. */
-  const SBX_LIMITS = {
-    maxProcs: { min: 16, max: 4096, default: 512 },
-    maxCpuSec: { min: 10, max: 14_400, default: 1200 },
-    maxMemMiB: { min: 256, max: 32_768, default: 2048 },
-    codeMaxProcs: { min: 8, max: 512, default: 64 },
-    codeMaxCpuSec: { min: 5, max: 600, default: 60 },
-    codeMaxMemMiB: { min: 256, max: 4096, default: 512 },
-  } as const;
-  type SandboxLimitKey = keyof typeof SBX_LIMITS;
-  /** Same bounds and default as `sandboxToolboxMaxGiB` in src/settings.ts. */
-  const TOOLBOX_GIB = { min: 0.5, max: 500, default: 10 } as const;
-  const OWNER_LIMITS = [
-    { key: "maxProcs", label: "sbx.maxProcs" }, { key: "maxCpuSec", label: "sbx.maxCpu" }, { key: "maxMemMiB", label: "sbx.maxMem" },
-  ] as const;
-  const CODE_LIMITS = [
-    { key: "codeMaxProcs", label: "sbx.maxProcs" }, { key: "codeMaxCpuSec", label: "sbx.maxCpu" }, { key: "codeMaxMemMiB", label: "sbx.maxMem" },
-  ] as const;
-  /** Same rules as `sandboxEnv` in src/settings.ts: the service checks again, and refuses a value that carries a secret. */
-  const ENV_KEY = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
-  const ENV_RESERVED = new Set(["PATH", "LD_PRELOAD", "LD_AUDIT", "LD_LIBRARY_PATH", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "HOME", "TMPDIR"]);
-  const ENV_MAX = 50;
-  const ENV_VALUE_MAX = 2048;
-
   /** Daily limits on what model use may cost or spend; 0 = no limit. A cleared number input binds null (the field then shows its error). */
   interface BudgetForm {
     budgetDailyUsd: number | null; budgetDailyTokens: number | null;
@@ -112,20 +69,6 @@
   let budget = $state<BudgetForm | null>(null);
   let budgetBusy = $state(false);
   let budgetError = $state("");
-
-  let sandbox = $state<SandboxForm | null>(null);
-  let sandboxBusy = $state(false);
-  let sandboxError = $state("");
-  /** What the kernel enforces (`GET /api/sandbox/status`); null until known or from an older service. */
-  const statusRequests = latest();
-  let environment = $state<AsyncState<SandboxEnvironment | null>>(idle);
-  const sandboxStatus = $derived(dataOf(environment));
-
-  const modes = $derived<Array<{ value: SandboxMode; label: string; hint?: string }>>([
-    { value: "off", label: t("sbx.mode.off"), hint: t("sbx.mode.offHint") },
-    { value: "owner_dm", label: t("sbx.mode.ownerDm"), hint: t("sbx.mode.ownerDmHint") },
-    { value: "owner_anywhere", label: t("sbx.mode.ownerAnywhere"), hint: t("sbx.mode.ownerAnywhereHint") },
-  ]);
 
   function generalOf(values: Settings): GeneralForm {
     return {
@@ -148,67 +91,6 @@
     };
   }
 
-  function sandboxOf(values: Settings): SandboxForm {
-    // A service from before v0.6.6 has no limits and no variables: the defaults stand in.
-    return {
-      mode: values.sandboxMode, timeoutSec: values.sandboxTimeoutSec, mountEnabled: values.sandboxMountEnabled,
-      toolboxMaxGiB: values.sandboxToolboxMaxGiB ?? TOOLBOX_GIB.default,
-      codeTimeoutSec: values.sandboxCodeTimeoutSec, codeOutputKib: Math.round(values.sandboxCodeMaxOutputBytes / 1024),
-      codeAllowNetwork: values.sandboxCodeAllowNetwork,
-      maxProcs: values.sandboxMaxProcs ?? SBX_LIMITS.maxProcs.default,
-      maxCpuSec: values.sandboxMaxCpuSec ?? SBX_LIMITS.maxCpuSec.default,
-      maxMemMiB: values.sandboxMaxMemMiB ?? SBX_LIMITS.maxMemMiB.default,
-      codeMaxProcs: values.sandboxCodeMaxProcs ?? SBX_LIMITS.codeMaxProcs.default,
-      codeMaxCpuSec: values.sandboxCodeMaxCpuSec ?? SBX_LIMITS.codeMaxCpuSec.default,
-      codeMaxMemMiB: values.sandboxCodeMaxMemMiB ?? SBX_LIMITS.codeMaxMemMiB.default,
-      env: Object.entries(values.sandboxEnv ?? {}).map(([key, value]) => `${key}=${value}`).join("\n"),
-    };
-  }
-
-  /** `NAME=value` lines (blank lines and `#` comments skipped), or the first problem found. */
-  function parseEnv(text: string): { env: Record<string, string>; error: string } {
-    const env: Record<string, string> = {};
-    for (const raw of text.split(/\r?\n/)) {
-      const line = raw.trim();
-      if (!line || line.startsWith("#")) continue;
-      const eq = line.indexOf("=");
-      const key = eq > 0 ? line.slice(0, eq).trim() : "";
-      if (!ENV_KEY.test(key)) return { env, error: t("sbx.env.badLine", { line: line.slice(0, 40) }) };
-      const upper = key.toUpperCase();
-      if (ENV_RESERVED.has(upper) || upper.startsWith("LD_") || upper.startsWith("TGSEEK_")) return { env, error: t("sbx.env.reserved", { key }) };
-      const value = line.slice(eq + 1);
-      if (value.length > ENV_VALUE_MAX) return { env, error: t("sbx.env.tooLong", { key, max: ENV_VALUE_MAX }) };
-      env[key] = value;
-    }
-    if (Object.keys(env).length > ENV_MAX) return { env, error: t("sbx.env.tooMany", { max: ENV_MAX }) };
-    return { env, error: "" };
-  }
-
-  /** The sandbox form in the service's field names and units. */
-  function sandboxSettings(form: SandboxForm): Partial<Settings> {
-    return {
-      sandboxMode: form.mode, sandboxTimeoutSec: form.timeoutSec, sandboxMountEnabled: form.mountEnabled,
-      sandboxToolboxMaxGiB: form.toolboxMaxGiB ?? undefined,
-      sandboxCodeTimeoutSec: form.codeTimeoutSec, sandboxCodeMaxOutputBytes: Math.round(form.codeOutputKib * 1024),
-      sandboxCodeAllowNetwork: form.codeAllowNetwork,
-      sandboxMaxProcs: form.maxProcs ?? undefined, sandboxMaxCpuSec: form.maxCpuSec ?? undefined, sandboxMaxMemMiB: form.maxMemMiB ?? undefined,
-      sandboxCodeMaxProcs: form.codeMaxProcs ?? undefined, sandboxCodeMaxCpuSec: form.codeMaxCpuSec ?? undefined,
-      sandboxCodeMaxMemMiB: form.codeMaxMemMiB ?? undefined,
-      sandboxEnv: parseEnv(form.env).env,
-    };
-  }
-
-  function limitError(key: SandboxLimitKey): string {
-    const value = sandbox?.[key];
-    const { min, max } = SBX_LIMITS[key];
-    return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max ? "" : t("sbx.limitInvalid", { min, max });
-  }
-
-  const toolboxCapError = $derived.by(() => {
-    const value = sandbox?.toolboxMaxGiB;
-    return typeof value === "number" && Number.isFinite(value) && value >= TOOLBOX_GIB.min && value <= TOOLBOX_GIB.max ? "" : t("sbx.toolboxCapInvalid");
-  });
-
   /**
    * Only the fields the operator changed. A save then never writes back values that changed elsewhere in the
    * meantime (another tab, or an owner asking the bot in chat to change the iteration budgets).
@@ -225,8 +107,6 @@
   const generalPatch = $derived<Partial<GeneralForm & { sensitiveValues: string[] }>>(saved && draft
     ? changed({ ...draft, sensitiveValues: sensitiveList }, { ...generalOf(saved), sensitiveValues: saved.sensitiveValues })
     : {});
-  // Comparing the converted values means an untouched KiB field is never rounded and sent back.
-  const sandboxPatch = $derived<Partial<Settings>>(saved && sandbox ? changed(sandboxSettings(sandbox), sandboxSettings(sandboxOf(saved))) : {});
   const budgetPatch = $derived<Partial<BudgetForm>>(saved && budget ? changed({ ...budget }, budgetOf(saved)) : {});
   const budgetDirty = $derived(Object.keys(budgetPatch).length > 0);
   const usdError = (key: (typeof USD_KEYS)[number]) => {
@@ -239,29 +119,24 @@
   };
   const budgetInvalid = $derived(USD_KEYS.some((key) => usdError(key)) || TOKEN_KEYS.some((key) => tokenError(key)));
   const dirty = $derived(Object.keys(generalPatch).length > 0);
-  const sandboxDirty = $derived(Object.keys(sandboxPatch).length > 0);
-  const envError = $derived(sandbox ? parseEnv(sandbox.env).error : "");
-  const sandboxInvalid = $derived(Boolean(envError) || Boolean(toolboxCapError) || (Object.keys(SBX_LIMITS) as SandboxLimitKey[]).some((key) => limitError(key)));
   /** Public-address detection is read when the process starts. */
   const needsRestart = $derived(!!saved && !!draft && draft.detectPublicIp !== saved.detectPublicIp);
 
   $effect(() => {
-    markUnsaved("system-general", dirty || sandboxDirty || budgetDirty);
+    markUnsaved("system-general", dirty || budgetDirty);
     return () => markUnsaved("system-general", false);
   });
 
   /**
    * Takes a new answer from the service. `own` is the form that was just saved (or `all` on load): it shows
-   * the stored values; the other forms keep their unsaved edits and only follow the service when untouched.
+   * the stored values; the other form keeps its unsaved edits and only follows the service when untouched.
    */
-  function rebase(gen: number, values: Settings, own: "general" | "sandbox" | "budget" | "all") {
+  function rebase(gen: number, values: Settings, own: "general" | "budget" | "all") {
     if (settings && gen < settings.gen) return;
     const keepGeneral = own !== "general" && own !== "all" && dirty;
-    const keepSandbox = own !== "sandbox" && own !== "all" && sandboxDirty;
     const keepBudget = own !== "budget" && own !== "all" && budgetDirty;
     settings = { gen, values };
     if (!keepGeneral) { draft = generalOf(values); sensitive = values.sensitiveValues.join("\n"); }
-    if (!keepSandbox) sandbox = sandboxOf(values);
     if (!keepBudget) budget = budgetOf(values);
   }
 
@@ -279,18 +154,6 @@
   // The learning settings moved to Agent → Learning (DU-101); an old link to them lands there.
   if (hashParams().get("section") === "learning") location.hash = "#/agent/learning?part=settings";
   void load();
-
-  async function loadSandboxStatus() {
-    const { gen, signal } = statusRequests.begin();
-    environment = pending(environment, gen);
-    try {
-      const data = await api<{ sandbox: SandboxEnvironment | null }>("sandbox/status", "GET", undefined, signal);
-      environment = settle(environment, gen, data.sandbox, Date.now());
-    } catch (err) {
-      environment = fail(environment, gen, errorText(err));
-    }
-  }
-  void loadSandboxStatus();
 
   /** Changes that widen what the bot may do are confirmed before they are sent. */
   function confirmRisks(risks: string[]): Promise<boolean> {
@@ -318,30 +181,6 @@
     }
   }
 
-  async function saveSandbox(event: SubmitEvent) {
-    event.preventDefault();
-    if (!sandbox || sandboxBusy || !sandboxDirty || sandboxInvalid) return;
-    const patch = { ...sandboxPatch };
-    const risks = [
-      ...(patch.sandboxMode === "owner_anywhere" ? [t("sbx.risk.anywhere")] : []),
-      ...(patch.sandboxCodeAllowNetwork === true ? [t("sbx.risk.network")] : []),
-    ];
-    if (!(await confirmRisks(risks))) return;
-    sandboxBusy = true;
-    sandboxError = "";
-    try {
-      const { gen } = requests.begin();
-      const data = await api<{ settings: Settings }>("settings", "PUT", patch);
-      rebase(gen, data.settings, "sandbox");
-      toast(t("gen.saved"));
-      void loadSandboxStatus();
-    } catch (err) {
-      sandboxError = errorText(err);
-    } finally {
-      sandboxBusy = false;
-    }
-  }
-
   async function saveBudget(event: SubmitEvent) {
     event.preventDefault();
     if (!budget || budgetBusy || !budgetDirty || budgetInvalid) return;
@@ -364,28 +203,14 @@
     draft = generalOf(saved);
     sensitive = saved.sensitiveValues.join("\n");
   }
-
-  async function resetSandbox() {
-    if (!(await confirmAction({ title: t("sbx.resetTitle"), body: t("sbx.resetBody"), confirmLabel: t("sbx.reset"), danger: true }))) return;
-    sandboxBusy = true;
-    sandboxError = "";
-    try {
-      await api("sandbox/reset", "POST");
-      toast(t("sbx.resetDone"));
-    } catch (err) {
-      sandboxError = errorText(err);
-    } finally {
-      sandboxBusy = false;
-    }
-  }
 </script>
 
 <Section title={t("gen.appearance")} description={t("gen.appearanceDesc")}>
   <div class="card card-body"><Appearance labels accents /></div>
 </Section>
 
-<!-- The three forms below share one load: while it runs or after it failed, one placeholder stands in for all of them. -->
-{#if !saved || !draft || !sandbox}
+<!-- The two forms below share one load: while it runs or after it failed, one placeholder stands in for both. -->
+{#if !saved || !draft}
   <Section title={t("gen.title")}>
     {#if loadError}
       <div class="card">
@@ -515,97 +340,6 @@
       </div>
     </form>
   </Section>
-  {/if}
-
-  <Section title={t("sbx.title")} description={t("sbx.desc")}>
-    <Notice tone="warn"><span><strong>{t("sbx.warnTitle")}</strong> {t("sbx.warnBody")}</span></Notice>
-    {#if environment.status === "error"}
-      <Notice tone="danger">{environment.message} <button class="btn sm" type="button" onclick={loadSandboxStatus}>{t("common.retry")}</button></Notice>
-    {:else if sandboxStatus?.available}
-      <Notice tone="info">
-        <span>
-          {t("sbx.kernel", { abi: sandboxStatus.landlockAbi })}
-          {sandboxStatus.procVisible ? t("sbx.kernel.procOn") : t("sbx.kernel.procOff")}
-          {sandboxStatus.signalScope ? "" : t("sbx.kernel.noSignals")}
-          {sandboxStatus.network === "proxy" ? t("sbx.kernel.netProxy") : sandboxStatus.network === "blocked" ? t("sbx.kernel.netBlocked") : t("sbx.kernel.netDirect")}
-        </span>
-      </Notice>
-    {/if}
-    {#if sandboxError}<Notice tone="danger">{sandboxError}</Notice>{/if}
-    <form class="card" class:changed={sandboxDirty} onsubmit={saveSandbox}>
-      <div class="card-body form">
-        <span class="form-section-title">{t("sbx.ownerTitle")}</span>
-        <div class="form-grid">
-          <Field label={t("sbx.mode")}>
-            <Select label={t("sbx.mode")} options={modes} bind:value={sandbox.mode} />
-          </Field>
-          <Field label={t("sbx.timeout")} hint={t("sbx.timeoutHint")}>
-            <input class="input" type="number" min="5" max="600" step="1" inputmode="numeric" bind:value={sandbox.timeoutSec} required />
-          </Field>
-        </div>
-        <span class="form-section-title">{t("sbx.limitsTitle")}</span>
-        <div class="form-grid">
-          {#each OWNER_LIMITS as item (item.key)}
-            <Field label={t(item.label)} hint={t("sbx.limitRange", { min: SBX_LIMITS[item.key].min, max: SBX_LIMITS[item.key].max })} error={limitError(item.key)}>
-              <input class="input tnum" type="number" min={SBX_LIMITS[item.key].min} max={SBX_LIMITS[item.key].max} step="1" inputmode="numeric"
-                bind:value={sandbox[item.key]} aria-invalid={Boolean(limitError(item.key))} required />
-            </Field>
-          {/each}
-        </div>
-        <Field label={t("sbx.toolboxCap")} hint={t("sbx.toolboxCapHint")} error={toolboxCapError}>
-          <input class="input tnum" type="number" min={TOOLBOX_GIB.min} max={TOOLBOX_GIB.max} step="0.5" inputmode="decimal"
-            bind:value={sandbox.toolboxMaxGiB} aria-invalid={Boolean(toolboxCapError)} required />
-        </Field>
-        <Field label={t("sbx.env")} optional hint={t("sbx.envHint")} error={envError}>
-          <textarea class="textarea mono" rows="3" spellcheck="false" placeholder="PIP_DEFAULT_TIMEOUT=60" bind:value={sandbox.env} aria-invalid={Boolean(envError)}></textarea>
-        </Field>
-      </div>
-      <div class="settings">
-        <Setting title={t("sbx.mount")} description={t("sbx.mountDesc")}>
-          <Switch checked={sandbox.mountEnabled} label={t("sbx.mount")} onchange={(v) => { if (sandbox) sandbox.mountEnabled = v; }} />
-        </Setting>
-        <!-- Acts at once (not part of Save) and only on the owner workspace, so it sits with the owner settings. -->
-        <Setting title={t("sbx.reset")} description={t("sbx.resetDesc")}>
-          <button class="btn danger" type="button" disabled={sandboxBusy} onclick={resetSandbox}>{t("sbx.reset")}</button>
-        </Setting>
-      </div>
-      <div class="card-body form">
-        <span class="form-section-title">{t("sbx.codeTitle")}</span>
-        <div class="form-grid">
-          <Field label={t("sbx.codeTimeout")} hint={t("sbx.codeTimeoutHint")}>
-            <input class="input" type="number" min="1" max="60" step="1" inputmode="numeric" bind:value={sandbox.codeTimeoutSec} required />
-          </Field>
-          <Field label={t("sbx.codeOutput")} hint={t("sbx.codeOutputHint")}>
-            <input class="input" type="number" min="1" max="64" step="1" inputmode="numeric" bind:value={sandbox.codeOutputKib} required />
-          </Field>
-        </div>
-        <div class="form-grid">
-          {#each CODE_LIMITS as item (item.key)}
-            <Field label={t(item.label)} hint={t("sbx.limitRange", { min: SBX_LIMITS[item.key].min, max: SBX_LIMITS[item.key].max })} error={limitError(item.key)}>
-              <input class="input tnum" type="number" min={SBX_LIMITS[item.key].min} max={SBX_LIMITS[item.key].max} step="1" inputmode="numeric"
-                bind:value={sandbox[item.key]} aria-invalid={Boolean(limitError(item.key))} required />
-            </Field>
-          {/each}
-        </div>
-      </div>
-      <div class="settings">
-        <Setting title={t("sbx.codeNetwork")} description={t("sbx.codeNetworkDesc")}>
-          <Switch checked={sandbox.codeAllowNetwork} label={t("sbx.codeNetwork")} onchange={(v) => { if (sandbox) sandbox.codeAllowNetwork = v; }} />
-        </Setting>
-      </div>
-      <div class="card-footer">
-        <span class="grow"></span>
-        <button class="btn" type="button" disabled={sandboxBusy || !sandboxDirty} onclick={() => { if (saved) sandbox = sandboxOf(saved); }}>{t("common.revert")}</button>
-        <button class="btn primary" type="submit" disabled={sandboxBusy || !sandboxDirty || sandboxInvalid}>{sandboxBusy ? t("common.saving") : t("sbx.save")}</button>
-      </div>
-    </form>
-  </Section>
-  <!-- Sandbox → Activity (SB-8) beside the toolbox (TB-4): records stay readable after the sandbox is turned off. -->
-  {#if saved}<SandboxActivityPanel />{/if}
-  {#if saved}{#key workspaceRevision}<SandboxFilesPanel />{/key}{/if}
-  {#if saved && saved.sandboxMode !== "off"}
-    <ToolboxPanel reloadKey={`${saved.sandboxToolboxMaxGiB ?? 0}:${toolboxRevision}`} />
-    <SnapshotsPanel reloadKey={saved.sandboxToolboxMaxGiB} onchange={() => toolboxRevision++} onrestore={() => workspaceRevision++} />
   {/if}
 {/if}
 

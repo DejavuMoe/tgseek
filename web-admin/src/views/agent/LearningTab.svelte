@@ -170,15 +170,13 @@
 
 <style>
   :global(.notice) + .lrn-head { margin-top: 12px; }
-  /* The same columns as the statistics above: no gap, each cell with the card's own inset. */
-  .lrn-modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 0; margin: 0; padding: 16px 0; }
+  /* As many columns as fit at 168px each, fewer as the card narrows, never a clipped label. No gap between them:
+     each cell carries the card's own inset. */
+  .lrn-modes { display: grid; grid-template-columns: repeat(auto-fit, minmax(168px, 1fr)); gap: 12px 0; margin: 0; padding: 16px 0; }
   .lrn-mode { display: grid; gap: 4px; justify-items: start; min-width: 0; padding: 0 20px; }
   .lrn-mode dt { font-size: var(--text-sm); color: var(--fg-2); overflow-wrap: anywhere; }
   .lrn-mode dd { margin: 0; }
   .lrn-parts { margin-top: 32px; }
-  @media (max-width: 860px) {
-    .lrn-modes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  }
   @media (max-width: 640px) {
     .lrn-modes { padding: 14px 0; }
     .lrn-mode { padding: 0 16px; }

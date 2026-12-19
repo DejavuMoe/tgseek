@@ -295,11 +295,11 @@
               <td>
                 {#if job.jobKind === "agent" && job.deliveryScopeKey && job.deliveryScopeKey !== job.scopeKey}
                   <span class="cell">
-                    <span class="clamp-2" title={job.deliveryScopeKey}>{scopeLabel(job.deliveryScopeKey, chats)}</span>
+                    <span class="truncate job-target" title={job.deliveryScopeKey}>{scopeLabel(job.deliveryScopeKey, chats)}</span>
                     <span class="cell-sub"><span class="truncate job-target" title={job.scopeKey}>{t("jobx.runsIn", { run: scopeLabel(job.scopeKey, chats) })}</span></span>
                   </span>
                 {:else}
-                  <span class="clamp-2" title={job.scopeKey}>{target?.title || job.scopeKey}</span>
+                  <span class="truncate job-target" title={target?.title ? `${target.title} (${job.scopeKey})` : job.scopeKey}>{target?.title || job.scopeKey}</span>
                 {/if}
               </td>
               <td class="tnum">
