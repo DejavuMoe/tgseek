@@ -8,20 +8,33 @@
  * proxy, adding the proxy's credentials on the way. The proxy's address, user name and password stay in
  * this process: they never enter a command's environment, a reply the command reads, or a log line.
  *
- * Fail closed: the forwarder asks the router for the route on every connection and never connects to a
- * destination directly. When the proxy is missing, broken or unreachable, a `CONNECT` gets
- * `502 Bad Gateway` and a plain request has its connection closed.
+ * Only the member allowlist forwarder may connect directly, on a direct route and to a pinned
+ * public address. A missing or broken required proxy always closes the route.
  */
 import net, { isIP } from "node:net";
 import tls from "node:tls";
 import type { Logger } from "../logger";
 import type { FetchProxy, ProxyRouter } from "./proxy-router";
 import { HandshakeReader, headLength, HOP_HEADERS, splitHostPort } from "./socks";
+import { isInternalHostname, privateDestination, type LookupFn } from "./ssrf";
 
 const HEAD_TIMEOUT_MS = 10_000;
 const CONNECT_TIMEOUT_MS = 15_000;
 const IDLE_TIMEOUT_MS = 300_000;
 const HOST_RE = /^[a-z0-9_]([a-z0-9_.-]{0,252})$/i;
+
+/** Normalized DNS names only. Reject numeric final labels including alternate IPv4 spellings. */
+export function isSandboxHostname(host: string): boolean {
+  return host.length <= 253 && !isIP(host) && !isInternalHostname(host)
+    && !/\.(?:[0-9]+|0x[0-9a-f]*)$/.test(host)
+    && host.split(".").every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label));
+}
+
+export function hostMatchesAllowlist(host: string, patterns: readonly string[]): boolean {
+  const h = host.toLowerCase().replace(/\.$/, "");
+  return isSandboxHostname(h) && patterns.some((pattern) => pattern === h
+    || (pattern.startsWith("*.") && h.endsWith(pattern.slice(1)) && isSandboxHostname(pattern.slice(2))));
+}
 
 /** How the network of the next sandbox command leaves the host. */
 export type SandboxRoute =
@@ -96,8 +109,11 @@ function opened(socket: net.Socket, secure: boolean): Promise<void> {
 }
 
 export interface SandboxProxyForwarderOptions {
-  /** The configured proxy, read for every connection; null closes the route. */
+  /** The configured proxy, read for every connection. */
   upstream: () => Upstream | null;
+  allowHost?: (host: string, port: number) => boolean;
+  allowDirect?: () => boolean;
+  lookup?: LookupFn;
   log?: Pick<Logger, "debug" | "warn">;
 }
 
@@ -148,17 +164,38 @@ export class SandboxProxyForwarder {
     socket.setTimeout(IDLE_TIMEOUT_MS, () => socket.destroy());
   }
 
-  private async connectUpstream(upstream: Upstream): Promise<net.Socket> {
-    const secure = upstream.url.protocol === "https:";
-    const host = upstream.url.hostname.replace(/^\[|\]$/g, "");
-    const port = upstream.url.port ? Number(upstream.url.port) : secure ? 443 : 80;
-    const socket = secure
-      ? tls.connect({ host, port, ...(isIP(host) ? {} : { servername: host }) })
-      : net.connect({ host, port });
-    this.track(socket);
-    socket.setNoDelay(true);
-    await opened(socket, secure);
-    return socket;
+  private async connect(client: net.Socket, dest: { host: string; port: number }, tunnel: boolean) {
+    const { allowHost, allowDirect } = this.opts;
+    try {
+      if (allowHost && !allowHost(dest.host, dest.port)) return refuse(client, "403 Forbidden");
+      const upstream = this.opts.upstream();
+      const secure = upstream?.url.protocol === "https:";
+      let { host, port } = dest;
+      if (upstream) {
+        host = upstream.url.hostname.replace(/^\[|\]$/g, "");
+        port = upstream.url.port ? Number(upstream.url.port) : secure ? 443 : 80;
+      } else {
+        if (allowDirect?.() !== true) throw new Error("No route");
+        const checked = await privateDestination(new URL(`http://${authority(host, port)}`), this.opts.lookup);
+        // DNS is asynchronous. A route or allowlist change during lookup must not grant direct access.
+        if (client.destroyed) return;
+        if (checked.private || (allowHost && !allowHost(host, port))) return refuse(client, "403 Forbidden");
+        if (allowDirect() !== true) return refuse(client, "502 Bad Gateway");
+        host = checked.addresses.find((ip) => isIP(ip) === 4) ?? checked.addresses[0]!;
+      }
+      const socket = secure
+        ? tls.connect({ host, port, ...(isIP(host) ? {} : { servername: host }) })
+        : net.connect({ host, port });
+      this.track(socket);
+      client.once("close", () => socket.destroy());
+      socket.setNoDelay(true);
+      await opened(socket, secure);
+      return { socket, upstream };
+    } catch {
+      // Preserve the original connection reset for plain requests from unrestricted forwarders.
+      if (!tunnel && !allowHost && !allowDirect) return void client.destroy();
+      return refuse(client, "502 Bad Gateway");
+    }
   }
 
   private async handle(client: net.Socket): Promise<void> {
@@ -170,6 +207,7 @@ export class SandboxProxyForwarder {
     let head: string;
     try {
       head = (await reader.read(headLength)).toString("latin1");
+      client.pause();
     } catch {
       client.destroy();
       return;
@@ -183,19 +221,14 @@ export class SandboxProxyForwarder {
     return this.forward(client, reader, method, target, lines.slice(1));
   }
 
-  /** `CONNECT host:port`: a tunnel through the configured proxy. */
+  /** `CONNECT host:port`: send a fresh handshake only when going through an upstream. */
   private async tunnel(client: net.Socket, reader: HandshakeReader, target: string): Promise<void> {
     const dest = splitHostPort(target, 443);
     if (!dest || !(HOST_RE.test(dest.host) || isIP(dest.host))) return refuse(client, "400 Bad Request");
-    const upstream = this.opts.upstream();
-    if (!upstream) return refuse(client, "502 Bad Gateway");
-    let socket: net.Socket;
-    try {
-      socket = await this.connectUpstream(upstream);
-    } catch {
-      return refuse(client, "502 Bad Gateway");
-    }
-    client.once("close", () => socket.destroy());
+    const connected = await this.connect(client, dest, true);
+    if (!connected) return;
+    const { socket, upstream } = connected;
+    if (!upstream) return this.establish(client, reader, socket);
     const where = authority(dest.host, dest.port);
     socket.write(`CONNECT ${where} HTTP/1.1\r\nHost: ${where}\r\n${upstream.authorization ? `Proxy-Authorization: ${upstream.authorization}\r\n` : ""}\r\n`);
     const answer = new HandshakeReader(socket);
@@ -216,15 +249,18 @@ export class SandboxProxyForwarder {
       // Only the status class reaches the command: the proxy's own reply may name itself.
       return refuse(client, status === 407 ? "502 Bad Gateway (proxy authentication failed)" : "502 Bad Gateway");
     }
-    const early = answer.release();
+    this.establish(client, reader, socket, answer.release());
+  }
+
+  private establish(client: net.Socket, reader: HandshakeReader, socket: net.Socket, early?: Buffer): void {
     const pending = reader.release();
     client.write("HTTP/1.1 200 Connection established\r\n\r\n");
-    if (early.length) client.write(early);
+    if (early?.length) client.write(early);
     if (pending.length) socket.write(pending);
     this.join(client, socket);
   }
 
-  /** A plain `http://` request in absolute form: forwarded to the configured proxy, one per connection. */
+  /** Plain HTTP uses absolute form for a proxy and origin form for a direct connection. */
   private async forward(client: net.Socket, reader: HandshakeReader, method: string, target: string, headers: string[]): Promise<void> {
     let url: URL;
     try {
@@ -233,26 +269,49 @@ export class SandboxProxyForwarder {
       return refuse(client, "400 Bad Request");
     }
     if (url.protocol !== "http:" || url.username || url.password) return refuse(client, "400 Bad Request");
-    const upstream = this.opts.upstream();
-    // No route, no connection: the command sees a reset, never a direct connection or a made-up answer.
-    if (!upstream) {
-      client.destroy();
-      return;
+    const dest = splitHostPort(url.host, 80);
+    if (!dest) return refuse(client, "400 Bad Request");
+    let remaining: number | undefined;
+    if (this.opts.allowHost) {
+      // One checked request per socket. Never pipe a second proxy request behind the first body.
+      for (const line of headers) {
+        if (!/^[!#$%&'*+.^_`|~0-9a-z-]+:[^\r\n\0]*$/i.test(line) || /^transfer-encoding:/i.test(line)) return refuse(client, "400 Bad Request");
+        if (/^content-length:/i.test(line)) {
+          const length = /^content-length:[ \t]*(\d+)[ \t]*$/i.exec(line)?.[1];
+          if (remaining !== undefined || !Number.isSafeInteger(Number(length))) return refuse(client, "400 Bad Request");
+          remaining = Number(length);
+        }
+      }
+      remaining ??= 0;
     }
-    let socket: net.Socket;
-    try {
-      socket = await this.connectUpstream(upstream);
-    } catch {
-      client.destroy();
-      return;
-    }
-    client.once("close", () => socket.destroy());
-    const kept = headers.filter((line) => !HOP_HEADERS.test(line));
-    const auth = upstream.authorization ? [`Proxy-Authorization: ${upstream.authorization}`] : [];
-    socket.write(`${method} ${url.href} HTTP/1.1\r\n${[...kept, ...auth, "Connection: close"].join("\r\n")}\r\n\r\n`);
+    const connected = await this.connect(client, dest, false);
+    if (!connected) return;
+    const { socket, upstream } = connected;
+    const rewriteHost = !upstream || !!this.opts.allowHost;
+    const kept = headers.filter((line) => !HOP_HEADERS.test(line) && !(rewriteHost && /^host:/i.test(line)));
+    if (rewriteHost) kept.unshift(`Host: ${url.host}`);
+    const auth = upstream?.authorization ? [`Proxy-Authorization: ${upstream.authorization}`] : [];
+    const path = upstream ? url.href : url.pathname + url.search;
+    socket.write(`${method} ${path} HTTP/1.1\r\n${[...kept, ...auth, "Connection: close"].join("\r\n")}\r\n\r\n`);
     const pending = reader.release();
-    if (pending.length) socket.write(pending);
-    this.join(client, socket);
+    if (remaining === undefined) {
+      if (pending.length) socket.write(pending);
+      return this.join(client, socket);
+    }
+    let left = remaining;
+    socket.on("error", () => client.destroy());
+    socket.pipe(client);
+    const writeBody = (chunk: Buffer) => {
+      const body = chunk.subarray(0, left);
+      left -= body.length;
+      if (body.length && !socket.write(body)) client.pause();
+      if (left === 0) client.pause();
+    };
+    socket.on("drain", () => { if (left) client.resume(); });
+    client.on("data", writeBody);
+    writeBody(pending);
+    if (left && !socket.writableNeedDrain) client.resume();
+    socket.resume();
   }
 
   private join(client: net.Socket, socket: net.Socket): void {
@@ -276,8 +335,11 @@ export class SandboxProxyForwarder {
  */
 export class SandboxEgress {
   private readonly forwarder: SandboxProxyForwarder;
+  private memberForwarder?: SandboxProxyForwarder;
 
-  constructor(private readonly router: Pick<ProxyRouter, "route"> & Partial<Pick<ProxyRouter, "settled">>, log?: Pick<Logger, "debug" | "warn">) {
+  constructor(private readonly router: Pick<ProxyRouter, "route"> & Partial<Pick<ProxyRouter, "settled">> = {
+    route: () => ({ unavailable: false, remoteDns: false, directAccess: "all" }),
+  }, log?: Pick<Logger, "debug" | "warn">) {
     this.forwarder = new SandboxProxyForwarder({ upstream: () => sandboxUpstream(router), ...(log ? { log } : {}) });
   }
 
@@ -308,7 +370,23 @@ export class SandboxEgress {
     }
   }
 
-  stop(): Promise<void> {
-    return this.forwarder.stop();
+  /** Even a direct route needs a separate, kernel-pinned port for restricted members. */
+  async resolveMember(hosts: () => readonly string[]): Promise<Exclude<SandboxRoute, { mode: "direct" }>> {
+    await this.settled();
+    if (this.peek() === "blocked") return { mode: "blocked" };
+    this.memberForwarder ??= new SandboxProxyForwarder({
+      upstream: () => sandboxUpstream(this.router),
+      allowDirect: () => this.peek() === "direct",
+      allowHost: (host) => hostMatchesAllowlist(host, hosts()),
+    });
+    try {
+      return { mode: "proxy", port: await this.memberForwarder.start() };
+    } catch {
+      return { mode: "blocked" };
+    }
+  }
+
+  async stop(): Promise<void> {
+    await Promise.all([this.forwarder.stop(), this.memberForwarder?.stop()]);
   }
 }
