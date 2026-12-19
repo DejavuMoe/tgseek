@@ -1740,10 +1740,10 @@ export class SandboxRunner {
   readArtifact(relPath: string, actor?: SandboxActor): { name: string; bytes: Uint8Array; text: boolean } {
     const root = this.prepare(actor, { readOnly: true });
     const { file, base } = this.target(root, relPath, this.mount(actor));
-    return this.artifactAt(file, [base], this.memberId(actor) === null ? OWNER_ARTIFACT_BYTES : MAX_ARTIFACT_BYTES, relPath);
+    return this.artifactAt(file, [base], this.memberId(actor) === null ? OWNER_ARTIFACT_BYTES : MAX_ARTIFACT_BYTES, relPath, actor?.isOwnerDm === true);
   }
 
-  private artifactAt(file: string, allowedRoots: readonly string[], cap: number, label = file): { name: string; bytes: Uint8Array; text: boolean } {
+  private artifactAt(file: string, allowedRoots: readonly string[], cap: number, label = file, allowServerDetails = false): { name: string; bytes: Uint8Array; text: boolean } {
     const limit = `at most ${cap / MIB} MiB`;
     const { bytes, size } = this.readBytes(file, allowedRoots, cap, { whole: true, label, allowSymlink: true });
     if (size > cap) throw new SandboxError(`File is too large (${limit}).`);
@@ -1755,6 +1755,9 @@ export class SandboxRunner {
       // not text
     }
     if (content === undefined || content.startsWith("%PDF-") || /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/.test(content)) {
+      if (this.opts.privacy?.containsProtectedBytes(bytes, { allowServerDetails })) {
+        throw new SandboxError("The binary file contains protected information and cannot be sent.");
+      }
       return { name, bytes: new Uint8Array(bytes), text: false };
     }
     const scrubbed = new Uint8Array(Buffer.from(this.clean(content), "utf8"));
@@ -1993,7 +1996,7 @@ export class SandboxRunner {
   fetchFile(area: SandboxViewArea, relPath: string): { name: string; bytes: Uint8Array; text: boolean } {
     const root = this.viewRoot(area);
     const file = resolveSandboxPath(root, relPath);
-    return this.artifactAt(file, [root], OWNER_ARTIFACT_BYTES, relPath);
+    return this.artifactAt(file, [root], OWNER_ARTIFACT_BYTES, relPath, true);
   }
 
   /** Resets the owner workspace even when execution is disabled. */
