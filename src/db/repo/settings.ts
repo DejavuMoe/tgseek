@@ -120,6 +120,11 @@ export interface ChatConfig {
   selfDeleteMaxMin: number;
   /** Groups only: a member may ask the bot to remind them of something later (`self_remind`). Off by default. */
   selfRemind: boolean;
+  /**
+   * Groups only: a member may ask the group's moderators for a moderation action (`mod_request`), which runs only
+   * once a moderator approves it by button. Off by default.
+   */
+  allowModRequests?: boolean;
   /** The model this conversation answers with instead of the `chat` slot's; null for the slot's. */
   modelOverride: ModelRef | null;
   /** The reasoning effort this conversation's answers ask for instead of the `chat` slot's; null for the slot's. */
@@ -151,6 +156,7 @@ export interface ChatConfigPatch {
   selfKick?: boolean;
   selfDeleteMaxMin?: number;
   selfRemind?: boolean;
+  allowModRequests?: boolean;
   modelOverride?: ModelRef | null;
   reasoningEffort?: ReasoningEffort | null;
 }
@@ -180,7 +186,7 @@ interface ChatConfigRow {
   persona_override_json: string | null;
   wake_config_json: string;
   quiet_hours_json: string;
-  /** Agent options of the conversation (schema v6): `{ contextBudget?, kbAnswerMode?, learning?, locale?, streaming?, whileBusy?, voiceReply?, selfMuteMaxSec?, selfKick?, selfDeleteMaxMin?, selfRemind?, model? }`. */
+  /** Agent options of the conversation (schema v6): `{ contextBudget?, kbAnswerMode?, learning?, locale?, streaming?, whileBusy?, voiceReply?, selfMuteMaxSec?, selfKick?, selfDeleteMaxMin?, selfRemind?, modRequests?, model? }`. */
   agent_config_json: string | null;
   last_message_at: number;
   updated_at: number;
@@ -254,6 +260,7 @@ function toChatConfig(row: ChatConfigRow): ChatConfig {
     selfKick: scopeType === "chat" && agent.selfKick === true,
     selfDeleteMaxMin: scopeType === "chat" ? selfDeleteWindow(agent.selfDeleteMaxMin) : 0,
     selfRemind: scopeType === "chat" && agent.selfRemind === true,
+    allowModRequests: scopeType === "chat" && agent.modRequests === true,
     modelOverride: modelRef(agent.model),
     reasoningEffort: reasoningEffort(agent.reasoning),
     lastMessageAt: row.last_message_at,
@@ -570,6 +577,7 @@ export class SettingsRepo {
           ...(next.selfKick ? { selfKick: true } : {}),
           ...(selfDeleteWindow(next.selfDeleteMaxMin) > 0 ? { selfDeleteMaxMin: selfDeleteWindow(next.selfDeleteMaxMin) } : {}),
           ...(next.selfRemind ? { selfRemind: true } : {}),
+          ...(next.allowModRequests && parseScopeKey(scopeKey)?.type === "chat" ? { modRequests: true } : {}),
           ...(modelRef(next.modelOverride) ? { model: modelRef(next.modelOverride) } : {}),
           ...(reasoningEffort(next.reasoningEffort) ? { reasoning: reasoningEffort(next.reasoningEffort) } : {}),
         }),

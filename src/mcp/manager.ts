@@ -40,9 +40,11 @@
  * like any other tool, and re-checked at call time.
  */
 import { z } from "zod";
+import type { ApprovalDecision, ApprovalRefusal, ApprovalService } from "../agent/approvals";
 import type { McpServerRecord, McpServersRepo } from "../db/repo/mcp-servers";
+import { t } from "../i18n";
 import { redact, type Logger } from "../logger";
-import { ToolError } from "../tools/types";
+import { ToolError, type ToolContext } from "../tools/types";
 import type { ToolExecutor } from "../tools/executor";
 import { McpClient, type McpClientOptions } from "./client";
 import "./sse-client";
@@ -61,6 +63,17 @@ export const LIST_CHANGED_DEBOUNCE_MS = 1_000;
 export const LIST_CHANGED_MIN_INTERVAL_MS = 10_000;
 const LIST_CHANGED = "notifications/tools/list_changed";
 const argsSchema = z.record(z.string(), z.unknown());
+/** What the model reads about a tool on `askTools`. */
+const ASK_NOTE = "Each call waits for an operator's approval by button; the tool does not run before that.";
+/** Refusal of a tool on `askTools` where nobody can approve it. */
+export const MCP_UNATTENDED_REFUSAL = "This MCP tool requires interactive approval and cannot run unattended.";
+/** What a call of a tool on `askTools` is frozen as, until it is approved. */
+const askPayloadSchema = z.strictObject({
+  serverId: z.string().regex(/^[a-z][a-z0-9-]{1,31}$/),
+  remoteToolName: z.string().min(1).max(256),
+  args: z.record(z.string(), z.unknown()),
+});
+type AskPayload = z.output<typeof askPayloadSchema>;
 type RemoteTool = z.output<typeof mcpToolSchema>;
 type McpStatus = "idle" | "connected" | "error" | "disabled";
 
@@ -99,6 +112,8 @@ export interface McpToolView {
   /** Approved to be offered: a read-only tool by `allowedReadTools` or a trusted server, any other by `allowedWriteTools`. */
   writeAllowed: boolean;
   destructiveAllowed: boolean;
+  /** Every call waits for an operator's approval by button (`askTools`). */
+  askRequired: boolean;
   registered: boolean;
 }
 
@@ -155,6 +170,7 @@ export function configOfRecord(record: McpServerRecord): McpServerConfig {
     allowedWriteTools: record.allowedWriteTools,
     allowedDestructiveTools: record.allowedDestructiveTools,
     disabledTools: options.disabledTools ?? [],
+    askTools: Array.isArray(options.askTools) ? options.askTools : [],
     resources: options.resources === true,
     proxyMode: record.proxyMode,
     ...(typeof options.timeoutMs === "number" ? { timeoutMs: options.timeoutMs } : {}),
@@ -185,6 +201,7 @@ function recordOfConfig(config: McpServerConfig) {
       headerName: config.headerName,
       headerScheme: config.headerScheme,
       disabledTools: config.disabledTools,
+      askTools: config.askTools,
       timeoutMs: config.timeoutMs,
       trusted: config.trusted,
       resources: config.resources,
@@ -202,6 +219,8 @@ export class McpManager {
   /** Failed connects (or short-lived sessions) in a row, for the backoff. */
   private readonly failures = new Map<string, number>();
   private closed = false;
+  /** The approval gate of tools on `askTools`; without it such a tool refuses every call. */
+  private approvals?: Pick<ApprovalService, "submit" | "handle">;
 
   constructor(
     private readonly repo: Pick<McpServersRepo, "list" | "upsert" | "delete">,
@@ -322,13 +341,16 @@ export class McpManager {
 
   private policyOf(server: McpServerConfig, tool: Pick<McpToolView, "readOnly" | "destructive" | "remoteName">) {
     const enabled = !server.disabledTools.includes(tool.remoteName);
+    // A tool on `askTools` is offered, but each call waits for an operator's button (`ApprovalService`).
+    const askRequired = server.askTools.includes(tool.remoteName);
     // The server's own read-only hint is a claim, not an approval: it counts only on a trusted server.
     const readApproved = tool.readOnly &&
       (server.trusted || server.allowedReadTools === null || server.allowedReadTools.includes(tool.remoteName));
-    const writeAllowed = readApproved || server.allowedWriteTools.includes(tool.remoteName) || server.allowedDestructiveTools.includes(tool.remoteName);
+    const writeAllowed = readApproved || askRequired || server.allowedWriteTools.includes(tool.remoteName) ||
+      server.allowedDestructiveTools.includes(tool.remoteName);
     const destructiveAllowed = !this.isDestructive(server, tool) ||
-      (server.allowedDestructiveTools.includes(tool.remoteName) && this.dangerousAllowed() && server.ownerDmOnly);
-    return { enabled, writeAllowed, destructiveAllowed, registered: server.enabled && enabled && writeAllowed && destructiveAllowed };
+      ((server.allowedDestructiveTools.includes(tool.remoteName) || askRequired) && this.dangerousAllowed() && server.ownerDmOnly);
+    return { enabled, writeAllowed, destructiveAllowed, askRequired, registered: server.enabled && enabled && writeAllowed && destructiveAllowed };
   }
 
   /**
@@ -424,7 +446,7 @@ export class McpManager {
       if (!view.registered) continue;
       running.disposers.push(this.executor.register({
         name: view.name,
-        description: view.description,
+        description: view.askRequired ? `${view.description}${view.description ? " " : ""}${ASK_NOTE}`.trim() : view.description,
         schema: argsSchema,
         parameters: tool.inputSchema,
         anyOf: server.capabilities,
@@ -439,6 +461,7 @@ export class McpManager {
             throw new ToolError("MCP tool is no longer authorized.");
           }
           const { chat_id, scope_key, chatId, scopeKey, ...safeArgs } = args;
+          if (view.askRequired) return this.askApproval(current, view, safeArgs, ctx);
           try {
             const result = await client.call(view.remoteName, safeArgs, ctx.limits?.signal);
             if (result && typeof result === "object" && "isError" in result && result.isError === true) {
@@ -508,6 +531,94 @@ export class McpManager {
         this.toolsChanged(id, running);
       }
     }
+  }
+
+  /** Lets tools on `askTools` ask for approval, and runs them once approved (`mcp_tool` requests); returns a disposer. */
+  useApprovals(approvals: Pick<ApprovalService, "submit" | "handle">): () => void {
+    const dispose = approvals.handle<AskPayload>("mcp_tool", {
+      parse: (payload) => askPayloadSchema.parse(payload),
+      check: (decision) => Promise.resolve(this.checkApproved(decision)),
+      run: (decision) => this.runApproved(decision),
+    });
+    this.approvals = approvals;
+    return () => {
+      dispose();
+      if (this.approvals === approvals) this.approvals = undefined;
+    };
+  }
+
+  /**
+   * A call of a tool on `askTools`: frozen with its exact arguments and posted as a card. Nothing runs here, and
+   * nothing is posted where nobody could press the button (a scheduled job, a goal, a background task, an event).
+   */
+  private async askApproval(server: McpServerConfig, view: McpToolView, args: Record<string, unknown>, ctx: ToolContext) {
+    const callerId = ctx.caller.id;
+    if (!ctx.turn || ctx.job || ctx.goalId || ctx.backgroundTaskId || ctx.untrustedInput || callerId === null) {
+      throw new ToolError(MCP_UNATTENDED_REFUSAL);
+    }
+    const gate = this.approvals;
+    if (!gate) throw new ToolError("This MCP tool requires an operator's approval, which is not available here; it was not run.");
+    const submitted = await gate.submit({
+      kind: "mcp_tool",
+      scopeKey: ctx.scope.key,
+      requiredCaps: server.ownerDmOnly || server.capabilities.includes("system") ? "owner" : server.capabilities,
+      requester: { id: callerId, name: ctx.caller.displayName },
+      action: (locale) => t(locale, "approval.mcp.action", { tool: view.remoteName, server: server.name }),
+      details: JSON.stringify(args),
+      payload: { serverId: server.id, remoteToolName: view.remoteName, args } satisfies AskPayload,
+      ...(ctx.turn.threadId ? { threadId: ctx.turn.threadId } : {}),
+      ...(ctx.turn.triggerMessageId ? { replyTo: ctx.turn.triggerMessageId } : {}),
+    });
+    if (!submitted.ok) {
+      throw new ToolError(submitted.reason === "no_buttons"
+        ? "This MCP tool needs an operator's approval by button, and this chat platform cannot show buttons; it was not run."
+        : "The approval request could not be posted; the MCP tool was not run.");
+    }
+    return {
+      status: "awaiting_approval",
+      approvalId: submitted.approvalId,
+      message: "Approval requested from an authorized operator via buttons.",
+      note: "The tool has not run. Do not claim it did: its outcome is posted in this chat once someone approves or declines it.",
+    };
+  }
+
+  /** The tool of an approved call as it stands now: the server on and connected, the tool still offered. */
+  private liveTool(payload: AskPayload): { server: McpServerConfig; view: McpToolView; client: McpClient } | null {
+    const server = this.servers.get(payload.serverId);
+    const running = this.running.get(payload.serverId);
+    if (this.closed || !server?.enabled || !running?.client || running.status !== "connected") return null;
+    const view = running.tools.find((tool) => tool.remoteName === payload.remoteToolName);
+    if (!view || !this.allowed(server, view)) return null;
+    return { server, view, client: running.client };
+  }
+
+  /** Live checks of an approved call against today's configuration and the approver's own standing. */
+  private checkApproved({ payload, scope, approver }: ApprovalDecision<AskPayload>): ApprovalRefusal | null {
+    const live = this.liveTool(payload);
+    if (!live) return { key: "approval.closed.mcpGone" };
+    const { server, view } = live;
+    const ownerDm = scope.type === "dm" && scope.chatId === approver.id && approver.isOwner;
+    if (!(server.scopes as readonly string[]).includes(scope.type)) return { key: "approval.closed.mcpGone" };
+    if ((server.ownerDmOnly || this.isDestructive(server, view)) && !ownerDm) return { key: "approval.closed.mcpGone" };
+    const ownerOnly = server.ownerDmOnly || server.capabilities.includes("system");
+    const holds = ownerOnly ? approver.isOwner : server.capabilities.some((cap) => approver.caps.has(cap));
+    return holds ? null : { key: "approval.refused.authority", keep: true };
+  }
+
+  /** Runs an approved call once, with its frozen arguments; the result is redacted before anyone sees it. */
+  private async runApproved({ payload }: ApprovalDecision<AskPayload>): Promise<string> {
+    const live = this.liveTool(payload);
+    if (!live) throw new ToolError("MCP tool is no longer authorized.");
+    let result: unknown;
+    try {
+      result = await live.client.call(payload.remoteToolName, payload.args);
+    } catch (error) {
+      throw new ToolError(redact(error instanceof Error ? error.message : "MCP tool call failed."));
+    }
+    if (result && typeof result === "object" && "isError" in result && result.isError === true) {
+      throw new ToolError("The MCP server reported that this operation failed.");
+    }
+    return redact(JSON.stringify(result) ?? "");
   }
 
   /**

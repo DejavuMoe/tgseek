@@ -1483,7 +1483,7 @@ test("MCP REST routes manage persisted configuration and expose Vault consumer m
     ...server, transport: "streamable-http", command: null, args: [], env: {}, envSecrets: {}, headers: {},
     enabled: false, allowPrivateNetwork: false, secretName: null, headerName: "Authorization", headerScheme: "Bearer",
     capabilities: ["system"], scopes: ["dm"], ownerDmOnly: true,
-    trusted: false, allowedReadTools: [], allowedWriteTools: [], allowedDestructiveTools: [], disabledTools: [], resources: false,
+    trusted: false, allowedReadTools: [], allowedWriteTools: [], allowedDestructiveTools: [], disabledTools: [], askTools: [], resources: false,
     proxyMode: "inherit", timeoutMs: 20_000,
     status: "disabled", lastSyncAt: null, lastError: null, tools: [],
   } });

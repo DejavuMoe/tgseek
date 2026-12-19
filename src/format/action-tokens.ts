@@ -5,8 +5,20 @@ import type { Capability, Scope } from "../scope";
 /** Longest life one token may ask for (`ActionSpec.ttlMs`). */
 export const MAX_TOKEN_TTL_MS = 30 * 86_400_000;
 
+const TOKEN_ID_RE = /^act:[A-Za-z0-9_-]{22}$/;
+
+/**
+ * A fresh token id, for a caller that must know the ids of several tokens before issuing them (the two buttons of an
+ * approval name each other, so pressing one can revoke both). Pass it as `ActionSpec.id`.
+ */
+export function newActionTokenId(): string {
+  return "act:" + randomBytes(16).toString("base64url");
+}
+
 export interface ActionContext<T> {
   kind: string;
+  /** The id of the pressed token, so a handler can revoke it. */
+  token?: string;
   scope: Scope;
   /** Platform user id of whoever pressed the button. */
   fromId: string;
@@ -42,9 +54,11 @@ export interface ActionSpec<T> {
   createdBy?: string;
   /** How long this token lives, when it should outlast the store's default (a weekly summary's buttons); at most 30 days. */
   ttlMs?: number;
+  /** A token id made with `newActionTokenId` that is not in use; a fresh one when left out. */
+  id?: string;
 }
 
-export interface ActionToken extends Omit<ActionSpec<unknown>, "handler" | "createdBy"> {
+export interface ActionToken extends Omit<ActionSpec<unknown>, "handler" | "createdBy" | "id"> {
   expiresAt: number;
   run: (scope: Scope, fromId: string, press?: ActionPress) => void | Promise<void>;
 }
@@ -103,10 +117,13 @@ export class ActionTokenStore {
       throw new RangeError("ttlMs must be positive and at most 30 days");
     }
     if (!handler && !this.kinds.has(kind)) throw new Error(`action kind not registered: ${kind}`);
-    const id = "act:" + randomBytes(16).toString("base64url");
+    if (spec.id !== undefined && (!TOKEN_ID_RE.test(spec.id) || this.tokens.has(spec.id) || this.options.repo?.get(spec.id))) {
+      throw new Error("action token id is malformed or already in use");
+    }
+    const id = spec.id ?? newActionTokenId();
     const expiresAt = now + (spec.ttlMs ?? this.options.ttlMs ?? 86_400_000);
     const caps = requiredCaps === "owner" ? "owner" : [...requiredCaps];
-    const token = this.build(kind, scopeKey, caps, allowedUserId, payload, expiresAt, handler as ActionHandler | undefined);
+    const token = this.build(id, kind, scopeKey, caps, allowedUserId, payload, expiresAt, handler as ActionHandler | undefined);
     if (!handler && this.options.repo) {
       const envelope: PersistedEnvelope = { payload, requiredCaps: caps, allowedUserId };
       this.options.repo.save({
@@ -157,7 +174,7 @@ export class ActionTokenStore {
     const { payload, requiredCaps, allowedUserId } = stored.payload;
     // Cached so repeated lookups return the same object (the callback handler compares identities).
     const previous = this.uncached?.id === id ? this.uncached.ref.deref() : undefined;
-    const restored = previous ?? this.build(stored.actionKind, stored.scopeKey, requiredCaps, allowedUserId, payload, stored.expiresAt);
+    const restored = previous ?? this.build(id, stored.actionKind, stored.scopeKey, requiredCaps, allowedUserId, payload, stored.expiresAt);
     this.persisted.add(restored);
     this.cache(id, restored, now);
     return restored;
@@ -178,6 +195,7 @@ export class ActionTokenStore {
   }
 
   private build(
+    id: string,
     kind: string,
     scopeKey: string,
     requiredCaps: readonly Capability[] | "owner",
@@ -196,7 +214,7 @@ export class ActionTokenStore {
       run: (scope, fromId, press) => {
         const h = handler ?? this.kinds.get(kind);
         if (!h) throw new Error(`action kind not registered: ${kind}`);
-        return h({ kind, scope, fromId, payload, ...(press?.fromName ? { fromName: press.fromName } : {}), ...(press?.messageId ? { messageId: press.messageId } : {}) });
+        return h({ kind, token: id, scope, fromId, payload, ...(press?.fromName ? { fromName: press.fromName } : {}), ...(press?.messageId ? { messageId: press.messageId } : {}) });
       },
     };
   }
