@@ -181,7 +181,7 @@ interface ChosenPlugin<K extends PluginMediaKind> {
 }
 
 interface GeminiResult {
-  candidates?: { content?: { parts?: { text?: string; thought?: boolean; inlineData?: { data?: string } }[] } }[];
+  candidates?: { content?: { parts?: { text?: string; thought?: boolean; inlineData?: { data?: string; mimeType?: string } }[] } }[];
   predictions?: { bytesBase64Encoded?: string }[];
 }
 
@@ -267,7 +267,7 @@ function geminiEndpoint(target: ResolvedTarget, method: string): string {
 /** Which protocols an optional slot can be served over. */
 function speaks(slot: MultimodalSlotName, protocol: string): boolean {
   if (slot === "music" || slot === "video") return protocol === "gemini";
-  return protocol === "openai" || protocol === "openai-responses" || (protocol === "gemini" && slot !== "tts");
+  return protocol === "openai" || protocol === "openai-responses" || protocol === "gemini";
 }
 
 function embedderModel({ provider, modelId }: ResolvedTarget): string {
@@ -323,6 +323,7 @@ interface GenerationOptions {
   scopeKey?: string;
   callerId?: string | null;
   durationSec?: number;
+  useAttachedImages?: boolean;
 }
 
 function referenceImages(refs: readonly { mimeType: string; base64: string }[]) {
@@ -332,6 +333,68 @@ function referenceImages(refs: readonly { mimeType: string; base64: string }[]) 
     if (bytes.length > MAX_IMAGE_BYTES || !mimeType || imageMime(bytes) !== mimeType) throw new ToolError(msg("llm.media.noImage"));
     return { type: "image", mime_type: mimeType, data: base64 };
   });
+}
+
+function geminiVoice(value: string | undefined): string {
+  const voice = value?.trim();
+  if (!voice) return "Kore";
+  const mapped: Record<string, string> = {
+    alloy: "Kore", nova: "Kore", shimmer: "Kore", echo: "Charon", onyx: "Charon", fable: "Puck",
+  };
+  if (mapped[voice.toLowerCase()]) return mapped[voice.toLowerCase()]!;
+  return /^[A-Za-z][A-Za-z0-9_-]{0,31}$/.test(voice) ? voice : "Kore";
+}
+
+function pcmWav(bytes: Uint8Array, sampleRate: number, channels: number): Uint8Array {
+  const output = new Uint8Array(44 + bytes.byteLength);
+  const view = new DataView(output.buffer);
+  output.set(Buffer.from("RIFF"), 0);
+  view.setUint32(4, 36 + bytes.byteLength, true);
+  output.set(Buffer.from("WAVEfmt "), 8);
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, channels, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * channels * 2, true);
+  view.setUint16(32, channels * 2, true);
+  view.setUint16(34, 16, true);
+  output.set(Buffer.from("data"), 36);
+  view.setUint32(40, bytes.byteLength, true);
+  output.set(bytes, 44);
+  return output;
+}
+
+function geminiSpeechAudio(raw: GeminiResult): { bytes: Uint8Array; mime: string; extension: string } {
+  const inline = raw.candidates?.[0]?.content?.parts?.find((part) => part.inlineData?.data)?.inlineData;
+  if (!inline || typeof inline.data !== "string") throw new ToolError(msg("llm.media.noAudio"));
+  const bytes = Buffer.from(inline.data, "base64");
+  if (!bytes.length || bytes.length > MAX_GENERATED_BYTES) throw new ToolError(msg("llm.media.tooLarge"));
+  const mime = bareMime(inline.mimeType);
+  if (mime === "audio/l16" || mime === "audio/pcm") {
+    const params = new Map((inline.mimeType ?? "").split(";").slice(1).map((part) => {
+      const [key, value] = part.trim().split("=", 2);
+      return [key?.toLowerCase(), value] as const;
+    }));
+    const sampleRate = Number(params.get("rate") ?? 24000);
+    const channels = Number(params.get("channels") ?? 1);
+    if (bytes.length > MAX_GENERATED_BYTES - 44 || !Number.isInteger(sampleRate) || sampleRate < 8000 || sampleRate > 96000
+      || !Number.isInteger(channels) || channels < 1 || channels > 2 || bytes.length % (channels * 2) !== 0) {
+      throw new ToolError(msg("llm.media.noAudio"));
+    }
+    return { bytes: pcmWav(bytes, sampleRate, channels), mime: "audio/wav", extension: "wav" };
+  }
+  const formats: Record<string, { mime: string; extension: string }> = {
+    "audio/wav": { mime: "audio/wav", extension: "wav" },
+    "audio/mpeg": { mime: "audio/mpeg", extension: "mp3" },
+    "audio/mp3": { mime: "audio/mpeg", extension: "mp3" },
+    "audio/ogg": { mime: "audio/ogg", extension: "ogg" },
+    "audio/opus": { mime: "audio/ogg", extension: "ogg" },
+  };
+  const format = formats[mime];
+  if (!format || audioFormatOf(bytes) !== (format.extension === "ogg" ? "opus" : format.extension === "wav" ? "wav" : "mp3")) {
+    throw new ToolError(msg("llm.media.noAudio"));
+  }
+  return { bytes, ...format };
 }
 
 export class MultimodalClient {
@@ -707,7 +770,7 @@ export class MultimodalClient {
               { inlineData: { mimeType: audioMime, data: Buffer.from(audio).toString("base64") } },
             ] }],
             generationConfig: { maxOutputTokens: target.maxTokens, temperature: target.temperature },
-          }, signal, usage);
+          }, signal, usage, Math.ceil(MAX_GENERATED_BYTES * 4 / 3) + 128 * 1024);
           const parts = raw.candidates?.[0]?.content?.parts;
           if (!parts) throw new ToolError(msg("llm.media.noTranscript"));
           return parts.filter((part) => !part.thought && typeof part.text === "string").map((part) => part.text).join("");
@@ -744,6 +807,22 @@ export class MultimodalClient {
     const voices = [...new Set([opts.voice?.trim() || own, own])];
     return this.withBackups("tts", opts.target ?? this.require("tts"), opts.signal, async (target) => {
       const key = `${target.provider.id}/${target.modelId}`;
+      if (target.provider.protocol === "gemini") {
+        const { value: audio } = await this.run("tts", target, opts, async (signal, usage) => {
+          const spoken = redact(text);
+          const raw = await this.json<GeminiResult>(target, geminiEndpoint(target, "generateContent"), {
+            contents: [{ role: "user", parts: [{ text: spoken }] }],
+            generationConfig: {
+              responseModalities: ["AUDIO"],
+              speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: geminiVoice(opts.voice ?? this.defaults.voice?.()) } } },
+            },
+          }, signal, usage);
+          usage.inputTokens = estimateTokens(spoken);
+          usage.chars = [...spoken].length;
+          return geminiSpeechAudio(raw);
+        });
+        return audio;
+      }
       const formats = [...new Set<AudioFormat>(this.mp3Only.has(key) ? ["mp3"] : [wanted, "mp3"])];
       let refused: unknown;
       for (const voice of voices) {
@@ -818,6 +897,8 @@ export class MultimodalClient {
   async generateMusic(prompt: string, opts: GenerationOptions & {
     lyrics?: string; instrumental?: boolean;
     referenceAudio?: { base64: string; mimeType: string; durationSec?: number };
+    referenceImages?: readonly { mimeType: string; base64: string }[];
+    useAttachedImages?: boolean;
   } = {}) {
     const input: InteractionInput[] = [];
     const audio = opts.referenceAudio;
@@ -838,6 +919,15 @@ export class MultimodalClient {
         }
       }
       input.push({ type: "audio", mime_type: mime, data: audio.base64 });
+    }
+    if (opts.useAttachedImages) {
+      const refs = (opts.referenceImages ?? []).slice(0, 4);
+      if (!refs.length) throw new ToolError("Attach at least one image to use it as music inspiration.");
+      const images = referenceImages(refs);
+      if (images.some((image) => image.type === "image" && image.mime_type === "image/gif")) {
+        throw new ToolError("Lyria 3.5 image references must be JPEG, PNG or WebP.");
+      }
+      input.push(...images);
     }
     const text = [prompt, opts.durationSec && `Duration: ${opts.durationSec} seconds.`,
       opts.instrumental && "Instrumental only, no vocals.", opts.lyrics && `Lyrics:\n${opts.lyrics}`].filter(Boolean).join("\n");
@@ -893,6 +983,9 @@ export class MultimodalClient {
     const limit = Math.ceil(maxBytes / 3) * 4 + 256 * 1024;
     const state = { accepted: false, geminiMedia: true };
     const primary = pinned ?? this.require(kind);
+    if (music && opts.useAttachedImages && !/(?:^|\/)lyria-3(?:\.|-|$)/i.test(primary.modelId.replace(/^models\//, ""))) {
+      throw new ToolError("Attached image references require a Lyria 3 model, not Lyria 4.");
+    }
     const needsLyria4 = music && (!!session || request.input.some((item) => item.type === "audio"));
     const singleTurn = (target: ResolvedTarget) => needsLyria4 && /(?:^|\/)lyria-(?!4(?:\.\d+)?(?:$|[-:@]))/i.test(target.modelId);
     return this.withBackups(kind, primary, opts.signal, async (target) => {
@@ -979,12 +1072,28 @@ export class MultimodalClient {
             { instances: [{ prompt }], parameters: { sampleCount: 1 } }, signal, usage, limit, request);
           data = raw.predictions?.[0]?.bytesBase64Encoded;
         } else {
+          const imageRequest = refs.length ? (() => {
+            const form = new FormData();
+            form.set("model", target.modelId);
+            form.set("prompt", redact(prompt));
+            if (opts.size !== undefined) form.set("size", opts.size);
+            if (opts.quality !== undefined) form.set("quality", opts.quality);
+            for (const [index, image] of images.entries()) {
+              if (image.type !== "image") continue;
+              if (image.mime_type === "image/gif") throw new ToolError("OpenAI image edits accept JPEG, PNG or WebP references only.");
+              const bytes = Buffer.from(image.data, "base64");
+              const extension = image.mime_type === "image/jpeg" ? "jpg" : image.mime_type.split("/")[1];
+              form.append("image[]", new Blob([Uint8Array.from(bytes)], { type: image.mime_type }), `reference-${index}.${extension}`);
+            }
+            if (/^dall-e-/i.test(target.modelId)) form.set("response_format", "b64_json");
+            return form;
+          })() : {
+            model: target.modelId, prompt, size: opts.size, quality: opts.quality,
+            // GPT Image always returns base64 and rejects this legacy parameter.
+            ...(!/^(?:gpt-image-|chatgpt-image-)/i.test(target.modelId) ? { response_format: "b64_json" } : {}),
+          };
           const raw = await this.json<{ data?: { b64_json?: string; url?: string; revised_prompt?: string }[] }>(target,
-            "images/generations", {
-              model: target.modelId, prompt, size: opts.size, quality: opts.quality,
-              // GPT Image always returns base64 and rejects this legacy parameter.
-              ...(!/^(?:gpt-image-|chatgpt-image-)/i.test(target.modelId) ? { response_format: "b64_json" } : {}),
-            }, signal, usage, limit, request);
+            refs.length ? "images/edits" : "images/generations", imageRequest, signal, usage, limit, request);
           const image = raw.data?.[0];
           data = image?.b64_json;
           revisedPrompt = typeof image?.revised_prompt === "string" ? redact(image.revised_prompt) : undefined;
