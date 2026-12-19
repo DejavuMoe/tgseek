@@ -364,8 +364,8 @@ export class ProvidersRepo {
 
   upsert(p: ProviderInput): StoredProvider {
     const existing = this.get(p.id);
-    const resetCaps = existing && p.endpointCaps === undefined
-      && (existing.protocol !== p.protocol || existing.baseUrl !== p.baseUrl);
+    const baseCaps = existing && existing.protocol === p.protocol && existing.baseUrl === p.baseUrl
+      ? existing.endpointCaps : {};
     const keys = (p.apiKeys ?? existing?.apiKeys ?? []).filter((key) => key && key !== p.apiKey);
     const apiKeys = [...new Set(keys)].slice(0, MAX_EXTRA_API_KEYS);
     if (existing) {
@@ -401,7 +401,7 @@ export class ProvidersRepo {
         api_key: p.apiKey,
         api_keys_json: JSON.stringify(apiKeys),
         extra_headers_json: JSON.stringify(p.extraHeaders),
-        endpoint_caps_json: resetCaps ? "{}" : JSON.stringify({ ...existing?.endpointCaps, ...sanitizeCaps(endpointSchema, p.endpointCaps) }),
+        endpoint_caps_json: JSON.stringify({ ...baseCaps, ...sanitizeCaps(endpointSchema, p.endpointCaps) }),
         enabled: p.enabled ? 1 : 0,
         now: Date.now(),
       });
