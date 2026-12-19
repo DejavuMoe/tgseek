@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chromium, type Page } from "playwright";
+import { chromium, type Page, type Route } from "playwright";
 import { EN, ZH } from "../web-admin/src/lib/i18n";
 import {
   CHANNEL_NAMES, PERSONA_REPEAT_RULE, ENDED_GOAL_TITLE, ENDED_JOB_TITLE, EPISODE_TITLE, GOAL_TITLE, GROUP_TITLE, JOB_TITLE, KB_PATHS, KB_SOURCE_GROUP, KB_SOURCE_NAME, LEARNING_FACT, LEARNING_PENDING, LESSON_TEXT, LONG_MODEL, MEMBER_ID,
@@ -170,6 +170,21 @@ async function verifyViewport(page: Page, width: number, height: number, browser
     const close = page.locator(".toasts").getByRole("button", { name: zh["common.dismiss"], exact: true });
     for (let round = 0; round < 5 && await close.count() > 0; round++) await close.first().click({ timeout: 2_000 }).catch(() => undefined);
   }
+  /**
+   * A fixture variation without another fixture: the service's own answer to `GET <path>` with something added.
+   * Returns the function that takes the rewriting away again.
+   */
+  async function rewrite<T>(path: string, change: (body: T) => T): Promise<() => Promise<void>> {
+    const matches = (url: URL) => url.pathname === path;
+    const handler = async (route: Route) => {
+      if (route.request().method() !== "GET") return route.continue();
+      const response = await route.fetch();
+      if (!response.ok()) return route.fulfill({ response });
+      await route.fulfill({ response, json: change(await response.json() as T) });
+    };
+    await page.route(matches, handler);
+    return () => page.unroute(matches, handler);
+  }
   async function tab(group: string, label: string | RegExp) {
     await main.getByRole("tablist", { name: group, exact: true }).getByRole("tab", { name: label, exact: typeof label === "string" }).click();
     await checkTabs(group);
@@ -270,6 +285,10 @@ async function verifyViewport(page: Page, width: number, height: number, browser
       await route.fulfill({ json: { bundledDate: "2026-05-01", bundledCount: 2, overlayDate: "2026-06-01", overlayCount: 3, sourceUrl: "" } });
     } else await route.fulfill({ response });
   });
+  // v0.6.22: a running plugin that registered a speech backend may serve the speech slot instead of a model. The
+  // fixture runs none, so the answer names one here; everything else in it is the service's own.
+  const VOICE_PLUGIN = { pluginId: "e2e-voice", providerId: "default", id: "e2e-voice:default", name: "Fixture voice" };
+  const withoutVoicePlugin = await rewrite<Record<string, unknown>>("/api/providers", (body) => ({ ...body, pluginMediaProviders: { tts: [VOICE_PLUGIN], stt: [], image: [] } }));
   await visit(zh["nav.models"]);
   await main.getByRole("button", { name: zh["catalog.refresh"], exact: true }).waitFor();
   for (const key of ["slots.title", "providers.title", "fb.title", "usage.title"] as const) await heading(zh[key]).waitFor();
@@ -297,6 +316,46 @@ async function verifyViewport(page: Page, width: number, height: number, browser
     .locator("tbody tr").filter({ hasText: SPEECH_MODEL });
   await speechRow.getByText(zh["kind.tts"], { exact: true }).waitFor();
   await check("Models slots, catalogs, fallback and usage", 4);
+  // v0.6.22: a table wider than its card fades at its right edge until it is scrolled to the end; one that fits never fades.
+  const tableFade = await slots.evaluate(async (table) => {
+    const scroller = table.closest<HTMLElement>(".table-scroll")!;
+    const fade = () => getComputedStyle(scroller).getPropertyValue("--tabs-fade-end").trim();
+    const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    const result = { scrolls: scroller.scrollWidth > scroller.clientWidth + 1, supported: CSS.supports("animation-timeline: scroll()"), start: fade(), end: "" };
+    scroller.scrollLeft = scroller.scrollWidth;
+    await frame();
+    result.end = fade();
+    scroller.scrollLeft = 0;
+    await frame();
+    return result;
+  });
+  assert.ok(tableFade.supported, "The browser has scroll timelines");
+  if (width < 500) assert.ok(tableFade.scrolls, "The slot table scrolls sideways on a phone");
+  assert.deepEqual([tableFade.start, tableFade.end], tableFade.scrolls ? ["32px", "0px"] : ["0px", "0px"], "A table fades only towards columns that are out of view");
+  // The choice sits in the row of the slot a plugin can serve, and nowhere else: no table is added for it.
+  const speechSlot = slots.getByRole("row").filter({ hasText: zh["slot.tts"] });
+  const voicePick = speechSlot.getByRole("combobox", { name: zh["slots.plugin.pick"].replace("{slot}", zh["slot.tts"]), exact: true });
+  await voicePick.waitFor();
+  assert.equal(await slots.getByRole("combobox").count(), 1, "Only a slot a plugin can serve offers the choice");
+  if (width === 1440) {
+    // One service serves every width: the slot is handed to the plugin and back once.
+    const settingsSaved = () => page.waitForResponse((r) => new URL(r.url()).pathname === "/api/settings" && r.request().method() === "PUT");
+    await voicePick.click();
+    const [chosen] = await Promise.all([settingsSaved(), page.getByRole("option", { name: new RegExp("^" + VOICE_PLUGIN.name) }).click()]);
+    assert.equal(chosen.status(), 200, "Media plugin choice failed: " + await chosen.text());
+    assert.deepEqual((await chosen.json()).settings.mediaPlugins, { tts: VOICE_PLUGIN.pluginId, stt: null, image: null });
+    await speechSlot.getByText(zh["slots.plugin.active"], { exact: true }).waitFor();
+    await closeToasts();
+    await check("Models with a plugin serving the speech slot", 4);
+    const [handedBack] = await Promise.all([
+      settingsSaved(),
+      speechSlot.getByRole("button", { name: zh["slots.plugin.resetNamed"].replace("{slot}", zh["slot.tts"]), exact: true }).click(),
+    ]);
+    assert.deepEqual((await handedBack.json()).settings.mediaPlugins, { tts: null, stt: null, image: null });
+    await speechSlot.getByText(zh["slots.plugin.active"], { exact: true }).waitFor({ state: "detached" });
+    await closeToasts();
+  }
+  await withoutVoicePlugin();
   // DU-91/98: the model drawer shows the stated kind, the price per million characters and the endpoint pasted into the address.
   await speechRow.getByRole("button", { name: zh["common.editNamed"].replace("{name}", SPEECH_MODEL), exact: true }).click();
   const modelDrawer = page.getByRole("dialog", { name: zh["mdrawer.editTitle"], exact: true });
@@ -343,7 +402,26 @@ async function verifyViewport(page: Page, width: number, height: number, browser
 
   await visit(zh["agent.tab.persona"]);
   await heading(zh["persona.title"]).waitFor();
+  // v0.6.22: every layer counts its characters and estimated tokens, and the assembled prompt can be read beside them.
+  const personaCard = main.locator(".persona-card");
+  await personaCard.locator(".persona-total").waitFor();
+  await personaCard.getByRole("button", { name: zh["persona.preview"], exact: true }).click();
+  const personaPreview = personaCard.locator("#persona-preview");
+  await personaPreview.getByText(zh["persona.previewNote"], { exact: true }).waitFor();
+  assert.match(await personaPreview.locator("pre").textContent() ?? "", /^## Identity & style\n/, "The preview is the prompt as the service assembles it");
   await check("Agent / Persona");
+  // An edit shows in the preview at once and keeps the save bar at the bottom of the window; it is discarded, nothing is saved.
+  const identity = personaCard.locator("textarea").first();
+  const identityBefore = await identity.inputValue();
+  await identity.fill(identityBefore + "\n浏览器验证的未保存修改");
+  await personaPreview.getByText(zh["persona.previewLive"], { exact: true }).waitFor();
+  assert.ok((await personaPreview.locator("pre").textContent())?.includes("浏览器验证的未保存修改"), "The preview follows the unsaved edit");
+  assert.equal(await personaCard.locator(".card-footer").evaluate((bar) => getComputedStyle(bar).position), "sticky", "The save bar stays in view while something is unsaved");
+  await check("Agent / Persona with an unsaved edit");
+  await personaCard.getByRole("button", { name: zh["persona.discard"], exact: true }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: zh["persona.discard"], exact: true }).click();
+  await personaPreview.getByText(zh["persona.previewNote"], { exact: true }).waitFor();
+  assert.equal(await identity.inputValue(), identityBefore, "Discarding puts the saved persona back");
   await tab(zh["agent.tabs"], zh["agent.tab.skills"]);
   await visibleText(SKILL_NAME).waitFor();
   // A retired official skill keeps working: a badge, the reason and a delete button, nothing disabled.
@@ -351,10 +429,34 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await retiredSkill.getByText(zh["retired.badge"], { exact: true }).waitFor();
   await retiredSkill.getByText(zh["retired.discontinued"] + zh["retired.keepsWorkingSkill"], { exact: true }).waitFor();
   assert.equal(await retiredSkill.getByRole("switch").first().getAttribute("aria-checked"), "true", "A retired skill stays enabled");
+  // v0.6.22: every row says how often the skill was used.
+  await retiredSkill.locator(".skill-uses").waitFor();
+  assert.equal(await main.locator(".skills-card .list-item").count(), await main.locator(".skills-card .skill-uses").count(), "Every skill row carries its use count");
   await check("Agent / Skills");
+  // v0.6.22: a group the bot left that holds no memory is only clutter in the rail, so it is hidden until asked for.
+  // The fixture has none: the list of conversations is given one here.
+  const LEFT_TITLE = "已经离开的旧群";
+  type ListedChat = { scopeKey: string; chatId: string; chatType: string; title: string; isMember: boolean };
+  const withoutLeftChat = await rewrite<{ chats: ListedChat[] }>("/api/chats", (body) => {
+    const model = body.chats.find((chat) => chat.chatType === "group");
+    if (!model) return body;
+    const chatId = "-100990077";
+    return { ...body, chats: [...body.chats, { ...model, chatId, scopeKey: model.scopeKey.replace(/[^:]+$/, chatId), title: LEFT_TITLE, isMember: false }] };
+  });
   await tab(zh["agent.tabs"], zh["agent.tab.memory"]);
   const group = main.locator(".rail-list").getByRole("button", { name: new RegExp(GROUP_TITLE) });
   await group.waitFor();
+  const leftChat = main.locator(".rail-list").getByRole("button", { name: new RegExp(LEFT_TITLE) });
+  const hideLeft = main.getByRole("checkbox", { name: zh["mem.hideLeft"].replace("{n}", "1"), exact: true });
+  await hideLeft.waitFor();
+  assert.equal(await hideLeft.getAttribute("aria-checked"), "true", "Left conversations without memories are hidden at first");
+  assert.equal(await leftChat.count(), 0, "A left conversation without memories is not listed");
+  await hideLeft.click();
+  await leftChat.waitFor();
+  await check("Agent / Memory rail with left conversations");
+  await hideLeft.click();
+  await leftChat.waitFor({ state: "detached" });
+  await withoutLeftChat();
   await visibleText(MEMORY_FACT).waitFor();
   await visibleText(URL_FACT).waitFor();
   await main.locator(".rail-list").getByRole("button", { name: new RegExp(UNBROKEN_TITLE) }).waitFor();
@@ -576,15 +678,59 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await tab(zh["mem.tabs"], zh["mem.tab.summary"]);
   await visibleText("浏览器验证摘要").waitFor();
   await check("Agent / Group summary");
+  // v0.6.22: the recall test ranks what this conversation holds for a sentence; nothing is saved or counted.
+  await tab(zh["mem.tabs"], zh["mem.tab.recall"]);
+  const recall = main.locator(".recall");
+  await recall.getByRole("searchbox", { name: zh["recall.query"], exact: true }).fill("operating notes review");
+  const [recalled] = await Promise.all([
+    page.waitForResponse((r) => new URL(r.url()).pathname.endsWith("/recall")),
+    recall.getByRole("button", { name: zh["recall.run"], exact: true }).click(),
+  ]);
+  assert.equal(recalled.status(), 200, "Recall test failed: " + await recalled.text());
+  // The same sentence is kept in this group and as a global memory: both match, and the global one says where it is from.
+  const recallHits = recall.locator(".recall-result .list-item").filter({ hasText: MEMORY_FACT });
+  await recallHits.first().waitFor();
+  assert.equal(await recallHits.count(), 2, "The group's memory and the global one match");
+  assert.equal(await recallHits.getByText(zh["recall.global"], { exact: true }).count(), 1, "Only the global memory is marked as global");
+  await check("Agent / Recall test");
+  // Why the bot stayed silent, as plain checks: the channel runs, the bot is in the group, a chat model is set.
+  const diagnosis = main.locator("details.diag");
+  await diagnosis.locator("summary").click();
+  await diagnosis.getByText(zh["diag.channel.running"], { exact: true }).waitFor();
+  await diagnosis.getByText(zh["diag.member.in"], { exact: true }).waitFor();
+  assert.equal(await diagnosis.getByText(zh["diag.model.none"], { exact: true }).count(), 0, "The fixture has a chat model");
+  await diagnosis.getByRole("button", { name: zh["diag.recheck"], exact: true }).scrollIntoViewIfNeeded();
+  await check("Agent / Reply diagnosis");
+  await diagnosis.locator("summary").click();
 
   // Learning: the entries that wait for an owner come first, then the whole ledger, the lessons of each scope and the retired ones.
+  // v0.6.22: what the linked records add to an entry (tools, how they failed, lessons it contradicts). The fixture's
+  // turns ran no tool, so the waiting lesson is given those names here.
+  type LedgerAnswer = { events: Array<{ summary: string; evidence: Record<string, unknown> }> };
+  const withoutEvidence = await rewrite<LedgerAnswer>("/api/learning/events", (body) => ({
+    ...body,
+    events: body.events.map((event) => event.summary !== LEARNING_PENDING ? event : {
+      ...event, evidence: { ...event.evidence, toolNames: ["web_fetch_clean", "kb_search"], errorClasses: ["error", "correction"], conflictsWith: [3, 12], signalCount: 2, confidence: 0.6 },
+    }),
+  }));
   await tab(zh["agent.tabs"], zh["agent.tab.learning"]);
   await heading(zh["lrn.title"]).waitFor();
+  // The modes are one strip under the figures, not a grid of their own.
+  const modes = main.locator(".lrn-head .lrn-strip");
+  await modes.getByText(zh["lrn.modes"], { exact: true }).waitFor();
+  assert.equal(await modes.locator(".lrn-mode").count(), 7, "Every learning mode is in the strip");
   const ledger = main.locator(".lrn-ledger");
   const entries = ledger.locator(".list-item");
   await entries.filter({ hasText: LEARNING_PENDING }).getByRole("button", { name: zh["lrn.approve"], exact: true }).waitFor();
+  const evidence = entries.filter({ hasText: LEARNING_PENDING }).getByRole("group", { name: zh["lrn.ev.details"], exact: true });
+  await evidence.getByText(zh["lrn.ev.conflicts"].replace("{ids}", "#3" + zh["common.listSep"] + "#12"), { exact: true }).waitFor();
+  for (const text of [zh["lrn.ev.class.error"], zh["lrn.ev.class.correction"], "web_fetch_clean", "kb_search", zh["lrn.ev.signals"].replace("{n}", "2"), zh["lrn.ev.confidence"].replace("{p}", "60")]) {
+    await evidence.getByText(text, { exact: true }).waitFor();
+  }
+  await entries.filter({ hasText: LEARNING_PENDING }).locator(".list-meta").getByText(zh["lrn.origin.owner"], { exact: true }).waitFor();
   assert.equal(await entries.count(), await ledger.getByRole("button", { name: zh["lrn.approve"], exact: true }).count(), "The ledger opens on the waiting entries only");
   await check("Agent / Learning, waiting entries");
+  await withoutEvidence();
   await ledger.getByRole("combobox", { name: zh["lrn.filter.status"], exact: true }).click();
   await page.getByRole("option", { name: zh["lrn.filter.allStatus"], exact: true }).click();
   const applied = entries.filter({ hasText: LEARNING_FACT });
@@ -634,14 +780,29 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await check("Agent / Learning settings");
 
   await tab(zh["agent.tabs"], zh["agent.tab.rbac"]);
+  // v0.6.22: the page is four views. Access opens with the matrix; join verification and its question library, the
+  // group rules and the effective permissions each have their own, so the tables are counted where they now are.
+  const rbacViews = main.getByRole("tablist", { name: zh["rbac.parts"], exact: true });
   await tableRows.getByText("alpha:" + MEMBER_ID, { exact: true }).waitFor();
+  assert.equal(await rbacViews.getByRole("tab").count(), 4, "Access, verification, group rules and effective permissions");
+  await check("Agent / RBAC access matrix", 1);
+  await tab(zh["rbac.parts"], zh["rbac.part.verify"]);
   await tableRows.getByText(GROUP_TITLE, { exact: true }).waitFor();
+  assert.equal(await main.locator(".matrix").count(), 0, "The matrix stays on the access view");
   await check("Agent / RBAC and join verification", 2);
   // DU-93: the question library, counts and times per language, never a question.
   const library = main.locator(".card").filter({ hasText: zh["vpool.title"] });
   await library.getByRole("cell", { name: zh["lang.zh"], exact: true }).waitFor();
   await library.getByRole("button", { name: zh["vpool.rotate"], exact: true }).scrollIntoViewIfNeeded();
-  await check("Agent / Join verification question library", 3);
+  await check("Agent / Join verification question library", 2);
+  // Without a group as the scope the rules and the inspector say what to pick.
+  await tab(zh["rbac.parts"], zh["rbac.part.rules"]);
+  await visibleText(zh["rbac.rulesPick"]).waitFor();
+  await tab(zh["rbac.parts"], zh["rbac.part.effective"]);
+  await visibleText(zh["eff.pickChat"]).waitFor();
+  await check("Agent / Effective permissions without a conversation");
+  await tab(zh["rbac.parts"], zh["rbac.part.access"]);
+  await tableRows.getByText("alpha:" + MEMBER_ID, { exact: true }).waitFor();
   await main.locator("summary").filter({ hasText: zh["rbac.includes"] }).click();
   await main.locator("details").getByText(/mod_restrict/).first().waitFor();
   const userRule = main.locator(".matrix tbody tr").filter({ hasText: "alpha:" + MEMBER_ID });
@@ -668,7 +829,7 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await main.getByRole("combobox", { name: zh["rbac.scope"], exact: true }).click();
   await page.getByRole("option", { name: new RegExp(GROUP_TITLE) }).click();
   await main.getByRole("switch", { name: zh["conv.selfKick"] }).waitFor();
-  await check("Group self-service next to the access matrix", 2);
+  await check("Group self-service next to the access matrix", 1);
   const review = main.getByRole("combobox", { name: zh["ver.spam"], exact: true });
   if (width === 1440) {
     await review.click();
@@ -680,7 +841,24 @@ async function verifyViewport(page: Page, width: number, height: number, browser
     await closeToasts();
   }
   await review.getByText(zh["ver.spam.log"], { exact: true }).waitFor();
-  // DU-92: the group's rules and their log sit under the self-service settings.
+  // The member's limited moderation grant, saved above for every conversation, as it comes out in this group.
+  await tab(zh["rbac.parts"], zh["rbac.part.effective"]);
+  await heading(zh["eff.title"]).waitFor();
+  await main.getByLabel(zh["rbac.userId"], { exact: true }).fill(MEMBER_ID);
+  const [inspected] = await Promise.all([
+    page.waitForResponse((r) => new URL(r.url()).pathname.endsWith("/effective-permissions")),
+    main.getByRole("button", { name: zh["eff.check"], exact: true }).click(),
+  ]);
+  assert.equal(inspected.status(), 200, "Effective permissions failed: " + await inspected.text());
+  const effective = await inspected.json() as { userId: string; isOwner: boolean; capabilities: string[]; modLimited: boolean; modTools: string[]; modBounds: { maxMuteSec: number | null } };
+  assert.deepEqual([effective.userId, effective.isOwner, effective.modLimited, effective.modTools, effective.modBounds.maxMuteSec], [MEMBER_ID, false, true, ["mod_restrict"], 120]);
+  const inspector = main.locator(".eff-result");
+  await inspector.getByText(zh["eff.mod.limited"], { exact: true }).waitFor();
+  await inspector.getByText("mod_restrict", { exact: true }).waitFor();
+  await inspector.scrollIntoViewIfNeeded();
+  await check("Agent / Effective permissions");
+  // DU-92: the group's rules and their log have a view of their own.
+  await tab(zh["rbac.parts"], zh["rbac.part.rules"]);
   const rulesCard = main.locator(".card").filter({ hasText: zh["rules.desc"] });
   await rulesCard.getByRole("switch", { name: zh["rules.flood"], exact: true }).scrollIntoViewIfNeeded();
   await check("Group rules");
@@ -703,6 +881,7 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await check("Group rules switched on");
   await main.locator(".card").filter({ hasText: zh["rules.logDesc"] }).scrollIntoViewIfNeeded();
   await check("Group rule log");
+  await tab(zh["rbac.parts"], zh["rbac.part.access"]);
   const everyone = main.locator(".matrix tbody tr").nth(1).getByRole("checkbox").nth(1);
   await everyone.click();
   await modDrawer.getByRole("button", { name: zh["common.save"], exact: true }).click();
@@ -717,6 +896,18 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   // One retired skill and one retired plugin are installed.
   await main.locator(".retired-banner").getByText(zh["retired.banner"].replace("{n}", "2"), { exact: true }).waitFor();
   await check("Extensions / Marketplace");
+  // v0.6.22: a newer version in the marketplace index shows in the plugin's drawer too. Every source is off in the
+  // fixture, so the index is given one entry for the installed plugin here.
+  type Catalog = { sources: Array<{ id: string; name: string }>; items: Array<Record<string, unknown>> };
+  const withoutNewerVersion = await rewrite<Catalog>("/api/marketplace", (body) => ({
+    ...body,
+    items: [...body.items, {
+      sourceId: body.sources[0]?.id ?? "official", schemaVersion: 2, kind: "plugin", id: RETIRED_PLUGIN_ID, name: "Plugin " + RETIRED_PLUGIN_ID, description: "",
+      version: "9.9.9", minCoreVersion: "0.6.0", risk: "safe", category: "utility", author: "tgseek",
+      permissions: { channel: [], tools: [], storage: [], network: [], secrets: [], automation: [] },
+      installedVersion: "1.0.0", updateAvailable: true, compatible: true, installable: true, manifestUrl: "", sha256: "", bundleUrl: "", bundleSha256: "",
+    }],
+  }));
   await tab(zh["ext.tabs"], zh["ext.tab.installed"]);
   await visibleText("Plugin e2e-chan").waitFor();
   // The manifest's Chinese description replaces the English one in a Chinese console (DU-103).
@@ -738,6 +929,9 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await runtimeDrawer.getByText(zh["prt.where.everywhere"], { exact: true }).waitFor();
   const scopeRow = runtimeDrawer.locator(".prt-row").filter({ hasText: GROUP_TITLE });
   await scopeRow.getByRole("button", { name: zh["prt.where.reset"], exact: true }).waitFor();
+  await runtimeDrawer.getByText(zh["prt.update"].replace("{version}", "9.9.9"), { exact: true }).waitFor();
+  // It is switched off: the figures of a running plugin are left out.
+  assert.equal(await runtimeDrawer.getByText(zh["prt.run.title"], { exact: true }).count(), 0, "A stopped plugin shows no runtime figures");
   await check("Plugin runtime drawer");
   if (width === 1440) {
     // The switch is saved at once: off, then on again.
@@ -752,6 +946,17 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   }
   await runtimeDrawer.getByRole("button", { name: zh["common.done"], exact: true }).click();
   await runtimeDrawer.waitFor({ state: "detached" });
+  await withoutNewerVersion();
+  // The running channel driver: how often it was mounted and what it adds; it has nothing to switch per conversation.
+  await main.locator(".setting").filter({ hasText: "Plugin e2e-chan" }).getByRole("button", { name: zh["inst.details"], exact: true }).click();
+  const driverDrawer = page.getByRole("dialog", { name: zh["prt.title"].replace("{name}", "Plugin e2e-chan"), exact: true });
+  for (const key of ["prt.run.title", "prt.run.generation", "prt.run.mounted", "prt.run.adds", "prt.where.channelOnly"] as const) await driverDrawer.getByText(zh[key], { exact: true }).waitFor();
+  await driverDrawer.getByText(zh["prt.run.channels"].replace("{n}", "1")).waitFor();
+  assert.equal(await driverDrawer.getByText(zh["prt.where.title"], { exact: true }).count(), 0, "A channel driver has no conversation switches");
+  assert.equal(await driverDrawer.getByText(zh["prt.update"].replace("{version}", "9.9.9"), { exact: true }).count(), 0, "No newer version is offered for it");
+  await check("Channel driver runtime drawer");
+  await driverDrawer.getByRole("button", { name: zh["common.done"], exact: true }).click();
+  await driverDrawer.waitFor({ state: "detached" });
 
   // Development mode: switching it on asks first, puts a banner on every page and shows a new token once.
   const devSwitch = main.getByRole("switch", { name: zh["pdev.switch"], exact: true });
@@ -1001,6 +1206,13 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await page.keyboard.down("Space");
   await visibleText(zh["snap.empty"]).waitFor();
   await page.keyboard.up("Space");
+  // v0.6.22 (R4): a link that names a view opens it while the page is already open.
+  const sandboxViews = main.getByRole("tablist", { name: zh["sbw.parts"], exact: true });
+  await page.evaluate(() => { location.hash = "#/system/sandbox?part=toolbox"; });
+  await sandboxViews.getByRole("tab", { name: zh["sbw.part.toolbox"], exact: true, selected: true }).waitFor();
+  await heading(zh["tbx.title"]).waitFor();
+  await page.evaluate(() => { location.hash = "#/system/sandbox?part=snapshots"; });
+  await sandboxViews.getByRole("tab", { name: zh["sbw.part.snapshots"], exact: true, selected: true }).waitFor();
   // A tab row wider than the screen fades on the side that has more tabs, and only there.
   if (width < 500) {
     const fade = await main.locator(".tabs").first().evaluate((row) => {
@@ -1103,6 +1315,46 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await terminal.locator(".term-toggle").click();
   await terminal.locator(".term-line").first().waitFor();
   await check("Log terminal");
+  // v0.6.22: the filters fold behind one button on a narrow screen; the panel has three heights, set by a class.
+  const tools = terminal.locator("#term-tools");
+  const more = terminal.getByRole("button", { name: zh["term.tools"], exact: true });
+  if (narrow) {
+    assert.ok(await tools.isHidden(), "The log filters are folded on a narrow screen");
+    await more.click();
+    await tools.waitFor({ state: "visible" });
+    assert.equal(await more.getAttribute("aria-expanded"), "true", "The button reports the open filters");
+    await check("Log terminal with its filters open");
+  } else {
+    assert.ok(await more.isHidden(), "A wide screen shows the filters without a button");
+    assert.ok(await tools.isVisible(), "A wide screen shows the filters");
+  }
+  const heightOf = () => terminal.evaluate((panel) => Math.round(panel.getBoundingClientRect().height));
+  const sizeButton = terminal.locator(".term-size");
+  const standard = await heightOf();
+  assert.deepEqual(await terminal.evaluate((panel) => [panel.classList.contains("sm"), panel.classList.contains("lg"), panel.hasAttribute("style")]), [false, false, false], "The standard height is the plain panel");
+  await sizeButton.click();
+  await page.waitForFunction(() => document.querySelector("section.terminal")?.classList.contains("lg"));
+  const tall = await heightOf();
+  await check("Log terminal, tall");
+  await sizeButton.click();
+  await page.waitForFunction(() => document.querySelector("section.terminal")?.classList.contains("sm"));
+  const compact = await heightOf();
+  await check("Log terminal, compact");
+  assert.ok(compact < standard && standard < tall, "Three heights: " + JSON.stringify({ compact, standard, tall }));
+  await sizeButton.click();
+  await page.waitForFunction(() => !document.querySelector("section.terminal")?.matches(".sm, .lg"));
+  assert.equal(await heightOf(), standard, "The third press is the standard height again");
+  // A `key=value` token of a line becomes the search.
+  const search = terminal.getByRole("searchbox", { name: zh["term.search"], exact: true });
+  const fieldToken = terminal.locator(".term-kv").first();
+  if (await fieldToken.count() > 0) {
+    const pair = (await fieldToken.textContent() ?? "").trim();
+    await fieldToken.click();
+    assert.equal(await search.inputValue(), pair.slice(0, 120), "The token is the search");
+    assert.ok(await terminal.locator(".term-line").count() >= 1, "The line the token came from still matches");
+    await check("Log terminal filtered by a field");
+    await search.fill("");
+  }
   await terminal.locator(".term-toggle").click();
   await terminal.locator(".term-body").waitFor({ state: "detached" });
 

@@ -138,6 +138,8 @@ export interface Slot {
 export interface ProvidersResponse {
   providers: Provider[]; slots: Slot[];
   serving?: Partial<Record<TextSlotName, SlotName | null>>;
+  /** Running plugins that registered a speech, transcription or image backend (v0.6.22); absent on an older service. */
+  pluginMediaProviders?: PluginMediaProviders;
 }
 export interface Preset {
   id: string; name: string; protocol: Protocol; baseUrl: string;
@@ -298,6 +300,8 @@ export interface RuntimeSettingsValues {
   sandboxCodeMaxProcs?: number; sandboxCodeMaxCpuSec?: number; sandboxCodeMaxMemMiB?: number;
   /** Member workspace quotas (v0.6.21): disk in MiB, and commands per member within any 60 seconds. */
   sandboxCodeDiskMiB?: number; sandboxCodeExecPerMin?: number;
+  /** The plugin that serves a media slot instead of its model; null leaves the slot to the model. */
+  mediaPlugins?: Record<"tts" | "stt" | "image", string | null>;
   /** How agent-written skill changes land: at once (`auto`), as drafts the owner approves (`confirm`), or never (`off`). */
   learningMode: LearningMode;
   /** Compatibility flag: true whenever `factLearningMode` is not `off`. The console no longer sends it. */
@@ -1156,6 +1160,8 @@ export interface SkillFileInfo { path: string; bytes: number }
 export interface SkillView {
   id: string; name: string; description: string; triggers: string[]; scopes: string[];
   enabled: boolean; sourceUrl: string | null; bytes: number; updatedAt: number;
+  /** How often the skill was read for a turn, and when last (absent on a service before v0.6.22). */
+  useCount?: number; lastUsedAt?: number | null;
   /** Script files the skill carries (read-only in the sandbox). */
   scripts: SkillFileInfo[];
   /** An official skill pack the marketplace dropped. */
@@ -1205,3 +1211,54 @@ export interface BackgroundTask {
   status: BackgroundTaskStatus; steps: string[];
   startedAt: number | null; finishedAt: number | null; resultSummary: string | null; error: string | null;
 }
+
+// ---- Console workbench (v0.6.22) ----
+
+/** Why a conversation may stay silent (`GET /api/chats/<scopeKey>/diagnose`): states and counts, never a keyword or a message. */
+export interface ChatDiagnosis {
+  scopeKey: string; chatType: Chat["chatType"];
+  /** The bot left the group or channel, or was removed. */
+  left: boolean;
+  /** Who may talk in a group; null for a direct chat and a channel. */
+  accessMode: ChatAccess | null;
+  wakeMode: "strict" | "followup"; wakeKeywordsCount: number;
+  /** `missing`: the channel instance was deleted. */
+  channelState: ChannelState | "missing"; channelRunning: boolean;
+  /** `provider/model` that answers here; null when no chat model is assigned. */
+  chatModel: string | null; chatModelOverride?: boolean; chatModelCooling: boolean;
+  budgetBlocked: boolean; groupRulesEnabled: boolean; lastInboundAt: number;
+}
+
+/** Where a capability comes from: being an owner, a rule for group admins, a rule of the person's own, or the rule for everyone. */
+export interface PermissionSource {
+  kind: "owner" | "chat_admin" | "acl" | "everyone";
+  /** `global` or the conversation the rule belongs to; absent for an owner. */
+  scopeKey?: string; capabilities?: string[];
+  /** The rule limits a capability to some tools or bounds. */
+  limited?: boolean;
+}
+
+/** What one person may do in one conversation (`GET /api/chats/<scopeKey>/effective-permissions?userId=`). */
+export interface EffectivePermissions {
+  scopeKey: string; userId: string; isOwner: boolean;
+  /** Null: the platform did not say whether this person administers the group. */
+  isAdmin: boolean | null; verified: boolean;
+  capabilities: string[];
+  modLimited: boolean; modTools: string[];
+  /** Null: no bound. */
+  modBounds: { maxMuteSec: number | null; deleteWindowMin: number | null };
+  selfService: { available: boolean; muteMaxSec: number; kick: boolean; deleteMaxMin: number; remind: boolean };
+  sourceSummary: PermissionSource[];
+}
+
+/** One memory a question brought back (`GET /api/chats/<scopeKey>/recall?q=`), best first. */
+export interface RecallHit {
+  id: number; scopeKey: string; fact: string; category: string; pinned: boolean; targetUserId: string | null;
+  confidence: number; useCount: number; score: number; lexical: boolean;
+}
+export interface RecallResult { scopeKey: string; query: string; mode: "lexical"; hits: RecallHit[] }
+
+/** A speech, transcription or image backend a running plugin offers (`GET /api/providers`). */
+export interface PluginMediaProvider { pluginId: string; providerId: string; id: string; name: string; voices?: string[] }
+export type PluginMediaKind = "tts" | "stt" | "image";
+export type PluginMediaProviders = Record<PluginMediaKind, PluginMediaProvider[]>;

@@ -8,7 +8,7 @@
   import Switch from "../../components/Switch.svelte";
   import { api, enc, errorText } from "../../lib/api";
   import { dataOf, errorOf, fail, idle, loading, settle, type AsyncState } from "../../lib/async-state";
-  import { codeList, datetimeFull, list, relative, sentences, size } from "../../lib/format";
+  import { codeList, count, datetimeFull, list, relative, sentences, size } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import { none, open, type Overlay } from "../../lib/overlay";
   import { latest } from "../../lib/request-guard";
@@ -56,6 +56,9 @@
   }
   void load();
   const closeDrawer = () => (drawer = none);
+
+  /** Skills a pending draft would change: the row says so, the draft itself is in the list above. */
+  const drafted = $derived(new Set(drafts.map((draft) => draft.skillId)));
 
   const scopeNames = (scopes: string[]) => list(scopes.map((scope) => skillScopeName(scope, chats)));
 
@@ -157,6 +160,7 @@
               <span class="cell-title">
                 <span class="break-anywhere">{skill.name}</span><Badge mono outline>{skill.id}</Badge>
                 {#if !skill.enabled}<Badge>{t("common.disabled")}</Badge>{/if}
+                {#if drafted.has(skill.id)}<Badge tone="accent" dot title={t("skills.draftPendingHint")}>{t("skills.draftPending")}</Badge>{/if}
                 {#if skill.retired}<Badge tone="warn" title={retirementText(skill.retired)}>{t("retired.badge")}</Badge>{/if}
               </span>
               <span class="list-text fg-2 clamp-3" title={skill.description}>{skill.description}</span>
@@ -170,6 +174,11 @@
                 <span>{t("skills.scopesIn", { list: scopeNames(skill.scopes) })}</span>
                 {#if skill.triggers.length}<span>{t("skills.triggersList", { list: codeList(skill.triggers) })}</span>{/if}
                 {#if skill.scripts?.length}<span class="mono break-anywhere">{t("skills.scriptsList", { list: codeList(skill.scripts.map((f) => f.path)) })}</span>{/if}
+                {#if skill.useCount !== undefined}
+                  <span class="tnum skill-uses" title={skill.lastUsedAt ? t("skills.lastUsed", { when: datetimeFull(skill.lastUsedAt) }) : undefined}>
+                    {skill.useCount > 0 ? t("skills.uses", { n: count(skill.useCount) }) : t("skills.unused")}
+                  </span>
+                {/if}
                 <span class="tnum">{size(skill.bytes)}</span>
                 {#if skill.sourceUrl}<span class="line-clip mono" title={skill.sourceUrl}><span>{t("skills.sourceUrl", { url: skill.sourceUrl })}</span></span>{/if}
               </span>

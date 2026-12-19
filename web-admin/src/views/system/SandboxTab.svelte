@@ -18,7 +18,7 @@
   import { createPoller } from "../../lib/poller";
   import { latest } from "../../lib/request-guard";
   import type { RuntimeSettingsValues, SandboxEnvironment, SandboxJob, SandboxMode, ToolboxSnapshot } from "../../lib/types";
-  import { confirmAction, documentVisibility, hashParams, markUnsaved, toast } from "../../lib/ui.svelte";
+  import { confirmAction, documentVisibility, markUnsaved, route, toast } from "../../lib/ui.svelte";
   import SandboxActivityPanel from "./SandboxActivityPanel.svelte";
   import SandboxFilesPanel from "./SandboxFilesPanel.svelte";
   import SnapshotsPanel from "./SnapshotsPanel.svelte";
@@ -31,9 +31,16 @@
   type Settings = RuntimeSettingsValues;
   type Part = "config" | "activity" | "files" | "toolbox" | "snapshots";
   const PARTS: Part[] = ["config", "activity", "files", "toolbox", "snapshots"];
-  // `#/system/sandbox?part=activity` opens that view.
-  const asked = hashParams().get("part") ?? "";
-  let part = $state<Part>((PARTS as string[]).includes(asked) ? (asked as Part) : "config");
+  // `#/system/sandbox?part=activity` opens that view: when the page opens, and when a link is followed while it is open.
+  function askedPart(query: string): Part | null {
+    const asked = new URLSearchParams(query).get("part") ?? "";
+    return (PARTS as string[]).includes(asked) ? (asked as Part) : null;
+  }
+  let part = $state<Part>(askedPart(route.query) ?? "config");
+  $effect(() => {
+    const asked = askedPart(route.query);
+    if (asked) untrack(() => { part = asked; });
+  });
 
   let toolboxRevision = $state(0);
   let workspaceRevision = $state(0);
@@ -181,11 +188,13 @@
   const patch = $derived<Partial<Settings>>(saved && sandbox ? changed(sandboxSettings(sandbox), sandboxSettings(sandboxOf(saved))) : {});
   const dirty = $derived(Object.keys(patch).length > 0);
   const envError = $derived(sandbox ? parseEnv(sandbox.env).error : "");
+  // A line that cannot be read is in no patch, yet it is an edit: it can be reverted and is asked about before leaving.
+  const touched = $derived(dirty || (!!saved && !!sandbox && sandbox.env !== sandboxOf(saved).env));
   const invalid = $derived(Boolean(envError) || Boolean(toolboxCapError) || (Object.keys(SBX_LIMITS) as SandboxLimitKey[]).some((key) => limitError(key)));
 
   // The draft lives here, not in the settings view: it survives a look at the records or the files.
   $effect(() => {
-    markUnsaved("system-sandbox", dirty);
+    markUnsaved("system-sandbox", touched);
     return () => markUnsaved("system-sandbox", false);
   });
 
@@ -329,27 +338,32 @@
 
 <div class="tab-subtabs sbw-parts">
   <Tabs pills label={t("sbw.parts")} value={part} onchange={(next) => (part = next)} options={[
-    { value: "config", label: t("sbw.part.config"), title: dirty ? t("sbw.unsaved") : undefined },
+    { value: "config", label: t("sbw.part.config"), title: touched ? t("sbw.unsaved") : undefined },
     { value: "activity", label: t("sbw.part.activity"), count: runningJobs.length > 0 ? runningJobs.length : undefined },
     { value: "files", label: t("sbw.part.files") },
     { value: "toolbox", label: t("sbw.part.toolbox") },
     { value: "snapshots", label: t("sbw.part.snapshots") },
   ]} />
-  {#if dirty && part !== "config"}<Badge tone="warn" dot>{t("sbw.unsaved")}</Badge>{/if}
+  {#if touched && part !== "config"}<Badge tone="warn" dot>{t("sbw.unsaved")}</Badge>{/if}
 </div>
+
+<!-- The settings are what every view but the records and the files waits for: a failed load says so, with a retry. -->
+{#snippet settingsPending()}
+  {#if loadError}
+    <div class="card">
+      <Empty icon="alert" title={t("common.loadFailed")} hint={loadError}>
+        {#snippet action()}<button class="btn" type="button" disabled={loading} onclick={() => void load()}><Icon name="refresh" size={14} />{t("common.retry")}</button>{/snippet}
+      </Empty>
+    </div>
+  {:else}
+    <div class="card card-body"><div class="skeleton"><span></span><span></span></div></div>
+  {/if}
+{/snippet}
 
 <div class="tab-panel">
   {#if part === "config"}
     {#if !saved || !sandbox}
-      {#if loadError}
-        <div class="card">
-          <Empty icon="alert" title={t("common.loadFailed")} hint={loadError}>
-            {#snippet action()}<button class="btn" type="button" disabled={loading} onclick={() => void load()}><Icon name="refresh" size={14} />{t("common.retry")}</button>{/snippet}
-          </Empty>
-        </div>
-      {:else}
-        <div class="card card-body"><div class="skeleton"><span></span><span></span></div></div>
-      {/if}
+      {@render settingsPending()}
     {:else}
       <Notice tone="warn"><span><strong>{t("sbx.warnTitle")}</strong> {t("sbx.warnBody")}</span></Notice>
       {#if environment.status === "error"}
@@ -365,7 +379,7 @@
         </Notice>
       {/if}
       {#if error}<Notice tone="danger">{error}</Notice>{/if}
-      <form class="card" class:changed={dirty} onsubmit={save}>
+      <form class="card" class:changed={touched} onsubmit={save}>
         <div class="card-body form">
           <span class="form-section-title">{t("sbx.ownerTitle")}</span>
           <div class="form-grid">
@@ -427,9 +441,9 @@
           </Setting>
         </div>
         <div class="card-footer">
-          {#if dirty}<span class="warn-fg">{t("sbw.unsaved")}</span>{/if}
+          {#if touched}<span class="warn-fg">{t("sbw.unsaved")}</span>{/if}
           <span class="grow"></span>
-          <button class="btn" type="button" disabled={busy || !dirty} onclick={() => { if (saved) sandbox = sandboxOf(saved); }}>{t("common.revert")}</button>
+          <button class="btn" type="button" disabled={busy || !touched} onclick={() => { if (saved) sandbox = sandboxOf(saved); }}>{t("common.revert")}</button>
           <button class="btn primary" type="submit" disabled={busy || !dirty || invalid}>{busy ? t("common.saving") : t("sbx.save")}</button>
         </div>
       </form>
@@ -440,7 +454,7 @@
   {:else if part === "files"}
     {#key workspaceRevision}<SandboxFilesPanel />{/key}
   {:else if !saved}
-    <div class="card card-body"><div class="skeleton"><span></span><span></span></div></div>
+    {@render settingsPending()}
   {:else if !toolboxOn}
     <div class="card">
       <Empty icon="terminal" title={t("sbw.offTitle")} hint={t("sbw.offHint")}>

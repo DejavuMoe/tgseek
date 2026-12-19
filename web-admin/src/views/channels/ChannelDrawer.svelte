@@ -19,6 +19,7 @@
   import type { ChannelInstance, DriverInfo, ProxyMode, Secret } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
   import { channelError, PROXY_MODES, proxyModeLabel, RESERVED_INSTANCE_IDS } from "../labels";
+  import { channelFieldLabel } from "./fields";
   import { reportStart } from "./report";
 
   let { instance, channels, drivers, platform: initialPlatform = "", secrets, vaultConfigured, secretsError = "", onretrysecrets, onclose, onsaved }: {
@@ -270,7 +271,7 @@
             </Notice>
           {:else}
             {#each secretFields as field (field.key)}
-              <SecretBinder label={field.key} hint={field.description} {secrets} {consumer} configured={vaultConfigured}
+              <SecretBinder label={channelFieldLabel(field.key) ?? field.label} hint={field.description} {secrets} {consumer} configured={vaultConfigured}
                 suggestedKind={suggestKind(field)} allowedKinds={driver?.secretKinds ?? []} required={field.required}
                 bind:name={() => secretName(field.key), (next) => setSecretName(field.key, next)}
                 bind:draft={() => drafts[field.key] ?? null, (next) => (drafts[field.key] = next)} />
@@ -280,7 +281,8 @@
       {/if}
       <div class="form-section">
         <h3 class="form-section-title">{t("chan.f.config")}</h3>
-        <ConfigEditor {schema} bind:value={config} bind:valid={configValid} exclude={secretFields.map((field) => field.key)} label={t("chan.f.config")} />
+        <ConfigEditor {schema} bind:value={config} bind:valid={configValid} exclude={secretFields.map((field) => field.key)} label={t("chan.f.config")}
+          labelFor={channelFieldLabel} />
       </div>
     {/if}
 
