@@ -33,6 +33,7 @@ export function purgeDepartedChat(db: Db, scopeKey: string, options: ChatPurgeOp
       jobs: removedJobs.length,
       chatRemoved: false,
     };
+    if (options.history || options.removeChat) db.query("DELETE FROM spam_review_messages WHERE scope_key = ?").run(scopeKey);
     // The cursors of its lanes point into the transcript that was just deleted.
     if (options.history) db.query("DELETE FROM episode_cursors WHERE scope_key = ?").run(scopeKey);
     // What the turns' outcomes and traces describe is gone with the transcript.

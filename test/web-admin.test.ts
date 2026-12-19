@@ -1544,14 +1544,20 @@ describe("join verification API", () => {
     const listed = (await (await browser.call("chats")).json()) as { chats: Array<{ scopeKey: string; verifyEnabled: boolean; verifyTimeoutSec: number }> };
     expect(listed.chats.find((chat) => chat.scopeKey === scope)).toMatchObject({ verifyEnabled: true, verifyTimeoutSec: 120 });
     const saved = await browser.call(route, "PUT", { enabled: false });
-    expect(await saved.json()).toEqual({ scopeKey: scope, verifyEnabled: false, verifyTimeoutSec: 120, profileCheckEnabled: false });
-    expect(await (await browser.call(route, "PUT", { timeoutSec: 45 })).json()).toEqual({ scopeKey: scope, verifyEnabled: false, verifyTimeoutSec: 45, profileCheckEnabled: false });
-    expect(await (await browser.call(route, "PUT", { profileCheckEnabled: true })).json()).toEqual({ scopeKey: scope, verifyEnabled: false, verifyTimeoutSec: 45, profileCheckEnabled: true });
-    expect(await (await browser.call(route)).json()).toEqual({ scopeKey: scope, verifyEnabled: false, verifyTimeoutSec: 45, profileCheckEnabled: true });
+    expect(await saved.json()).toEqual({ scopeKey: scope, verifyEnabled: false, verifyTimeoutSec: 120, profileCheckEnabled: false, spamReview: "off" });
+    expect(await (await browser.call(route, "PUT", { timeoutSec: 45 })).json()).toEqual({ scopeKey: scope, verifyEnabled: false, verifyTimeoutSec: 45, profileCheckEnabled: false, spamReview: "off" });
+    expect(await (await browser.call(route, "PUT", { profileCheckEnabled: true })).json()).toEqual({ scopeKey: scope, verifyEnabled: false, verifyTimeoutSec: 45, profileCheckEnabled: true, spamReview: "off" });
+    expect(await (await browser.call(route)).json()).toEqual({ scopeKey: scope, verifyEnabled: false, verifyTimeoutSec: 45, profileCheckEnabled: true, spamReview: "off" });
     expect((await browser.call(route, "PUT", { timeoutSec: 5 })).status).toBe(400);
+    expect((await browser.call(route, "PUT", { spamReview: "auto" })).status).toBe(400);
+    expect((await browser.call(route.replace("%3Achat%3A", "%3Adm%3A"), "PUT", { spamReview: "ban" })).status).toBe(400);
     expect((await browser.call("chats/global/verification", "PUT", { enabled: true })).status).toBe(400);
     expect((await browser.call(`chats/${encodeURIComponent(groupScope("-999"))}/verification`, "PUT", { enabled: true })).status).toBe(404);
-    expect(repos.settings.getChat(scope)).toMatchObject({ verifyEnabled: false, verifyTimeoutSec: 45, profileCheckEnabled: true });
+    expect(repos.settings.getChat(scope)).toMatchObject({ verifyEnabled: false, verifyTimeoutSec: 45, profileCheckEnabled: true, spamReview: "off" });
+    for (const spamReview of ["log", "delete", "ban", "off"] as const) {
+      expect(await (await browser.call(route, "PUT", { spamReview })).json()).toMatchObject({ spamReview, profileCheckEnabled: true });
+      expect(repos.settings.getChat(scope)?.spamReview).toBe(spamReview);
+    }
   });
 });
 

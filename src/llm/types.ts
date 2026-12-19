@@ -197,6 +197,8 @@ export interface LlmGenerateResult {
   fallback?: boolean;
   /** The request carried tools and the answering model takes none: they were left out (DU-113). */
   toolsDropped?: boolean;
+  /** The answering model could not see the submitted images. */
+  imagesDropped?: boolean;
 }
 
 /** Everything an adapter needs for one request, resolved from a slot (or an ad-hoc probe). */

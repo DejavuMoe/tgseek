@@ -669,6 +669,17 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await page.getByRole("option", { name: new RegExp(GROUP_TITLE) }).click();
   await main.getByRole("switch", { name: zh["conv.selfKick"] }).waitFor();
   await check("Group self-service next to the access matrix", 2);
+  const review = main.getByRole("combobox", { name: zh["ver.spam"], exact: true });
+  if (width === 1440) {
+    await review.click();
+    const [savedReview] = await Promise.all([
+      page.waitForResponse((r) => new URL(r.url()).pathname.endsWith("/verification") && r.request().method() === "PUT"),
+      page.getByRole("option", { name: zh["ver.spam.log"], exact: true }).click(),
+    ]);
+    assert.equal((await savedReview.json()).spamReview, "log");
+    await closeToasts();
+  }
+  await review.getByText(zh["ver.spam.log"], { exact: true }).waitFor();
   // DU-92: the group's rules and their log sit under the self-service settings.
   const rulesCard = main.locator(".card").filter({ hasText: zh["rules.desc"] });
   await rulesCard.getByRole("switch", { name: zh["rules.flood"], exact: true }).scrollIntoViewIfNeeded();
