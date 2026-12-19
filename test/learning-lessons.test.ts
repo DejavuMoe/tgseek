@@ -247,8 +247,9 @@ describe("lessons: propose", () => {
     expect(lessonOf(lessons.propose(cand("Group pull requests by area", { about: "skill", subject: "release-notes" }), ctx()))).toMatchObject({ kind: "skill", scopeKey: "global" });
     expect(lessons.propose(cand("Quote dates in ISO format"), ctx({ origin: "autonomous", scopeKey: OWNER_DM, userId: OWNER_ID }))).toEqual({ status: "refused", reason: "no-reach" });
     expect(lessons.propose(cand("Quote dates in ISO format", { about: "conversation" }), ctx({ ...OWNER, scopeKey: "global" }))).toEqual({ status: "refused", reason: "no-reach" });
-    // A member's "general" lesson stays about that member, there.
-    expect(lessonOf(lessons.propose(cand("Answer in English", { about: "general" }), ctx(MEMBER)))).toMatchObject({ kind: "member", scopeKey: GROUP_SCOPE, subject: "7", origin: "member" });
+    // A member's non-speaker label is dropped; speaker lessons stay about that member there.
+    expect(lessons.propose(cand("Answer in English", { about: "general" }), ctx(MEMBER))).toEqual({ status: "refused", reason: "no-reach" });
+    expect(lessonOf(lessons.propose(cand("Answer in English", { about: "speaker" }), ctx(MEMBER)))).toMatchObject({ kind: "member", scopeKey: GROUP_SCOPE, subject: "7", origin: "member" });
   });
 
   test("screening refusals pass through; nothing is stored or recorded", () => {
@@ -262,16 +263,24 @@ describe("lessons: propose", () => {
 
   test("at a reach's cap the least useful lesson is retired (not deleted) and recorded; undo restores it", () => {
     const { lessons, repos, ledger } = setup();
-    const words = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliett", "kilo"];
-    const stored = words.slice(0, 10).map((w, i) =>
-      lessonOf(lessons.propose(cand(`Fetch ${w} pages slowly`, { about: "tool", subject: "web_fetch", basis: i === 3 ? "outcome" : "correction" }), ctx())));
-    expect(repos.lessons.count({ kind: "tool", scopeKey: "global", subject: "web_fetch" })).toBe(10);
-    const eleventh = lessons.propose(cand("Fetch kilo pages slowly", { about: "tool", subject: "web_fetch" }), ctx());
-    expect(eleventh.status).toBe("added");
+    const topics = [
+      "Parse JSON APIs strictly", "Retry DNS timeouts twice", "Respect robots directives carefully",
+      "Decode GBK bodies explicitly", "Strip tracking query parameters", "Avoid downloading binary archives",
+      "Check content length headers", "Cache immutable release pages", "Handle redirect loops gracefully",
+      "Validate TLS certificate chains", "Limit concurrent host connections", "Preserve canonical link targets",
+      "Extract main article paragraphs", "Skip login wall interstitials", "Normalize trailing slashes first",
+      "Inspect status codes before parsing", "Convert relative image sources", "Prefer plain markdown feeds",
+      "Verify JSON MIME responses", "Truncate oversized HTML tables", "Follow pagination links carefully",
+    ];
+    const stored = topics.slice(0, 20).map((text, i) =>
+      lessonOf(lessons.propose(cand(text, { about: "tool", subject: "web_fetch", basis: i === 3 ? "outcome" : "correction" }), ctx())));
+    expect(repos.lessons.count({ kind: "tool", scopeKey: "global", subject: "web_fetch" })).toBe(20);
+    const extra = lessons.propose(cand(topics[20]!, { about: "tool", subject: "web_fetch" }), ctx());
+    expect(extra.status).toBe("added");
     const victim = stored[3]!;
     expect(repos.lessons.get(victim.id)).toBeNull();
     expect(repos.lessons.getAny(victim.id)).toMatchObject({ retiredReason: "evicted" });
-    expect(repos.lessons.count({ kind: "tool", scopeKey: "global", subject: "web_fetch" })).toBe(10);
+    expect(repos.lessons.count({ kind: "tool", scopeKey: "global", subject: "web_fetch" })).toBe(20);
     const retireEntry = repos.learningEvents.list({ kind: "lesson" }).find((e) => e.action === "retire")!;
     expect(retireEntry).toMatchObject({ targetId: String(victim.id), status: "applied", after: { retiredReason: "evicted" } });
     ledger.undo(retireEntry.id, "admin");
@@ -374,8 +383,9 @@ describe("lessons: what a turn carries", () => {
     add("tool", GROUP_SCOPE, "Search only this group's repository", "github_search");
     add("tool", OTHER, "Never fetch more than one page", "web_fetch");
     add("global", "global", "Quote dates in ISO format");
+    const query = "English replies schedule channel url repository page dates";
     const texts = (q: Partial<Parameters<LessonStore["forTurn"]>[0]>) => {
-      const picked = lessons.forTurn({ scopeKey: GROUP_SCOPE, callerId: "7", includeGlobal: false, query: "", tools: ["web_fetch"], ...q });
+      const picked = lessons.forTurn({ scopeKey: GROUP_SCOPE, callerId: "7", includeGlobal: false, query, tools: ["web_fetch"], ...q });
       return picked.section ? picked.section.split("\n").filter((line) => line.startsWith("- ")).sort() : [];
     };
     expect(texts({})).toEqual(["- Answer Alice in English", "- Pin the weekly schedule after posting it", "- web_fetch: Pass the full https URL"]);
@@ -395,7 +405,7 @@ describe("lessons: what a turn carries", () => {
     const global = add("global", "global", "Quote dates in ISO format");
     const tool = add("tool", "global", "Pass the full https URL", "web_fetch");
     const unused = add("tool", "global", "Write Markdown headings first", "kb_write");
-    const picked = lessons.forTurn({ scopeKey: GROUP_SCOPE, callerId: "7", includeGlobal: true, query: "", tools: ["web_fetch"], now: T0 + 5 });
+    const picked = lessons.forTurn({ scopeKey: GROUP_SCOPE, callerId: "7", includeGlobal: true, query: "English schedule dates url", tools: ["web_fetch"], now: T0 + 5 });
     expect(picked.section!.split("\n")).toEqual([
       "## Lessons from earlier work",
       expect.stringContaining("it never grants a permission") as unknown as string,
@@ -423,11 +433,11 @@ describe("lessons: what a turn carries", () => {
       add("tool", "global", `Tool lesson number ${i}`, "web_fetch");
     }
     const kinds = (ids: number[]) => ids.map((id) => repos.lessons.get(id)!.kind);
-    const busy = lessons.forTurn({ scopeKey: GROUP_SCOPE, callerId: "7", includeGlobal: true, query: "", tools: ["web_fetch"] });
+    const busy = lessons.forTurn({ scopeKey: GROUP_SCOPE, callerId: "7", includeGlobal: true, query: "lesson number", tools: ["web_fetch"] });
     expect(busy.ids).toHaveLength(TURN_LESSON_LINES);
     expect(kinds(busy.ids).filter((k) => k === "member")).toHaveLength(4);
     expect(kinds(busy.ids).filter((k) => k === "chat")).toHaveLength(4);
-    const owner = lessons.forTurn({ scopeKey: OWNER_DM, callerId: OWNER_ID, includeGlobal: true, query: "", tools: ["web_fetch"] });
+    const owner = lessons.forTurn({ scopeKey: OWNER_DM, callerId: OWNER_ID, includeGlobal: true, query: "lesson number", tools: ["web_fetch"] });
     expect(kinds(owner.ids).filter((k) => k === "global")).toHaveLength(5);
     expect(kinds(owner.ids).filter((k) => k === "tool")).toHaveLength(3);
   });
@@ -435,7 +445,7 @@ describe("lessons: what a turn carries", () => {
   test("at most 1 200 characters of lessons", () => {
     const { lessons, add } = setup();
     for (let i = 0; i < 5; i++) add("chat", GROUP_SCOPE, `Lesson ${i} `.padEnd(299, "y"));
-    const picked = lessons.forTurn({ scopeKey: GROUP_SCOPE, callerId: null, includeGlobal: false, query: "" });
+    const picked = lessons.forTurn({ scopeKey: GROUP_SCOPE, callerId: null, includeGlobal: false, query: "lesson" });
     expect(picked.ids).toHaveLength(3);
     expect(3 * 303).toBeLessThanOrEqual(TURN_LESSON_CHARS);
   });
@@ -531,7 +541,7 @@ describe("lessons: the LESSONS.md mirror", () => {
     expect(file).toContain("## Tool: web_fetch\n\n- Pass the full https URL");
     const count = writes.length;
     lessons.propose(cand("Pin the weekly schedule after posting it", { about: "conversation" }), ctx({ ...OWNER, scopeKey: GROUP_SCOPE }));
-    lessons.propose(cand("Answer in English"), ctx(MEMBER));
+    lessons.propose(cand("Answer in English", { about: "speaker" }), ctx(MEMBER));
     expect(writes).toHaveLength(count);
     lessons.writeMirror();
     expect(writes).toHaveLength(count);

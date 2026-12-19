@@ -398,7 +398,7 @@ describe("MemoryIndexer", () => {
     expect(t.vectorModel(c.id)).toBeNull();
   });
 
-  test("a provider failure drops the queue instead of hammering the provider; the next sweep retries", async () => {
+  test("a provider failure backs off the affected scope without hammering or wiping the queue; the next sweep retries", async () => {
     const t = setup();
     t.use(MODEL);
     const gate = deferred<Float32Array | null>();
@@ -408,7 +408,7 @@ describe("MemoryIndexer", () => {
     gate.reject(new Error("429 rate limited"));
     await t.idle();
     expect(t.calls).toEqual(["Alpha note"]);
-    expect(t.indexer.pending).toBe(0);
+    expect(t.indexer.pending).toBe(2);
     t.answer(async () => at(0.9));
     t.indexer.sweep();
     await t.idle();

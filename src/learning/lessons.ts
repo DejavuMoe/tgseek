@@ -40,7 +40,7 @@ import type { LearnMode } from "../settings";
 import { LedgerError, type LearningLedger } from "./ledger";
 import { loadPersona, PERSONA_LAYERS } from "../llm/persona";
 import { mayReach, reachFor, screenLearnedText, teachesSourceReading, type LessonAbout, type LessonAuthor, type ScreenRefusal } from "./safety";
-import { contradicted, jaccard, negations, relevance, sentences, termsOf } from "./text";
+import { contradicted, jaccard, negations, overlap, relevance, sentences, termsOf } from "./text";
 
 export const LESSONS_FILE = "LESSONS.md";
 /** `kv_settings` key: hash of the `LESSONS.md` text the table and the file last agreed on. */
@@ -57,14 +57,16 @@ export const PRAISED_DELTA = 0.05;
 export const LESSON_FLOOR = 0.3;
 /** Two lessons of one reach that share this much of their terms say the same thing. */
 export const SAME_LESSON_SIMILARITY = 0.7;
+/** Lexical fallback when no embedding near-match was supplied: overlap of the shorter term set means the same lesson. */
+export const SAME_LESSON_OVERLAP = 0.75;
 /** By meaning (cosine), a lesson this close to a live one of the same reach is that lesson again, said differently. */
 export const NEAR_LESSON_SIMILARITY = 0.88;
 /** A near lesson sharing this much of its words (and saying "no" alike) is reinforced; otherwise it is rewritten. */
 const NEAR_SAME_WORDS = 0.5;
 /** Nightly care: a lesson not carried by any turn for this long is retired. */
 export const LESSON_UNUSED_MS = 30 * 86_400_000;
-/** Nightly care: corrected at least this often, and more often than praised, it is retired. */
-export const LESSON_CORRECTED_LIMIT = 2;
+/** Nightly care: corrected at least this often, and more than twice as often as praised, it is retired. */
+export const LESSON_CORRECTED_LIMIT = 3;
 /** Nightly care: the live global lessons are kept near this many, the least used retired first. */
 export const GLOBAL_LESSON_TARGET = 60;
 /** A tool missing at two nightly passes this far apart is gone (an MCP server may be down for a while). */
@@ -73,6 +75,8 @@ const TOOL_GONE_MS = 20 * 3_600_000;
 /** What one turn carries at most. */
 export const TURN_LESSON_LINES = 8;
 export const TURN_LESSON_CHARS = 1_200;
+/** Standing operator-authored lessons carried without a query match. */
+export const TURN_OPERATOR_UNMATCHED_LINES = 3;
 const KIND_CAPS: Record<Exclude<LessonKind, "skill">, number> = { member: 4, chat: 4, global: 5, tool: 3 };
 const KIND_WEIGHT: Record<Exclude<LessonKind, "skill">, number> = { member: 0.6, chat: 0.4, global: 0.2, tool: 0 };
 
@@ -312,7 +316,7 @@ export class LessonStore {
       && !operatorWrote(near) ? near : null;
     const nearSame = nearInReach && (negations(nearInReach.text) > 0) === (negations(text) > 0)
       && jaccard(termsOf(text), termsOf(nearInReach.text)) >= NEAR_SAME_WORDS ? nearInReach : null;
-    const same = lessons.findDuplicate(reach, text) ?? this.similar(reach, text) ?? nearSame;
+    const same = lessons.findDuplicate(reach, text) ?? this.similar(reach, text, "same", !ctx.nearId) ?? nearSame;
     const target = candidate.replaces ? lessons.get(candidate.replaces) : same ? null : nearInReach;
     const rewrites = target && target.kind === reach.kind && target.scopeKey === reach.scopeKey && target.subject === (reach.subject ?? "")
       && !operatorWrote(target) ? target : null;
@@ -479,8 +483,15 @@ export class LessonStore {
             // Learned before versions were kept: bound to the tool as it is now.
             if (lessons.update(lesson.id, { subjectVersion: version, updatedAt: lesson.updatedAt })) stamped++;
           } else if (lesson.subjectVersion !== version) {
-            retire(lesson, "tool-changed");
-            continue;
+            // Additive schema updates keep proven actively-used/praised lessons alive; unproven or struggling ones retire.
+            const proven = lesson.useCount > 0
+              && lesson.correctedCount <= lesson.praisedCount
+              && (lesson.praisedCount > 0 || (lesson.lastUsedAt !== null && now - lesson.lastUsedAt < LESSON_UNUSED_MS));
+            if (!proven) {
+              retire(lesson, "tool-changed");
+              continue;
+            }
+            if (lessons.update(lesson.id, { subjectVersion: version, updatedAt: lesson.updatedAt })) stamped++;
           }
         }
       }
@@ -495,7 +506,7 @@ export class LessonStore {
           continue;
         }
       }
-      if (lesson.correctedCount >= LESSON_CORRECTED_LIMIT && lesson.correctedCount > lesson.praisedCount) {
+      if (lesson.correctedCount >= LESSON_CORRECTED_LIMIT && lesson.correctedCount > lesson.praisedCount * 2) {
         retire(lesson, "corrected");
         continue;
       }
@@ -526,17 +537,23 @@ export class LessonStore {
   /**
    * The live lesson of the reach worded most alike: in the same sense, or (`opposite`) with the negation turned
    * around ("use tables" against "do not use tables"), which is a correction of it and never a repetition.
+   * When `fallbackOverlap` is true (embedding index unavailable), also catches near-duplicates whose shorter
+   * term set overlaps by at least `SAME_LESSON_OVERLAP`.
    */
-  private similar(reach: LessonReach, text: string, sense: "same" | "opposite" = "same"): Lesson | null {
+  private similar(reach: LessonReach, text: string, sense: "same" | "opposite" = "same", fallbackOverlap = false): Lesson | null {
     const terms = termsOf(text);
     if (terms.size < 3) return null;
     const negated = negations(text) > 0;
     let best: Lesson | null = null;
-    let bestScore = SAME_LESSON_SIMILARITY;
+    let bestScore = 0;
     for (const lesson of this.deps.repos.lessons.live(reach)) {
       if ((negations(lesson.text) > 0 === negated) !== (sense === "same")) continue;
-      const score = jaccard(terms, termsOf(lesson.text));
-      if (score >= bestScore) {
+      const other = termsOf(lesson.text);
+      const j = jaccard(terms, other);
+      const o = fallbackOverlap && sense === "same" && Math.min(terms.size, other.size) >= 3 ? overlap(terms, other) : 0;
+      if (j < SAME_LESSON_SIMILARITY && o < SAME_LESSON_OVERLAP) continue;
+      const score = Math.max(j, o);
+      if (best === null || score > bestScore) {
         best = lesson;
         bestScore = score;
       }
@@ -759,19 +776,26 @@ export class LessonStore {
     const scored = candidates
       .map((lesson) => {
         const kind = lesson.kind as Exclude<LessonKind, "skill">;
+        const rel = about.get(lesson.id) ?? 0;
         const named = lesson.kind === "tool" && queryTerms.has(lesson.subject.toLowerCase()) ? 0.5 : 0;
-        return { lesson, kind, score: (about.get(lesson.id) ?? 0) * 2 + lesson.confidence * 0.5 + KIND_WEIGHT[kind] + named };
+        const matched = rel > 0 || named > 0;
+        const operator = operatorWrote(lesson);
+        return { lesson, kind, matched, operator, score: rel * 2 + lesson.confidence * 0.5 + KIND_WEIGHT[kind] + named };
       })
-      .sort((a, b) => b.score - a.score || b.lesson.id - a.lesson.id);
+      .filter((entry) => entry.matched || entry.operator)
+      .sort((a, b) => Number(b.matched) - Number(a.matched) || b.score - a.score || b.lesson.id - a.lesson.id);
     const taken: Lesson[] = [];
     const perKind: Record<string, number> = {};
+    let unmatchedOperator = 0;
     let chars = 0;
-    for (const { lesson, kind } of scored) {
+    for (const { lesson, kind, matched, operator } of scored) {
       if (taken.length >= TURN_LESSON_LINES) break;
+      if (!matched && operator && unmatchedOperator >= TURN_OPERATOR_UNMATCHED_LINES) continue;
       if ((perKind[kind] ?? 0) >= KIND_CAPS[kind]) continue;
       const cost = lesson.text.length + lesson.subject.length + 4;
       if (chars + cost > TURN_LESSON_CHARS) continue;
       perKind[kind] = (perKind[kind] ?? 0) + 1;
+      if (!matched && operator) unmatchedOperator++;
       chars += cost;
       taken.push(lesson);
     }

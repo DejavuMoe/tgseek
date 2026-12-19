@@ -54,7 +54,7 @@ import { localDate } from "../util/time";
 import { collectEvidence, NO_EVIDENCE, type GroupEvidence } from "./evidence";
 import type { LessonCandidate, LessonStore } from "./lessons";
 import type { PreferenceLearner } from "./preferences";
-import { budgeted, LearningBudgetExceeded, type LearningBudget, type LessonAuthor } from "./safety";
+import { budgeted, LearningBudgetExceeded, verifyAutonomousAuthor, type CreatorCheck, type LearningBudget, type LessonAuthor } from "./safety";
 import type { SkillLifecycle } from "./skills";
 
 export { MEMBER_MIN_SIGNALS, REFLECTION_WINDOW_MS };
@@ -70,7 +70,7 @@ export const EARLY_GAP_MS = 60 * 60_000;
 const MAX_LESSONS = 6;
 const GROUP_TRACES = 80;
 const GLOBAL_MEMORIES = 20;
-const SHOWN_LESSONS = 60;
+export const SHOWN_LESSONS = 200;
 const SKILL_CONTEXT_CHARS = 8_000;
 const SKILL_EXCERPT_CHARS = 1_200;
 const PREFS_CHARS = 2_000;
@@ -184,6 +184,8 @@ export interface ReflectionDeps {
   skillLifecycle?: Pick<SkillLifecycle, "propose"> | null;
   skills: Pick<SkillManager, "list" | "get">;
   budget: Pick<LearningBudget, "allow">;
+  /** What the creator of an owner-autonomous run is right now; required before reviewing `owner-autonomous` traces. */
+  creator?: CreatorCheck;
   /** The conversation's own learning switch. */
   learningEnabled?: (scopeKey: string) => boolean;
   /** The `reflectionEnabled` runtime setting. */
@@ -207,7 +209,7 @@ function isSignal(trace: Pick<AgentTrace, "kind" | "ok">): boolean {
 }
 
 export interface EvidenceGroup {
-  kind: "owner" | "moderator" | "member";
+  kind: "owner" | "owner-autonomous" | "moderator" | "member";
   /** The conversation; `global` for the owner's group, which spans conversations. */
   scopeKey: string;
   callerId: string | null;
@@ -219,8 +221,10 @@ export interface EvidenceGroup {
 }
 
 /**
- * Splits traces by whose evidence they are. Traces of autonomous runs and of
- * unknown origin belong to no group: nothing is learned from them here.
+ * Splits traces by whose evidence they are. Owner-initiated non-event autonomous runs
+ * (`origin === "autonomous" && callerIsOwner && callerId !== null`) form a separate
+ * `owner-autonomous` group that is verified live and strictly proposed for owner confirmation.
+ * Event/non-owner/anonymous autonomous traces and untrusted traces belong to no group.
  */
 export function evidenceGroups(traces: readonly AgentTrace[], cursor: number): EvidenceGroup[] {
   const groups = new Map<string, EvidenceGroup>();
@@ -230,6 +234,9 @@ export function evidenceGroups(traces: readonly AgentTrace[], cursor: number): E
     if (trace.origin === "owner") {
       key = "owner";
       seed = { kind: "owner", scopeKey: GLOBAL_SCOPE_KEY, callerId: null };
+    } else if (trace.origin === "autonomous" && trace.callerIsOwner && trace.callerId) {
+      key = `owner-autonomous\n${trace.scopeKey}\n${trace.callerId}`;
+      seed = { kind: "owner-autonomous", scopeKey: trace.scopeKey, callerId: trace.callerId };
     } else if (trace.origin === "moderator") {
       key = `moderator\n${trace.scopeKey}`;
       seed = { kind: "moderator", scopeKey: trace.scopeKey, callerId: null };
@@ -360,10 +367,21 @@ export class ReflectionService {
       // Keep the newest trace id of each reviewed group while this pass is incomplete.
       const progressKey = "reflection_reviewed_heads";
       const reviewed = new Set((settings.get(progressKey) ?? "").split(",").map(Number));
-      const groups = evidenceGroups(traces, cursor)
+      const rawGroups = evidenceGroups(traces, cursor)
         .filter(g => opts.manual || !reviewed.has(g.traces[0]!.id))
-        .filter((g) => g.fresh > 0 && (g.kind === "owner" || (g.kind === "moderator" ? g.signals >= 1 : g.signals >= MEMBER_MIN_SIGNALS)))
-        .sort((a, b) => Number(b.kind === "owner") - Number(a.kind === "owner") || b.signals - a.signals)
+        .filter((g) => g.fresh > 0 && (g.kind === "owner" || (g.kind === "member" ? g.signals >= MEMBER_MIN_SIGNALS : g.signals >= 1)));
+      const verifiedGroups: EvidenceGroup[] = [];
+      for (const group of rawGroups) {
+        if (group.kind !== "owner-autonomous") {
+          verifiedGroups.push(group);
+          continue;
+        }
+        const checked = await this.verifyOwnerAutonomousGroup(group, cursor);
+        if (checked) verifiedGroups.push(checked);
+      }
+      const rank = (kind: EvidenceGroup["kind"]) => (kind === "owner" ? 2 : kind === "owner-autonomous" ? 1 : 0);
+      const groups = verifiedGroups
+        .sort((a, b) => rank(b.kind) - rank(a.kind) || b.signals - a.signals)
         .slice(0, MAX_GROUPS + 1);
       if (groups.length === 0) {
         if (head > cursor && !opts.manual) settings.set(REFLECTION_CURSOR_KEY, String(head));
@@ -399,26 +417,59 @@ export class ReflectionService {
     }
   }
 
+  /** Verifies an `owner-autonomous` group against live ownership and non-event outcomes; null when ineligible. */
+  private async verifyOwnerAutonomousGroup(group: EvidenceGroup, cursor: number): Promise<EvidenceGroup | null> {
+    if (!this.deps.creator || !group.callerId) return null;
+    const verified = await verifyAutonomousAuthor(
+      { scopeKey: group.scopeKey, creatorUserId: group.callerId, creatorOrigin: "owner", trigger: "creator" },
+      this.deps.creator,
+    );
+    if (!verified || verified.origin !== "owner") return null;
+    let traces = group.traces;
+    const outcomesRepo = this.deps.repos.outcomes;
+    if (outcomesRepo) {
+      const turnIds = [...new Set(traces.flatMap((t) => (t.turnId ? [t.turnId] : [])))];
+      if (turnIds.length > 0) {
+        const byTurn = new Map(outcomesRepo.byTurns(turnIds).map((o) => [o.turnId, o]));
+        traces = traces.filter((t) => {
+          if (!t.turnId) return true;
+          const o = byTurn.get(t.turnId);
+          // Reject any trace linked to an event-triggered (`untrusted`) or non-owner outcome.
+          if (!o) return true;
+          return o.origin === "autonomous" && o.creatorOrigin === "owner" && o.creatorUserId === group.callerId;
+        });
+      }
+    }
+    const fresh = traces.filter((t) => t.id > cursor).length;
+    const signals = traces.filter(isSignal).length;
+    if (traces.length === 0 || fresh === 0 || signals === 0) return null;
+    return { ...group, traces, fresh, signals };
+  }
+
   private shownLessons(group: EvidenceGroup): Lesson[] {
     const { lessons } = this.deps.repos;
-    if (group.kind === "owner") return lessons.list({ scopeKey: GLOBAL_SCOPE_KEY, retired: false, limit: SHOWN_LESSONS });
+    if (group.kind === "owner" || group.kind === "owner-autonomous") return lessons.list({ scopeKey: GLOBAL_SCOPE_KEY, retired: false, limit: SHOWN_LESSONS });
     if (group.kind === "member") return lessons.list({ scopeKey: group.scopeKey, kind: "member", subject: group.callerId ?? "", retired: false, limit: SHOWN_LESSONS });
     return lessons.list({ scopeKey: group.scopeKey, retired: false, limit: SHOWN_LESSONS * 2 }).filter((l) => l.kind !== "member").slice(0, SHOWN_LESSONS);
   }
 
   /** What happened around the group's records, when the episodes and the transcript are available. */
   private evidenceOf(group: EvidenceGroup, now: number): GroupEvidence {
+    // Autonomous runs only expose their own trace records, never raw tool outputs or transcripts.
+    if (group.kind === "owner-autonomous") return NO_EVIDENCE;
     const { episodes, sessionEvents, outcomes } = this.deps.repos;
     if (!episodes || !sessionEvents || !outcomes) return NO_EVIDENCE;
-    return collectEvidence({ episodes, sessionEvents, outcomes }, group, { now, scrub: (text) => this.scrub(text) });
+    return collectEvidence({ episodes, sessionEvents, outcomes }, { kind: group.kind, scopeKey: group.scopeKey, callerId: group.callerId, traces: group.traces }, { now, scrub: (text) => this.scrub(text) });
   }
 
   private buildInput(group: EvidenceGroup, lessons: readonly Lesson[], now: number, evidence: GroupEvidence = NO_EVIDENCE): string {
     const source = group.kind === "owner"
       ? "The source of these records is the owner (all conversations)."
-      : group.kind === "moderator"
-        ? "The source of these records is the moderators of one conversation. Lessons apply to that conversation only."
-        : "The source of these records is one member of one conversation. Only lessons about answering that member are kept (about: speaker).";
+      : group.kind === "owner-autonomous"
+        ? "The source of these records is autonomous runs started by the owner (scheduled jobs, goals or background tasks). Every proposed lesson waits for the owner's confirmation; do not propose retirements, preferences or skills."
+        : group.kind === "moderator"
+          ? "The source of these records is the moderators of one conversation. Lessons apply to that conversation only."
+          : "The source of these records is one member of one conversation. Only lessons about answering that member are kept (about: speaker).";
     const traceLines = [...group.traces].reverse().map((t) => {
       const tool = t.toolName ? ` ${t.toolName}` : "";
       const age = Math.max(0, Math.round((now - t.createdAt) / 3_600_000));
@@ -488,10 +539,22 @@ export class ReflectionService {
 
     const disabled = () => group.traces.some(t => this.deps.learningEnabled?.(t.scopeKey) === false);
     if (disabled()) return "disabled";
+    const isOwnerAutonomous = group.kind === "owner-autonomous";
+    let verifiedAutonomous: LessonAuthor | null = null;
+    if (isOwnerAutonomous) {
+      if (!this.deps.creator || !group.callerId) return undefined;
+      verifiedAutonomous = await verifyAutonomousAuthor(
+        { scopeKey: group.scopeKey, creatorUserId: group.callerId, creatorOrigin: "owner", trigger: "creator" },
+        this.deps.creator,
+      );
+      if (!verifiedAutonomous || verifiedAutonomous.origin !== "owner") return undefined;
+    }
     const byId = new Map(group.traces.map((t) => [t.id, t]));
     const shownIds = new Set(shown.map((l) => l.id));
-    const untrusted = [...group.traces.filter((t) => t.kind === "tool_error").map((t) => t.summary), ...evidence.untrusted];
-    const trusted = group.traces.filter((t) => t.kind === "correction" || t.kind === "retry").map((t) => t.summary);
+    const untrusted = isOwnerAutonomous
+      ? group.traces.map((t) => t.summary)
+      : [...group.traces.filter((t) => t.kind === "tool_error").map((t) => t.summary), ...evidence.untrusted];
+    const trusted = isOwnerAutonomous ? [] : group.traces.filter((t) => t.kind === "correction" || t.kind === "retry").map((t) => t.summary);
     const cite = (numbers: readonly number[]) => [...new Set(numbers)].flatMap((id) => byId.get(id) ?? []);
     const evidenceOf = (cited: readonly AgentTrace[]) => ({
       traces: cited.map((t) => t.id),
@@ -499,6 +562,7 @@ export class ReflectionService {
     });
     // Whose evidence it is, and so how far a lesson from it may reach, follows from the group.
     const authorOf = (cited: readonly AgentTrace[]): LessonAuthor => {
+      if (isOwnerAutonomous && verifiedAutonomous) return verifiedAutonomous;
       const first = cited[0];
       if (group.kind === "owner") return { origin: "owner", scopeKey: first?.scopeKey ?? GLOBAL_SCOPE_KEY, userId: first?.callerId ?? null };
       if (group.kind === "moderator") return { origin: "moderator", scopeKey: group.scopeKey, userId: first?.callerId ?? null };
@@ -518,7 +582,24 @@ export class ReflectionService {
       const candidate: LessonCandidate = { text: item.text, about: item.about, subject: item.subject, basis: "reflection", replaces: item.replaces && shownIds.has(item.replaces) ? item.replaces : null };
       const nearId = await this.deps.lessons.nearOf(candidate, author);
       if (disabled()) return "disabled";
-      const result = this.deps.lessons.propose(candidate, { author, source: "reflection", eventSource: "reflection", evidence, untrusted, trusted, now, nearId });
+      if (isOwnerAutonomous) {
+        const stillOwner = await verifyAutonomousAuthor(
+          { scopeKey: group.scopeKey, creatorUserId: group.callerId, creatorOrigin: "owner", trigger: "creator" },
+          this.deps.creator!,
+        );
+        if (!stillOwner || stillOwner.origin !== "owner") return undefined;
+      }
+      const result = this.deps.lessons.propose(candidate, {
+        author,
+        source: "reflection",
+        eventSource: isOwnerAutonomous ? "autonomous" : "reflection",
+        evidence,
+        untrusted,
+        trusted,
+        ...(isOwnerAutonomous ? { confirm: "owner-chat" as const } : {}),
+        now,
+        nearId,
+      });
       if (result.status === "refused") {
         report.rejected++;
         continue;
@@ -538,6 +619,8 @@ export class ReflectionService {
         else if (merged === "pending") report.pending++;
       }
     }
+    // Owner-autonomous proposals wait for owner confirmation; they never retire live lessons, preferences or skills.
+    if (isOwnerAutonomous) return undefined;
     for (const item of plan.retire) {
       if (!shownIds.has(item.id)) continue;
       const author = authorOf(group.traces);

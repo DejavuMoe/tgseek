@@ -193,7 +193,7 @@ describe("LN-1: an owner's run", () => {
 describe("LN-1: a member's or moderator's run (D13)", () => {
   test("the proposal is listed for the console and nothing at all is sent to an owner's chat", async () => {
     const s = setup({ settings: { lessonLearningMode: "auto" } });
-    s.answer.plan = lessonPlan("Keep the digest to five lines", { about: "conversation" });
+    s.answer.plan = lessonPlan("Keep answers to this user to five lines", { about: "speaker" });
     const report = await s.autonomous.learn(s.memberRun());
     expect(report.confirmedBy).toBe("console");
     await flush();
@@ -222,7 +222,7 @@ describe("LN-1: a member's or moderator's run (D13)", () => {
     const s = setup();
     s.grants.set(ALICE, new Set(["chat"]));
     const stale = s.run({ scopeKey: GROUP_SCOPE, creatorUserId: ALICE, creatorOrigin: "owner" });
-    s.answer.plan = lessonPlan("Keep it short", { about: "general" });
+    s.answer.plan = lessonPlan("Keep answers to this user short", { about: "speaker" });
     const report = await s.autonomous.learn(stale);
     expect(report.confirmedBy).toBe("console");
     expect(s.pending()[0]).toMatchObject({ origin: "member" });

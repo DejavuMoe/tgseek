@@ -160,9 +160,10 @@ describe("safety: origin decides reach", () => {
     expect(reachFor(moderator("global"), "general")).toBeNull();
   });
 
-  test("a member's evidence only teaches how to answer that member there, whatever the label says", () => {
-    for (const about of ["speaker", "conversation", "tool", "skill", "general"] as const) {
-      expect(reachFor(member(GROUP_SCOPE), about, "web_fetch")).toEqual({ kind: "member", scopeKey: GROUP_SCOPE, subject: "7" });
+  test("a member's evidence only teaches how to answer that member there (about: speaker); other labels are dropped", () => {
+    expect(reachFor(member(GROUP_SCOPE), "speaker", "web_fetch")).toEqual({ kind: "member", scopeKey: GROUP_SCOPE, subject: "7" });
+    for (const about of ["conversation", "tool", "skill", "general"] as const) {
+      expect(reachFor(member(GROUP_SCOPE), about, "web_fetch")).toBeNull();
     }
     expect(reachFor(member(GROUP_SCOPE, null), "speaker")).toBeNull();
     expect(reachFor(member("global"), "speaker")).toBeNull();

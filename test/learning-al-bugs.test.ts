@@ -171,7 +171,7 @@ test("AL-13 repeated work, reflection and autonomous revisions reject copied ski
 
 test("AL-14 revocation during similarity lookup cancels the proposal", async () => {
   const w = learningWorld({ similarities: async () => { w.grants.clear(); return new Map(); },
-    respond: () => ({ lessons: [{ text: "Include release dates in the report", about: "general", basis: "outcome" }] }) });
+    respond: () => ({ lessons: [{ text: "Include release dates in the report", about: "speaker", basis: "outcome" }] }) });
   const scopeKey = groupScope("-123");
   w.grants.set("7", new Set(["chat"]));
   w.repos.lessons.add({ kind: "member", scopeKey, subject: "7", text: "List the harvest dates", origin: "member", source: "turn", confidence: 0.6 });
@@ -301,7 +301,7 @@ test("AL-17 undo cannot reverse a later manual retirement", () => {
 
 test("AL-18 a full reach of protected lessons refuses automatic insertion", () => {
   const w = learningWorld();
-  for (let i = 0; i < 10; i++) w.learning.lessons.adminAdd(tool, "Operator guidance " + i);
+  for (let i = 0; i < 20; i++) w.learning.lessons.adminAdd(tool, "Operator guidance " + i);
   expect(w.learning.lessons.propose({ text: "Collect fruit by orchard", about: "tool", subject: tool.subject, basis: "outcome" }, ctx).status).toBe("refused");
   expect(w.repos.lessons.live(tool).every(l => l.source === "admin")).toBe(true);
 });
