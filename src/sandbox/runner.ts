@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, opendirSync, readdirSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, opendirSync, readdirSync, readlinkSync, readSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync, writeSync, type Stats } from "node:fs";
 import path from "node:path";
 import type { PrivacyGuard } from "../privacy";
 import { containsRegisteredSecret, longestSecret, redact, secretAround, unfinishedSecretHead, unfinishedSecretTail } from "../logger";
@@ -238,6 +238,53 @@ function isInside(root: string, target: string): boolean {
   return rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
+function safeLstat(target: string): Stats | undefined {
+  try {
+    return lstatSync(target, { throwIfNoEntry: false });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOTDIR") return undefined;
+    throw err;
+  }
+}
+
+function hasProtectedSegment(relPath: string): boolean {
+  const segments = relPath.split(/[\\/]/);
+  return segments.some((s) => PROTECTED_FILE.test(s)) || PROTECTED_STORAGE_PATH.test(relPath);
+}
+
+function canonicalRoots(roots: readonly string[]): string[] {
+  const out: string[] = [];
+  for (const root of roots) {
+    try {
+      out.push(realpathSync(path.resolve(root)));
+    } catch {
+      // Missing root cannot contain any open descriptor.
+    }
+  }
+  return out;
+}
+
+/**
+ * Verifies a canonical filesystem path stays strictly inside one of `realRoots`
+ * and carries no protected segment (master key, database, or private storage).
+ */
+function assertConfinedPath(
+  resolvedPath: string,
+  realRoots: readonly string[],
+  message = "Path escapes the sandbox workspace through a link.",
+): { root: string; rel: string } {
+  if (!path.isAbsolute(resolvedPath)) throw new SandboxError(message);
+  for (const root of realRoots) {
+    if (!isInside(root, resolvedPath)) continue;
+    const rel = path.relative(root, resolvedPath);
+    if (hasProtectedSegment(rel) || resolvedPath.split(/[\\/]/).some((s) => PROTECTED_FILE.test(s))) {
+      throw new SandboxError(`Path is protected: ${rel || "."}`);
+    }
+    return { root, rel };
+  }
+  throw new SandboxError(message);
+}
+
 /** The closest existing ancestor of `target` (or `target` itself), resolved through symlinks. */
 function realExisting(target: string): string {
   let current = target;
@@ -277,7 +324,7 @@ export function resolveSandboxPath(root: string, relPath: string): string {
   const real = realExisting(target);
   if (!isInside(realRoot, real)) throw new SandboxError(`Path escapes the sandbox workspace through a link: ${relPath}`);
   const realRel = path.relative(realRoot, real);
-  if (realRel.split(path.sep).some((s) => PROTECTED_FILE.test(s)) || PROTECTED_STORAGE_PATH.test(realRel)) {
+  if (hasProtectedSegment(realRel)) {
     throw new SandboxError(`Path is protected: ${relPath}`);
   }
   return target;
@@ -651,11 +698,21 @@ export class SandboxRunner {
     }
   }
 
+  /**
+   * Concurrent read-only access while a foreground command runs is permitted only for owner workspaces on Linux,
+   * where opened descriptors are verified post-open via `/proc/self/fd`. Member workspaces and non-Linux hosts
+   * always keep the exclusive workspace lock (fail-closed).
+   */
+  private canConcurrentRead(actor?: SandboxActor): boolean {
+    return (!actor || actor.caller.isOwner) && (this.opts.platform ?? process.platform) === "linux" && process.platform === "linux";
+  }
+
   private prepare(actor?: SandboxActor, opts?: { readOnly?: boolean }): string {
     if (!this.canUse(actor)) throw new SandboxError("The sandbox is disabled for this caller or conversation.");
     const root = this.workspace(actor);
     if (root === this.root && this.snapshots.busy) throw new SandboxError("A workspace snapshot operation is running.");
-    if (!opts?.readOnly && this.running.has(root)) throw new SandboxError("The sandbox workspace already has a running command.");
+    const allowConcurrentRead = opts?.readOnly === true && this.canConcurrentRead(actor);
+    if (!allowConcurrentRead && this.running.has(root)) throw new SandboxError("The sandbox workspace already has a running command.");
     return this.ensureRoot(actor);
   }
 
@@ -669,14 +726,14 @@ export class SandboxRunner {
     return mount;
   }
 
-  private target(root: string, relPath: string, mount?: string): { file: string; display: string } {
+  private target(root: string, relPath: string, mount?: string): { file: string; display: string; base: string } {
     const external = relPath === MOUNT_PREFIX || relPath.startsWith(`${MOUNT_PREFIX}/`);
     if (external && !mount) throw new SandboxError("The external workspace is unavailable.");
     const base = external ? mount! : root;
     const file = resolveSandboxPath(base, external ? relPath.slice(MOUNT_PREFIX.length + 1) || "." : relPath);
     const relative = path.relative(base, file).split(path.sep).join("/");
     const display = external ? (relative ? `${MOUNT_PREFIX}/${relative}` : MOUNT_PREFIX) : relative || ".";
-    return { file, display };
+    return { file, display, base };
   }
 
   private clean(text: string): string {
@@ -1091,6 +1148,9 @@ export class SandboxRunner {
       const appendFd = openSync(logFile, constants.O_WRONLY | constants.O_APPEND | nofollow | constants.O_NONBLOCK);
       try {
         const st = fstatSync(appendFd);
+        if (process.platform === "linux") {
+          this.verifyLinuxFd(appendFd, st, canonicalRoots([root]), "file");
+        }
         if (!st.isFile() || st.nlink !== 1 || st.dev !== expected.dev || st.ino !== expected.ino) return;
         const buf = Buffer.from(st.size > 0 ? `\n${text}` : text, "utf8");
         for (let off = 0; off < buf.length;) {
@@ -1181,6 +1241,13 @@ export class SandboxRunner {
     }
     try {
       const st = fstatSync(fd);
+      if (process.platform === "linux") {
+        try {
+          this.verifyLinuxFd(fd, st, canonicalRoots([this.root]), "file");
+        } catch {
+          return null;
+        }
+      }
       if (!st.isFile() || st.nlink !== 1 || st.ino !== before.ino || st.dev !== before.dev) return null;
       const readAt = (start: number, length: number) => {
         const buf = Buffer.alloc(Math.max(0, length));
@@ -1201,30 +1268,255 @@ export class SandboxRunner {
     }
   }
 
-  private readBytes(file: string, limit: number, whole = false, start = 0) {
-    const real = realpathSync(file);
-    const before = lstatSync(real);
-    if (!before.isFile() || before.nlink !== 1) throw new SandboxError("Not a regular file with a single link.");
-    const fd = openSync(real, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  /**
+   * Verifies an already-opened Linux file or directory descriptor through `/proc/self/fd/<fd>`:
+   * the kernel-resolved canonical path must live inside `realRoots`, must not be unlinked/deleted,
+   * and must carry no protected segment. Fails closed if `/proc/self/fd/<fd>` cannot be read.
+   */
+  private verifyLinuxFd(
+    fd: number,
+    st: Stats,
+    realRoots: readonly string[],
+    kind: "file" | "dir",
+  ): { fdPath: string; root: string; rel: string } {
+    let fdPath: string;
+    try {
+      fdPath = readlinkSync(`/proc/self/fd/${fd}`);
+    } catch {
+      throw new SandboxError(`Cannot verify open ${kind === "dir" ? "directory" : "file"} descriptor.`);
+    }
+    if (!fdPath.startsWith("/")) {
+      throw new SandboxError(kind === "dir" ? "Not a directory." : "Not a regular file with a single link.");
+    }
+    const escapeMsg = kind === "dir"
+      ? "Directory escapes the sandbox workspace through a link."
+      : "Path escapes the sandbox workspace through a link.";
+    if (!realRoots.some((root) => isInside(root, fdPath))) {
+      throw new SandboxError(escapeMsg);
+    }
+    if (fdPath.endsWith(" (deleted)")) {
+      // Distinguish a genuinely unlinked/replaced inode from a live entry literally ending in " (deleted)".
+      const live = safeLstat(fdPath);
+      if (!live || live.dev !== st.dev || live.ino !== st.ino) {
+        throw new SandboxError(kind === "dir" ? "Directory changed before it could be listed." : "File changed before it could be read.");
+      }
+    }
+    const confined = assertConfinedPath(fdPath, realRoots, escapeMsg);
+    return { fdPath, ...confined };
+  }
+
+  /**
+   * Opens a regular, singly linked file for reading without TOCTOU symlink-escape races:
+   * opens with `O_RDONLY | O_NOFOLLOW | O_NONBLOCK` and verifies the opened file descriptor
+   * against `allowedRoots` (via `/proc/self/fd/<fd>` on Linux) before any byte is read.
+   */
+  private openConfinedRead(
+    file: string,
+    allowedRoots: readonly string[],
+    opts: { label?: string; allowSymlink?: boolean } = {},
+  ): { fd: number; stat: Stats; realPath: string; rel: string; root: string } {
+    const label = opts.label ?? file;
+    const allowSymlink = opts.allowSymlink ?? true;
+    const realRoots = canonicalRoots(allowedRoots);
+    if (realRoots.length === 0) throw new SandboxError(`File not found: ${label}`);
+
+    const nofollow = (constants as { O_NOFOLLOW?: number }).O_NOFOLLOW ?? 0;
+    const nonblock = (constants as { O_NONBLOCK?: number }).O_NONBLOCK ?? 0;
+    const flags = constants.O_RDONLY | nofollow | nonblock;
+
+    let openTarget = file;
+    let before = safeLstat(file);
+    if (!before) throw new SandboxError(`File not found: ${label}`);
+
+    if (before.isSymbolicLink()) {
+      if (!allowSymlink) throw new SandboxError("Not a regular file with a single link.");
+      try {
+        openTarget = realpathSync(file);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code === "ENOENT") throw new SandboxError("Path contains a dangling link.");
+        if (code === "ELOOP") throw new SandboxError("Path escapes the sandbox workspace through a link.");
+        throw err;
+      }
+      assertConfinedPath(openTarget, realRoots);
+      before = safeLstat(openTarget);
+      if (!before) throw new SandboxError(`File not found: ${label}`);
+    } else if (process.platform !== "linux") {
+      let preReal: string;
+      try {
+        preReal = realpathSync(openTarget);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code === "ENOENT") throw new SandboxError(`File not found: ${label}`);
+        if (code === "ELOOP") throw new SandboxError("Path escapes the sandbox workspace through a link.");
+        throw err;
+      }
+      assertConfinedPath(preReal, realRoots);
+    }
+
+    if (!before.isFile() || before.nlink !== 1) {
+      throw new SandboxError("Not a regular file with a single link.");
+    }
+
+    let fd: number;
+    try {
+      fd = openSync(openTarget, flags);
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === "ENOENT") throw new SandboxError(`File not found: ${label}`);
+      if (code === "ELOOP") throw new SandboxError("File changed before it could be read.");
+      throw err;
+    }
+
     try {
       const st = fstatSync(fd);
-      if (!st.isFile() || st.nlink !== 1 || st.ino !== before.ino || st.dev !== before.dev) {
+      if (process.platform === "linux") {
+        const verified = this.verifyLinuxFd(fd, st, realRoots, "file");
+        if (!st.isFile() || st.nlink !== 1) throw new SandboxError("Not a regular file with a single link.");
+        if (st.ino !== before.ino || st.dev !== before.dev) {
+          throw new SandboxError("File changed before it could be read.");
+        }
+        return { fd, stat: st, realPath: verified.fdPath, rel: verified.rel, root: verified.root };
+      }
+      if (!st.isFile() || st.nlink !== 1) throw new SandboxError("Not a regular file with a single link.");
+      let postReal: string;
+      try {
+        postReal = realpathSync(openTarget);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code === "ENOENT" || code === "ELOOP") throw new SandboxError("File changed before it could be read.");
+        throw err;
+      }
+      const confined = assertConfinedPath(postReal, realRoots);
+      const after = safeLstat(postReal);
+      if (!after || st.ino !== before.ino || st.dev !== before.dev || st.ino !== after.ino || st.dev !== after.dev) {
         throw new SandboxError("File changed before it could be read.");
       }
-      // A caller that needs the whole file is refused before anything is read.
-      if (whole && st.size > limit) throw new SandboxError(`File is too large (at most ${limit / MIB} MiB).`);
-      const from = Math.min(Math.max(0, start), st.size);
-      const buf = Buffer.alloc(Math.min(st.size - from, limit));
-      let read = 0;
-      while (read < buf.length) {
-        const n = readSync(fd, buf, read, buf.length - read, from + read);
-        if (n <= 0) break;
-        read += n;
-      }
-      return { bytes: buf.subarray(0, read), size: st.size, mtimeMs: st.mtimeMs, dev: st.dev, ino: st.ino };
-    } finally {
+      return { fd, stat: st, realPath: postReal, rel: confined.rel, root: confined.root };
+    } catch (err) {
       closeSync(fd);
+      throw err;
     }
+  }
+
+  private readFromFd(fd: number, st: Stats, limit: number, whole = false, start = 0) {
+    // A caller that needs the whole file is refused before anything is read.
+    if (whole && st.size > limit) throw new SandboxError(`File is too large (at most ${limit / MIB} MiB).`);
+    const from = Math.min(Math.max(0, start), st.size);
+    const buf = Buffer.alloc(Math.min(st.size - from, limit));
+    let read = 0;
+    while (read < buf.length) {
+      const n = readSync(fd, buf, read, buf.length - read, from + read);
+      if (n <= 0) break;
+      read += n;
+    }
+    return { bytes: buf.subarray(0, read), size: st.size, mtimeMs: st.mtimeMs, dev: st.dev, ino: st.ino };
+  }
+
+  private readBytes(
+    file: string,
+    allowedRoots: readonly string[],
+    limit: number,
+    opts: { whole?: boolean; start?: number; label?: string; allowSymlink?: boolean } = {},
+  ) {
+    const opened = this.openConfinedRead(file, allowedRoots, opts);
+    try {
+      return this.readFromFd(opened.fd, opened.stat, limit, opts.whole ?? false, opts.start ?? 0);
+    } finally {
+      closeSync(opened.fd);
+    }
+  }
+
+  /**
+   * Lists a directory inside `allowedRoots` without TOCTOU symlink-escape races:
+   * on Linux opens the directory with `O_RDONLY | O_DIRECTORY | O_NOFOLLOW`, verifies the open
+   * descriptor via `/proc/self/fd/<fd>`, and enumerates and `lstat`s entries through that exact fd.
+   */
+  private listConfinedDir(
+    dir: string,
+    allowedRoots: readonly string[],
+    limit: number,
+    label: string,
+  ): { entries: Array<{ name: string; type: SandboxEntry["type"]; size: number; mtimeMs: number }>; truncated: boolean } {
+    const realRoots = canonicalRoots(allowedRoots);
+    if (realRoots.length === 0) throw new SandboxError(`Directory not found: ${label}`);
+
+    if (process.platform === "linux") {
+      const nofollow = (constants as { O_NOFOLLOW?: number }).O_NOFOLLOW ?? 0;
+      const oDirectory = (constants as { O_DIRECTORY?: number }).O_DIRECTORY ?? 0;
+      const dirFlags = constants.O_RDONLY | oDirectory | nofollow;
+
+      let dirFd: number;
+      try {
+        dirFd = openSync(dir, dirFlags);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code === "ENOENT") throw new SandboxError(`Directory not found: ${label}`);
+        if (code === "ELOOP" || code === "ENOTDIR") {
+          // On Linux, `open(symlink, O_DIRECTORY | O_NOFOLLOW)` yields `ENOTDIR` (or `ELOOP`).
+          const linkStat = safeLstat(dir);
+          if (!linkStat) throw new SandboxError(code === "ENOTDIR" ? `Not a directory: ${label}` : `Directory not found: ${label}`);
+          if (!linkStat.isSymbolicLink()) throw new SandboxError(`Not a directory: ${label}`);
+          let resolved: string;
+          try {
+            resolved = realpathSync(dir);
+          } catch (realErr) {
+            const realCode = (realErr as NodeJS.ErrnoException).code;
+            if (realCode === "ENOENT") throw new SandboxError("Path contains a dangling link.");
+            if (realCode === "ELOOP") throw new SandboxError("Directory escapes the sandbox workspace through a link.");
+            throw realErr;
+          }
+          assertConfinedPath(resolved, realRoots, "Directory escapes the sandbox workspace through a link.");
+          try {
+            dirFd = openSync(resolved, dirFlags);
+          } catch (retryErr) {
+            const retryCode = (retryErr as NodeJS.ErrnoException).code;
+            if (retryCode === "ENOENT") throw new SandboxError(`Directory not found: ${label}`);
+            if (retryCode === "ELOOP") throw new SandboxError("Directory escapes the sandbox workspace through a link.");
+            if (retryCode === "ENOTDIR") throw new SandboxError(`Not a directory: ${label}`);
+            throw retryErr;
+          }
+        } else {
+          throw err;
+        }
+      }
+
+      try {
+        const st = fstatSync(dirFd);
+        if (!st.isDirectory()) throw new SandboxError(`Not a directory: ${label}`);
+        this.verifyLinuxFd(dirFd, st, realRoots, "dir");
+        const fdDir = `/proc/self/fd/${dirFd}`;
+        const dirents = readdirSync(fdDir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+        const entries: Array<{ name: string; type: SandboxEntry["type"]; size: number; mtimeMs: number }> = [];
+        for (const entry of dirents.slice(0, limit)) {
+          const info = lstatSync(`${fdDir}/${entry.name}`, { throwIfNoEntry: false });
+          if (!info) continue;
+          const type: SandboxEntry["type"] = info.isFile() ? "file" : info.isDirectory() ? "dir" : info.isSymbolicLink() ? "symlink" : "other";
+          entries.push({ name: entry.name, type, size: type === "file" ? info.size : 0, mtimeMs: info.mtimeMs });
+        }
+        return { entries, truncated: dirents.length > limit };
+      } finally {
+        closeSync(dirFd);
+      }
+    }
+
+    const st = statSync(dir, { throwIfNoEntry: false });
+    if (!st) throw new SandboxError(`Directory not found: ${label}`);
+    if (!st.isDirectory()) throw new SandboxError(`Not a directory: ${label}`);
+    const realDir = realpathSync(dir);
+    assertConfinedPath(realDir, realRoots, "Directory escapes the sandbox workspace through a link.");
+    const names = readdirSync(realDir).sort();
+    const postReal = realpathSync(dir);
+    assertConfinedPath(postReal, realRoots, "Directory escapes the sandbox workspace through a link.");
+    if (postReal !== realDir) throw new SandboxError("Directory changed before it could be listed.");
+    const entries: Array<{ name: string; type: SandboxEntry["type"]; size: number; mtimeMs: number }> = [];
+    for (const name of names.slice(0, limit)) {
+      const info = lstatSync(path.join(realDir, name), { throwIfNoEntry: false });
+      if (!info) continue;
+      const type: SandboxEntry["type"] = info.isFile() ? "file" : info.isDirectory() ? "dir" : info.isSymbolicLink() ? "symlink" : "other";
+      entries.push({ name, type, size: type === "file" ? info.size : 0, mtimeMs: info.mtimeMs });
+    }
+    return { entries, truncated: names.length > limit };
   }
 
   /**
@@ -1257,7 +1549,7 @@ export class SandboxRunner {
       const current = lstatSync(file, { throwIfNoEntry: false });
       if (current) {
         if (current.isFile() && current.nlink === 1 && current.size === bytes.byteLength
-          && Buffer.compare(this.readBytes(file, SANDBOX_INBOX_MAX_BYTES).bytes, bytes) === 0) return rel;
+          && Buffer.compare(this.readBytes(file, [root], SANDBOX_INBOX_MAX_BYTES, { label: rel, allowSymlink: false }).bytes, bytes) === 0) return rel;
         continue;
       }
       if (member && existingDir) this.assertQuota(root, Math.max(bytes.byteLength, 4096));
@@ -1272,10 +1564,10 @@ export class SandboxRunner {
   }
 
   readFile(relPath: string, maxBytes = SANDBOX_MAX_READ_BYTES, actor?: SandboxActor) {
-    const { file, display } = this.target(this.prepare(actor, { readOnly: true }), relPath, this.mount(actor));
-    if (!existsSync(file)) throw new SandboxError(`File not found: ${relPath}`);
+    const root = this.prepare(actor, { readOnly: true });
+    const { file, display, base } = this.target(root, relPath, this.mount(actor));
     const limit = clamp(maxBytes, 1, SANDBOX_MAX_OUTPUT_LIMIT);
-    const { bytes, size } = this.readBytes(file, limit);
+    const { bytes, size } = this.readBytes(file, [base], limit, { label: relPath, allowSymlink: true });
     const truncated = size > limit;
     // A file longer than the limit: the limit may have cut a protected value in two, which redaction cannot match.
     const text = bytes.toString("utf8");
@@ -1291,80 +1583,85 @@ export class SandboxRunner {
   readRange(relPath: string, range: { offset?: number; length?: number; tail?: number }, actor?: SandboxActor,
     resume?: (file: string, identity: string, size: number) => { offset: number; reason?: string; save(next: number): void }) {
     const root = this.prepare(actor, { readOnly: true });
-    const { file, display } = this.target(root, relPath, this.mount(actor));
-    if (!existsSync(file)) throw new SandboxError(`File not found: ${relPath}`);
-    const { size, dev, ino } = statSync(file);
-    const cursor = resume?.(path.relative(realpathSync(root), realpathSync(file)), `${dev}:${ino}`, size);
-    const length = clamp(range.tail ?? range.length ?? SANDBOX_READ_PAGE_BYTES, 1, SANDBOX_MAX_READ_BYTES);
-    const asked = cursor?.offset ?? (range.tail !== undefined ? Math.max(0, size - length) : clamp(range.offset ?? 0, 0, size));
-    // Around the page, enough of the file to see a protected value that one of its edges would cut, and to finish a
-    // character the page would cut in two (four bytes at most).
-    const privacy = this.opts.privacy;
-    const margin = privacy?.size ? READ_SECRET_MARGIN_BYTES : Math.min(4 * longestSecret(), READ_SECRET_MARGIN_BYTES);
-    const from = Math.max(0, asked - margin - 4);
-    const read = this.readBytes(file, asked - from + length + 4 + margin, false, from);
-    if (cursor && (dev !== read.dev || ino !== read.ino || read.size < size || from + read.bytes.length < Math.min(read.size, asked + length))) {
-      throw new SandboxError("File changed during the read. Retry to resume.");
-    }
-    const now = read.size;
-    const all = read.bytes;
-    const isTail = (b: number | undefined) => b !== undefined && (b & 0xc0) === 0x80;
-    // Positions in `all`. Whole characters only: a page never starts in the middle of one.
-    let s = asked - from;
-    for (let n = 0; s > 0 && n < 4 && s < all.length && isTail(all[s]); n++) s++;
-    let e = Math.min(all.length, s + length);
-    if (from + e < now) {
-      // A broken last character is left for the next page, unless it is the only one (a page is never empty).
-      let at = e;
-      while (at > s && isTail(all[at])) at--;
-      if (at > s) e = at;
-      else {
-        e = s + 1;
-        while (e < all.length && isTail(all[e])) e++;
+    const { file, display, base } = this.target(root, relPath, this.mount(actor));
+    const opened = this.openConfinedRead(file, [base], { label: relPath, allowSymlink: true });
+    try {
+      const { size, dev, ino } = opened.stat;
+      const cursor = resume?.(path.relative(realpathSync(root), opened.realPath), `${dev}:${ino}`, size);
+      const length = clamp(range.tail ?? range.length ?? SANDBOX_READ_PAGE_BYTES, 1, SANDBOX_MAX_READ_BYTES);
+      const asked = cursor?.offset ?? (range.tail !== undefined ? Math.max(0, size - length) : clamp(range.offset ?? 0, 0, size));
+      // Around the page, enough of the file to see a protected value that one of its edges would cut, and to finish a
+      // character the page would cut in two (four bytes at most).
+      const privacy = this.opts.privacy;
+      const margin = privacy?.size ? READ_SECRET_MARGIN_BYTES : Math.min(4 * longestSecret(), READ_SECRET_MARGIN_BYTES);
+      const from = Math.max(0, asked - margin - 4);
+      const read = this.readFromFd(opened.fd, opened.stat, asked - from + length + 4 + margin, false, from);
+      const after = fstatSync(opened.fd);
+      if (after.size < size || from + read.bytes.length < Math.min(size, asked + length)) {
+        throw new SandboxError(cursor ? "File changed during the read. Retry to resume." : "File changed before it could be read.");
       }
-      // A page that does not reach the end of the file ends after its last whole line, so that the next one starts
-      // on a line and nothing between them is lost.
-      const newline = all.subarray(s, e).lastIndexOf(0x0a);
-      if (newline > 0) e = s + newline + 1;
-    }
-    // An edge that would cut a protected value in two moves to the value's start (or, when the page holds nothing
-    // else, past its end): the value is always read whole, so redaction masks it, and nothing of the file is lost.
-    if (margin > 0) {
-      let ws = 0;
-      while (ws < s && isTail(all[ws])) ws++;
-      const text = all.subarray(ws).toString("utf8");
-      const charAt = (b: number) => all.subarray(ws, b).toString("utf8").length;
-      const byteAt = (c: number) => ws + Buffer.byteLength(text.slice(0, c));
-      // (Only where characters and bytes line up: a file with invalid UTF-8 there keeps its edges.)
-      const exact = (c: number) => all.subarray(ws, byteAt(c)).toString("utf8") === text.slice(0, c);
-      const around = (at: number) => protectedAround(text, charAt(at), privacy);
-      const cutStart = s > 0 ? around(s) : null;
-      if (cutStart && exact(cutStart.from)) s = byteAt(cutStart.from);
-      const cutEnd = from + e < now ? around(e) : null;
-      if (cutEnd && exact(cutEnd.to)) e = byteAt(cutEnd.from) > s ? byteAt(cutEnd.from) : byteAt(cutEnd.to);
-      // The lookahead can reach an unfinished value at EOF even when this page would end inside it.
-      if (cursor && from + all.length === now) {
-        const held = text.slice(settled(text, privacy).length);
-        e = Math.max(s, Math.min(e, all.length - Buffer.byteLength(held)));
+      const now = size;
+      const all = read.bytes;
+      const isTail = (b: number | undefined) => b !== undefined && (b & 0xc0) === 0x80;
+      // Positions in `all`. Whole characters only: a page never starts in the middle of one.
+      let s = asked - from;
+      for (let n = 0; s > 0 && n < 4 && s < all.length && isTail(all[s]); n++) s++;
+      let e = Math.min(all.length, s + length);
+      if (from + e < now) {
+        // A broken last character is left for the next page, unless it is the only one (a page is never empty).
+        let at = e;
+        while (at > s && isTail(all[at])) at--;
+        if (at > s) e = at;
+        else {
+          e = s + 1;
+          while (e < all.length && isTail(all[e])) e++;
+        }
+        // A page that does not reach the end of the file ends after its last whole line, so that the next one starts
+        // on a line and nothing between them is lost.
+        const newline = all.subarray(s, e).lastIndexOf(0x0a);
+        if (newline > 0) e = s + newline + 1;
       }
+      // An edge that would cut a protected value in two moves to the value's start (or, when the page holds nothing
+      // else, past its end): the value is always read whole, so redaction masks it, and nothing of the file is lost.
+      if (margin > 0) {
+        let ws = 0;
+        while (ws < s && isTail(all[ws])) ws++;
+        const text = all.subarray(ws).toString("utf8");
+        const charAt = (b: number) => all.subarray(ws, b).toString("utf8").length;
+        const byteAt = (c: number) => ws + Buffer.byteLength(text.slice(0, c));
+        // (Only where characters and bytes line up: a file with invalid UTF-8 there keeps its edges.)
+        const exact = (c: number) => all.subarray(ws, byteAt(c)).toString("utf8") === text.slice(0, c);
+        const around = (at: number) => protectedAround(text, charAt(at), privacy);
+        const cutStart = s > 0 ? around(s) : null;
+        if (cutStart && exact(cutStart.from)) s = byteAt(cutStart.from);
+        const cutEnd = from + e < now ? around(e) : null;
+        if (cutEnd && exact(cutEnd.to)) e = byteAt(cutEnd.from) > s ? byteAt(cutEnd.from) : byteAt(cutEnd.to);
+        // The lookahead can reach an unfinished value at EOF even when this page would end inside it.
+        if (cursor && from + all.length === now) {
+          const held = text.slice(settled(text, privacy).length);
+          e = Math.max(s, Math.min(e, all.length - Buffer.byteLength(held)));
+        }
+      }
+      const bytes = all.subarray(s, e);
+      const start = from + s;
+      const stop = from + e;
+      const content = this.clean(bytes.toString("utf8"));
+      cursor?.save(stop);
+      return {
+        path: display,
+        content,
+        ...(cursor && { cursorStart: start, cursorNext: stop, unchanged: start === stop,
+          ...(cursor.reason && { cursorReset: true, reason: cursor.reason }) }),
+        size: now,
+        offset: start,
+        bytes: bytes.length,
+        nextOffset: stop < now ? stop : null,
+        // The page is not the whole file.
+        truncated: start > 0 || stop < now,
+      };
+    } finally {
+      closeSync(opened.fd);
     }
-    const bytes = all.subarray(s, e);
-    const start = from + s;
-    const stop = from + e;
-    const content = this.clean(bytes.toString("utf8"));
-    cursor?.save(stop);
-    return {
-      path: display,
-      content,
-      ...(cursor && { cursorStart: start, cursorNext: stop, unchanged: start === stop,
-        ...(cursor.reason && { cursorReset: true, reason: cursor.reason }) }),
-      size: now,
-      offset: start,
-      bytes: bytes.length,
-      nextOffset: stop < now ? stop : null,
-      // The page is not the whole file.
-      truncated: start > 0 || stop < now,
-    };
   }
 
   /**
@@ -1375,10 +1672,10 @@ export class SandboxRunner {
    * changed after the run it vouches for.
    */
   readOwnerScript(relPath: string, maxBytes: number): { path: string; content: string; mtimeMs: number } | null {
-    const { file, display } = this.target(this.root, relPath);
+    const { file, display, base } = this.target(this.root, relPath);
     const info = lstatSync(file, { throwIfNoEntry: false });
     if (!info?.isFile() || info.nlink !== 1 || info.size > maxBytes) return null;
-    const { bytes, size, mtimeMs } = this.readBytes(file, maxBytes);
+    const { bytes, size, mtimeMs } = this.readBytes(file, [base], maxBytes, { label: relPath, allowSymlink: false });
     if (size > maxBytes) return null;
     try {
       const content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
@@ -1394,13 +1691,14 @@ export class SandboxRunner {
    * returned as they are.
    */
   readArtifact(relPath: string, actor?: SandboxActor): { name: string; bytes: Uint8Array; text: boolean } {
-    const { file } = this.target(this.prepare(actor, { readOnly: true }), relPath, this.mount(actor));
-    return this.artifactAt(file, this.memberId(actor) === null ? OWNER_ARTIFACT_BYTES : MAX_ARTIFACT_BYTES);
+    const root = this.prepare(actor, { readOnly: true });
+    const { file, base } = this.target(root, relPath, this.mount(actor));
+    return this.artifactAt(file, [base], this.memberId(actor) === null ? OWNER_ARTIFACT_BYTES : MAX_ARTIFACT_BYTES, relPath);
   }
 
-  private artifactAt(file: string, cap: number): { name: string; bytes: Uint8Array; text: boolean } {
+  private artifactAt(file: string, allowedRoots: readonly string[], cap: number, label = file): { name: string; bytes: Uint8Array; text: boolean } {
     const limit = `at most ${cap / MIB} MiB`;
-    const { bytes, size } = this.readBytes(file, cap, true);
+    const { bytes, size } = this.readBytes(file, allowedRoots, cap, { whole: true, label, allowSymlink: true });
     if (size > cap) throw new SandboxError(`File is too large (${limit}).`);
     const name = this.clean(path.basename(file)).replace(/[\x00-\x1F\x7F]/g, "_");
     let content: string | undefined;
@@ -1436,9 +1734,9 @@ export class SandboxRunner {
     if (!oldText) throw new SandboxError("The search text must not be empty.");
     const root = this.prepare(actor);
     const mount = this.mount(actor);
-    const { file } = this.target(root, relPath, mount);
+    const { file, base } = this.target(root, relPath, mount);
     if (!lstatSync(file, { throwIfNoEntry: false })?.isFile()) throw new SandboxError("Editing requires a regular file.");
-    const { bytes, size } = this.readBytes(file, SANDBOX_MAX_WRITE_BYTES);
+    const { bytes, size } = this.readBytes(file, [base], SANDBOX_MAX_WRITE_BYTES, { label: relPath, allowSymlink: false });
     if (size > SANDBOX_MAX_WRITE_BYTES) throw new SandboxError("File is too large to edit (at most 512 KiB).");
     const original = this.decodeText(bytes);
     const first = original.indexOf(oldText);
@@ -1482,20 +1780,15 @@ export class SandboxRunner {
   }
 
   listFiles(relPath = ".", maxEntries = SANDBOX_MAX_LIST_ENTRIES, actor?: SandboxActor): { path: string; entries: SandboxEntry[]; truncated: boolean } {
-    const { file: dir, display } = this.target(this.prepare(actor, { readOnly: true }), relPath, this.mount(actor));
-    const st = statSync(dir, { throwIfNoEntry: false });
-    if (!st) throw new SandboxError(`Directory not found: ${relPath}`);
-    if (!st.isDirectory()) throw new SandboxError(`Not a directory: ${relPath}`);
+    const root = this.prepare(actor, { readOnly: true });
+    const { file: dir, display, base } = this.target(root, relPath, this.mount(actor));
     const limit = clamp(maxEntries, 1, 1000);
-    const names = readdirSync(dir).sort();
-    const entries: SandboxEntry[] = [];
-    for (const name of names.slice(0, limit)) {
-      const info = lstatSync(path.join(dir, name), { throwIfNoEntry: false });
-      if (!info) continue;
-      const type = info.isFile() ? "file" : info.isDirectory() ? "dir" : info.isSymbolicLink() ? "symlink" : "other";
-      entries.push({ name, type, size: type === "file" ? info.size : 0 });
-    }
-    return { path: display, entries, truncated: names.length > limit };
+    const { entries, truncated } = this.listConfinedDir(dir, [base], limit, relPath);
+    return {
+      path: display,
+      entries: entries.map(({ name, type, size }) => ({ name, type, size })),
+      truncated,
+    };
   }
 
   /** Where the console's file view starts: the owner workspace, or the whole sandbox tree (members' workspaces, toolbox). */
@@ -1512,32 +1805,32 @@ export class SandboxRunner {
     const root = this.viewRoot(area);
     const dir = resolveSandboxPath(root, relPath);
     const display = path.relative(root, dir).split(path.sep).join("/") || ".";
-    const st = statSync(dir, { throwIfNoEntry: false });
-    if (!st) {
-      if (display === ".") return { path: display, entries: [], truncated: false };
-      throw new SandboxError(`Directory not found: ${relPath}`);
+    if (display === "." && !lstatSync(dir, { throwIfNoEntry: false })) {
+      return { path: display, entries: [], truncated: false };
     }
-    if (!st.isDirectory()) throw new SandboxError(`Not a directory: ${relPath}`);
     const limit = clamp(maxEntries, 1, SANDBOX_VIEW_MAX_ENTRIES);
-    const names = readdirSync(dir).sort();
+    const listed = this.listConfinedDir(dir, [root], limit, relPath);
     const entries: SandboxViewEntry[] = [];
-    for (const name of names.slice(0, limit)) {
-      const info = lstatSync(path.join(dir, name), { throwIfNoEntry: false });
-      if (!info || PROTECTED_FILE.test(name)) continue;
-      const type = info.isFile() ? "file" : info.isDirectory() ? "dir" : info.isSymbolicLink() ? "symlink" : "other";
-      const shown = this.clean(name);
-      entries.push({ name: shown, ...(shown !== name ? { masked: true as const } : {}), type, size: type === "file" ? info.size : 0, mtimeMs: Math.round(info.mtimeMs) });
+    for (const item of listed.entries) {
+      if (PROTECTED_FILE.test(item.name)) continue;
+      const shown = this.clean(item.name);
+      entries.push({
+        name: shown,
+        ...(shown !== item.name ? { masked: true as const } : {}),
+        type: item.type,
+        size: item.size,
+        mtimeMs: Math.round(item.mtimeMs),
+      });
     }
-    return { path: display, entries, truncated: names.length > limit };
+    return { path: display, entries, truncated: listed.truncated };
   }
 
   /** The start of a file as redacted text for the console, or `binary` when it is not text. */
   peek(area: SandboxViewArea, relPath: string, maxBytes = SANDBOX_VIEW_MAX_BYTES): { path: string; content: string; size: number; truncated: boolean; binary: boolean; mtimeMs: number } {
     const root = this.viewRoot(area);
     const file = resolveSandboxPath(root, relPath);
-    if (!existsSync(file)) throw new SandboxError(`File not found: ${relPath}`);
     const limit = clamp(maxBytes, 1, SANDBOX_VIEW_MAX_BYTES);
-    const { bytes, size, mtimeMs } = this.readBytes(file, limit);
+    const { bytes, size, mtimeMs } = this.readBytes(file, [root], limit, { label: relPath, allowSymlink: true });
     const display = path.relative(root, file).split(path.sep).join("/");
     const binary = bytes.includes(0);
     const truncated = size > limit;
@@ -1546,9 +1839,9 @@ export class SandboxRunner {
 
   /** A whole file for download from the console: text is redacted as when it is sent to a chat, other bytes are as they are. */
   fetchFile(area: SandboxViewArea, relPath: string): { name: string; bytes: Uint8Array; text: boolean } {
-    const file = resolveSandboxPath(this.viewRoot(area), relPath);
-    if (!existsSync(file)) throw new SandboxError(`File not found: ${relPath}`);
-    return this.artifactAt(file, OWNER_ARTIFACT_BYTES);
+    const root = this.viewRoot(area);
+    const file = resolveSandboxPath(root, relPath);
+    return this.artifactAt(file, [root], OWNER_ARTIFACT_BYTES, relPath);
   }
 
   /** Resets the owner workspace even when execution is disabled. */

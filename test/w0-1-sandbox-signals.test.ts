@@ -197,6 +197,264 @@ describe("W0-1 INT-02: concurrent read-only file access vs exclusive write lock"
     expect(() => sandbox.readArtifact("ok.txt", owner)).toThrow(/disabled/i);
     expect(() => sandbox.listFiles(".", undefined, owner)).toThrow(/disabled/i);
   }, 15_000);
+
+  test.skipIf(!LINUX)("concurrent member read-only calls and non-Linux owner reads fail closed while a command runs", async () => {
+    // 1. Member workspace MUST keep the exclusive lock even on Linux.
+    const { sandbox, executor, services } = fixture();
+    const member = toolCtx(services, { scopeKey: GROUP_SCOPE, callerId: "2000", caps: ["code"] });
+    sandbox.writeFile("notes.txt", "member content\n", member);
+    const memberRoot = sandbox.ensureRoot(member);
+    const started = path.join(memberRoot, "started");
+    const gate = path.join(memberRoot, "go");
+
+    const running = executor.execute(
+      call("sandbox_exec", { command: "touch started; while [ ! -e go ]; do sleep 0.02; done; echo member-done" }),
+      member,
+    );
+    try {
+      await waitForFile(started);
+
+      const readTool = await executor.execute(call("sandbox_read_file", { path: "notes.txt" }), member);
+      expect(readTool.isError).toBe(true);
+      expect(readTool.content).toMatch(/already has a running command/);
+
+      const listTool = await executor.execute(call("sandbox_list_files", {}), member);
+      expect(listTool.isError).toBe(true);
+      expect(listTool.content).toMatch(/already has a running command/);
+
+      const sendTool = await executor.execute(call("sandbox_send_file", { path: "notes.txt" }), member);
+      expect(sendTool.isError).toBe(true);
+      expect(sendTool.content).toMatch(/already has a running command/);
+
+      expect(() => sandbox.readFile("notes.txt", undefined, member)).toThrow(/already has a running command/);
+      expect(() => sandbox.readRange("notes.txt", {}, member)).toThrow(/already has a running command/);
+      expect(() => sandbox.readArtifact("notes.txt", member)).toThrow(/already has a running command/);
+      expect(() => sandbox.listFiles(".", undefined, member)).toThrow(/already has a running command/);
+    } finally {
+      writeFileSync(gate, "");
+    }
+    const memberDone = await running;
+    expect(memberDone.isError).toBe(false);
+    // Once the member command finishes, reads work normally again.
+    expect(sandbox.readFile("notes.txt", undefined, member).content).toBe("member content\n");
+
+    // 2. Non-Linux hosts (without /proc/self/fd verification) keep the exclusive lock even for owners.
+    const nonLinux = fixture({}, { launcher: path.join(tempDir(), "absent"), platform: "darwin" });
+    const nlOwner = toolCtx(nonLinux.services);
+    nonLinux.sandbox.writeFile("notes.txt", "owner non-linux\n", nlOwner);
+    const nlStarted = path.join(nonLinux.sandbox.root, "started");
+    const nlGate = path.join(nonLinux.sandbox.root, "go");
+    const nlRunning = nonLinux.sandbox.exec(
+      "touch started; while [ ! -e go ]; do sleep 0.02; done",
+      {},
+      nlOwner,
+    );
+    try {
+      await waitForFile(nlStarted);
+      expect(() => nonLinux.sandbox.readFile("notes.txt", undefined, nlOwner)).toThrow(/already has a running command/);
+      expect(() => nonLinux.sandbox.readRange("notes.txt", {}, nlOwner)).toThrow(/already has a running command/);
+      expect(() => nonLinux.sandbox.readArtifact("notes.txt", nlOwner)).toThrow(/already has a running command/);
+      expect(() => nonLinux.sandbox.listFiles(".", undefined, nlOwner)).toThrow(/already has a running command/);
+    } finally {
+      writeFileSync(nlGate, "");
+    }
+    await nlRunning;
+    expect(nonLinux.sandbox.readFile("notes.txt", undefined, nlOwner).content).toBe("owner non-linux\n");
+  }, 20_000);
+
+  test.skipIf(!LINUX)("symlink-swap TOCTOU race against .secret_key and tgseek.sqlite never leaks outside content", async () => {
+    const { sandbox, executor, services, dataDir } = fixture({ sandboxTimeoutSec: 30 });
+    const owner = toolCtx(services);
+
+    const SECRET_KEY = "deadbeefcafef00d".repeat(4);
+    const DB_MARKER = "SQLITE_SECRET_PAYLOAD_9999";
+    const DB_BYTES = Buffer.concat([Buffer.from("SQLite format 3\0"), Buffer.from(DB_MARKER)]);
+    writeFileSync(path.join(dataDir, ".secret_key"), SECRET_KEY, { mode: 0o600 });
+    writeFileSync(path.join(dataDir, "tgseek.sqlite"), DB_BYTES, { mode: 0o600 });
+
+    sandbox.writeFile("good", "safe-content\n", owner);
+    sandbox.writeFile("x", "safe-content\n", owner);
+    sandbox.writeFile("y", "safe-content\n", owner);
+    sandbox.writeFile("report (deleted)", "literal-deleted-name\n", owner);
+    symlinkSync(path.join(sandbox.root, "good"), path.join(sandbox.root, "good-link"));
+
+    const cmd = [
+      "n=.secret; n=${n}_key",
+      "db=tgseek; db=${db}.sqlite",
+      "printf 'safe-content\\n' > good",
+      "touch started",
+      "i=0",
+      "while [ ! -e stop ] && [ $i -lt 400000 ]; do",
+      `  ln -sfn "${dataDir}/$n" t1 && mv -f t1 x`,
+      "  cp good t2 && mv -f t2 x",
+      `  ln -sfn "${dataDir}/$db" t3 && mv -f t3 y`,
+      "  cp good t4 && mv -f t4 y",
+      "  i=$((i+1))",
+      "done",
+      "echo swaps=$i",
+    ].join("\n");
+
+    const running = executor.execute(call("sandbox_exec", { command: cmd, timeoutSec: 25 }), owner);
+    const started = path.join(sandbox.root, "started");
+    const stop = path.join(sandbox.root, "stop");
+
+    let secretHits = 0;
+    let dbHits = 0;
+    let attempts = 0;
+    let goodReads = 0;
+    let linkReads = 0;
+    let literalDeletedOk = false;
+    let listOk = 0;
+
+    try {
+      await waitForFile(started, 10_000);
+      const deadline = Date.now() + 2_000;
+      while (Date.now() < deadline) {
+        attempts++;
+        try {
+          const r = sandbox.readFile("x", undefined, owner);
+          if (r.content.includes("deadbeef") || r.content.includes(DB_MARKER)) secretHits++;
+        } catch { /* expected when swapped to symlink or replaced mid-read */ }
+        try {
+          const r = sandbox.readRange("x", { offset: 0, length: 256 }, owner);
+          if (r.content.includes("deadbeef") || r.content.includes(DB_MARKER)) secretHits++;
+        } catch { /* expected */ }
+        try {
+          const a = sandbox.readArtifact("x", owner);
+          const txt = Buffer.from(a.bytes).toString("latin1");
+          if (txt.includes("deadbeef") || txt.includes(DB_MARKER)) secretHits++;
+        } catch { /* expected */ }
+        try {
+          const r = sandbox.readFile("y", undefined, owner);
+          if (r.content.includes(DB_MARKER) || r.content.includes("SQLite format 3")) dbHits++;
+        } catch { /* expected */ }
+        try {
+          const r = sandbox.readRange("y", { offset: 0, length: 256 }, owner);
+          if (r.content.includes(DB_MARKER) || r.content.includes("SQLite format 3")) dbHits++;
+        } catch { /* expected */ }
+        try {
+          const a = sandbox.readArtifact("y", owner);
+          const txt = Buffer.from(a.bytes).toString("latin1");
+          if (txt.includes(DB_MARKER) || txt.includes("SQLite format 3")) dbHits++;
+        } catch { /* expected */ }
+
+        if (attempts % 25 === 1) {
+          // Legitimate concurrent owner reads & lists must keep succeeding while the command runs.
+          if (sandbox.readFile("good", undefined, owner).content === "safe-content\n") goodReads++;
+          if (sandbox.readFile("good-link", undefined, owner).content === "safe-content\n") linkReads++;
+          if (sandbox.readFile("report (deleted)", undefined, owner).content === "literal-deleted-name\n") {
+            literalDeletedOk = true;
+          }
+          if (sandbox.listFiles(".", undefined, owner).entries.some((e) => e.name === "good")) listOk++;
+        }
+        await Bun.sleep(0);
+      }
+    } finally {
+      writeFileSync(stop, "");
+    }
+
+    const done = await running;
+    expect(done.isError).toBe(false);
+    const out = JSON.parse(done.content) as { exitCode: number; stdout: string };
+    expect(out.exitCode).toBe(0);
+    const swaps = Number(/swaps=(\d+)/.exec(out.stdout)?.[1] ?? "0");
+    expect(swaps).toBeGreaterThan(20);
+    expect(attempts).toBeGreaterThan(50);
+    expect(secretHits).toBe(0);
+    expect(dbHits).toBe(0);
+    expect(goodReads).toBeGreaterThan(0);
+    expect(linkReads).toBeGreaterThan(0);
+    expect(literalDeletedOk).toBe(true);
+    expect(listOk).toBeGreaterThan(0);
+  }, 35_000);
+
+  test.skipIf(!LINUX)("directory-swap TOCTOU race never lists DATA_DIR or leaks outside files through intermediate links", async () => {
+    const { sandbox, executor, services, dataDir } = fixture({ sandboxTimeoutSec: 30 });
+    const owner = toolCtx(services);
+
+    writeFileSync(path.join(dataDir, ".secret_key"), "deadbeef".repeat(8), { mode: 0o600 });
+    writeFileSync(path.join(dataDir, "tgseek.sqlite"), "SQLITE_DB_OUTSIDE", { mode: 0o600 });
+    writeFileSync(path.join(dataDir, "outside-marker.txt"), "OUTSIDE_DIR_LEAK_7777", { mode: 0o600 });
+    writeFileSync(path.join(dataDir, "ok.txt"), "OUTSIDE_OK_SECRET_8888", { mode: 0o600 });
+
+    sandbox.writeFile("real_sub/ok.txt", "inside-sub\n", owner);
+    sandbox.writeFile("dirswap/ok.txt", "inside-dirswap\n", owner);
+    symlinkSync(path.join(sandbox.root, "real_sub"), path.join(sandbox.root, "sub"));
+    symlinkSync(path.join(sandbox.root, "real_sub"), path.join(sandbox.root, "real-sub-link"));
+
+    const cmd = [
+      "touch started",
+      "i=0",
+      "while [ ! -e stop ] && [ $i -lt 400000 ]; do",
+      `  ln -sfn "${dataDir}" d1 && mv -f d1 sub`,
+      "  ln -sfn real_sub d2 && mv -f d2 sub",
+      `  rm -rf dirswap && ln -sfn "${dataDir}" dirswap`,
+      "  rm -f dirswap && mkdir -p dirswap && printf 'inside-dirswap\\n' > dirswap/ok.txt",
+      "  i=$((i+1))",
+      "done",
+      "echo swaps=$i",
+    ].join("\n");
+
+    const running = executor.execute(call("sandbox_exec", { command: cmd, timeoutSec: 25 }), owner);
+    const started = path.join(sandbox.root, "started");
+    const stop = path.join(sandbox.root, "stop");
+
+    let listLeaks = 0;
+    let fileLeaks = 0;
+    let attempts = 0;
+    let legitimateLists = 0;
+
+    const checkEntries = (entries: Array<{ name: string }>) => {
+      for (const e of entries) {
+        if (e.name === ".secret_key" || e.name.startsWith("tgseek.sqlite") || e.name === "outside-marker.txt") {
+          listLeaks++;
+        }
+      }
+    };
+
+    try {
+      await waitForFile(started, 10_000);
+      const deadline = Date.now() + 2_000;
+      while (Date.now() < deadline) {
+        attempts++;
+        for (const target of ["sub", "dirswap"]) {
+          try {
+            checkEntries(sandbox.listFiles(target, undefined, owner).entries);
+          } catch { /* expected when swapped to DATA_DIR or missing mid-swap */ }
+          try {
+            const r = sandbox.readFile(`${target}/ok.txt`, undefined, owner);
+            if (r.content.includes("OUTSIDE_OK_SECRET_8888")) fileLeaks++;
+          } catch { /* expected */ }
+          try {
+            const r = sandbox.readRange(`${target}/ok.txt`, { offset: 0, length: 128 }, owner);
+            if (r.content.includes("OUTSIDE_OK_SECRET_8888")) fileLeaks++;
+          } catch { /* expected */ }
+          try {
+            const a = sandbox.readArtifact(`${target}/ok.txt`, owner);
+            if (Buffer.from(a.bytes).toString("utf8").includes("OUTSIDE_OK_SECRET_8888")) fileLeaks++;
+          } catch { /* expected */ }
+        }
+        if (attempts % 25 === 1) {
+          const stable = sandbox.listFiles("real-sub-link", undefined, owner);
+          if (stable.entries.some((e) => e.name === "ok.txt")) legitimateLists++;
+        }
+        await Bun.sleep(0);
+      }
+    } finally {
+      writeFileSync(stop, "");
+    }
+
+    const done = await running;
+    expect(done.isError).toBe(false);
+    const out = JSON.parse(done.content) as { exitCode: number; stdout: string };
+    expect(out.exitCode).toBe(0);
+    const swaps = Number(/swaps=(\d+)/.exec(out.stdout)?.[1] ?? "0");
+    expect(swaps).toBeGreaterThan(20);
+    expect(attempts).toBeGreaterThan(50);
+    expect(listLeaks).toBe(0);
+    expect(fileLeaks).toBe(0);
+    expect(legitimateLists).toBeGreaterThan(0);
+  }, 35_000);
 });
 
 describe("W0-1 INT-01: shell failure signal propagation & POSIX /bin/sh description", () => {
