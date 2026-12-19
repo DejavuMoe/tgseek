@@ -4,7 +4,26 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)，统一写作 `vX.Y.Z`。
 
-## [Unreleased]
+## [v0.6.33] - 2026-12-20
+
+**CI Chromium 稳定性、更加丰富的沙盒审计元数据、沙盒文件控制台体验和官方插件可靠性加固**已经完成。数据库结构保持 `v16` 不变，`@tgseek/sdk` 和 `create-tgseek-plugin` 保持 `2.8.0`。
+
+### 变更
+
+- **更加丰富的沙盒管理员审计元数据。** `src/sandbox/files.ts` 和 `GET /api/sandbox/files/audit` 现在提供不含路径的 `phase`、`movedCount`、`destination` 和 `cleanMode` 元数据。`v0.6.33` 之前写入的记录保持向后兼容。
+- **沙盒文件控制台体验。** owner 工作区加载时不再闪现只读副标题，按 `opId` 折叠成对的开始和结束审计记录，同时保留崩溃中断的待处理行，并加入带移动项目数量的方向性移动和清理标签（`Move to temp`、`Keep permanently`、`Empty tmp/` 和 `Clean expired`）。
+- **无头 Chromium CI 稳定性。** 针对 Ubuntu 第三方 Microsoft apt 镜像的瞬时 403 响应增加有界重试，强化安装流程。
+- **官方插件。** `plugins/` 子模块更新到 `1136291`，覆盖 12 个经过审计的可靠性和加固问题，包括 `channel-telegram` `2.9.1`（等待 webhook 处理完成后再返回 200、严格校验不超过 200 KiB 且不超过 320x320 的 JPEG 缩略图、`sendDocument` 论坛话题回退和有界文件下载超时）、`channel-weixin` `2.1.2`（仅在批次处理成功后推进游标、有界上传和打字超时）、`webhook-ingress` `1.0.5`（非 POST/GET 方法返回 405）、`feed-watch` `1.0.4`（支持 CDATA 的条目解析和确定性的回退 ID 哈希）、`kb-sync` `1.0.3`（仅在完整运行后提交滚动窗口游标）、`edge-tts` `1.0.1`（遇到 WebSocket 协议错误帧时快速失败），以及 `scripts/schema.ts` 中严格的 v1 manifest 校验。
+
+### 配置变更
+
+- `compose.yaml`：无变更。
+- `.env.example`：
+
+```diff
+-TGSEEK_VERSION=v0.6.32
++TGSEEK_VERSION=v0.6.33
+```
 
 ## [v0.6.32] - 2026-12-20
 

@@ -2,7 +2,7 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `v0.6.32` released on `master`, schema `v16` (`tgseek.sqlite`, provider and model capabilities, probe history and media sessions). `@tgseek/sdk` and `create-tgseek-plugin` are at `2.8.0` (§4.1). The official plugins live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins); its `marketplace.json` lists their versions.
+> **Current baseline**: `v0.6.33` released on `master`, schema `v16` (`tgseek.sqlite`, provider and model capabilities, probe history and media sessions). `@tgseek/sdk` and `create-tgseek-plugin` are at `2.8.0` (§4.1). The official plugins live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins); its `marketplace.json` lists their versions.
 >
 > **Checks every release passes**: `pnpm run build:ui` · `pnpm run typecheck` · `pnpm test` · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run release:check` · in `plugins/`: `bun test` and `build-plugins.ts --check`.
 >
@@ -509,7 +509,13 @@ Released on 2026-12-20 against `v0.6.29`. Schema `v16` stays unchanged.
 - [x] Add localized Dashboard health-hint cards with empty-slot safeguards and direct links to Sandbox Files and Models, plus the collapsible Sandbox Management Log in **System → Sandbox → Files** backed by the redacted audit API.
 - [x] Keep default batch probes from testing expensive Gemini TTS models unless `includeExpensive` is explicitly requested.
 
-### 2.12 `v0.7.0+` — Durable Turns, Proactive Feed, Routines & Guarded Write Connectors
+### 2.12 `v0.6.33` — CI Chromium Resilience, Sandbox Audit Metadata & Official Plugin Hardening
+
+- [x] Add path-free sandbox administrator audit metadata for operation phase, moved item count, destination and cleanup mode, with backward compatibility for pre-`v0.6.33` records and the audit API.
+- [x] Polish the Sandbox Files console with stable loading subtitles, paired `opId` audit rows, visible crash-interrupted pending rows, directional move and cleanup labels, and moved item counts.
+- [x] Harden headless Chromium installation against transient Ubuntu third-party Microsoft apt mirror 403 responses with a bounded retry, and update the official plugins submodule through 12 audited reliability and hardening fixes.
+
+### 2.13 `v0.7.0+` — Durable Turns, Proactive Feed, Routines & Guarded Write Connectors
 
 The direction in §2.1 remains open. Resume suspended work after a restart or approval, let people set the urgency of proactive updates, and bring scheduled and event-driven work together as routines. Write connectors depend on explicit approval and a fresh permission check. Plugin HTTP access stays read-only until that work lands.
 

@@ -4,7 +4,26 @@ English | [简体中文](docs/zh-CN/CHANGELOG.md)
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/) using `vX.Y.Z` tags.
 
-## [Unreleased]
+## [v0.6.33] - 2026-12-20
+
+CI Chromium resilience, richer sandbox audit metadata, Sandbox Files UX polish, and official plugin reliability hardening are complete. Schema `v16` stays unchanged, and `@tgseek/sdk` and `create-tgseek-plugin` stay at `2.8.0`.
+
+### Changed
+
+- **Richer sandbox administrator audit metadata.** `src/sandbox/files.ts` and `GET /api/sandbox/files/audit` now expose path-free `phase`, `movedCount`, `destination`, and `cleanMode` metadata. Records written before `v0.6.33` remain backward-compatible.
+- **Sandbox Files console polish.** Removed the read-only subtitle flash while the owner workspace loads, collapsed paired start/end audit records by `opId` while keeping crash-interrupted pending rows visible, and added directional move and cleanup labels (`Move to temp`, `Keep permanently`, `Empty tmp/`, and `Clean expired`) with moved item counts.
+- **Headless Chromium CI resilience.** Hardened installation against transient 403 responses from the Ubuntu third-party Microsoft apt mirror with a bounded retry.
+- **Official plugins.** Updated the `plugins/` submodule to `1136291`, covering 12 audited reliability and hardening issues across `channel-telegram` `2.9.1` (await webhook handling before 200 acknowledgement, strict JPEG thumbnail validation at <=200 KiB and <=320x320, `sendDocument` forum-topic fallback, and bounded file-download timeouts), `channel-weixin` `2.1.2` (advance the cursor only after batch handling succeeds, with bounded upload and typing timeouts), `webhook-ingress` `1.0.5` (reject non-POST/GET methods with 405), `feed-watch` `1.0.4` (CDATA-aware entry parsing and deterministic fallback ID hashing), `kb-sync` `1.0.3` (commit the rotating-window cursor only on complete runs), `edge-tts` `1.0.1` (fast-fail on WebSocket protocol error frames), and strict v1 manifest validation in `scripts/schema.ts`.
+
+### Configuration Changes
+
+- `compose.yaml`: No changes.
+- `.env.example`:
+
+```diff
+-TGSEEK_VERSION=v0.6.32
++TGSEEK_VERSION=v0.6.33
+```
 
 ## [v0.6.32] - 2026-12-20
 
