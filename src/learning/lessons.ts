@@ -31,7 +31,7 @@ import { createHash } from "node:crypto";
 import type { Repos } from "../db/repo";
 import type { LearningEvent, LearningEvidence, LearningEventSource } from "../db/repo/learning-events";
 import {
-  cleanLessonText, LessonCapacityError, LESSON_KINDS, MAX_LESSON_CHARS, validReach,
+  cleanLessonText, LessonCapacityError, LESSON_CAPS, LESSON_KINDS, MAX_LESSON_CHARS, validReach,
   type Lesson, type LessonKind, type LessonReach, type LessonSource,
 } from "../db/repo/lessons";
 import { normalizeFact } from "../db/repo/memories";
@@ -48,7 +48,7 @@ import {
   mayReach, mentionsInternalDetails, reachFor, screenLearnedText, teachesSourceReading,
   type LessonAbout, type LessonAuthor, type ScreenRefusal,
 } from "./safety";
-import { contradicted, jaccard, negations, overlap, relevance, sentences, termsOf } from "./text";
+import { contradicted, jaccard, negations, overlap, refines, relevance, sentences, termsOf } from "./text";
 
 export const LESSONS_FILE = "LESSONS.md";
 /** `kv_settings` key: hash of the `LESSONS.md` text the table and the file last agreed on. */
@@ -389,7 +389,11 @@ export class LessonStore {
     if (mode === "confirm") {
       // Asked once: the same proposal from the same author on the same road joins the one that is waiting.
       const waiting = this.waitingProposal(base, rewrites ? "update" : "add", rewrites ? String(rewrites.id) : null, proposed);
-      if (waiting) return { status: "pending", event: waiting, folded: true };
+      if (waiting) {
+        // The repeat may have found more lessons it contradicts than the first one did: the entry names them too.
+        const merged = conflictIds.length > 0 && this.deps.repos.learningEvents.mergeConflicts(waiting.id, conflictIds, MAX_SUPERSEDED);
+        return { status: "pending", event: merged ? this.deps.repos.learningEvents.get(waiting.id) ?? waiting : waiting, folded: true };
+      }
       const event = this.deps.ledger.record({
         ...base, action: rewrites ? "update" : "add", status: "pending", summary: text,
         targetId: rewrites ? String(rewrites.id) : null,
@@ -439,13 +443,14 @@ export class LessonStore {
    * most three: "always use X" against "never use X". Lexical (`contradicted`), so it needs no index. A correction or
    * a request supersedes whatever it contradicts; a lesson learned from how the work went (an outcome, a review) only
    * one it is at least as confident as, so a weak guess does not push out a lesson that has held up. `skipId` is the lesson
-   * the proposal rewrites in place.
+   * the proposal rewrites in place. A lesson that only narrows the other (how, where or when: "inline", "at the end",
+   * "only when", and their Chinese counterparts) is no contradiction of its core, so neither is retired (`refines`).
    */
   private conflicting(reach: LessonReach, text: string, confidence: number, basis: LessonCandidate["basis"], skipId?: number): Lesson[] {
     const explicit = basis === "correction" || basis === "request";
     return this.deps.repos.lessons.live(reach)
       .filter((lesson) => lesson.id !== skipId && !operatorWrote(lesson) && (explicit || confidence >= lesson.confidence)
-        && contradicted(text, [lesson.text]) !== null)
+        && contradicted(text, [lesson.text]) !== null && !refines(text, lesson.text))
       .slice(0, MAX_SUPERSEDED);
   }
 
@@ -856,19 +861,24 @@ export class LessonStore {
       const old = typeof id === "number" ? this.deps.repos.lessons.get(id) : null;
       if (!old || old.id === lesson.id || operatorWrote(old)) continue;
       if (old.kind !== lesson.kind || old.scopeKey !== lesson.scopeKey || old.subject !== lesson.subject) continue;
-      if (contradicted(lesson.text, [old.text]) === null) continue;
+      if (contradicted(lesson.text, [old.text]) === null || refines(lesson.text, old.text)) continue;
       found.push(old);
     }
     return this.supersede(found, lesson.id, this.now());
   }
 
-  /** Puts back the lessons an undone entry had superseded, unless a person has dealt with them since. */
+  /**
+   * Puts back the lessons an undone entry had superseded, unless a person has dealt with them since or another lesson
+   * has taken the slot: a reach that is full again (`LESSON_CAPS`) leaves the old one retired, never over the cap.
+   */
   private restoreSuperseded(event: LearningEvent, by: number): void {
     const ids = Array.isArray(event.after?.supersedes) ? event.after.supersedes : [];
     for (const id of ids) {
       if (typeof id !== "number") continue;
       const old = this.deps.repos.lessons.getAny(id);
       if (!old || old.retiredAt === null || old.retiredReason !== "superseded" || old.supersededBy !== by) continue;
+      const reach = { kind: old.kind, scopeKey: old.scopeKey, subject: old.subject };
+      if (this.deps.repos.lessons.count(reach) >= LESSON_CAPS[old.kind]) continue;
       const restored = this.deps.repos.lessons.restore(id);
       if (restored) this.changed(restored);
     }

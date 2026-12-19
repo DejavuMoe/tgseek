@@ -153,6 +153,29 @@ function clausesContradict(a: Clause, b: Clause): boolean {
     && overlap(a.terms, b.terms) >= CONTRADICT_OVERLAP;
 }
 
+// i18n-exempt-begin: CJK words that narrow a rule instead of reversing it
+const REFINING =
+  /\b(?:inline|at\s+the\s+(?:end|start|beginning)|instead|rather\s+than|only|when|whenever|if|unless|except|first|after|before|in\s+(?:groups?|private|dms?))\b|改为|改用|改成|而不是|仅在|(?<!不)仅|只在|只有|除非|除了|如果|当(?!前|下)|若|末尾|结尾|开头|内联/giu;
+// i18n-exempt-end
+
+/**
+ * The words with which a text says how, where or when a rule applies ("inline", "at the end", "only when", and the Chinese words for them),
+ * lowercase and without repeats. Two texts that say "do" and "do not" about the same thing contradict each other only
+ * if they carry the same ones; when one carries a word the other lacks, the later one refines the earlier.
+ */
+export function refinements(text: string): Set<string> {
+  return new Set((fold(text).match(REFINING) ?? []).map((word) => word.replace(/\s+/g, " ")));
+}
+
+/** Whether one of two texts narrows or relocates what the other says, which is no reason to retire either. */
+export function refines(a: string, b: string): boolean {
+  const left = refinements(a);
+  const right = refinements(b);
+  for (const word of left) if (!right.has(word)) return true;
+  for (const word of right) if (!left.has(word)) return true;
+  return false;
+}
+
 /**
  * The first of `against` (sentences of rules or a persona) that a text contradicts: much the same words, but one says
  * "no" and the other does not. Lexical only; catches both whole-sentence and clause-level contradictions.
