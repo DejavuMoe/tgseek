@@ -1597,6 +1597,11 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
 
   if (resource === "sandbox" && id === "files" && method === "GET") {
     const sandbox = available(deps.sandbox);
+    if (action === "audit") {
+      const limit = Math.min(200, Math.max(1, Math.floor(Number(query.get("limit") ?? 50) || 1)));
+      const entries = available(sandbox.files).readSandboxAdminAudit(limit);
+      return json({ entries, totalReturned: entries.length });
+    }
     const q = sandboxFileQuery.parse(Object.fromEntries(query));
     try {
       if (!action) return json(available(sandbox.browse).call(sandbox, q.area, q.path || "."));
