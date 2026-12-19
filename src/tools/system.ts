@@ -3,7 +3,7 @@ import { z } from "zod";
 import { withPromiseNote } from "./promise-note";
 import { APP_REVISION, APP_VERSION, SLOT_DEFAULTS } from "../config";
 import { maskedModel, maskedUrl, ProviderUrlKeyError, MAX_EXTRA_API_KEYS, MODEL_SLOTS, PROTOCOLS, REASONING_EFFORTS, type Provider } from "../db/repo/providers";
-import { collectHealthHints, describeHint } from "../features/health";
+import { collectHealthHints, cooldownEntries, describeHint } from "../features/health";
 import { MAX_MANUAL_FALLBACKS } from "../llm/fallback";
 import { kindMismatch, slotKind } from "../llm/model-catalog";
 import type { ModelKind, ModelSlotName, ProviderModel } from "../db/repo/providers";
@@ -119,7 +119,11 @@ export const sysStatus = defineTool({
       channels: runtimeInfo?.channels() ?? null,
       // Set-up gaps that make the bot look broken although nothing failed; empty when there is none.
       // Hints the operator dismissed in the console stay out of this list too (DU-42).
-      hints: collectHealthHints({ repos, search: ctx.services.search }).hints.map(describeHint),
+      hints: collectHealthHints({
+        repos,
+        search: ctx.services.search,
+        cooldowns: () => cooldownEntries(ctx.services.llm.cooldowns?.() ?? []),
+      }).hints.map(describeHint),
     };
   },
 });

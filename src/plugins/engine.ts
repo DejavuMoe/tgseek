@@ -19,6 +19,7 @@
  */
 import { z } from "zod";
 import { APP_VERSION } from "../config";
+import type { ChannelDriverRegistry } from "../channels/drivers";
 import type { Repos } from "../db/repo";
 import type { Locale } from "../i18n";
 import type { InstalledPlugin } from "../db/repo/plugins";
@@ -99,6 +100,8 @@ export interface PluginView extends PluginStatus {
   permissions: PluginPermissions | null;
   /** Installed bundles can be upgraded and uninstalled; compiled-in plugins cannot. */
   removable: boolean;
+  /** Runtime tools contributed by running channel instances of this plugin (omitted when none). */
+  dynamicTools?: string[];
   installed: {
     sha256: string;
     sourceId: string | null;
@@ -117,6 +120,8 @@ export interface PluginEngineOptions {
   log?: Pick<Logger, "info" | "warn" | "error">;
   /** Version compared with `minCoreVersion`; defaults to this build. */
   coreVersion?: string;
+  /** Channel driver registry, used to include runtime tools registered by running instances of a channel plugin. */
+  channelDrivers?: Pick<ChannelDriverRegistry, "toolsOf">;
   /** Called after a plugin was uninstalled, to drop what the host keeps about it outside the plugin's own storage. */
   onUninstalled?: (id: string, purgedData: boolean) => void;
 }
@@ -135,6 +140,7 @@ export class PluginEngine {
   private readonly repos: PluginEngineOptions["repos"];
   private readonly log: PluginEngineOptions["log"];
   private readonly coreVersion: string;
+  private readonly channelDrivers: PluginEngineOptions["channelDrivers"];
   private readonly onUninstalled: PluginEngineOptions["onUninstalled"];
   private readonly queue = new KeyedSerialQueue(8);
   /** Installed plugins whose bundle could not be loaded at start, with the reason. */
@@ -147,6 +153,7 @@ export class PluginEngine {
     this.repos = options.repos;
     this.log = options.log;
     this.coreVersion = options.coreVersion ?? APP_VERSION;
+    this.channelDrivers = options.channelDrivers;
     this.onUninstalled = options.onUninstalled;
   }
 
@@ -514,13 +521,29 @@ export class PluginEngine {
     return new PluginOperationError(409, "PLUGIN_START_FAILED", cause ? `The plugin did not start: ${cause}` : "The plugin did not start. See the service log.", { cause: err });
   }
 
+  private dynamicToolsOf(pluginId: string): string[] {
+    if (!this.channelDrivers) return [];
+    const out = new Set<string>();
+    for (const instance of this.repos.channels.list()) {
+      if (instance.pluginId !== pluginId) continue;
+      for (const tool of this.channelDrivers.toolsOf(instance.id)) out.add(tool);
+    }
+    return [...out].sort();
+  }
+
   private view(status: PluginStatus, row: InstalledPlugin | undefined): PluginView {
     const def = this.manager.definitions().find((item) => item.id === status.id);
     const manifest = this.manifests.get(status.id);
     const installed = row?.bundlePath ? row : undefined;
     const { error, lastError, ...rest } = status;
+    const dynamicTools = status.active ? this.dynamicToolsOf(status.id) : [];
+    const contributes = dynamicTools.length
+      ? { ...rest.contributes, tools: [...new Set([...rest.contributes.tools, ...dynamicTools])].sort() }
+      : rest.contributes;
     return {
       ...rest,
+      contributes,
+      ...(dynamicTools.length ? { dynamicTools } : {}),
       lastError: lastError ? { ...lastError, message: this.publicError(lastError.message) } : null,
       ...(error && !status.active ? { error: this.publicError(error) } : {}),
       // Plugin settings are plain values (secrets live in the vault), so the operator edits them whole.

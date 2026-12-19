@@ -10,6 +10,7 @@
  * `PluginApi` call fail with a clear message instead of doing something else.
  */
 import type { ActionPort } from "../channels/action-port";
+import { normalizeFact } from "../db/repo/memories";
 import type { MessagesRepo, StoredMessage } from "../db/repo/messages";
 import type { InstalledPluginsRepo } from "../db/repo/plugins";
 import type { UsageRepo } from "../db/repo/usage";
@@ -17,10 +18,13 @@ import type { ActionTokenStore } from "../format/action-tokens";
 import type { KbSyncService } from "../kb/sync";
 import type { LearningPipeline } from "../learning/pipeline";
 import { startOfLocalDay } from "../learning/safety";
+import { usageErrorClass } from "../llm/error-class";
+import { estimateTokens } from "../llm/tokens";
 import type { LlmClient, LlmMessage } from "../llm/types";
 import { redact } from "../logger";
-import type { AutoExtractService } from "../memory/auto-extract";
+import { isStalePastEvent, type AutoExtractService } from "../memory/auto-extract";
 import type { RecallHit, RecallOptions } from "../memory/search";
+import { GLOBAL_SCOPE_KEY, isProfileScopeKey, parseScopeKey } from "../scope";
 import { PluginBudgetError, PluginToolError } from "../sdk/errors";
 import type {
   PluginLearningSignal,
@@ -42,8 +46,6 @@ export const DEFAULT_PLUGIN_LLM_DAILY_TOKENS = 200_000;
 /** Longest input of one plugin model call, in characters (system text plus messages). */
 export const PLUGIN_LLM_MAX_INPUT_CHARS = 48_000;
 export const PLUGIN_LLM_MAX_MESSAGES = 40;
-/** A rough token count of text, for the part of the budget the provider does not report. */
-const CHARS_PER_TOKEN = 4;
 export const PLUGIN_HISTORY_MAX = 50;
 export const PLUGIN_MEMORY_FACT_CHARS = 500;
 const PURPOSE_RE = /^[a-z][a-z0-9-]{0,31}$/;
@@ -131,23 +133,27 @@ export class PluginLlmGateway {
     };
     const messages: LlmMessage[] = [];
     let chars = 0;
+    let inputEstimate = 0;
     if (request.system !== undefined) {
       if (typeof request.system !== "string") throw new PluginToolError("llm.generate: system must be text");
-      messages.push({ role: "system", content: clean(request.system) });
+      const content = clean(request.system);
+      messages.push({ role: "system", content });
       chars += request.system.length;
+      inputEstimate += estimateTokens(content);
     }
     for (const message of request.messages) {
       if ((message?.role !== "user" && message?.role !== "assistant") || typeof message.content !== "string") {
         throw new PluginToolError("llm.generate: a message needs the role \"user\" or \"assistant\" and text content");
       }
-      messages.push({ role: message.role, content: clean(message.content) });
+      const content = clean(message.content);
+      messages.push({ role: message.role, content });
       chars += message.content.length;
+      inputEstimate += estimateTokens(content);
     }
     if (chars > PLUGIN_LLM_MAX_INPUT_CHARS) throw new PluginToolError(`llm.generate: the input is longer than ${PLUGIN_LLM_MAX_INPUT_CHARS} characters`);
     const startedDay = this.day();
     const before = this.budgetForDay(pluginId, startedDay);
-    // What is left must at least cover what the call sends.
-    const inputEstimate = Math.ceil(chars / CHARS_PER_TOKEN);
+    // What is left must at least cover what the call sends (CJK-aware via estimateTokens).
     if (before.remaining <= 0 || before.remaining < inputEstimate) throw new PluginBudgetError(pluginId, before.limit, before.used);
     const abortSignal = request.signal ? AbortSignal.any([signal, request.signal]) : signal;
     let result: Awaited<ReturnType<LlmClient["generate"]>>;
@@ -162,16 +168,20 @@ export class PluginLlmGateway {
       });
     } catch (err) {
       // What a provider answered may quote the request it got, credentials included: the plugin learns
-      // only that the call failed. The details are in the service's own log.
+      // only the HTTP status and/or sanitized error class. The details are in the service's own log.
       if (abortSignal.aborted) throw new PluginToolError("The model call was stopped.");
       const status = (err as { status?: unknown } | null)?.status;
-      throw new PluginToolError(typeof status === "number" ? `The model call failed (HTTP ${status}).` : "The model call failed.");
+      const cls = usageErrorClass(err);
+      const detail = typeof status === "number"
+        ? (cls !== "other" ? `HTTP ${status}, ${cls}` : `HTTP ${status}`)
+        : (cls !== "other" ? cls : "");
+      throw new PluginToolError(detail ? `The model call failed (${detail}).` : "The model call failed.");
     }
     // A call the usage log holds nothing for is charged by estimate, so it cannot be free.
     const day = this.day();
     if (this.budgetForDay(pluginId, day).used <= (day === startedDay ? before.used : 0)) {
       const extra = this.estimated.get(pluginId);
-      const tokens = inputEstimate + Math.ceil(result.text.length / CHARS_PER_TOKEN);
+      const tokens = inputEstimate + estimateTokens(result.text);
       this.estimated.set(pluginId, { day, tokens: (extra?.day === day ? extra.tokens : 0) + tokens });
     }
     return {
@@ -206,10 +216,23 @@ export function toPluginMessage(message: StoredMessage, extra: Partial<Pick<Plug
 
 export type PluginHistoryReader = (scopeKey: string, limit: number) => PluginMessage[];
 
-export function createHistoryReader(messages: Pick<MessagesRepo, "recent">): PluginHistoryReader {
+export function createHistoryReader(messages: Pick<MessagesRepo, "recent"> & Partial<Pick<MessagesRepo, "get">>): PluginHistoryReader {
   return (scopeKey, limit) => {
     const n = Number.isInteger(limit) ? Math.min(Math.max(limit, 1), PLUGIN_HISTORY_MAX) : 20;
-    return messages.recent(scopeKey, n).map((m) => toPluginMessage(m));
+    const rows = messages.recent(scopeKey, n);
+    const senderById = new Map<string, string | null>(rows.map((m) => [m.messageId, m.senderId]));
+    const resolveReplySender = (replyToId: string | null): string | undefined => {
+      if (!replyToId) return undefined;
+      if (!senderById.has(replyToId)) {
+        const fetched = messages.get?.(scopeKey, replyToId);
+        senderById.set(replyToId, fetched ? fetched.senderId : null);
+      }
+      return senderById.get(replyToId) ?? undefined;
+    };
+    return rows.map((m) => {
+      const replyToUserId = resolveReplySender(m.replyToId);
+      return toPluginMessage(m, replyToUserId ? { replyToUserId } : undefined);
+    });
   };
 }
 
@@ -252,11 +275,12 @@ export function createMemoryBridge(deps: PluginMemoryBridgeDeps): PluginMemoryBr
       if (text.length > PLUGIN_MEMORY_FACT_CHARS) return { status: "refused", reason: `the fact is longer than ${PLUGIN_MEMORY_FACT_CHARS} characters` };
       const days = options.expiresInDays;
       if (days !== undefined && !(Number.isInteger(days) && days >= 1 && days <= 365)) return { status: "refused", reason: "expiresInDays must be between 1 and 365" };
+      const category = options.category ?? "fact";
       const result = await deps.writer.writeFromPlugin({
         pluginId,
         scopeKey,
         fact: text,
-        category: options.category ?? "fact",
+        category,
         targetUserId: typeof options.about === "string" && options.about ? options.about : null,
         ...(days !== undefined ? { expiresInDays: days } : {}),
       });
@@ -264,7 +288,13 @@ export function createMemoryBridge(deps: PluginMemoryBridgeDeps): PluginMemoryBr
       if (stored) return { status: "saved", id: stored.id };
       if (result.pending > 0) return { status: "pending" };
       if (result.duplicates > 0) return { status: "duplicate" };
-      return { status: "refused", reason: "the text holds a protected value or the conversation's memory is full" };
+      if (redact(text) !== text) return { status: "refused", reason: "the text holds a protected value" };
+      if (isStalePastEvent(text, category, Date.now())) return { status: "refused", reason: "the event date is already in the past" };
+      if (!normalizeFact(text)) return { status: "refused", reason: "the fact has no searchable text" };
+      if (!parseScopeKey(scopeKey) || scopeKey === GLOBAL_SCOPE_KEY || isProfileScopeKey(scopeKey)) {
+        return { status: "refused", reason: "invalid conversation scope" };
+      }
+      return { status: "refused", reason: "the conversation's memory is full" };
     },
   };
 }

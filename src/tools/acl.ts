@@ -2,7 +2,8 @@ import { z } from "zod";
 import {
   BOUND_TOOLS, DELETE_WINDOW_MAX_MIN, MAX_ONLY_TOOLS, MUTE_BOUND_MAX_SEC, MUTE_BOUND_MIN_SEC, type CapabilityLimits, type RuleLimits,
 } from "../auth/limits";
-import type { AclRule, SubjectType } from "../db/repo/acl";
+import type { AclRepo, AclRule, SubjectType } from "../db/repo/acl";
+import type { ChannelInstancesRepo, OwnerIdentitiesRepo } from "../db/repo/channels";
 import {
   DELEGABLE_CAPABILITIES,
   GLOBAL_SCOPE_KEY,
@@ -32,6 +33,49 @@ const TargetScope = z
   .trim()
   .optional()
   .describe("Owner only: target scope key, such as '<channel instance>:chat:<chat_id>', '<channel instance>:dm:<user_id>', '<channel instance>:channel:<chat_id>' or 'global'; leave empty for the current conversation");
+
+/**
+ * Checks whether a user id obviously belongs to a different platform than the target channel instance (SEC-07):
+ * 1. Explicit platform-specific user-id patterns (`@im.wechat`/`@im.bot` outside WeChat, `ou_<hex>` outside Feishu/Lark);
+ * 2. Authoritative local records: registered as an owner or known user on another platform and not known on the target
+ *    platform (preserves synthetic test IDs such as `"u1"` or `"alice"` when not bound solely to another platform).
+ */
+export function crossPlatformUserMismatch(
+  repos: {
+    channels: Pick<ChannelInstancesRepo, "platformOf">;
+    owners: Pick<OwnerIdentitiesRepo, "list">;
+    acl: Pick<AclRepo, "getUser" | "searchDirectory">;
+  },
+  instanceId: string,
+  userId: string,
+  fallbackPlatform?: string,
+): { targetPlatform: string; userPlatform: string } | null {
+  const targetPlatform = (repos.channels.platformOf(instanceId) ?? fallbackPlatform)?.toLowerCase();
+  if (!targetPlatform) return null;
+
+  if (/@im\.(?:wechat|bot)$/i.test(userId)) {
+    return targetPlatform === "weixin" || targetPlatform === "wechat" ? null : { targetPlatform, userPlatform: "weixin" };
+  }
+  if (/^ou_[0-9a-f]+$/i.test(userId)) {
+    return targetPlatform === "feishu" || targetPlatform === "lark" ? null : { targetPlatform, userPlatform: "feishu" };
+  }
+
+  const owners = repos.owners.list();
+  const knownOnTarget =
+    repos.acl.getUser(targetPlatform, userId) !== null ||
+    owners.some((o) => o.platform.toLowerCase() === targetPlatform && o.platformUserId === userId);
+  if (knownOnTarget) return null;
+
+  const foreignOwner = owners.find((o) => o.platformUserId === userId && o.platform.toLowerCase() !== targetPlatform);
+  if (foreignOwner) return { targetPlatform, userPlatform: foreignOwner.platform };
+
+  const foreignKnown = repos.acl
+    .searchDirectory(userId, 20, 0)
+    .items.find((u) => u.userId === userId && u.platform.toLowerCase() !== targetPlatform);
+  if (foreignKnown) return { targetPlatform, userPlatform: foreignKnown.platform };
+
+  return null;
+}
 
 /** Non-owners are pinned to the current scope; the owner may address any valid scope. */
 function resolveScope(ctx: ToolContext, requested: string | undefined): string {
@@ -181,6 +225,16 @@ export const aclGrant = defineTool({
   async execute(args, ctx) {
     const scopeKey = resolveScope(ctx, args.targetScopeKey);
     const subjectId = storedSubjectId(ctx, scopeKey, args.subjectType, args.subjectId);
+    if (args.subjectType === "user") {
+      const instanceId = instanceIdOfScope(scopeKey) ?? ctx.scope.instanceId;
+      const fallbackPlatform = ctx.services.repos.settings.getChat(scopeKey)?.platform;
+      const mismatch = crossPlatformUserMismatch(ctx.services.repos, instanceId, args.subjectId, fallbackPlatform);
+      if (mismatch) {
+        throw new ToolError(
+          `User id "${args.subjectId}" belongs to platform "${mismatch.userPlatform}" and cannot be granted in a "${mismatch.targetPlatform}" scope.`,
+        );
+      }
+    }
     const allowed = await delegableBy(ctx);
     const denied = args.capabilities.filter((c) => !allowed.includes(c));
     if (denied.length) throw new ToolError(`Not allowed to grant: ${denied.join(", ")} (you can grant only the chat/mod capabilities you hold in full, without a limit).`);
