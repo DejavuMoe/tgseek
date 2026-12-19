@@ -1,5 +1,7 @@
+import { isIP } from "node:net";
 import { USER_AGENT } from "../config";
 import { errorParam, LocalizedError, msg, type Msg, type Param } from "../i18n";
+import { pinCheckedAddress } from "../web/fetch";
 import { BRIDGE_ERROR_HEADER, proxyReason } from "../web/socks";
 import { assertPublicUrl, isPublicIp, type LookupFn, systemLookup } from "../web/ssrf";
 
@@ -592,21 +594,31 @@ export class ReadOnlyHttpClient {
     let method = req.method;
     for (let hop = 0; ; hop++) {
       if (req.httpsOnly && url.protocol !== "https:") throw new ReadOnlyViolationError("HTTPS is required");
+      const direct = !egress.proxy && !egress.remoteDns;
+      let checkedAddress: string | undefined;
       try {
-        await waitForConnector(abort, () => assertPublicUrl(url, this.#lookup, this.#isAllowedIp, !egress.remoteDns));
+        await waitForConnector(abort, () => assertPublicUrl(url, async (host) => {
+          const addresses = await this.#lookup(host);
+          checkedAddress = addresses.find((address) => isIP(address) === 4) ?? addresses[0];
+          return addresses;
+        }, this.#isAllowedIp, !egress.remoteDns));
       } catch (err) {
         if (abort.aborted) throw new ConnectorError(msg("net.request.canceledHost", { host: url.host }));
         throw err;
       }
+      const literal = url.hostname.replace(/^\[|\]$/g, "");
+      const address = checkedAddress ?? (isIP(literal) ? literal : undefined);
+      const target = direct && address ? pinCheckedAddress(url, address) : url;
       let res: Response;
       try {
-        res = await this.#fetchImpl(url, {
+        res = await this.#fetchImpl(target, {
           method,
           redirect: "manual",
           signal: abort,
-          headers,
+          headers: direct && address ? { ...headers, host: url.host } : headers,
           ...(method === "POST" && req.body !== undefined ? { body: req.body } : {}),
           ...(egress.proxy ? { proxy: egress.proxy } : {}),
+          ...(direct && address ? { tls: { serverName: url.hostname } } : {}),
         });
       } catch (err) {
         if (abort.aborted) throw new ConnectorError(msg("net.request.canceledHost", { host: url.host }));
