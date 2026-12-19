@@ -5,10 +5,15 @@
   import { t } from "../../lib/i18n.svelte";
   import type { ConversationView } from "../../lib/types";
 
-  let { view, busy, selfMuteMaxSec = $bindable(), selfKick = $bindable(), selfDeleteMaxMin = $bindable(), selfRemind = $bindable(), allowModRequests = $bindable() }: {
+  let {
+    view, busy, selfMuteMaxSec = $bindable(), selfKick = $bindable(), selfDeleteMaxMin = $bindable(), selfRemind = $bindable(), allowModRequests = $bindable(),
+    allowMemberMusic = $bindable(), allowMemberVideo = $bindable(),
+  }: {
     view: ConversationView; busy: boolean; selfMuteMaxSec: number; selfKick: boolean; selfDeleteMaxMin: number; selfRemind: boolean;
     /** AD-6: members may ask the group's moderators for a moderation action. */
     allowModRequests: boolean;
+    /** v0.6.26 (decision 4A): members who may talk to the bot here may generate music or video; off leaves it to owners. */
+    allowMemberMusic: boolean; allowMemberVideo: boolean;
   } = $props();
 
   /** Limits offered for a member's own mute, in seconds; at most `SELF_MUTE_LIMIT_SEC` in src/db/repo/settings.ts. */
@@ -55,6 +60,19 @@
     <!-- Not something a member does to themselves: a request to the moderators, who decide by button. -->
     <Setting title={t("conv.modRequests")} description={t("conv.modRequestsHint")}>
       <Switch checked={allowModRequests} disabled={busy} label={t("conv.modRequests")} onchange={(v) => (allowModRequests = v)} />
+    </Setting>
+  </div>
+</div>
+<!-- Not self-service either: what members may have the bot generate. Both are for owners only until switched on here. -->
+<div class="form-section">
+  <h3 class="form-section-title">{t("conv.media.title")}</h3>
+  <p class="field-hint">{t("conv.media.desc")}</p>
+  <div class="settings">
+    <Setting title={t("conv.memberMusic")} description={t("conv.memberMusicHint")}>
+      <Switch checked={allowMemberMusic} disabled={busy} label={t("conv.memberMusic")} onchange={(v) => (allowMemberMusic = v)} />
+    </Setting>
+    <Setting title={t("conv.memberVideo")} description={t("conv.memberVideoHint")}>
+      <Switch checked={allowMemberVideo} disabled={busy} label={t("conv.memberVideo")} onchange={(v) => (allowMemberVideo = v)} />
     </Setting>
   </div>
 </div>
