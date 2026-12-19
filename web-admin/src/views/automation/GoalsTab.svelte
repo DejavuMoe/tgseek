@@ -106,7 +106,7 @@
 <div class="tab-panel">
   <div class="tab-toolbar">
     <span class="fg-2">{t("goal.hint")}</span>
-    {#if loaded}<Badge tone="ok" dot>{t("goal.activeCount", { n: counts.active, total: counts.total })}</Badge>{/if}
+    {#if loaded && counts.total > 0}<Badge tone={counts.active > 0 ? "ok" : "neutral"} dot>{t("goal.activeCount", { n: counts.active, total: counts.total })}</Badge>{/if}
     <button class="btn primary sm" type="button" disabled={!chats.length} onclick={() => (overlay = { kind: "create" })}><Icon name="plus" size={14} />{t("goal.create")}</button>
   </div>
   {#if loaded && (groups.ended.length || groups.archived.length)}
@@ -180,7 +180,14 @@
           {:else}
             <tr>
               <td class="empty-cell" colspan="7">
-                {#if filter === "current"}<Empty icon="clock" title={t("goal.emptyTitle")} hint={t("goal.emptyHint")} />{:else}<Empty icon="clock" title={t("goal.emptyFiltered")} />{/if}
+                {#if filter !== "current"}<Empty icon="clock" title={t("goal.emptyFiltered")} />
+                {:else if groups.ended.length || groups.archived.length}
+                  <Empty icon="clock" title={t("goal.emptyCurrentTitle")} hint={t("goal.emptyCurrentHint")}>
+                    {#snippet action()}
+                      <button class="btn sm" type="button" onclick={() => (filter = groups.ended.length ? "ended" : "archived")}>{groups.ended.length ? t("goal.viewEnded") : t("goal.viewArchived")}</button>
+                    {/snippet}
+                  </Empty>
+                {:else}<Empty icon="clock" title={t("goal.emptyTitle")} hint={t("goal.emptyHint")} />{/if}
               </td>
             </tr>
           {/each}

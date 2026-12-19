@@ -8,7 +8,7 @@
   import Switch from "../../components/Switch.svelte";
   import { api, enc, errorText } from "../../lib/api";
   import { dataOf, errorOf, fail, idle, loading, settle, type AsyncState } from "../../lib/async-state";
-  import { datetimeFull, list, relative, sentences, size } from "../../lib/format";
+  import { codeList, datetimeFull, list, relative, sentences, size } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import { none, open, type Overlay } from "../../lib/overlay";
   import { latest } from "../../lib/request-guard";
@@ -114,7 +114,7 @@
                 <span>{t("skills.scopesIn", { list: scopeNames(draft.scopes) })}</span>
                 <span class="tnum" title={datetimeFull(draft.createdAt)}>{relative(draft.createdAt)}</span>
               </span>
-              {#if Object.keys(draft.files ?? {}).length}<span class="list-meta"><span class="mono break-anywhere">{t("skills.scriptsList", { list: list(Object.keys(draft.files).sort()) })}</span></span>{/if}
+              {#if Object.keys(draft.files ?? {}).length}<span class="list-meta"><span class="mono break-anywhere">{t("skills.scriptsList", { list: codeList(Object.keys(draft.files).sort()) })}</span></span>{/if}
               <details class="manual"><summary>{t("skills.drafts.preview")}</summary><pre class="pre">{draft.content}</pre></details>
               {#each Object.keys(draft.files ?? {}).sort() as path (path)}
                 <details class="manual"><summary class="mono">{path}</summary><pre class="pre">{draft.files[path]}</pre></details>
@@ -168,8 +168,8 @@
               {/if}
               <span class="list-meta">
                 <span>{t("skills.scopesIn", { list: scopeNames(skill.scopes) })}</span>
-                {#if skill.triggers.length}<span>{t("skills.triggersList", { list: list(skill.triggers) })}</span>{/if}
-                {#if skill.scripts?.length}<span class="mono break-anywhere">{t("skills.scriptsList", { list: list(skill.scripts.map((f) => f.path)) })}</span>{/if}
+                {#if skill.triggers.length}<span>{t("skills.triggersList", { list: codeList(skill.triggers) })}</span>{/if}
+                {#if skill.scripts?.length}<span class="mono break-anywhere">{t("skills.scriptsList", { list: codeList(skill.scripts.map((f) => f.path)) })}</span>{/if}
                 <span class="tnum">{size(skill.bytes)}</span>
                 {#if skill.sourceUrl}<span class="line-clip mono" title={skill.sourceUrl}><span>{t("skills.sourceUrl", { url: skill.sourceUrl })}</span></span>{/if}
               </span>

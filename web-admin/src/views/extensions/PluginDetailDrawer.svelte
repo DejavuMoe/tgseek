@@ -9,7 +9,7 @@
   import Switch from "../../components/Switch.svelte";
   import { api, errorText, pluginRuntimeApi } from "../../lib/api";
   import { dataOf, errorOf, fail, idle, loading, settle, type AsyncState } from "../../lib/async-state";
-  import { chatKind, count, datetimeFull, joinList, list, percent, relative } from "../../lib/format";
+  import { chatKind, codeList, count, datetimeFull, joinList, list, percent, relative } from "../../lib/format";
   import { i18n, t } from "../../lib/i18n.svelte";
   import type { Chat, PluginCommandView, PluginRuntimeView, PluginScopeOverride, PluginView } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
@@ -283,7 +283,7 @@
                         <div class="list-body">
                           <span class="cell-title"><span class="break-anywhere">{skill.name}</span><Badge mono>{skill.id}</Badge></span>
                           {#if skill.description}<span class="break-anywhere">{skill.description}</span>{/if}
-                          {#if skill.triggers.length}<span class="list-meta"><span>{t("prt.adds.triggers", { list: list(skill.triggers) })}</span></span>{/if}
+                          {#if skill.triggers.length}<span class="list-meta"><span>{t("prt.adds.triggers", { list: codeList(skill.triggers) })}</span></span>{/if}
                         </div>
                       </div>
                     {/each}

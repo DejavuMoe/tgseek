@@ -50,6 +50,14 @@ export function list(items: string[], kind: "and" | "or" = "and"): string {
   return new Intl.ListFormat(i18n.lang === "en" ? "en" : "zh-CN", { type: kind === "or" ? "disjunction" : "conjunction" }).format(items);
 }
 
+/**
+ * Identifiers, addresses and other terms that are not prose (domains, secret kinds, triggers, file paths, tool names):
+ * "a.example, b.example" / "a.example、b.example". `list` would put a bare "和" between two of them.
+ */
+export function codeList(items: readonly string[]): string {
+  return items.join(t("common.listSep"));
+}
+
 /** Whole sentences one after another: English parts them with a space, Chinese with nothing (its full stop is the gap). */
 export function sentences(...parts: string[]): string {
   return parts.filter(Boolean).join(i18n.lang === "en" ? " " : "");
@@ -152,6 +160,10 @@ export function cronText(expr: string): string {
   const step = (v: string) => /^\*\/\d+$/.test(v) ? Number(v.slice(2)) : NaN;
   if (mon !== "*") return "";
   if (dom === "*" && dow === "*") {
+    // Some hours of the day only: `*/15 23,0-7 * * *`, `0 9-18 * * *`. One plain hour with a plain minute is "daily" below.
+    const hours = hourSpans(hour);
+    if (hours && !Number.isNaN(step(min))) return t("cron.everyMinutesHours", { n: step(min), hours });
+    if (hours && !Number.isNaN(num(min)) && Number.isNaN(num(hour))) return num(min) === 0 ? t("cron.hourlyHours", { hours }) : t("cron.hourlyAtHours", { m: num(min), hours });
     if (min === "*" && hour === "*") return t("cron.everyMinute");
     if (!Number.isNaN(step(min)) && hour === "*") return t("cron.everyMinutes", { n: step(min) });
     if (!Number.isNaN(num(min)) && hour === "*") return num(min) === 0 ? t("cron.hourly") : t("cron.hourlyAt", { m: num(min) });
@@ -167,6 +179,14 @@ export function cronText(expr: string): string {
   }
   if (!Number.isNaN(num(dom)) && dow === "*") return t("cron.monthly", { day: num(dom), time });
   return "";
+}
+
+/** The hour field as a list of hours and ranges ("23, 0–7"); "" when it is anything else (a step, a name, out of range). */
+function hourSpans(field: string): string {
+  if (!/^\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*$/.test(field)) return "";
+  const spans = field.split(",").map((span) => span.split("-").map(Number));
+  if (spans.some((span) => span.some((value) => value > 23) || (span.length === 2 && span[0]! >= span[1]!))) return "";
+  return codeList(spans.map((span) => span.join("–")));
 }
 
 function weekday(day: number): string {
@@ -190,6 +210,24 @@ export function chatKind(type: string): string {
 export function dayLabel(date: string): string {
   const [, month = "", day = ""] = date.split("-");
   return i18n.lang === "en" ? `${month}/${day}` : `${Number(month)}月${Number(day)}日`;
+}
+
+/**
+ * A Markdown text as one plain line, for a preview that is clipped anyway: headings, emphasis, code marks, links and
+ * list bullets lose their syntax and keep their words. The whole text is shown, as written, where it is read in full.
+ */
+export function plainSummary(markdown: string): string {
+  return markdown
+    .replace(/^\s*(?:`{3,}|~{3,}).*$/gm, "")
+    .replace(/^\s{0,3}(?:[-*_]\s*){3,}$/gm, "")
+    .replace(/!?\[([^\]\n]*)\]\((?:[^()\s]|\([^()\s]*\))*\)/g, "$1")
+    .replace(/^\s{0,3}(?:#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)+/gm, "")
+    .replace(/(\*\*|__|~~)(?=\S)([^\n]*?\S)\1/g, "$2")
+    .replace(/(^|[^\w*])\*(?=\S)([^*\n]*?\S)\*(?!\w)/gm, "$1$2")
+    .replace(/(^|[^\w_])_(?=\S)([^_\n]*?\S)_(?!\w)/gm, "$1$2")
+    .replace(/`+([^`\n]+)`+/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
 }
 
 /** First line of a message, shortened. */

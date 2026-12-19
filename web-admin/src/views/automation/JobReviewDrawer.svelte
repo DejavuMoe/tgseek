@@ -7,14 +7,15 @@
   import Icon from "../../components/Icon.svelte";
   import Notice from "../../components/Notice.svelte";
   import { ApiError, api, enc, errorText } from "../../lib/api";
-  import { datetime } from "../../lib/format";
+  import { codeList, datetime } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import type { Chat, Job, JobReview, JobShape, ReviewFinding, ReviewSeverity } from "../../lib/types";
   import { confirmAction, toast } from "../../lib/ui.svelte";
   import { findingText, outcomeLabel, reasonLabel, requirementText, runStatusLabel, scopeLabel } from "./jobLabels";
 
   /** What a check found about one job, and the fix it proposes, if any (DU-111). A check only reads; applying a fix is a button. */
-  let { job, chats = [], onclose, onchanged }: { job: Job; chats?: Chat[]; onclose: () => void; onchanged: () => void } = $props();
+  /** `onedit`: opens the job's editor in place of this drawer, where required tools are declared. */
+  let { job, chats = [], onclose, onchanged, onedit }: { job: Job; chats?: Chat[]; onclose: () => void; onchanged: () => void; onedit?: () => void } = $props();
 
   let machine = $state(initialReview(job.lastRepair?.at ?? null));
   const review = $derived(reviewOf(machine.review));
@@ -37,6 +38,13 @@
     if (busy(machine.review)) return;
     if (machine.changed) onchanged();
     onclose();
+  }
+
+  /** To the editor: nothing is declared on the way, the operator names the tools there. */
+  function edit() {
+    if (busy(machine.review) || !onedit) return;
+    if (machine.changed) onchanged();
+    onedit();
   }
 
   function recheck() {
@@ -81,7 +89,7 @@
   const SEVERITY_TONE = { error: "danger", warning: "warn", info: "neutral" } as const;
   const bySeverity = (severity: ReviewSeverity) => review?.findings.filter((f) => f.severity === severity) ?? [];
   const reasons = (f: ReviewFinding) => Object.entries(f.reasons ?? {}).filter(([, why]) => why !== "offered");
-  const list = (items: string[]) => (items.length ? items.join(", ") : t("rev.diff.none"));
+  const list = (items: string[]) => (items.length ? codeList(items) : t("rev.diff.none"));
   const reqs = (shape: JobShape) => list(shape.requires.map(requirementText));
 </script>
 
@@ -135,6 +143,9 @@
       <div class="block-title">{t("rev.suggested")}</div>
       <p class="fg-2">{t("rev.suggestedNote")}</p>
       <span class="chips">{#each review.suggestedRequires as req (requirementText(req))}<Badge mono outline>{requirementText(req)}</Badge>{/each}</span>
+      {#if onedit}
+        <div><button class="btn sm" type="button" disabled={busy(machine.review)} onclick={edit}>{t("rev.editJob")}<Icon name="arrow-right" size={14} /></button></div>
+      {/if}
     {/if}
 
     {#if review.proposal}

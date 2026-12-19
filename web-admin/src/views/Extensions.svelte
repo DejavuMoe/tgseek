@@ -4,7 +4,7 @@
   import PageHeader from "../components/PageHeader.svelte";
   import Tabs from "../components/Tabs.svelte";
   import { api } from "../lib/api";
-  import { list } from "../lib/format";
+  import { codeList } from "../lib/format";
   import { t } from "../lib/i18n.svelte";
   import type { PluginView, SkillView } from "../lib/types";
   import { latest } from "../lib/request-guard";
@@ -48,7 +48,7 @@
         <span class:spin={loadingStore}><Icon name="refresh" size={14} /></span>{t("ext.refreshStore")}
       </button>
     {/if}
-    <button class="btn sm" type="button" onclick={() => (manual = true)}><Icon name="upload" size={14} />{t("ext.manual")}</button>
+    {#if tab !== "mcp"}<button class="btn sm" type="button" onclick={() => (manual = true)}><Icon name="upload" size={14} />{t("ext.manual")}</button>{/if}
   {/snippet}
 </PageHeader>
 {#if retiredCount}
@@ -57,7 +57,7 @@
       <div class="notice-row">
         <span class="grow">
           <strong>{t("retired.banner", { n: retiredCount })}</strong>
-          {t("retired.bannerBody", { names: list([...retired.plugins, ...retired.skills]) })}
+          {t("retired.bannerBody", { names: codeList([...retired.plugins, ...retired.skills]) })}
         </span>
         <span class="row wrap">
           {#if retired.plugins.length && tab !== "installed"}<button class="btn sm" type="button" onclick={() => void navigateSafely("extensions", "installed")}>{t("retired.viewPlugins")}</button>{/if}

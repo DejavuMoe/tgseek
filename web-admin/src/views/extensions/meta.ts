@@ -12,10 +12,9 @@ export function riskMeta(risk: PluginRisk): { tone: Tone; label: string; title: 
   };
 }
 
-export function sourceMeta(source: PluginSource): { label: string; title: string; tone: Tone } {
-  return source === "installed"
-    ? { label: t("psrc.installed"), title: t("psrc.installed.tip"), tone: "accent" }
-    : { label: t("psrc.compiled"), title: t("psrc.compiled.tip"), tone: "neutral" };
+/** The badge of where a plugin's code comes from. An installed bundle is the rule on this list and gets none. */
+export function sourceMeta(source: PluginSource): { label: string; title: string; tone: Tone } | null {
+  return source === "installed" ? null : { label: t("psrc.compiled"), title: t("psrc.compiled.tip"), tone: "neutral" };
 }
 
 /** Toast after an install, worded for what the server's review said it would do. */

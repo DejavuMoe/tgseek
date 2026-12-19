@@ -86,6 +86,7 @@ import { handleMemoryApi } from "./memory-routes";
 import { handleOnboardingApi } from "./onboarding-routes";
 import { handlePluginRuntimeApi } from "./plugin-routes";
 import { handleAgentApi, type AgentApiDeps } from "./agent-routes";
+import type { EmbeddingStatusView } from "./kb-routes";
 
 export interface AdminSummary {
   scopeKey: string;
@@ -148,7 +149,8 @@ export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "kbIndex" | "kbI
   budget?: Pick<BudgetService, "limits" | "spent" | "dayStart">;
   /** The tool registry: what each capability includes, and what a limited rule may name. */
   tools?: { bundle(capability: Capability): string[]; has?(name: string): boolean };
-  multimodal?: Pick<MultimodalClient, "probe">;
+  /** `embeddingStatus` is read where the client offers it: why semantic search works or does not (DEF-01). */
+  multimodal?: Pick<MultimodalClient, "probe"> & { embeddingStatus?: () => EmbeddingStatusView };
   fallback?: Pick<FallbackManager, "status"> & Partial<Pick<FallbackManager, "pin" | "setChain" | "disable" | "setAuto" | "refresh" | "refreshing">>;
   runtimeInfo?: { startedAt: number; channels?(): RegistryHealth };
   /** The library of join-verification questions (`/api/verification/pool`): counts and ages only, never a question. */
@@ -253,6 +255,22 @@ async function read<T>(req: Request, schema: z.ZodType<T>): Promise<T> {
 /** Like `read`, for requests whose body is optional: no content type means no body. */
 async function readOptional<T>(req: Request, schema: z.ZodType<T>): Promise<T> {
   return req.headers.has("content-type") ? read(req, schema) : validate(schema, {});
+}
+
+/** Like `readOptional`, for a route that took no body before: an empty body means none, whatever its headers say. */
+async function readIfSent<T>(req: Request, schema: z.ZodType<T>): Promise<T> {
+  const text = await req.text().catch(() => "");
+  if (!text.trim()) return validate(schema, {});
+  if (req.headers.get("content-type")?.split(";")[0]?.trim() !== "application/json") {
+    throw new ApiError(415, msg("api.common.jsonRequired"));
+  }
+  let data: unknown = null;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    // Not JSON: refused by the schema below.
+  }
+  return validate(schema, data);
 }
 
 const name = z.string().trim().min(1).max(128);
@@ -564,6 +582,25 @@ export function consumerPresence(deps: Pick<WebAdminDeps, "repos" | "plugins" | 
       case "template": return !deps.playbooks.get(name) && !templates.has(name);
       default: return false;
     }
+  };
+}
+
+/**
+ * Whether a consumer that still exists declares the secret kinds it reads and `kind` is not among them (OPS-03): the
+ * vault releases no such secret to it, so the grant is dead. Read from what the console itself shows: a plugin's
+ * approved `secrets` permission (its tools read through it) and, for a channel instance, its driver's kinds.
+ * A consumer that declares nothing is never reported.
+ */
+export function consumerRefusal(deps: WebAdminDeps): (consumer: string, kind: string) => boolean {
+  const declared = new Map(secretConsumers(deps).consumers.flatMap((consumer) => (consumer.kinds ? [[consumer.id, consumer.kinds] as const] : [])));
+  const drivers = new Map((deps.channelDrivers?.list() ?? []).map((driver) => [driver.pluginId, driver.secretKinds]));
+  return (consumer, kind) => {
+    let kinds = declared.get(consumer);
+    if (!kinds && consumer.startsWith("channel:")) {
+      const instance = deps.repos.channels.get(consumer.slice("channel:".length));
+      kinds = instance ? drivers.get(instance.pluginId) : undefined;
+    }
+    return Array.isArray(kinds) && !kinds.includes("*") && !kinds.includes(kind);
   };
 }
 
@@ -1998,16 +2035,21 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
   }
 
   if (resource === "secrets" && id && action === "prune" && method === "POST") {
-    // Removes the consumers that no longer exist, decided here and now; nothing else of the secret changes.
+    // Removes the consumers that no longer exist, decided here and now; nothing else of the secret changes. `refused`
+    // names consumers the operator confirmed that exist but never get this kind of secret (OPS-03): each is removed
+    // only when this service agrees it is refused. Both only take grants away.
+    const { refused = [] } = await readIfSent(req, z.strictObject({ refused: z.array(z.string().min(1).max(200)).max(64).optional() }));
     if (!secrets.configured) throw new ApiError(503, msg("api.secrets.vaultUnavailable"));
     const secret = found(secrets.list().find((item) => item.name === id), msg("api.secrets.notFound"));
     const gone = consumerPresence(deps);
-    const removed = secret.allowedConsumers.filter(gone);
+    const refuses = refused.length ? consumerRefusal(deps) : () => false;
+    const dead = (consumer: string) => gone(consumer) || (refused.includes(consumer) && refuses(consumer, secret.kind));
+    const removed = secret.allowedConsumers.filter(dead);
     // Bindings stay as they are: they only narrow where a consumer may send the secret, and dropping the last of them
     // would lift that restriction from the consumers that remain.
     if (removed.length === 0) return json({ removed, secret: { ...secret, missingConsumers: [] } });
     try {
-      const saved = secrets.set({ name: secret.name, allowedConsumers: secret.allowedConsumers.filter((consumer) => !gone(consumer)) });
+      const saved = secrets.set({ name: secret.name, allowedConsumers: secret.allowedConsumers.filter((consumer) => !dead(consumer)) });
       return json({ removed, secret: { ...saved, missingConsumers: [] } });
     } catch (err) {
       if (err instanceof SecretVaultError) throw new ApiError(400, passOn(err));

@@ -10,6 +10,7 @@ import { RuntimeSettings } from "../src/settings";
 import { createToolExecutor } from "../src/tools";
 import { WebAdminServer } from "../src/web-admin";
 import { MAX_LOG_STREAMS } from "../src/web-admin/agent-routes";
+import { embeddingStatusOf } from "../src/web-admin/kb-routes";
 import { handleDevUpload } from "../src/web-admin/plugin-routes";
 import { handleAdminApi, localDailyTrend, type WebAdminDeps } from "../src/web-admin/routes";
 import { FakeLlm, freshRepos, GROUP_ID, GROUP_SCOPE, INSTANCE, makePort, makeServices, OWNER_ID, PLATFORM, silentLog, TEST_KEY, TEST_KEYS, toolCtx } from "./helpers";
@@ -410,4 +411,45 @@ test("WA-20 moderation rejects invalid limits and cursors", async () => {
   for (const key of ["limit", "before"]) {
     for (const value of ["1.5", "abc", "-1", "0", ""]) expect((await api(path + key + "=" + value)).status).toBe(400);
   }
+});
+
+test("W0-4 the embedding slot is reported with the reason no model serves it (DEF-01)", () => {
+  const { repos } = fixture();
+  const none = { state: "unconfigured" as const, model: null, coolingUntil: null };
+  expect(embeddingStatusOf({ repos })).toEqual(none);
+  repos.providers.upsert(provider);
+  repos.providers.upsertModel({ ...model, modelId: "embed" });
+  repos.providers.assignSlot({ slot: "embedding", providerId: provider.id, modelId: "embed", temperature: 1, maxTokens: 1024, timeoutMs: 1000 });
+  const until = Date.now() + 60_000;
+  // A model in use is ready, named from the index key (a backup may be the one serving).
+  expect(embeddingStatusOf({ repos, embeddingModel: () => JSON.stringify(["backup", "openai", "hash", "embed-2"]) })).toEqual({ state: "ready", model: "backup/embed-2", coolingUntil: null });
+  expect(embeddingStatusOf({ repos, embeddingModel: () => "opaque" })).toEqual({ state: "ready", model: "gateway/embed", coolingUntil: null });
+  // None in use: resting after a failure, with the time it is asked again; a rest that is over or another model's says nothing.
+  expect(embeddingStatusOf({ repos, cooldowns: () => [{ target: "gateway/embed", until }] })).toEqual({ state: "cooling", model: "gateway/embed", coolingUntil: until });
+  expect(embeddingStatusOf({ repos, cooldowns: () => [{ target: "gateway/embed", until: Date.now() - 1 }, { target: "gateway/m", until }] })).toEqual(none);
+  repos.providers.upsert({ ...provider, enabled: false });
+  expect(embeddingStatusOf({ repos, cooldowns: () => [{ target: "gateway/embed", until }] })).toEqual({ state: "provider_disabled", model: "gateway/embed", coolingUntil: null });
+  // The gateway's own account wins, and only its three fields are passed on.
+  const own = { state: "cooling" as const, model: "x/y", coolingUntil: 5, apiKey: "never" };
+  expect(embeddingStatusOf({ repos, embeddingStatus: () => own })).toEqual({ state: "cooling", model: "x/y", coolingUntil: 5 });
+});
+
+test("W0-4 a page of lessons carries the whole count of each kind (DEF-03)", async () => {
+  const { repos, deps, api } = fixture();
+  deps.learning = {} as NonNullable<WebAdminDeps["learning"]>;
+  const add = (kind: "global" | "tool", subject: string, text: string) => repos.lessons.add({ kind, scopeKey: "global", subject, text, origin: "owner", source: "turn" }).lesson;
+  for (let i = 0; i < 5; i++) add("global", "", "Global lesson number " + i);
+  add("tool", "web_search", "Search with the product's full name");
+  const retired = add("tool", "web_search", "Quote the query exactly");
+  repos.lessons.retire(retired.id, "removed");
+  const counts = async (query: string) => (await (await api("learning/lessons?scope=global" + query)).json() as { lessons: unknown[]; kindCounts: Record<string, number>; nextBefore: number | null });
+  const whole = { global: 5, chat: 0, member: 0, tool: 1, skill: 0 };
+  // The newest two are shown; the count is of all six, on every page and under a kind filter.
+  const first = await counts("&limit=2");
+  expect(first.lessons).toHaveLength(2);
+  expect(first.kindCounts).toEqual(whole);
+  expect((await counts("&limit=2&before=" + first.nextBefore)).kindCounts).toEqual(whole);
+  expect((await counts("&kind=tool")).kindCounts).toEqual(whole);
+  expect((await counts("")).kindCounts).toEqual(whole);
+  expect((await counts("&retired=1")).kindCounts).toEqual({ global: 0, chat: 0, member: 0, tool: 1, skill: 0 });
 });

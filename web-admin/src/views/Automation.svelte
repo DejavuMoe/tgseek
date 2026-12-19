@@ -320,8 +320,13 @@
                   <div class="cell">
                     <div><Badge tone={runStatusTone(job.lastRun.status)} title={job.lastError ?? undefined}>{runStatusLabel(job.lastRun.status)}</Badge></div>
                     <span class="cell-sub" title={datetime(job.lastRun.at)}>{relative(job.lastRun.at, now)}</span>
+                    {#if job.lastError}<span class="cell-error clamp-2" title={job.lastError}>{job.lastError}</span>{/if}
                   </div>
-                {:else if job.lastError}<Badge tone="danger" title={job.lastError}>{t("auto.lastFailed")}</Badge>
+                {:else if job.lastError}
+                  <div class="cell">
+                    <div><Badge tone="danger">{t("auto.lastFailed")}</Badge></div>
+                    <span class="cell-error clamp-2" title={job.lastError}>{job.lastError}</span>
+                  </div>
                 {:else if job.lastRunAt}<span title={datetime(job.lastRunAt)}>{relative(job.lastRunAt, now)}</span>
                 {:else}<span class="fg-2">—</span>{/if}
               </td>
@@ -427,5 +432,6 @@
 {:else if overlay.kind === "edit"}
   <JobEditDrawer job={overlay.job} {chats} onclose={close} onsaved={saved} />
 {:else if overlay.kind === "review"}
-  <JobReviewDrawer job={overlay.job} {chats} onclose={close} onchanged={load} />
+  {@const reviewed = overlay.job}
+  <JobReviewDrawer job={reviewed} {chats} onclose={close} onchanged={load} onedit={() => (overlay = { kind: "edit", job: reviewed })} />
 {/if}

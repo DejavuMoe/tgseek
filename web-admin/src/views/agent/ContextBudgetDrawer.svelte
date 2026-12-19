@@ -4,13 +4,14 @@
   import Notice from "../../components/Notice.svelte";
   import Select from "../../components/Select.svelte";
   import { api, enc, errorText } from "../../lib/api";
-  import { count } from "../../lib/format";
+  import { count, sentences } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import type { ChatContextView, ContextBudget } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
 
   /** Per-conversation context budget; "follow" means the runtime setting applies. */
-  let { scopeKey, onclose, onsaved }: { scopeKey: string; onclose: () => void; onsaved: () => void } = $props();
+  /** `scopeLabel`: the conversation as the operator knows it, named under the title (DEF-13). */
+  let { scopeKey, scopeLabel = "", onclose, onsaved }: { scopeKey: string; scopeLabel?: string; onclose: () => void; onsaved: () => void } = $props();
 
   let view = $state<ChatContextView | null>(null);
   let choice = $state("follow");
@@ -50,7 +51,7 @@
   }
 </script>
 
-<Drawer title={t("ctxb.title")} subtitle={t("ctxb.sub")} {dirty} {busy} {onclose}>
+<Drawer title={t("ctxb.title")} subtitle={sentences(scopeLabel ? t("chat.subject", { name: scopeLabel }) : "", t("ctxb.sub"))} {dirty} {busy} {onclose}>
   <form id="ctxb-form" class="form" onsubmit={save}>
     {#if loadError}
       <Notice tone="danger">

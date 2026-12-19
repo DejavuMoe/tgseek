@@ -3,7 +3,7 @@
   import Empty from "../../components/Empty.svelte";
   import Notice from "../../components/Notice.svelte";
   import { api, enc, errorText } from "../../lib/api";
-  import { datetime, datetimeFull, list } from "../../lib/format";
+  import { codeList, datetime, datetimeFull, list } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import type { Chat, SkillDetail, SkillRevision, SkillRevisionSource } from "../../lib/types";
   import { confirmAction, toast } from "../../lib/ui.svelte";
@@ -87,7 +87,7 @@
           <span class="list-meta">
             <span class="tnum" title={datetimeFull(revision.createdAt)}>{datetime(revision.createdAt)}</span>
             <span>{t("skills.scopesIn", { list: scopeNames(revision.scopes) })}</span>
-            {#if Object.keys(revision.files ?? {}).length}<span class="mono break-anywhere">{t("skills.scriptsList", { list: list(Object.keys(revision.files).sort()) })}</span>{/if}
+            {#if Object.keys(revision.files ?? {}).length}<span class="mono break-anywhere">{t("skills.scriptsList", { list: codeList(Object.keys(revision.files).sort()) })}</span>{/if}
           </span>
           <details class="manual"><summary>{t("skills.history.view")}</summary><pre class="pre">{revision.content}</pre></details>
           {#each Object.keys(revision.files ?? {}).sort() as path (path)}

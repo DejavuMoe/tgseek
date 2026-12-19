@@ -8,7 +8,7 @@
   import Select from "../../components/Select.svelte";
   import { api, errorText } from "../../lib/api";
   import { t } from "../../lib/i18n.svelte";
-  import { list } from "../../lib/format";
+  import { codeList, list } from "../../lib/format";
   import { kindRefused, SECRET_KIND_IDS, SECRET_NAME_RE } from "../../lib/secrets";
   import type { ConsumerType, Playbook, Secret, SecretConsumer, SecretConsumers } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
@@ -84,7 +84,7 @@
   /** "Reads: API key, Bearer token", or that it reads none. */
   function kindsText(kinds: string[]) {
     if (kinds.includes("*")) return t("vd.readsAny");
-    return kinds.length ? t("vd.readsKinds", { kinds: list(kinds.map(secretKindLabel)) }) : t("vd.readsNone");
+    return kinds.length ? t("vd.readsKinds", { kinds: codeList(kinds.map(secretKindLabel)) }) : t("vd.readsNone");
   }
 
   function setKind(next: string) {

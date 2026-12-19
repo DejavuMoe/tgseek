@@ -7,7 +7,7 @@
   import Section from "../../components/Section.svelte";
   import { api, enc, errorText, loadTemplates } from "../../lib/api";
   import { dataOf, fail, idle, loading as pending, settle, type AsyncState } from "../../lib/async-state";
-  import { datetime, datetimeFull, joinList, list } from "../../lib/format";
+  import { codeList, datetime, datetimeFull, joinList, sentences } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import { kindRefused } from "../../lib/secrets";
   import type { ChannelInstance, DriverInfo, McpServerView, Playbook, Secret, SecretConsumers } from "../../lib/types";
@@ -103,7 +103,7 @@
     const unknown = consumers.status !== "ready" || (type === "channel" && channels.status !== "ready")
       || (type === "mcp" && servers.status !== "ready") || (type === "template" && templates.status !== "ready");
     const refused = !gone && !unknown && kindRefused(found, secret.kind);
-    const note = gone ? t("vault.goneTip") : refused ? t("vault.kindRefusedTip", { kinds: list((found?.kinds ?? []).map(secretKindLabel)) || t("vault.kindsNone") })
+    const note = gone ? t("vault.goneTip") : refused ? t("vault.kindRefusedTip", { kinds: codeList((found?.kinds ?? []).map(secretKindLabel)) || t("vault.kindsNone") })
       : unknown ? t("vault.unknown") : found ? "" : t("vault.notRunningTip");
     return {
       icon: CONSUMER_ICONS[type] ?? "layers", label: found?.label ?? id.slice(type.length + 1),
@@ -112,13 +112,28 @@
     };
   }
 
-  /** Removes the consumers the service reports gone; the value and every other consumer stay as they are. */
+  /** The saved consumers of `secret` that exist but never get a secret of its kind (OPS-03). */
+  const refusedOf = (secret: Secret) => secret.allowedConsumers.filter((raw) => consumerView(raw, secret).refused);
+  /** Whether `secret` lists a consumer that cannot use it: one that is gone, or one that refuses its kind. */
+  const prunable = (secret: Secret) => Boolean(secret.missingConsumers?.length) || refusedOf(secret).length > 0;
+
+  /**
+   * Removes the consumers that cannot use the secret: those the service reports gone and those that refuse its kind.
+   * The value and every other consumer stay as they are.
+   */
   async function prune(secret: Secret) {
-    const names = (secret.missingConsumers ?? []).map((raw) => consumerView(raw, secret).label);
-    if (!names.length) return;
-    if (!(await confirmAction({ title: t("vault.pruneTitle", { name: secret.name }), body: t("vault.pruneBody", { names: list(names) }), confirmLabel: t("vault.pruneConfirm") }))) return;
+    const label = (raw: string) => consumerView(raw, secret).label;
+    const gone = (secret.missingConsumers ?? []).map(label);
+    const refused = refusedOf(secret);
+    if (!gone.length && !refused.length) return;
+    const body = sentences(
+      gone.length ? t("vault.pruneBodyGone", { names: codeList(gone) }) : "",
+      refused.length ? t("vault.pruneBodyRefused", { names: codeList(refused.map(label)) }) : "",
+      t("vault.pruneBodyKept"),
+    );
+    if (!(await confirmAction({ title: t("vault.pruneTitle", { name: secret.name }), body, confirmLabel: t("vault.pruneConfirm") }))) return;
     try {
-      const result = await api<{ removed: string[] }>("secrets/" + enc(secret.name) + "/prune", "POST");
+      const result = await api<{ removed: string[] }>("secrets/" + enc(secret.name) + "/prune", "POST", refused.length ? { refused } : undefined);
       toast(t("vault.pruned", { name: secret.name, n: result.removed.length }));
       void load();
     } catch (err) {
@@ -129,7 +144,7 @@
   async function removeSecret(secret: Secret) {
     // Name who loses access, so the operator sees what the deletion breaks.
     const users = secret.allowedConsumers.map((raw) => consumerView(raw, secret).label);
-    const body = users.length ? t("vault.deleteBodyUsed", { names: list(users) }) : t("vault.deleteBody");
+    const body = users.length ? t("vault.deleteBodyUsed", { names: codeList(users) }) : t("vault.deleteBody");
     if (!(await confirmAction({ title: t("vault.deleteTitle", { name: secret.name }), body, confirmLabel: t("vault.deleteConfirm"), danger: true }))) return;
     try {
       await api("secrets/" + enc(secret.name), "DELETE");
@@ -199,7 +214,7 @@
                 <span class="row wrap">
                   {#each secret.allowedConsumers as raw (raw)}
                     {@const consumer = consumerView(raw, secret)}
-                    <Badge tone={consumer.gone || consumer.refused ? "warn" : "neutral"} outline={!consumer.live && !consumer.gone} title={consumer.title}>
+                    <Badge tone={consumer.refused ? "danger" : consumer.gone ? "warn" : "neutral"} outline={!consumer.live && !consumer.gone} title={consumer.title}>
                       <Icon name={consumer.icon} size={12} />{consumer.label}{#if consumer.gone}<span>{t("vault.gone")}</span>{:else if consumer.refused}<span>{t("vault.kindRefused")}</span>{:else if consumer.live === null}<span class="fg-2">{t("vault.unknown")}</span>{:else if !consumer.live}<span class="fg-2">{t("vault.notRunning")}</span>{/if}
                     </Badge>
                   {:else}
@@ -210,7 +225,7 @@
               <td class="tnum fg-2 cell-nowrap" title={datetimeFull(secret.updatedAt)}>{datetime(secret.updatedAt)}</td>
               <td class="cell-actions">
                 <div class="row-actions">
-                  {#if secret.missingConsumers?.length}
+                  {#if prunable(secret)}
                     <button class="btn ghost" type="button" disabled={!configured} title={t("vault.pruneTip")} aria-label={t("vault.pruneNamed", { name: secret.name })} onclick={() => prune(secret)}>{t("vault.prune")}</button>
                   {/if}
                   <button class="btn ghost" type="button" disabled={!configured} aria-label={t("common.editNamed", { name: secret.name })} onclick={() => (editing = { secret })}>{t("common.edit")}</button>
