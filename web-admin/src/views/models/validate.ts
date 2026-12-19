@@ -46,16 +46,22 @@ export function withoutTail(value: string): string {
  * decides, this only lets a new model's form show the fields its kind needs before it is saved.
  */
 export function kindFromName(modelId: string): ModelKind {
-  const id = modelId.toLowerCase();
+  // The name without a provider tag (`:free`) and a release date, as the service classifies it.
+  const tagless = modelId.trim().toLowerCase().replace(/:[a-z0-9._-]+$/, "");
+  const dated = /(?:[-@]\d{8}|-\d{4}-\d{2}-\d{2}|-(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))$/.exec(tagless)?.[0];
+  const id = dated && dated !== "-1024" && dated !== tagless ? tagless.slice(0, -dated.length) : tagless;
+  if (/(?:^|[^a-z])(?:realtime|live)(?:[^a-z]|$)/.test(id)) return "realtime";
+  if (/moderation/.test(id)) return "moderation";
+  if (/(?:^|[-_/:])(?:gpt-6-luna|luna|rerank(?:er)?)(?:$|[-_.:])/.test(id)) return "decision";
+  if (/(?:^|[-_/:])lyria(?:$|[-_.:])/.test(id)) return "music";
+  if (/(?:^|[-_/:])(?:gemini-omni|veo|sora)(?:$|[-_.:])/.test(id)) return "video";
   // Speech recognition first: a recognition model's name may say "speech" too (TeleSpeechASR, granite-speech).
-  if (/whisper|transcri|speech-?to-?text|granite-speech|(?:^|[^a-z])stt(?:[^a-z]|$)|asr(?:[^a-z]|$)/.test(id)) return "stt";
+  if (/whisper|transcri|diarize|speech-?to-?text|granite-speech|(?:^|[^a-z])stt(?:[^a-z]|$)|asr(?:[^a-z]|$)/.test(id)) return "stt";
   if (/(?:^|[^a-z])tts(?:[^a-z]|$)|speech|(?:^|[^a-z])voice(?:[^a-z]|$)/.test(id)) return "tts";
   if (/embed|(?:^|[^a-z])(?:bge|e5|gte)(?:[^a-z]|$)/.test(id)) return "embedding";
-  if (/dall-e|gpt-image|chatgpt-image|imagen|stable-diffusion|sdxl|seedream|cogview|kolors|wanx|(?:^|[^a-z])(?:flux|image)(?:[^a-z]|$)/.test(id)) return "image";
-  // The kinds beyond those (same rules as `extendedKindOf` in src/web-admin/routes.ts).
-  if (/(?:^|[^a-z])realtime(?:[^a-z]|$)/.test(id)) return "realtime";
-  if (/moderation/.test(id)) return "moderation";
-  if (/(?:^|[^a-z])(?:sora|veo|kling)(?:[^a-z]|$)|text-?to-?video|video-generation|(?:^|[^a-z0-9])[ti]2v(?:[^a-z0-9]|$)/.test(id)) return "video";
-  if (/(?:^|[^a-z])(?:music|musicgen|lyria|suno)(?:[^a-z]|$)|text-?to-?music/.test(id)) return "music";
+  if (/nano-?banana|dall-e|gpt-image|chatgpt-image|imagen|stable-diffusion|sdxl|seedream|cogview|kolors|wanx|(?:^|[^a-z])(?:flux|image)(?:[^a-z]|$)/.test(id)) return "image";
+  // A video or music model the gateway's rules do not name (same rules as `extendedKindOf` in src/web-admin/routes.ts).
+  if (/(?:^|[^a-z])kling(?:[^a-z]|$)|text-?to-?video|video-generation|(?:^|[^a-z0-9])[ti]2v(?:[^a-z0-9]|$)/.test(id)) return "video";
+  if (/(?:^|[^a-z])(?:music|musicgen|suno)(?:[^a-z]|$)|text-?to-?music/.test(id)) return "music";
   return "chat";
 }

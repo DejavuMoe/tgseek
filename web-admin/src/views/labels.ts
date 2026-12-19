@@ -66,6 +66,19 @@ export const MULTIMODAL_SLOT_ORDER = ["stt", "tts", "image", "embedding"] as con
 export function isMultimodalSlot(slot: SlotName): slot is MultimodalSlotName {
   return MULTIMODAL_SLOT_ORDER.some((name) => name === slot);
 }
+/** Every slot, in the order the console lists them: the text slots, the decision slot, then speech, images and search. */
+export const SLOT_ROWS: readonly SlotName[] = [...SLOT_ORDER, "decision", ...MULTIMODAL_SLOT_ORDER];
+/**
+ * A slot whose model answers on an endpoint of its own, not on a chat endpoint: it may stay empty, and takes no
+ * reasoning effort and (speech-to-text aside) no sampling settings.
+ */
+export function isEndpointSlot(slot: SlotName): boolean {
+  return slot === "decision" || isMultimodalSlot(slot);
+}
+/** The Decisions endpoint exists only on the OpenAI protocols (`DecisionClient` in src/llm/decisions.ts). */
+export function servesDecisions(protocol: string): boolean {
+  return protocol === "openai" || protocol === "openai-responses";
+}
 export function slotLabel(slot: SlotName): string {
   return t(`slot.${slot}`);
 }
@@ -74,7 +87,7 @@ export function slotHint(slot: SlotName): string {
 }
 /** The name of a slot the service named; one this console does not know shows as it is. */
 export function slotNameLabel(slot: string): string {
-  return [...SLOT_ORDER, ...MULTIMODAL_SLOT_ORDER].some((name) => name === slot) ? slotLabel(slot as SlotName) : slot;
+  return SLOT_ROWS.some((name) => name === slot) ? slotLabel(slot as SlotName) : slot;
 }
 export const PROTOCOL_OPTIONS = ["openai", "openai-responses", "anthropic", "gemini"] as const;
 
@@ -133,8 +146,8 @@ export function kindUncertain(model: { effective: Pick<EffectiveCapabilities, "k
   return slotModelKind(slot) !== "chat" && !model.effective.kindKnown;
 }
 /**
- * Readable name of a model API protocol; an unknown id shows as it is. `media`: for a speech, image or embedding
- * model, which an OpenAI-style provider serves from endpoints of their own, not from Chat Completions.
+ * Readable name of a model API protocol; an unknown id shows as it is. `media`: for a speech, image, embedding or
+ * decision model, which an OpenAI-style provider serves from endpoints of their own, not from Chat Completions.
  */
 export function protocolLabel(protocol: string, media = false): string {
   if (media && (protocol === "openai" || protocol === "openai-responses")) return t("proto.openaiMedia");

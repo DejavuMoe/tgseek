@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { OwnerDirectory } from "../src/auth";
 import type { Repos } from "../src/db/repo";
-import { MODEL_KINDS, type ModelMeta } from "../src/db/repo/providers";
+import type { ModelMeta } from "../src/db/repo/providers";
 import type { ModelInfo } from "../src/llm/fallback";
+import { mediaKindOf } from "../src/llm/model-catalog";
 import { registerSecret } from "../src/logger";
 import { PlaybookRegistry } from "../src/playbooks";
 import { SecretsVault } from "../src/secrets/vault";
@@ -13,8 +14,8 @@ import { freshRepos, TEST_KEY, TEST_KEYS } from "./helpers";
 // v0.6.24 V24-3: what the console's model picker and the batch health check talk to. A provider's whole listing
 // (no 200 cut), labelled by kind and folded by dated snapshot; the saved models it no longer lists, reported and
 // never removed; several models saved or removed in one request; and a health check that sends no billed media
-// request unless the operator asks (decision 2A). Every route is behind the admin session; a change also needs the
-// CSRF token.
+// request unless the operator asks (decision 2A): a text, embedding or decision model gets a real request, a decision
+// model on the Decisions endpoint. Every route is behind the admin session; a change also needs the CSRF token.
 
 const ADMIN = { username: "admin", password: "correct horse battery" };
 const PASSWORD_HASH = await Bun.password.hash(ADMIN.password, { algorithm: "argon2id", memoryCost: 64, timeCost: 1 });
@@ -87,8 +88,27 @@ interface ProbeResult {
   modelId: string; kind: string; ok: boolean; mode: "live" | "presence" | "unsupported"; latencyMs: number; skippedExpensive?: true; reason?: string; detail?: string;
 }
 
-/** A kind the batch import may name; stored once `MODEL_KINDS` carries it (the model gateway batch of this milestone widens it). */
-const stored = (kind: string) => ((MODEL_KINDS as readonly string[]).includes(kind) ? kind : null);
+/**
+ * A provider that answers `POST /v1/decisions` on a loopback port, the way the Decisions API does: one probability
+ * per question. `status` makes it refuse instead. Every request is kept.
+ */
+function decisionsEndpoint(status = 200) {
+  const requests: Array<{ method: string; path: string; authorization: string | null; body: { model?: string; input?: unknown; questions?: Array<{ type: string; name: string }> } }> = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1", port: 0,
+    fetch: async (request) => {
+      const body = await request.json().catch(() => ({})) as (typeof requests)[number]["body"];
+      requests.push({ method: request.method, path: new URL(request.url).pathname, authorization: request.headers.get("authorization"), body });
+      if (status !== 200) return Response.json({ error: { message: "no such endpoint sk-live-DECISION-0123456789abcdef" } }, { status });
+      return Response.json({
+        answers: (body.questions ?? []).map((question) => ({ type: "predicate", name: question.name, probability: 0.97 })),
+        usage: { input_tokens: 21 },
+      });
+    },
+  });
+  disposers.push(() => server.stop(true));
+  return { requests, baseUrl: "http://127.0.0.1:" + server.port + "/v1" };
+}
 
 describe("GET /api/providers/<id>/models", () => {
   /** 260 plain chat models and one of everything the picker labels. */
@@ -98,6 +118,7 @@ describe("GET /api/providers/<id>/models", () => {
     listed("whisper-1"),
     listed("gpt-4o-mini-tts"),
     listed("gpt-image-1"),
+    listed("dall-e-3"),
     listed("gpt-4o-realtime-preview"),
     listed("omni-moderation-latest"),
     listed("sora-2"),
@@ -112,9 +133,15 @@ describe("GET /api/providers/<id>/models", () => {
     listed("claude-3-5-sonnet-20241022"),
     listed("claude-3-5-sonnet@20240620"),
     listed("tts-1-hd-1106"),
-    // Four digits that are no month and day, and eight that are no date.
+    // Four digits that are no month and day; eight digits are a release tag, as the gateway groups them.
     listed("qwen-2048"),
     listed("model-99999999"),
+    listed("acme-wide-1024"),
+    // What a Gemini listing says about a model from its methods outweighs the name.
+    listed("gemini-embedding-flash", { meta: { kind: "chat" } }),
+    listed("acme-vec-2", { meta: { kind: "embedding" } }),
+    listed("gpt-6-luna"),
+    listed("gpt-6-luna-2026-03-01"),
   ];
 
   test("answers with the whole listing, beyond 200, labelled by kind and snapshot", async () => {
@@ -147,7 +174,13 @@ describe("GET /api/providers/<id>/models", () => {
     expect(of("claude-3-5-sonnet@20240620")).toMatchObject({ baseId: "claude-3-5-sonnet", snapshotTag: "20240620" });
     expect(of("tts-1-hd-1106")).toMatchObject({ baseId: "tts-1-hd", snapshotTag: "1106" });
     expect(of("qwen-2048")).toMatchObject({ baseId: "qwen-2048", snapshotTag: null });
-    expect(of("model-99999999")).toMatchObject({ baseId: "model-99999999", snapshotTag: null });
+    expect(of("model-99999999")).toMatchObject({ baseId: "model", snapshotTag: "99999999" });
+    expect(of("acme-wide-1024")).toMatchObject({ baseId: "acme-wide-1024", snapshotTag: null });
+    // A decision model is known by its name, dated or not, and a listing's own kind is taken as stated.
+    expect(of("gpt-6-luna")).toMatchObject({ kind: "decision", kindKnown: true });
+    expect(of("gpt-6-luna-2026-03-01")).toMatchObject({ kind: "decision", baseId: "gpt-6-luna", snapshotTag: "2026-03-01" });
+    expect(of("gemini-embedding-flash")).toMatchObject({ kind: "chat", kindKnown: true, meta: { kind: "chat" } });
+    expect(of("acme-vec-2")).toMatchObject({ kind: "embedding", kindKnown: true });
     expect(of("bulk-131")).toMatchObject({ baseId: "bulk-131", snapshotTag: null });
   });
 
@@ -162,8 +195,11 @@ describe("GET /api/providers/<id>/models", () => {
     });
     // The listing's "no" outweighs a name the built-in rules take for a vision model.
     expect(of("gpt-4o")).toMatchObject({ supportsVision: false, visionStated: true });
-    // Nothing said: no mark from a provider's default, and never on a model that is not a text model.
-    expect(of("gpt-image-1")).toMatchObject({ supportsVision: false, visionStated: false });
+    // Nothing said: no mark from a provider's default. The gateway's own rules still count (an image model that
+    // edits pictures reads them, one that only draws does not), as they will for the saved model.
+    expect(of("gpt-image-1")).toMatchObject({ supportsVision: true, visionStated: false });
+    expect(of("dall-e-3")).toMatchObject({ supportsVision: false, visionStated: false });
+    expect(of("gpt-6-luna")).toMatchObject({ supportsVision: true, visionStated: false });
     expect(of("whisper-1")).toMatchObject({ supportsVision: false, visionStated: false, contextWindow: null, maxOutputTokens: null });
     expect(of("whisper-1").meta).toBeUndefined();
     expect(of("text-embedding-3-small").contextWindow).toBe(8_191);
@@ -245,9 +281,48 @@ describe("POST /api/providers/<id>/models/batch", () => {
     });
     // An embedding model's input limit is no chat window: listed, not stored.
     expect(repos.providers.getModel(GATEWAY, "acme-vec-1")).toMatchObject({ kind: "embedding", contextWindow: null, metaSource: "provider" });
-    // A kind the picker labels is accepted; the row states it only when the service stores that kind.
-    expect(repos.providers.getModel(GATEWAY, "sora-2")).toMatchObject({ kind: stored("video") });
+    expect(repos.providers.getModel(GATEWAY, "sora-2")).toMatchObject({ kind: "video" });
     expect(repos.providers.getModel(GATEWAY, "plain")).toMatchObject({ supportsVision: null, kind: null, contextWindow: null });
+  });
+
+  test("takes the kind and the speech price a listing states in its own meta", async () => {
+    // What `GET …/models` hands the picker for a Gemini listing goes back as it came.
+    const { call, login, repos } = fixture({
+      listModelInfo: async () => [listed("gemini-embedding-flash", { meta: { kind: "chat" } }), listed("acme-vec-2", { meta: { kind: "embedding" } })],
+    });
+    await login();
+    const listing = await (await call(models)).json() as Listing;
+    const echoed = await call(models + "/batch", "POST", { models: listing.upstream.map((m) => ({ modelId: m.id, kind: m.kind, meta: m.meta, metaSource: "provider" })) });
+    expect(echoed.status).toBe(200);
+    expect(repos.providers.getModel(GATEWAY, "gemini-embedding-flash")).toMatchObject({ kind: "chat", metaSource: "provider" });
+    expect(repos.providers.getModel(GATEWAY, "acme-vec-2")).toMatchObject({ kind: "embedding" });
+
+    const response = await call(models + "/batch", "POST", { models: [
+      { modelId: "acme-clip-1", meta: { kind: "video" } },
+      { modelId: "acme-tune-1", meta: { kind: "music" } },
+      { modelId: "acme-judge-1", meta: { kind: "decision", priceIn: 0.2 } },
+      { modelId: "acme-live-1", meta: { kind: "realtime" } },
+      { modelId: "acme-safe-1", meta: { kind: "moderation" } },
+      { modelId: "acme-voice-1", meta: { kind: "tts", pricePerMChars: 15 } },
+      // The picker's own label wins over the listing's meta; a kind nobody states stays unset.
+      { modelId: "acme-both-1", kind: "image", meta: { kind: "chat" } },
+      { modelId: "acme-none-1", meta: { kind: null, pricePerMChars: null } },
+    ] });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ added: ["acme-clip-1", "acme-tune-1", "acme-judge-1", "acme-live-1", "acme-safe-1", "acme-voice-1", "acme-both-1", "acme-none-1"], updated: [] });
+    const kindOf = (id: string) => repos.providers.getModel(GATEWAY, id)!.kind;
+    expect(["acme-clip-1", "acme-tune-1", "acme-judge-1", "acme-live-1", "acme-safe-1", "acme-voice-1", "acme-both-1", "acme-none-1"].map(kindOf))
+      .toEqual(["video", "music", "decision", "realtime", "moderation", "tts", "image", null]);
+    expect(repos.providers.getModel(GATEWAY, "acme-judge-1")).toMatchObject({ priceIn: 0.2, metaSource: "provider" });
+    expect(repos.providers.getModel(GATEWAY, "acme-voice-1")).toMatchObject({ pricePerMChars: 15 });
+    expect(repos.providers.getModel(GATEWAY, "acme-none-1")).toMatchObject({ pricePerMChars: null });
+
+    // A kind the row already states is not replaced by a later listing, and an unknown kind is still refused.
+    expect((await call(models + "/batch", "POST", { models: [{ modelId: "acme-clip-1", meta: { kind: "music", pricePerMChars: 3 } }] })).status).toBe(200);
+    expect(repos.providers.getModel(GATEWAY, "acme-clip-1")).toMatchObject({ kind: "video", pricePerMChars: 3 });
+    expect((await call(models + "/batch", "POST", { models: [{ modelId: "acme-odd-1", meta: { kind: "banana" } }] })).status).toBe(400);
+    expect((await call(models + "/batch", "POST", { models: [{ modelId: "acme-odd-1", meta: { pricePerMChars: -1 } }] })).status).toBe(400);
+    expect(repos.providers.getModel(GATEWAY, "acme-odd-1")).toBeNull();
   });
 
   test("never replaces what a saved model already states", async () => {
@@ -402,6 +477,80 @@ describe("POST /api/providers/<id>/models/probe-batch (decision 2A)", () => {
     expect(h.listings()).toBe(1);
   });
 
+  test("stored video and music models are only checked for presence, whatever their names say", async () => {
+    const h = probes({ llm: { listModelInfo: async () => ["acme-clip-1", "acme-tune-1"].map((id) => listed(id)) } });
+    h.save("acme-clip-1", { kind: "video" });
+    h.save("acme-tune-1", { kind: "music" });
+    await h.login();
+    const byDefault = await h.run({ modelIds: ["acme-clip-1", "acme-tune-1"] });
+    expect(byDefault).toEqual([
+      { modelId: "acme-clip-1", kind: "video", ok: true, mode: "presence", latencyMs: expect.any(Number), skippedExpensive: true },
+      { modelId: "acme-tune-1", kind: "music", ok: true, mode: "presence", latencyMs: expect.any(Number), skippedExpensive: true },
+    ]);
+    // Asked for the billed tests too, there is still none for these kinds: presence, and it says why.
+    const asked = await h.run({ modelIds: ["acme-clip-1", "acme-tune-1"], includeExpensive: true });
+    expect(asked.map((r) => [r.kind, r.ok, r.mode, r.reason, r.skippedExpensive])).toEqual([
+      ["video", true, "presence", "no_live_probe", undefined], ["music", true, "presence", "no_live_probe", undefined],
+    ]);
+    // Not one live request, of either sort.
+    expect(h.text).toEqual([]);
+    expect(h.media).toEqual([]);
+  });
+
+  test("a decision model is asked on the Decisions endpoint by default", async () => {
+    const upstream = decisionsEndpoint();
+    const h = probes();
+    h.repos.providers.upsert({ id: GATEWAY, protocol: "openai", baseUrl: upstream.baseUrl, apiKey: "k", extraHeaders: {}, enabled: true });
+    h.save("acme-judge-1", { kind: "decision", priceIn: 0.2 });
+    // A name the gateway knows needs no stated kind.
+    h.save("gpt-6-luna");
+    await h.login();
+    const results = await h.run({ modelIds: ["acme-judge-1", "gpt-6-luna", "chat-0"] });
+    expect(results[0]).toEqual({ modelId: "acme-judge-1", kind: "decision", ok: true, mode: "live", latencyMs: expect.any(Number) });
+    expect(results[1]).toEqual({ modelId: "gpt-6-luna", kind: "decision", ok: true, mode: "live", latencyMs: expect.any(Number) });
+    expect(results[2]).toMatchObject({ kind: "chat", ok: true, mode: "live" });
+    // One real request per decision model, with its own model id and one yes-or-no question; no chat request stood in.
+    expect(upstream.requests.map((r) => [r.method, r.path, r.body.model]).sort()).toEqual([["POST", "/v1/decisions", "acme-judge-1"], ["POST", "/v1/decisions", "gpt-6-luna"]]);
+    expect(upstream.requests[0]!.body.questions).toEqual([expect.objectContaining({ type: "predicate", name: "probe" })]);
+    expect(upstream.requests[0]!.authorization).toBe("Bearer k");
+    expect(h.text).toEqual(["chat-0"]);
+    expect(h.media).toEqual([]);
+    // The listing was not needed: nothing was a presence check.
+    expect(h.listings()).toBe(0);
+    // The requests are accounted for like every model call.
+    expect(h.repos.usage.countPurpose("probe", 0)).toMatchObject({ calls: 2, tokens: 42 });
+
+    // The same for the one-model test of the catalog.
+    const single = await h.call("providers/" + GATEWAY + "/test", "POST", { modelId: "acme-judge-1" });
+    expect(single.status).toBe(200);
+    expect(await single.json()).toMatchObject({ ok: true, kind: "decision", steps: [{ name: "decision", ok: true }] });
+    expect(upstream.requests).toHaveLength(3);
+  });
+
+  test("a decision model whose endpoint refuses fails its test: no chat model answers for it", async () => {
+    const upstream = decisionsEndpoint(404);
+    const h = probes();
+    h.repos.providers.upsert({ id: GATEWAY, protocol: "openai", baseUrl: upstream.baseUrl, apiKey: "k", extraHeaders: {}, enabled: true });
+    h.save("acme-judge-1", { kind: "decision" });
+    await h.login();
+    const [refused] = await h.run({ modelIds: ["acme-judge-1"] });
+    expect(refused).toMatchObject({ kind: "decision", ok: false, mode: "live" });
+    expect(refused!.reason).toBeUndefined();
+    expect(refused!.detail).toContain("404");
+    // The provider's own words stay out of the answer.
+    expect(JSON.stringify(refused)).not.toContain("DECISION");
+    expect(upstream.requests).toHaveLength(1);
+    expect(h.text).toEqual([]);
+
+    // A provider of another protocol has no such endpoint: said without a request.
+    h.repos.providers.upsert({ id: GATEWAY, protocol: "anthropic", baseUrl: upstream.baseUrl, apiKey: "k", extraHeaders: {}, enabled: true });
+    const [other] = await h.run({ modelIds: ["acme-judge-1"] });
+    expect(other).toMatchObject({ kind: "decision", ok: false, mode: "live", latencyMs: 0 });
+    expect(other!.detail).toContain("OpenAI");
+    expect(upstream.requests).toHaveLength(1);
+    expect(h.text).toEqual([]);
+  });
+
   test("an explicit `includeExpensive: false` is the default", async () => {
     const h = probes();
     await h.login();
@@ -514,6 +663,37 @@ describe("POST /api/providers/<id>/models/probe-batch (decision 2A)", () => {
   });
 });
 
+describe("the decision slot", () => {
+  test("PUT /api/llm/slots/decision takes a decision model without generation settings, and round-trips", async () => {
+    const { call, login, save, repos } = fixture();
+    save("acme-judge-1", { kind: "decision" });
+    save("whisper-1");
+    await login();
+    const put = await call("llm/slots/decision", "PUT", { providerId: GATEWAY, modelId: "acme-judge-1" });
+    expect(put.status).toBe(200);
+    // The slot's own defaults fill what the console leaves out.
+    expect(await put.json()).toMatchObject({ slot: "decision", providerId: GATEWAY, modelId: "acme-judge-1", temperature: 0, maxTokens: 512, timeoutMs: 15_000, fallbacks: [] });
+    const { slots } = await (await call("llm/slots")).json() as { slots: Array<{ slot: string; modelId: string; timeoutMs: number }> };
+    expect(slots).toEqual([expect.objectContaining({ slot: "decision", modelId: "acme-judge-1", timeoutMs: 15_000 })]);
+    // The catalog and the batch removal know the slot holds the model.
+    expect(await (await call(models + "/batch", "DELETE", { modelIds: ["acme-judge-1"] })).json()).toEqual({ deleted: [], skippedInUse: [{ modelId: "acme-judge-1", slots: ["decision"] }] });
+
+    // A timeout of its own is kept; a model of another kind is refused and the slot stays as it was.
+    expect((await call("llm/slots/decision", "PUT", { providerId: GATEWAY, modelId: "acme-judge-1", timeoutMs: 8_000, fallbacks: [] })).status).toBe(200);
+    expect(repos.providers.getSlot("decision")).toMatchObject({ modelId: "acme-judge-1", timeoutMs: 8_000 });
+    const wrong = await call("llm/slots/decision", "PUT", { providerId: GATEWAY, modelId: "whisper-1" });
+    expect(wrong.status).toBe(400);
+    expect(await wrong.json()).toMatchObject({ code: "MODEL_KIND" });
+    expect(repos.providers.getSlot("decision")).toMatchObject({ modelId: "acme-judge-1" });
+    // A decision model is no chat model either.
+    expect((await call("llm/slots/chat", "PUT", { providerId: GATEWAY, modelId: "acme-judge-1", temperature: 0.7, maxTokens: 1024, timeoutMs: 60_000 })).status).toBe(400);
+
+    expect(await (await call("llm/slots/decision", "DELETE")).json()).toEqual({ cleared: true });
+    expect(await (await call("llm/slots")).json()).toEqual({ slots: [] });
+    expect((await call("llm/slots/decision", "PUT", { providerId: GATEWAY, modelId: "acme-judge-1" }, { "x-csrf-token": "wrong" })).status).toBe(403);
+  });
+});
+
 describe("the console's own rules", () => {
   test("an endpoint path pasted after the base address is found and cut", () => {
     for (const tail of ["images/edits", "images/generations", "decisions", "interactions", "videos", "rerank", "chat/completions", "audio/speech"]) {
@@ -524,7 +704,15 @@ describe("the console's own rules", () => {
   });
 
   test("a name's kind is read the way the service reads it", () => {
-    expect(["gpt-4o-realtime-preview", "omni-moderation-latest", "sora-2", "lyria-2", "whisper-1", "gpt-image-1", "gpt-4o-mini-tts", "text-embedding-3-small", "plain-model"].map(kindFromName))
-      .toEqual(["realtime", "moderation", "video", "music", "stt", "image", "tts", "embedding", "chat"]);
+    const names = [
+      "gpt-4o-realtime-preview", "omni-moderation-latest", "sora-2", "lyria-2", "whisper-1", "gpt-image-1", "gpt-4o-mini-tts", "text-embedding-3-small", "plain-model",
+      "gpt-6-luna", "gpt-6-luna-2026-03-01", "acme/gpt-6-luna:free", "bge-reranker-v2", "veo-3", "gemini-omni-1", "nano-banana-2", "gemini-2.5-flash-live", "kling-v2", "gpt-4o-transcribe-diarize",
+    ];
+    expect(names.map(kindFromName)).toEqual([
+      "realtime", "moderation", "video", "music", "stt", "image", "tts", "embedding", "chat",
+      "decision", "decision", "decision", "decision", "video", "video", "image", "realtime", "video", "stt",
+    ]);
+    // The same answers as the gateway's own rule, where it has one.
+    for (const name of names) expect(mediaKindOf(name) ?? (name === "kling-v2" ? "video" : "chat"), name).toBe(kindFromName(name));
   });
 });

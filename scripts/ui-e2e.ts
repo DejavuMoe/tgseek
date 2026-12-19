@@ -302,7 +302,7 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   const [slots, usage, ...catalogs] = await main.locator("table").all();
   assert.ok(slots && usage, "Models must show slot and usage tables");
   assert.equal(catalogs.length, 2, "Provider catalog count");
-  assert.equal(await slots.locator("tbody tr").count(), 10, "Core, optional and multimodal slot rows");
+  assert.equal(await slots.locator("tbody tr").count(), 11, "Core, optional, decision and multimodal slot rows");
   assert.equal(await slots.getByRole("button", { name: zh["slots.change"], exact: true }).count(), 8, "Assigned slots can be changed");
   // `fast` and `agent` are empty: each names the slot that answers for it now.
   await slots.getByText(zh["slots.servedBy"].replace("{slot}", zh["slot.digest"]), { exact: true }).waitFor();
@@ -648,6 +648,57 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await check("Optional slot drawer", 4);
   await fastDrawer.locator(".drawer-header").getByRole("button", { name: zh["common.close"], exact: true }).click();
   await fastDrawer.waitFor({ state: "detached" });
+
+  // v0.6.24: the decision slot sits between the text slots and the media slots. Empty, its row says who decides
+  // instead; its drawer offers one model and a timeout. It is assigned, tested and cleared again in every viewport.
+  const slotChanges = slots.getByRole("button", { name: zh["slots.change"], exact: true });
+  const decisionCall = (method: string) => page.waitForResponse((response) =>
+    response.request().method() === method && new URL(response.url()).pathname === "/api/llm/slots/decision");
+  const decisionRow = slots.getByRole("row").filter({ hasText: zh["slot.decision.hint"] });
+  await decisionRow.locator(".cell-title").filter({ hasText: zh["slot.decision"] }).getByText(zh["common.optional"], { exact: true }).waitFor();
+  await decisionRow.getByText(zh["slots.decisionStandIn"], { exact: true }).waitFor();
+  await decisionRow.getByRole("button", { name: zh["slots.assign"], exact: true }).click();
+  const decisionDrawer = page.getByRole("dialog", { name: say(zh, "sdrawer.title", { slot: zh["slot.decision"] }), exact: true });
+  await decisionDrawer.getByText(zh["sdrawer.decisionSub"], { exact: true }).waitFor();
+  await decisionDrawer.getByText(zh["sdrawer.timeout"], { exact: true }).waitFor();
+  for (const key of ["sdrawer.temp", "sdrawer.maxTokens", "sdrawer.effort", "sdrawer.backups"] as const) {
+    assert.equal(await decisionDrawer.getByText(zh[key], { exact: true }).count(), 0, key + " is not offered for the decision slot");
+  }
+  await check("Decision slot drawer", 4);
+  const [assigned] = await Promise.all([decisionCall("PUT"), decisionDrawer.getByRole("button", { name: zh["common.save"], exact: true }).click()]);
+  assert.equal(assigned.status(), 200, "The decision slot takes a model without generation settings");
+  assert.deepEqual(Object.keys(assigned.request().postDataJSON() as object).sort(), ["fallbacks", "modelId", "providerId", "timeoutMs"], "Only a model and a timeout are sent");
+  await decisionDrawer.waitFor({ state: "detached" });
+  await closeToasts();
+  assert.equal(await slotChanges.count(), 9, "The decision slot is assigned");
+  assert.equal(await decisionRow.locator("td").nth(2).locator(".tnum").count(), 1, "A decision slot shows its timeout only");
+  // Its test asks the Decisions endpoint, which the model fixture does not have. The answer is the service's own for
+  // that case, given here: a real failed request would be counted on the dashboard of the next viewport.
+  const DECISION_REFUSED = "Decisions 接口返回了 HTTP 404。";
+  const decisionTest = "**/api/providers/*/test";
+  await page.route(decisionTest, (route) => route.fulfill({ json: { ok: false, kind: "decision", steps: [{ name: "decision", ok: false, latencyMs: 12, detail: DECISION_REFUSED }] } }));
+  await decisionRow.getByRole("button", { name: say(zh, "probe.testNamed", { name: zh["slot.decision"] }), exact: true }).click();
+  await decisionRow.getByText(DECISION_REFUSED, { exact: true }).waitFor();
+  await page.unroute(decisionTest);
+  await decisionRow.scrollIntoViewIfNeeded();
+  await check("Decision slot assigned and tested", 4);
+  await setLanguage("en");
+  const decisionRowEn = slots.getByRole("row").filter({ hasText: en["slot.decision.hint"] });
+  await decisionRowEn.locator(".cell-title").filter({ hasText: en["slot.decision"] }).waitFor();
+  await decisionRowEn.getByRole("button", { name: en["slots.change"], exact: true }).click();
+  const decisionDrawerEn = page.getByRole("dialog", { name: say(en, "sdrawer.title", { slot: en["slot.decision"] }), exact: true });
+  await decisionDrawerEn.getByText(en["sdrawer.decisionSub"], { exact: true }).waitFor();
+  await check("Decision slot drawer (en)", 4);
+  await decisionDrawerEn.getByRole("button", { name: en["slots.clear"], exact: true }).click();
+  const confirmClear = page.getByRole("alertdialog");
+  await confirmClear.getByText(en["sdrawer.clearBodyDecision"], { exact: true }).waitFor();
+  const [cleared] = await Promise.all([decisionCall("DELETE"), confirmClear.getByRole("button", { name: en["slots.clear"], exact: true }).click()]);
+  assert.deepEqual(await cleared.json(), { cleared: true }, "The decision slot is empty again");
+  await decisionDrawerEn.waitFor({ state: "detached" });
+  await decisionRowEn.getByText(en["slots.decisionStandIn"], { exact: true }).waitFor();
+  await setLanguage("zh-CN");
+  await closeToasts();
+  assert.equal(await slotChanges.count(), 8, "The slots are as the fixture left them");
 
   // The fallback card lists the manual chain in order; the drawer reorders it.
   const chainIds = (scope: ReturnType<Page["locator"]>) => scope.locator("li .model-id").allTextContents();
