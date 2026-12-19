@@ -13,9 +13,14 @@ async function upload(req: AdapterRequest, part: LlmVideoPart): Promise<string |
   delete headers["content-type"];
   const body = new FormData();
   body.set("purpose", "user_data");
+  if (new URL(provider.baseUrl).hostname === "api.openai.com") {
+    body.set("expires_after[anchor]", "created_at");
+    body.set("expires_after[seconds]", "3600");
+  }
   body.set("file", new Blob([bytes], { type: part.mimeType }), `video.${extensions[part.mimeType]}`);
+  // Keep reading the id after a turn cancellation so finally can delete a completed upload.
   const response = await fetch(joinUrl(provider.baseUrl, "files"), {
-    method: "POST", headers, body, signal: req.signal, redirect: "error", ...llmFetchOptions(provider.id),
+    method: "POST", headers, body, signal: AbortSignal.timeout(45_000), redirect: "error", ...llmFetchOptions(provider.id),
   });
   if (!response.ok) {
     await response.body?.cancel();
@@ -65,13 +70,14 @@ export async function withOpenAiVideo(
   const server = enabled && mode !== "client" && req.filesEndpointSupported !== false;
   let uploaded: string | undefined;
   try {
+    req.signal.throwIfAborted();
     if (server && !video.fileId) {
       try {
         uploaded = await upload(req, video);
       } catch {
         (req.warn ?? console.warn)("Video upload failed without a confirmed file id for cleanup");
-        req.signal.throwIfAborted();
       }
+      req.signal.throwIfAborted();
     }
     const id = server ? video.fileId || uploaded : undefined;
     let replacement: LlmContentPart[] = [mediaNote(video)];
