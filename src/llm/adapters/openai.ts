@@ -1,6 +1,6 @@
 import type { Provider } from "../../db/repo/providers";
 import { applyChatSearch, chatSearchCitations, guessChatSearchDialects, isChatSearchDialect } from "../search-dialects";
-import { documentFilename, LlmError, uniqueCitations, type AdapterRequest, type LlmGenerateResult, type LlmMessage, type LlmToolCall, type ProtocolAdapter } from "../types";
+import { mediaNote, documentFilename, LlmError, uniqueCitations, type AdapterRequest, type LlmGenerateResult, type LlmMessage, type LlmToolCall, type ProtocolAdapter } from "../types";
 import { baseHeaders, type MeteredRequest, responseItems, cleanSchema, eventJson, joinUrl, requestJson, requestStream, strictJsonSchema, streamError } from "./http";
 
 interface OpenAiToolCall {
@@ -35,7 +35,7 @@ function toOpenAiMessages(messages: LlmMessage[]): unknown[] {
         return {
           role: "user",
           content: typeof m.content === "string" ? m.content : m.content.map((part) =>
-            part.type === "text" ? part : part.type === "document" ? {
+            part.type === "audio" || part.type === "video" ? mediaNote(part) : part.type === "text" ? part : part.type === "document" ? {
               type: "file", file: { filename: documentFilename(part), file_data: `data:${part.mimeType};base64,${part.base64}` },
             } : {
               type: "image_url", image_url: { url: `data:${part.mimeType};base64,${part.base64}` },

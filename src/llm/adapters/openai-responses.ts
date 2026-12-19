@@ -1,4 +1,6 @@
-import { documentFilename, LlmError, uniqueCitations, type AdapterRequest, type LlmCitation, type LlmGenerateResult, type LlmToolCall, type ProtocolAdapter } from "../types";
+import { withOpenAiVideo } from "../openai-files";
+import { MAX_AUDIO_BYTES } from "../media";
+import { mediaNote, documentFilename, type LlmAudioMime, LlmError, uniqueCitations, type AdapterRequest, type LlmCitation, type LlmGenerateResult, type LlmToolCall, type ProtocolAdapter } from "../types";
 import { baseHeaders, type MeteredRequest, responseItems, cleanSchema, eventJson, joinUrl, requestJson, requestStream, strictJsonSchema, streamError } from "./http";
 import { openAiAdapter } from "./openai";
 
@@ -28,7 +30,15 @@ interface ResponsesEvent {
   message?: string;
 }
 
-function build({ target, sessionKey, messages, tools, toolChoice, jsonMode, nativeSearch, reasoningEffort, jsonSchema, cacheKey }: AdapterRequest): { url: string; headers: Record<string, string>; body: Record<string, unknown> } {
+export function responsesAudioFormat(mime: LlmAudioMime, baseUrl: string): string | undefined {
+  const format = mime === "audio/mpeg" ? "mp3" : mime.slice(6);
+  if (["wav", "mp3", "ogg"].includes(format)) return format;
+  if (new URL(baseUrl).hostname === "api.openai.com" && (format === "mp4" || format === "webm")) return format;
+}
+
+function build({ target, caps, sessionKey, messages, tools, toolChoice, jsonMode, nativeSearch, reasoningEffort, jsonSchema, cacheKey }: AdapterRequest, fileId?: string): { url: string; headers: Record<string, string>; body: Record<string, unknown> } {
+  // OpenAI's hosted protocol uses data URLs and video references. Compatible gateways also use nested audio and input_file.
+  const hosted = new URL(target.provider.baseUrl).hostname === "api.openai.com";
   const instructions: string[] = [];
   const input: unknown[] = [];
   for (const message of messages) {
@@ -39,12 +49,25 @@ function build({ target, sessionKey, messages, tools, toolChoice, jsonMode, nati
       case "user":
         input.push({
           role: "user",
-          content: typeof message.content === "string" ? message.content : message.content.map((part) =>
-            part.type === "text" ? { type: "input_text", text: part.text } : part.type === "document" ? {
+          content: typeof message.content === "string" ? message.content : message.content.map((part) => {
+            if (part.type === "video") {
+              if (!fileId || part.fileId !== fileId) return { type: "input_text", text: mediaNote(part).text };
+              return hosted ? { type: "input_video_reference", execution: "server", file_id: fileId } : { type: "input_file", file_id: fileId };
+            }
+            if (part.type === "audio") {
+              const format = responsesAudioFormat(part.mimeType, target.provider.baseUrl);
+              if (!caps?.audioIn || !format || !part.base64 || Buffer.byteLength(part.base64, "base64") > MAX_AUDIO_BYTES) {
+                return { type: "input_text", text: mediaNote(part).text };
+              }
+              return hosted ? { type: "input_audio", audio_url: `data:${part.mimeType};base64,${part.base64}` }
+                : { type: "input_audio", input_audio: { data: part.base64, format } };
+            }
+            if (part.type === "text") return { type: "input_text", text: part.text };
+            if (part.type === "document") return {
               type: "input_file", filename: documentFilename(part), file_data: `data:${part.mimeType};base64,${part.base64}`,
-            } : {
-              type: "input_image", image_url: `data:${part.mimeType};base64,${part.base64}`,
-            }),
+            };
+            return { type: "input_image", image_url: `data:${part.mimeType};base64,${part.base64}` };
+          }),
         });
         break;
       case "assistant":
@@ -81,6 +104,7 @@ function build({ target, sessionKey, messages, tools, toolChoice, jsonMode, nati
     body.max_tool_calls = nativeSearch.maxUses;
     body.tool_choice ??= "auto";
   }
+  if (fileId) body.tools = [...((body.tools as unknown[] | undefined) ?? []), { type: "video_read", execution: "server" }];
   const format = jsonSchema ? strictJsonSchema(jsonSchema.schema, true) : null;
   if (format) body.text = { format: { type: "json_schema", name: jsonSchema?.name ?? "answer", schema: format, strict: true } };
   else if (jsonMode) body.text = { format: { type: "json_object" } };
@@ -135,39 +159,44 @@ function parse(raw: ResponsesBody | null | undefined): Omit<LlmGenerateResult, "
 /** OpenAI Responses API (`/responses`). */
 export const openAiResponsesAdapter: ProtocolAdapter = {
   async generate(req) {
-    const { url, headers, body } = build(req);
-    return parse(await requestJson("POST", url, headers, body, req.signal, req.target.provider.id) as ResponsesBody);
+    return withOpenAiVideo(req, async (prepared, id) => {
+      const { url, headers, body } = build(prepared, id);
+      return parse(await requestJson("POST", url, headers, body, req.signal, req.target.provider.id) as ResponsesBody);
+    });
   },
 
   async stream(req: MeteredRequest, onDelta) {
-    const { url, headers, body } = build(req);
-    const response = await requestStream(url, headers, { ...body, stream: true }, req.signal, req.target.provider.id, req.onActivity);
-    if ("json" in response) return parse(response.json as ResponsesBody);
-
-    // The closing event carries the whole response, so the deltas only feed the preview.
-    let final: ResponsesBody | undefined;
-    for await (const event of response.events) {
-      const data = eventJson<ResponsesEvent>(event);
-      if (!data) continue;
-      if (data.response?.usage) req.onUsage?.(usageOf(data.response.usage)!);
-      const type = data.type ?? event.event;
-      if (type === "response.output_text.delta" && data.delta) onDelta({ type: "text", text: data.delta });
-      else if ((type === "response.reasoning_summary_text.delta" || type === "response.reasoning_text.delta") && data.delta) {
-        onDelta({ type: "reasoning", text: data.delta });
-      } else if (type === "response.output_item.added" && data.item?.type === "function_call" && data.item.name) {
-        onDelta({ type: "tool_call", name: data.item.name });
-      } else if (type === "response.completed" || type === "response.incomplete") {
-        final = data.response;
-        break;
-      } else if (type === "response.failed") {
-        throw streamError(data.response?.error ?? "the response failed");
-      } else if (type === "error") {
-        throw streamError(data.error ?? data.message ?? data);
-      }
-    }
-    if (!final) throw new LlmError("stream interrupted: the OpenAI response never completed");
-    return parse(final);
+    return withOpenAiVideo(req, (prepared, id) => streamResponse(req, onDelta, build(prepared, id)));
   },
 
   modelsUrl: openAiAdapter.modelsUrl,
 };
+
+async function streamResponse(req: MeteredRequest, onDelta: Parameters<ProtocolAdapter["stream"]>[1], { url, headers, body }: ReturnType<typeof build>) {
+  const response = await requestStream(url, headers, { ...body, stream: true }, req.signal, req.target.provider.id, req.onActivity);
+  if ("json" in response) return parse(response.json as ResponsesBody);
+
+  // The closing event carries the whole response, so the deltas only feed the preview.
+  let final: ResponsesBody | undefined;
+  for await (const event of response.events) {
+    const data = eventJson<ResponsesEvent>(event);
+    if (!data) continue;
+    if (data.response?.usage) req.onUsage?.(usageOf(data.response.usage)!);
+    const type = data.type ?? event.event;
+    if (type === "response.output_text.delta" && data.delta) onDelta({ type: "text", text: data.delta });
+    else if ((type === "response.reasoning_summary_text.delta" || type === "response.reasoning_text.delta") && data.delta) {
+      onDelta({ type: "reasoning", text: data.delta });
+    } else if (type === "response.output_item.added" && data.item?.type === "function_call" && data.item.name) {
+      onDelta({ type: "tool_call", name: data.item.name });
+    } else if (type === "response.completed" || type === "response.incomplete") {
+      final = data.response;
+      break;
+    } else if (type === "response.failed") {
+      throw streamError(data.response?.error ?? "the response failed");
+    } else if (type === "error") {
+      throw streamError(data.error ?? data.message ?? data);
+    }
+  }
+  if (!final) throw new LlmError("stream interrupted: the OpenAI response never completed");
+  return parse(final);
+}

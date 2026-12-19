@@ -16,7 +16,7 @@ import type { VerifyPool } from "../features/verify-pool";
 import type { GoalEngine } from "../goals/engine";
 import type { FallbackManager } from "../llm/fallback";
 import type { LlmRegistry } from "../llm/registry";
-import type { LlmImagePart } from "../llm/types";
+import type { LlmAudioPart, LlmImagePart, LlmVideoPart } from "../llm/types";
 import type { ToolRunLimits } from "../llm/agent-loop";
 import type { MultimodalClient } from "../llm/multimodal";
 import type { Logger } from "../logger";
@@ -206,6 +206,10 @@ export interface ToolContext {
   untrustedInput?: boolean;
   /** Facts about the live trigger message, taken from the channel event (never from model output). */
   turn?: {
+    /** Validated references from the trigger and reply, only for this foreground turn. */
+    images?: readonly LlmImagePart[];
+    audio?: readonly LlmAudioPart[];
+    video?: readonly LlmVideoPart[];
     /** Author of the message the trigger replies to, when it is a user. */
     replyToUserId?: string;
     /** Message id of the message the trigger replies to. */
