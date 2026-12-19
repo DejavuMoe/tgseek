@@ -42,8 +42,8 @@
 | 1.1 | `docker compose up -d`，然后 `docker compose logs tgseek` | `tgseek starting`、`generated master key file`、一条 `ADMIN_AUTH_TOKEN: <token>` 横幅、`database ready`（`schemaTo: 15`）、`web admin listening`、带 `"channels":0` 和 `"providers":0` 的 `tgseek ready`。没有任何 JSON 行包含令牌。 |
 | 1.2 ⚠️ | `docker compose exec tgseek id`；`docker inspect -f '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}}' tgseek` | `uid=10001(tgseek) gid=10001(tgseek)`；`true [ALL] [no-new-privileges:true]`。 |
 | 1.3 ⚠️ | `ls -l ./data` | `tgseek.sqlite` 和 `.secret_key`（`-rw-------`，64 个十六进制字符），属主 `10001`。 |
-| 1.4 | `curl -s http://127.0.0.1:8787/api/healthz`；`docker inspect -f '{{.State.Health.Status}}' tgseek` | `{"ok":true,"version":"v0.6.22","setupRequired":true}`；启动宽限期后为 `healthy`。 |
-| 1.5 | `docker compose exec tgseek bun run /app/dist/index.js --version` | `v0.6.22 (<commit>)`。 |
+| 1.4 | `curl -s http://127.0.0.1:8787/api/healthz`；`docker inspect -f '{{.State.Health.Status}}' tgseek` | `{"ok":true,"version":"v0.6.23","setupRequired":true}`；启动宽限期后为 `healthy`。 |
+| 1.5 | `docker compose exec tgseek bun run /app/dist/index.js --version` | `v0.6.23 (<commit>)`。 |
 
 ---
 
@@ -329,6 +329,7 @@
 | 10.6 | stdio 服务器运行时执行 `docker compose stop tgseek` | 子进程随服务一起停止（先 `SIGTERM`，2 秒后 `SIGKILL`）。 |
 | 10.7 ⚠️ | Linux 主机：启动 10.1 的 stdio 服务器，然后在容器里执行 `cat /proc/<子进程 pid>/status`，并让一个工具在自己的文件夹之外写文件（或读取 `/data/.secret_key`）；把网页代理设为 `socks5h://…`，让工具抓取一个网页；再停掉代理并重启这个服务器 | 子进程在启动器下运行（`exec-linux --exec`，`NoNewPrivs: 1`）；在 `<DATA_DIR>/mcp-work/<id>` 之外写文件和读取密钥文件都会失败。抓取经代理完成（子进程只看到 `127.0.0.1`）；代理停掉后服务器离线运行，而不是直连。 |
 | 10.8 ⚠️ | `PATCH /api/mcp/servers/<id>`，内容为 `{"askTools":["echo"]}`；所有者在私聊里让机器人使用 `echo`；然后让一个定时任务调用它 | 出现卡片，工具尚未执行；按**批准**后只执行一次，卡片显示脱敏后的结果；按**拒绝**不执行任何操作。定时运行以无人值守拒绝失败。 |
+| 10.9 ⚠️ | **扩展 → MCP**：为 `echo` 打开**运行前询问**（也对一个破坏性工具试一试）；让所有者调用 `echo`；打开**自动化 → 审批**并按**取消**；在还有一个请求未决时重启服务 | 工具显示“先询问”；破坏性工具会先要求确认。请求列出类型、会话、请求者、脱敏摘要和剩余时间，不含按钮令牌或参数。**取消**会关闭它，聊天里的两个按钮都失效；什么都不会执行。重启后未决请求仍在列表里。stdio 服务器显示 **Landlock** 或**未隔离**以及路由名称，从不显示端口。 |
 
 ---
 
@@ -341,6 +342,7 @@
 | 11.3 ⚠️ | 撤销创建者的 `task` 能力后运行任务 | 运行被拒（每次运行都重新核对权限）。 |
 | 11.4 ⚠️ | 为一个群创建宵禁（*“每晚 23:00 到 07:00 禁言本群”*），等它锁定后收回机器人的管理员权限，再等到结束时间 | 解除失败；所有者在私聊里收到**一条**通知。让机器人删除这个宵禁，会得到说明，宵禁仍保留。机器人重新成为管理员后，群在重试等待时间内（最长一小时）解除禁言，之后可以删除这个宵禁。 |
 | 11.5 ⚠️ | 创建一个要运行一段时间的一次性任务（有运行时间的任务，由拥有 `task` 的成员在聊天里创建），在它运行期间重启容器 | 任务不会自行重跑。重启后它所在的会话收到**一条**带**重新运行**按钮的通知；其他成员不能使用这个按钮。创建者按下后任务运行一次；第二次按下会提示已经重新运行过。先收回创建者的 `task`，则按下会被拒绝。 |
+| 11.6 ⚠️ | 在群里启用一个技能，然后以所有者身份说：*“每天 9:00 在这里发一份总结，用技能 `<id>`”*；查看这个任务；在那里停用该技能后按**立即运行** | 智能体任务带有这个技能（`skills`）和 `skill_read`；运行时先读技能。技能停用后，运行在任何模型调用之前以 `missing_dependency` 结束；保存任务时指定不存在的技能会被拒绝。 |
 
 ---
 
@@ -361,6 +363,7 @@
 | 11a.10 ⚠️ | 在群里分别以所有者和拥有 `code` 的成员运行几条沙盒命令，然后各自问 *"我在沙盒里运行过什么？"* | **运行记录与作业** 显示每条命令、每个长任务和每个发出的文件，输出已脱敏。在群里，成员和所有者都只能看到自己在该群的记录（所有者既看不到成员的记录，也看不到自己在别处的记录）；所有者在私聊里可以查询任何记录。 |
 | 11a.11 ⚠️ | 沙盒预设不是 `off` 时，所有者：*"在你的工作区里把文字 `hello` 写入 `note.txt`"*，然后打开 **系统与安全 → 沙盒 → 运行记录与作业**，再问 *"你上一条命令改了什么？"* | 该命令的记录下有折叠的 **改动的文件（1）**，列出 `note.txt`、字节数和 `created`（新建）。机器人通过 `sandbox_history`（`changedFiles`）作答并说出这个文件。长任务、发出的文件和升级前的记录不显示列表。 |
 | 11a.12 ⚠️ | 沙盒预设不是 `off` 时，所有者在私聊里：*"把我的工作区存成名为 `before-edit` 的快照"*；修改或删除 `note.txt`；再说 *"恢复快照 `before-edit`"* 和 *"列出我的快照"*。然后在群里以有 `code` 权限的成员身份、以及从一个目标里提出同样的要求 | 机器人使用 `sandbox_snapshot`：列表里有 `before-edit`，带大小和文件数，恢复后 `note.txt` 回来了（`.jobs`、`.inbox` 和 `.cache` 保持原样）。不要求替换时再次创建同名快照会被拒绝；第十一个快照会被拒绝；会超出工具箱上限的快照会被拒绝，工具箱用量里算上了快照。Shell 命令（所有者或成员）读不到 `./data/sandbox/snapshots/`。成员和目标都不会得到这个工具。 |
+| 11a.13 ⚠️ | 创建一个指定了已启用技能的目标（*“……每次都用技能 `<id>`”*），用**立即运行**唤醒它；然后停用该技能再唤醒一次 | 第一次唤醒先读技能；第二次在没有任何模型调用的情况下记为失败的运行。只修改目标的活跃时段时，技能保持不变。 |
 
 ---
 
@@ -421,6 +424,7 @@
 | 12a.14 | 以所有者身份：*“运行 `uv tool install ruff`、`npm install -g typescript` 和 `uv python install 3.12`”*，然后打开 **系统与安全 → 沙盒 → 工具箱** | 三者都能用，重启后仍在。**工具箱**面板列出它们（npm、uv），带大小、最近使用时间和安装命令，旁边是用量与上限的进度条。**重新扫描**会刷新清单。 |
 | 12a.15 | 把**工具箱容量上限**设为 `0.5`，然后以所有者身份安装更大的东西（`tgseek-pkg install ffmpeg`） | 安装被拒绝，并点名最大和最久没用的工具；没有任何东西被删除。在工具箱面板里点某个工具的**移除**，会先确认，释放它的大小，并显示重新安装它的命令。 |
 | 12a.16 | **扩展 → MCP**：添加一个命令为 `python3` 的 stdio 服务器 | 表单提醒镜像里没有 Python，并建议改用 `uvx`；启用该服务器会失败并给出同样的提示，在所有者沙盒里运行 `uv python install` 之后也一样（stdio 服务器从不使用工具箱里的程序）。改用 `uvx <包名>` 启动的同一个服务器可以连上。 |
+| 12a.17 ⚠️ | Linux 6.7+ 主机，成员有**代码**能力，**允许成员命令访问网络**关闭：在**成员命令可访问的主机**里填写 `pypi.org, *.pythonhosted.org` 并保存；以该成员身份运行 `pip download requests` 和 `curl -sI https://example.com`；然后打开**允许成员命令访问网络** | 新增主机时要求确认。`pip` 能访问列表里的主机；`example.com` 被转发器拒绝（`403`）。列表里的 IP 地址或 `localhost` 在保存时被拒绝。内核低于 Landlock ABI 4 时控制台给出警告，成员命令保持离线并附带提示。开关打开后，控制台提示列表不使用。 |
 
 ---
 

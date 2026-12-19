@@ -30,7 +30,7 @@ On Linux the sandbox needs the launcher program that ships in the official image
 
 - **Owners** use the sandbox as the preset above says. Their workspace is `./data/sandbox/owner`.
 - **Members** can use it only after an owner grants them the **Code** permission under **Agent & RBAC → RBAC & verification** (or by telling the bot to). Any preset except **Off** then gives that member a workspace of their own, separate from everybody else's. **Code** never implies any other permission, and only an owner can grant it.
-- A member's workspace is small on purpose: 50 MiB and 12 commands a minute by default (`sandboxCodeDiskMiB` and `sandboxCodeExecPerMin` in the runtime settings), and by default no network. Their commands are shorter (20 s by default, at most 60 s) and have lower limits than an owner's.
+- A member's workspace is small on purpose: 50 MiB and 12 commands a minute by default (`sandboxCodeDiskMiB` and `sandboxCodeExecPerMin` in the runtime settings), and by default no network (or only the hosts you list, see [Network](#network)). Their commands are shorter (20 s by default, at most 60 s) and have lower limits than an owner's.
 
 You can empty the owner's workspace with **Clear owner workspace** on the same card. Members' workspaces are not touched.
 
@@ -77,6 +77,16 @@ When you have configured a web proxy, set the route **System & Security → Netw
 - It **fails closed**: when the route requires the proxy and the proxy is missing or broken, commands run without network and are told why. They never fall back to a direct connection.
 - A program must honour those variables. A program that ignores them, or uses UDP, cannot connect.
 - On Linux 6.7 and later the kernel itself lets a command connect to nothing but the forwarder. On an older kernel the same variables are set and UDP is refused, but only the launcher's check of each connection holds a command to the forwarder; the console says when this is the case.
+
+### Only some hosts for members
+
+Instead of all or nothing, members' commands can reach a short list of hosts, such as a package index. Enter them under **Hosts member commands may reach** (`sandboxCodeAllowedHosts`), one per line or comma-separated: `pypi.org, *.pythonhosted.org`. `*.example.org` matches the subdomains of `example.org`, not `example.org` itself; IP addresses and internal names are refused. At most 100 hosts.
+
+- The list applies only while **Allow member commands to use the network** is **off**. With that switch on, members may reach any destination and the list is not used.
+- It needs Linux with Landlock ABI 4 or later (Linux 6.7+), which pins a member's connections to a forwarder of its own. On an older kernel, or when the route requires a proxy that is missing or broken, members' commands stay offline and are told why; the console warns when the kernel cannot do it.
+- The forwarder checks each connection against the list before anything else happens. On a direct route it looks the name up itself, refuses one that points to a private address, and connects to the address it checked.
+- Through a proxy, the proxy looks the name up. Avoid wildcards whose subdomains can point anywhere, such as `*.nip.io` or other "any IP" DNS services: through the proxy they reach whatever address the name encodes, your own network included.
+- Programs must honour `HTTP_PROXY` / `HTTPS_PROXY` (pip, uv, npm and curl do).
 
 ## Limits of one command
 
@@ -134,7 +144,7 @@ A downloaded program runs with the same confinement as any other command. It **c
 
 It does **not** stop a program from using what it is allowed to reach. When the network is on, a hostile or buggy program can **send away what is in its own workspace**, and in an owner's sandbox that includes the owner's files and the toolbox. So:
 
-- Switch on member network access only for people you trust with it.
+- Switch on member network access only for people you trust with it. A short host list (above) is the safer middle ground: a program can still send what it has to a listed host.
 - Do not keep secrets in a workspace. Passwords and keys belong in the secrets vault, which commands cannot read.
 - An owner who has the bot download and run a program is trusting that program with the owner workspace. Look at the **Records & jobs** view to see what ran.
 - If a stdio MCP server runs next to the sandbox, its own network traffic is not routed by tgseek.
@@ -149,6 +159,7 @@ All under **System & Security → Sandbox → Settings & limits**, and **System 
 | **Owner command timeout** (`sandboxTimeoutSec`) | 120 s |
 | **Limits of one command** (`sandboxMaxProcs`, `sandboxMaxCpuSec`, `sandboxMaxMemMiB`, and the member `sandboxCode…` ones) | See the table above |
 | **Allow member commands to use the network** (`sandboxCodeAllowNetwork`) | Off |
+| **Hosts member commands may reach** (`sandboxCodeAllowedHosts`) | None |
 | **Toolbox size cap (GiB)** (`sandboxToolboxMaxGiB`) | 10 |
 | **Sandbox environment variables** (`sandboxEnv`) | None |
 | **Mount the external workspace** (`sandboxMountEnabled`) | Off |
