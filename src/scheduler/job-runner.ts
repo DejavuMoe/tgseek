@@ -161,18 +161,25 @@ export interface JobRunnerDeps {
 
 function parseSandboxExecResult(content: string): Record<string, unknown> | null {
   const trimmed = content.trim();
-  const json = trimmed.startsWith("{")
-    ? trimmed
-    : (() => {
-      const idx = trimmed.indexOf("\n{");
-      return idx >= 0 ? trimmed.slice(idx + 1) : null;
-    })();
+  let json: string | null;
+  if (trimmed.startsWith("{")) {
+    json = trimmed;
+  } else {
+    const nlIdx = trimmed.indexOf("\n{");
+    const braceIdx = nlIdx >= 0 ? nlIdx + 1 : trimmed.startsWith("<") ? trimmed.indexOf("{") : -1;
+    json = braceIdx >= 0 ? trimmed.slice(braceIdx) : null;
+  }
   if (!json) return null;
+  const cleaned = json.replace(/\s*<\/[a-z_][a-z0-9_-]*>\s*$/i, "");
   try {
-    const parsed: unknown = JSON.parse(json);
+    const parsed: unknown = JSON.parse(cleaned);
     return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
   } catch {
-    return null;
+    // Tool output above 6,000 chars is truncated, breaking JSON; `sandbox_exec` emits `exitCode` near the start.
+    const exitMatch = /["']exitCode["']\s*:\s*(-?\d+|null)/.exec(cleaned);
+    if (!exitMatch) return null;
+    const raw = exitMatch[1]!;
+    return { exitCode: raw === "null" ? null : Number(raw) };
   }
 }
 
