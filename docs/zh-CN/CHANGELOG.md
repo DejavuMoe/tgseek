@@ -4,6 +4,26 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)，统一写作 `vX.Y.Z`。
 
+## [v0.6.35] - 2026-12-20
+
+**沙盒提取、工件隐私、授权、记忆与知识库加固**已经完成。数据库结构保持 `v16` 不变，`@tgseek/sdk` 和 `create-tgseek-plugin` 保持 `2.8.0`。
+
+### 修复
+
+- **沙盒安全加固。** 纯 JavaScript 回退 Debian 归档提取器（`src/sandbox/tgseek-pkg.ts` 及其嵌入副本）现在会对重复路径、目录与符号链接冲突，以及指向符号链接的硬链接无条件安全失败。普通文件只以 `O_CREAT | O_EXCL | O_NOFOLLOW` 独占方式打开，并通过 `& 0o777` 清除所有 setuid、setgid 和 sticky 位。
+- **二进制工件隐私。** `sandbox_send_file`（`src/sandbox/runner.ts`、`src/tools/sandbox.ts` 和 `PrivacyGuard`）会先解析目标位置再读取文件，并对二进制工件按字节执行 UTF-8、UTF-16LE 和 UTF-16BE 的失败关闭式密钥扫描。按目标位置保护服务器详情，只有目标本身是 owner 自己的私聊时才允许服务器详情，同时始终阻止已注册密钥和配置的敏感字面量。
+- **授权、记忆与知识库加固。** `AdminCache`（`src/auth/index.ts`）将平台列表服务中断时的管理员过期回退限制在有界的 15 分钟宽限期内，标记 `fetchFailed: true` 但不推进 `fetchedAt`，之后安全失败，避免已被撤销管理员资格的人无限期保留过期的 `chat_admin` 授权。`memory_save`（`src/tools/memory.ts`）对所有 `category: "rule"` 保存强制执行 `canManage(ctx)`，包括未固定的当前作用域规则，与 `auto-extract.ts` 和 `AGENTS.md` 不变量保持一致，同时保留普通成员未固定 `fact` / `preference` 保存及私聊自我管理。`KbSyncService.rollbackCreatedDocs`（`src/kb/sync.ts`）分别捕获文件删除和 `kb_source_docs` 清理错误，因此文件缺失时也不会跳过移除过期的跟踪行。
+
+### 配置变更
+
+- `compose.yaml`：无变更。
+- `.env.example`：
+
+```diff
+-TGSEEK_VERSION=v0.6.34
++TGSEEK_VERSION=v0.6.35
+```
+
 ## [v0.6.34] - 2026-12-20
 
 **核心安全与可靠性加固**已经完成。数据库结构保持 `v16` 不变，`@tgseek/sdk` 和 `create-tgseek-plugin` 保持 `2.8.0`。

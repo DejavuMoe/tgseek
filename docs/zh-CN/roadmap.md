@@ -2,7 +2,7 @@
 
 [English](../roadmap.md) | 简体中文
 
-> **当前基线**：`master` 已发布 **`v0.6.34`**，数据库结构 `v16`（`tgseek.sqlite`，服务商与模型能力、探测记录和媒体会话）。`@tgseek/sdk` 和 `create-tgseek-plugin` 为 `2.8.0`（§4.1）。官方插件在 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)，各插件的版本见那里的 `marketplace.json`。
+> **当前基线**：`master` 已发布 **`v0.6.35`**，数据库结构 `v16`（`tgseek.sqlite`，服务商与模型能力、探测记录和媒体会话）。`@tgseek/sdk` 和 `create-tgseek-plugin` 为 `2.8.0`（§4.1）。官方插件在 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)，各插件的版本见那里的 `marketplace.json`。
 >
 > **每次发版都要通过的检查**：`pnpm run build:ui` · `pnpm run typecheck` · `pnpm test` · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run release:check` · `plugins/` 下的 `bun test` 与 `build-plugins.ts --check`。
 >
@@ -524,7 +524,15 @@ DU-108 至 DU-112 和 DU-114 已经实现，并由真实进程加脚本模型和
 - [x] 安全处理 MCP stdio flush 失败，回滚过期的知识库同步拉取，并为群组规则状态设上限和重试通知删除。
 - [x] 将官方插件子模块推进到 `bb827e2`，包含剩余 6 个插件的审计加固修复。
 
-### 2.14 `v0.7.0+` — 可恢复的对话、主动动态、例行任务和受审批保护的写入连接器
+### 2.14 `v0.6.35` — 沙盒、授权、记忆与知识库安全加固
+
+已于 2026-12-20 基于 `v0.6.34` 发布，数据库结构保持 `v16` 不变。
+
+- [x] 加固纯 JavaScript 回退 Debian 归档提取器，防御重复路径、目录与符号链接冲突以及指向符号链接的硬链接，使用独占且不跟随符号链接的普通文件创建，并清除 setuid、setgid 和 sticky 位。
+- [x] 在读取前解析 `sandbox_send_file` 的目标位置，按 UTF-8、UTF-16LE 和 UTF-16BE 扫描二进制工件中的已注册密钥和配置敏感字面量，并仅允许向 owner 自己的私聊发送服务器详情。
+- [x] 将过期 `AdminCache` 管理员回退限制为 15 分钟宽限期，对每个 `memory_save` 规则要求 `canManage(ctx)`，并隔离知识库回滚中的文件与跟踪行清理。
+
+### 2.15 `v0.7.0+` — 可恢复的对话、主动动态、例行任务和受审批保护的写入连接器
 
 
 延续 §2.1 的长期方向。重启或审批后从中断处继续，让用户设置主动通知的紧急程度，把定时和事件触发的工作统一为例行任务。写入连接器须经明确审批并重新核验权限。在此之前，插件的 HTTP 访问保持只读。

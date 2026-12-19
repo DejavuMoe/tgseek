@@ -4,6 +4,26 @@ English | [简体中文](docs/zh-CN/CHANGELOG.md)
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/) using `vX.Y.Z` tags.
 
+## [v0.6.35] - 2026-12-20
+
+Sandbox extraction, artifact privacy, authorization, memory and knowledge-base hardening are complete. Schema `v16` stays unchanged, and `@tgseek/sdk` and `create-tgseek-plugin` stay at `2.8.0`.
+
+### Fixed
+
+- **Sandbox Security Hardening.** The pure-JS fallback Debian archive extractor (`src/sandbox/tgseek-pkg.ts` and its embedded copy) now fails closed unconditionally on duplicate paths, directory-on-symlink collisions, and hardlinks targeting symlinks. Regular files are opened exclusively with `O_CREAT | O_EXCL | O_NOFOLLOW`, and all setuid, setgid and sticky bits are stripped with `& 0o777`.
+- **Binary artifact privacy.** `sandbox_send_file` (`src/sandbox/runner.ts`, `src/tools/sandbox.ts` and `PrivacyGuard`) resolves the target destination before reading and applies a fail-closed byte-level secret scan in UTF-8, UTF-16LE and UTF-16BE to binary artifacts. Destination-aware server-detail protection allows server details only when the destination itself is the owner's own direct chat, while registered secrets and configured sensitive literals are always blocked.
+- **Authorization, Memory & Knowledge-Base Hardening.** `AdminCache` (`src/auth/index.ts`) caps stale administrator fallback during platform listing outages to a bounded 15-minute grace period, marks `fetchFailed: true` without advancing `fetchedAt`, and fails closed thereafter so demoted administrators cannot retain stale `chat_admin` grants indefinitely. `memory_save` (`src/tools/memory.ts`) enforces `canManage(ctx)` for every `category: "rule"` save, including unpinned current-scope rules, matching `auto-extract.ts` and the `AGENTS.md` invariant while leaving ordinary members' unpinned `fact` and `preference` saves and direct-chat self-management unchanged. `KbSyncService.rollbackCreatedDocs` (`src/kb/sync.ts`) isolates file-removal and `kb_source_docs` cleanup catches so a missing file never skips removing its stale tracking row.
+
+### Configuration Changes
+
+- `compose.yaml`: No changes.
+- `.env.example`:
+
+```diff
+-TGSEEK_VERSION=v0.6.34
++TGSEEK_VERSION=v0.6.35
+```
+
 ## [v0.6.34] - 2026-12-20
 
 Core security and reliability hardening is complete. Schema `v16` stays unchanged, and `@tgseek/sdk` and `create-tgseek-plugin` stay at `2.8.0`.

@@ -2,7 +2,7 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `v0.6.34` released on `master`, schema `v16` (`tgseek.sqlite`, provider and model capabilities, probe history and media sessions). `@tgseek/sdk` and `create-tgseek-plugin` are at `2.8.0` (§4.1). The official plugins live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins); its `marketplace.json` lists their versions.
+> **Current baseline**: `v0.6.35` released on `master`, schema `v16` (`tgseek.sqlite`, provider and model capabilities, probe history and media sessions). `@tgseek/sdk` and `create-tgseek-plugin` are at `2.8.0` (§4.1). The official plugins live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins); its `marketplace.json` lists their versions.
 >
 > **Checks every release passes**: `pnpm run build:ui` · `pnpm run typecheck` · `pnpm test` · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run release:check` · in `plugins/`: `bun test` and `build-plugins.ts --check`.
 >
@@ -524,7 +524,15 @@ Released on 2026-12-20 against `v0.6.33`. Schema `v16` stays unchanged.
 - [x] Make MCP stdio flush failures safe, roll back stale knowledge-base sync pulls, and bound group-rule state with retrying notice deletion.
 - [x] Advance the official plugins submodule to `bb827e2` with the remaining six plugin audit hardening fixes.
 
-### 2.14 `v0.7.0+` — Durable Turns, Proactive Feed, Routines & Guarded Write Connectors
+### 2.14 `v0.6.35` — Sandbox, Authorization, Memory & Knowledge-Base Security Hardening
+
+Released on 2026-12-20 against `v0.6.34`. Schema `v16` stays unchanged.
+
+- [x] Harden the pure-JS fallback Debian archive extractor against duplicate paths, directory-on-symlink collisions and hardlinks targeting symlinks, use exclusive no-follow regular-file creation, and strip setuid, setgid and sticky bits.
+- [x] Resolve `sandbox_send_file` destinations before reading, scan binary artifacts for registered secrets and configured sensitive literals in UTF-8, UTF-16LE and UTF-16BE, and allow server details only for the owner's own direct chat.
+- [x] Bound stale `AdminCache` administrator fallback to a 15-minute grace period, require `canManage(ctx)` for every `memory_save` rule, and isolate KB rollback file and tracking-row cleanup.
+
+### 2.15 `v0.7.0+` — Durable Turns, Proactive Feed, Routines & Guarded Write Connectors
 
 
 The direction in §2.1 remains open. Resume suspended work after a restart or approval, let people set the urgency of proactive updates, and bring scheduled and event-driven work together as routines. Write connectors depend on explicit approval and a fresh permission check. Plugin HTTP access stays read-only until that work lands.
