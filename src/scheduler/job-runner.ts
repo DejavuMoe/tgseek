@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { formatHistoryLine } from "../agent/conversation";
 import { TurnTranscript } from "../agent/transcript";
 import { skillIdOfCall, type AutonomousRun } from "../learning/autonomous";
@@ -324,9 +325,14 @@ export class JobRunner {
     // What a link still lists stays remembered ahead of what it no longer lists: a busy feed must not push a quiet
     // one's entries out of the memory, or they would be pushed again as new.
     const nextSeen = [...new Set([...fresh.map((f) => f.id), ...current, ...seen])].slice(0, MAX_SEEN_IDS);
+    const saveSeen = () => {
+      const live = this.deps.repos.jobs.get(job.id);
+      if (!live || live.scopeKey !== job.scopeKey || !isDeepStrictEqual(live.params, job.params)) return;
+      this.deps.repos.jobs.saveState(job.id, { ...live.state, seen: nextSeen });
+    };
     if (!fresh.length) {
       // Nothing new, but the order is kept current for the round in which a link cannot be read.
-      if (!firstRun && nextSeen.some((id, i) => id !== strArray(job.state.seen)[i])) this.deps.repos.jobs.saveState(job.id, { ...job.state, seen: nextSeen });
+      if (!firstRun && nextSeen.some((id, i) => id !== strArray(job.state.seen)[i])) saveSeen();
       return { status: "skipped", detail: "no new items" };
     }
 
@@ -335,11 +341,11 @@ export class JobRunner {
     const html = await this.composePush(job, batch, signal);
     signal?.throwIfAborted();
     if (html === null) {
-      this.deps.repos.jobs.saveState(job.id, { ...job.state, seen: nextSeen });
+      saveSeen();
       return { status: "skipped", detail: "the model found nothing worth pushing" };
     }
     await this.deps.port.sendHtml(job.scopeKey, html);
-    this.deps.repos.jobs.saveState(job.id, { ...job.state, seen: nextSeen });
+    saveSeen();
     const failedLinks = errors.map(({ url, error }) => `${url}: ${paramText("en", error)}`);
     return {
       status: "done",
@@ -401,7 +407,8 @@ export class JobRunner {
     const state = job.state;
     const start = str(job.params.start);
     const end = str(job.params.end);
-    let effective: "lock" | "unlock" = action === "reconcile" ? (inDailyWindow(this.now(), start, end, this.deps.timeZone) ? "lock" : "unlock") : action;
+    const inside = inDailyWindow(this.now(), start, end, this.deps.timeZone);
+    let effective: "lock" | "unlock" = action === "reconcile" ? (inside ? "lock" : "unlock") : action;
     // Unlocking is always allowed (a paused or orphaned curfew must never leave a group muted).
     if (effective === "lock") {
       if (!job.enabled) effective = "unlock";
@@ -436,6 +443,11 @@ export class JobRunner {
       // The channel returns whatever it needs to restore the chat afterwards.
       const saved = await moderation.lockChat(chatId, "all");
       jobs.saveState(job.id, { ...state, locked: true, saved: saved ?? null, lockedAt: this.now() });
+      const live = jobs.get(job.id);
+      if (live && (!live.enabled || (inside && !inDailyWindow(this.now(), start, end, this.deps.timeZone)))) {
+        // Still inside this group's serialized turn. Re-entering the queue would wait on ourselves.
+        return this.curfewStep(live, "unlock");
+      }
       if (notice && !signal?.aborted) {
         const text = str(job.params.lockMessage) || t(chatLocale(this.deps.repos.settings, scopeKey), "jobs.curfew.lockNotice", { end });
         await this.deps.port.sendHtml(scopeKey, escapeHtml(text), { silent: true });
