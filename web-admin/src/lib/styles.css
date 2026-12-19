@@ -621,6 +621,9 @@ a.btn { text-decoration: none; }
 }
 .segmented button:hover { color: var(--fg); background: var(--fill-1); }
 .segmented button[aria-pressed="true"] { background: var(--bg-thumb); color: var(--fg); }
+/* A choice that is being saved keeps its look for that moment; it only stops answering. */
+.segmented button:disabled { cursor: not-allowed; }
+.segmented button:disabled:not([aria-pressed="true"]):hover { color: var(--fg-2); background: transparent; }
 .segmented.icons button { width: calc(var(--h-sm) - 4px); padding: 0; display: inline-grid; place-items: center; }
 :is(.field, .form) .segmented { min-height: var(--h); }
 :is(.field, .form) .segmented button { height: calc(var(--h) - 4px); font-size: var(--text); }
