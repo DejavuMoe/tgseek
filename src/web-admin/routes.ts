@@ -873,6 +873,12 @@ function healthDeps(deps: WebAdminDeps): HealthDeps {
     search: deps.search,
     cooldowns: () => cooldownEntries(activeCooldowns(deps)),
     ...(deps.channelDrivers ? { channelRunning: (instanceId: string) => deps.channelDrivers!.isRunning(instanceId) } : {}),
+    ...(deps.runtimeSettings && deps.sandbox?.files?.tmpState ? {
+      sandbox: {
+        enabled: deps.runtimeSettings.values.sandboxMode !== "off",
+        tmpState: () => deps.sandbox!.files!.tmpState(),
+      },
+    } : {}),
     hookStats: deps.pluginHooks && (deps.pluginEngine || deps.plugins)
       ? () => {
         const activeIds = deps.pluginEngine
@@ -1220,6 +1226,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     hookStats: hintsDeps.hookStats,
     vaultIssues: hintsDeps.vaultIssues,
     channelRunning: hintsDeps.channelRunning,
+    sandbox: hintsDeps.sandbox,
     // A minimal runtime (some tests) has no owner directory at all.
     ownerDms: deps.owners?.dmScopes ? () => deps.owners.dmScopes!() : undefined,
     send: port?.sendHtml ? (scopeKey, html) => port.sendHtml!(scopeKey, html, { record: false }) : undefined,

@@ -118,6 +118,13 @@ export class SandboxFiles {
 
   managed() { return this.read() !== null; }
 
+  /** Reads only metadata and directory stats needed to classify owner/tmp. */
+  tmpState(): "managed" | "disabled" | "unmanaged_existing" | "missing" {
+    const meta = this.read();
+    if (meta) return this.opts.days() ? "managed" : "disabled";
+    return this.ready() && stat(this.tmp)?.isDirectory() ? "unmanaged_existing" : "missing";
+  }
+
   invalidate() {
     for (const file of [this.metaPath, this.identityPath]) if (stat(file)) fs.unlinkSync(file);
   }

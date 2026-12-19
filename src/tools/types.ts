@@ -39,6 +39,7 @@ import type { PrivacyGuard } from "../privacy";
 import type { RuntimeSettings } from "../settings";
 import type { WebFetcher } from "../web/fetch";
 import type { SearchService } from "../web/search";
+import type { SandboxRunner } from "../sandbox/runner";
 
 /** Long-lived dependencies shared by every tool invocation. */
 export interface ToolServices {
@@ -103,6 +104,7 @@ export interface ToolServices {
   goals?: GoalEngine;
   multimodal?: Pick<MultimodalClient, "configured" | "transcribe" | "synthesize" | "generateImage" | "generateMusic" | "generateVideo">;
   runtimeSettings?: Pick<RuntimeSettings, "values" | "update">;
+  sandbox?: Pick<SandboxRunner, "files">;
   /**
    * The ids of the active plugins switched on in a conversation (`context_inspect`), answered by the plugin host
    * (installed and enabled, then `PluginScopes.isEnabled`); absent in minimal setups, where the scope table is read.

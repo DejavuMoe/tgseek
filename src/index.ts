@@ -481,6 +481,7 @@ async function main(): Promise<void> {
     goals,
     multimodal,
     runtimeSettings: settings,
+    sandbox,
     get memoryEmbedder() { return multimodal.memoryEmbedder(shutdown.signal); },
     memoryRecall,
     semanticRecall,
