@@ -7,6 +7,7 @@
   import Notice from "../components/Notice.svelte";
   import PageHeader from "../components/PageHeader.svelte";
   import Section from "../components/Section.svelte";
+  import Select from "../components/Select.svelte";
   import Switch from "../components/Switch.svelte";
   import { untrack } from "svelte";
   import { api, ApiError, enc, errorText, peek } from "../lib/api";
@@ -15,7 +16,10 @@
   import { none, open as openOverlay, type Overlay } from "../lib/overlay";
   import { createPoller } from "../lib/poller";
   import { latest } from "../lib/request-guard";
-  import type { CatalogStatus, ModelRef, Overview, Preset, Protocol, Provider, ProviderModel, ProvidersResponse, ProxyRouting, Slot, SlotName, TextSlotName } from "../lib/types";
+  import type {
+    CatalogStatus, ModelRef, Overview, PluginMediaKind, PluginMediaProviders, Preset, Protocol, Provider, ProviderModel, ProvidersResponse, ProxyRouting, Slot,
+    SlotName, TextSlotName,
+  } from "../lib/types";
   import { confirmAction, toast } from "../lib/ui.svelte";
   import { fitsSlot, isMultimodalSlot, kindUncertain, modelKindLabel, MULTIMODAL_SLOT_ORDER, OPTIONAL_TEXT_SLOTS, protocolLabel, proxyModeLabel, slotHint, slotLabel, slotModelKind, SLOT_ORDER, usageErrorClassLabel } from "./labels";
   import ModelDrawer from "./models/ModelDrawer.svelte";
@@ -31,6 +35,16 @@
   let presets = $state<Preset[]>([]);
   let goUrls = $state<Record<Protocol, string>>({} as Record<Protocol, string>);
   let routing = $state<ProxyRouting | null>(null);
+  /** What the settings answer carries for this page: the proxy routes and the plugins chosen for the media slots. */
+  type SettingsPart = { settings: { proxyRouting: ProxyRouting; mediaPlugins?: MediaChoice } };
+  type MediaChoice = Record<PluginMediaKind, string | null>;
+  const NO_MEDIA_PLUGINS: PluginMediaProviders = { tts: [], stt: [], image: [] };
+  /** Running plugins that registered a speech, transcription or image backend; empty when the service does not say. */
+  let mediaProviders = $state<PluginMediaProviders>(NO_MEDIA_PLUGINS);
+  /** The plugin chosen for each media slot (`mediaPlugins`); null until the settings arrived. */
+  let mediaPlugins = $state<MediaChoice | null>(null);
+  /** The media slot whose choice is being saved. */
+  let mediaSaving = $state<PluginMediaKind | "">("");
   let overview = $state<Overview | null>(null);
   /** Set by the first successful load: until then a failure shows an error with a retry, not empty tables. */
   let loaded = $state(false);
@@ -75,12 +89,13 @@
   {
     const p = peek<ProvidersResponse>("providers");
     const pre = peek<{ presets: Preset[]; opencodeGoBaseUrls: Record<Protocol, string> }>("presets");
-    const s = peek<{ settings: { proxyRouting: ProxyRouting } }>("settings");
+    const s = peek<SettingsPart>("settings");
     const o = peek<Overview>("overview");
     if (p) {
       providers = p.data.providers; slots = p.data.slots; serving = p.data.serving ?? {};
+      mediaProviders = p.data.pluginMediaProviders ?? NO_MEDIA_PLUGINS;
       if (pre) { presets = pre.data.presets; goUrls = pre.data.opencodeGoBaseUrls; }
-      if (s) routing = s.data.settings.proxyRouting;
+      if (s) { routing = s.data.settings.proxyRouting; mediaPlugins = s.data.settings.mediaPlugins ?? null; }
       if (o) overview = o.data;
       loaded = true;
       loadedAt = p.at;
@@ -128,7 +143,7 @@
       const [p, pre, s, o] = await Promise.allSettled([
         api<ProvidersResponse>("providers", "GET", undefined, ticket.signal),
         presets.length ? Promise.resolve(null) : api<{ presets: Preset[]; opencodeGoBaseUrls: Record<Protocol, string> }>("presets", "GET", undefined, ticket.signal),
-        api<{ settings: { proxyRouting: ProxyRouting } }>("settings", "GET", undefined, ticket.signal),
+        api<SettingsPart>("settings", "GET", undefined, ticket.signal),
         api<Overview>("overview", "GET", undefined, ticket.signal),
       ]);
       if (!ticket.current()) return;
@@ -139,9 +154,14 @@
       providers = p.value.providers;
       slots = p.value.slots;
       serving = p.value.serving ?? {};
+      mediaProviders = p.value.pluginMediaProviders ?? NO_MEDIA_PLUGINS;
       // Without presets the provider drawer still offers a custom provider; without settings it hides the route.
       if (pre.status === "fulfilled" && pre.value) { presets = pre.value.presets; goUrls = pre.value.opencodeGoBaseUrls; }
-      if (s.status === "fulfilled") routing = s.value.settings.proxyRouting;
+      if (s.status === "fulfilled") {
+        routing = s.value.settings.proxyRouting;
+        // A choice being saved is newer than this answer.
+        if (!mediaSaving) mediaPlugins = s.value.settings.mediaPlugins ?? null;
+      }
       if (o.status === "fulfilled") { overview = o.value; overviewError = ""; } else overviewError = errorText(o.reason);
       error = "";
       loaded = true;
@@ -165,6 +185,48 @@
     return by && by !== name ? by : null;
   };
   const unserved = (name: SlotName) => (serving as Partial<Record<TextSlotName, SlotName | null>>)[name as TextSlotName] === null;
+  // ---- Plugins for the media slots (`mediaPlugins`) -------------------------------------
+  const isMediaKind = (name: SlotName): name is PluginMediaKind => name === "tts" || name === "stt" || name === "image";
+  /** The plugin chosen for a media slot, or null: the slot's model serves. */
+  const mediaChoice = (kind: PluginMediaKind) => mediaPlugins?.[kind] ?? null;
+  /** A chosen plugin that registered no backend of that kind right now: the slot's model, if any, serves meanwhile. */
+  const mediaIdle = (kind: PluginMediaKind) => {
+    const chosen = mediaChoice(kind);
+    return chosen !== null && !mediaProviders[kind].some((item) => item.pluginId === chosen);
+  };
+  /** The row offers the choice when a plugin can serve the slot, or one is chosen (so it can be handed back). */
+  const mediaOffered = (name: SlotName): name is PluginMediaKind =>
+    isMediaKind(name) && mediaPlugins !== null && (mediaProviders[name].length > 0 || mediaChoice(name) !== null);
+  /** One entry per plugin (a plugin's first backend names it), then a chosen plugin that is not running. */
+  function mediaOptions(kind: PluginMediaKind) {
+    const seen = new Set<string>();
+    const running = mediaProviders[kind].flatMap((item) => {
+      if (seen.has(item.pluginId)) return [];
+      seen.add(item.pluginId);
+      return [{ value: item.pluginId, label: item.name || item.pluginId, hint: item.pluginId }];
+    });
+    const chosen = mediaChoice(kind);
+    return [
+      { value: "", label: t("slots.plugin.model") },
+      ...running,
+      ...(chosen !== null && !seen.has(chosen) ? [{ value: chosen, label: chosen, hint: t("slots.plugin.idle") }] : []),
+    ];
+  }
+  async function chooseMediaPlugin(kind: PluginMediaKind, pluginId: string | null) {
+    if (mediaSaving || !mediaPlugins || mediaChoice(kind) === pluginId) return;
+    mediaSaving = kind;
+    try {
+      // The whole choice goes back: the setting is one object, and the other two slots keep what they had.
+      const saved = await api<SettingsPart>("settings", "PUT", { mediaPlugins: { ...mediaPlugins, [kind]: pluginId } });
+      mediaPlugins = saved.settings.mediaPlugins ?? { ...mediaPlugins, [kind]: pluginId };
+      toast(pluginId === null ? t("slots.plugin.resetDone", { slot: slotLabel(kind) }) : t("slots.plugin.saved", { slot: slotLabel(kind) }));
+    } catch (err) {
+      toast(errorText(err), "danger");
+    } finally {
+      mediaSaving = "";
+    }
+  }
+
   /** The busiest models open the usage table; the rest are one click away and counted on the button (OPS-01). */
   const USAGE_TOP = 8;
   let allUsage = $state(false);
@@ -372,6 +434,20 @@
   </Notice>
 {/snippet}
 
+<!-- Who serves a media slot: its model, or a plugin that registered a backend of that kind. Saved at once. -->
+{#snippet mediaPicker(kind: PluginMediaKind)}
+  <span class="slot-plugin">
+    <span class="cell-sub nowrap">{t("slots.plugin.label")}</span>
+    <Select size="sm" class="slot-plugin-pick" label={t("slots.plugin.pick", { slot: slotLabel(kind) })} options={mediaOptions(kind)}
+      value={mediaChoice(kind) ?? ""} disabled={mediaSaving !== ""} onchange={(next) => chooseMediaPlugin(kind, next || null)} />
+    {#if mediaChoice(kind) !== null}
+      {#if mediaIdle(kind)}<Badge tone="warn" dot title={t("slots.plugin.idleHint")}>{t("slots.plugin.idle")}</Badge>{:else}<Badge tone="accent" dot>{t("slots.plugin.active")}</Badge>{/if}
+      <button class="btn ghost sm" type="button" disabled={mediaSaving !== ""} aria-label={t("slots.plugin.resetNamed", { slot: slotLabel(kind) })}
+        onclick={() => chooseMediaPlugin(kind, null)}>{t("slots.plugin.reset")}</button>
+    {/if}
+  </span>
+{/snippet}
+
 {#if error && !loaded}
   {@render retry("danger", t("common.loadFailedWith", { error }))}
 {:else if !loaded}
@@ -416,6 +492,7 @@
                       {/if}
                     {/if}
                     {#if standIn(row.name)}{@const by = standIn(row.name)!}<span class="cell-sub">{t("slots.servedByNow", { slot: slotLabel(by) })}</span>{/if}
+                    {#if mediaOffered(row.name)}{@render mediaPicker(row.name)}{/if}
                     {@render testError("slot:" + row.name)}
                   </div>
                 </td>
@@ -450,6 +527,7 @@
                       <span class="fg-2">{t("slots.unassigned")}</span>
                     {/if}
                     {#if row.name === "chat"}<span><Badge tone="warn" dot>{t("slots.chatRequired")}</Badge></span>{/if}
+                    {#if mediaOffered(row.name)}{@render mediaPicker(row.name)}{/if}
                   </div>
                 </td>
                 <td class="cell-actions"><div class="row-actions"><button class="btn ghost sm" type="button" onclick={() => (overlay = openOverlay("slot", { slot: row.name }))}>{t("slots.assign")}</button></div></td>
@@ -712,6 +790,9 @@
 <style>
   /* "Answered by" and the model on one line; the model clips first. */
   .slot-backup { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  /* The plugin choice of a media slot: one wrapping row under the model, the picker never wider than the cell. */
+  .slot-plugin { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
+  .slot-plugin :global(.slot-plugin-pick) { width: 200px; max-width: 100%; }
   .fb-candidates { border-top: var(--hairline) solid var(--border); padding-block: 12px; }
   .fb-candidate-list { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
   .fb-candidate-list li { display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px; min-width: 0; font-size: var(--text-sm); line-height: var(--lh-sm); }

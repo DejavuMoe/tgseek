@@ -12,8 +12,10 @@
    * `valid` is false while the text or a form field does not parse: `value` then still holds the last
    * good settings, so the caller must not save.
    */
-  let { schema, value = $bindable({}), valid = $bindable(true), exclude = [], label }: {
+  let { schema, value = $bindable({}), valid = $bindable(true), exclude = [], label, labelFor }: {
     schema: JsonSchema | null; value?: Record<string, unknown>; valid?: boolean; exclude?: string[]; label: string;
+    /** A name for a form field in the console's language (see `SchemaForm`). */
+    labelFor?: (key: string) => string | null;
   } = $props();
 
   const formable = $derived(fieldsOf(schema).length > 0);
@@ -57,7 +59,7 @@
     <Segmented label={label} value={mode} onchange={show} options={[{ value: "form", label: t("schema.modeForm") }, { value: "json", label: "JSON" }]} />
   {/if}
   {#if mode === "form" && formable}
-    <SchemaForm {schema} bind:value bind:valid={formValid} {exclude} />
+    <SchemaForm {schema} bind:value bind:valid={formValid} {exclude} {labelFor} />
   {:else}
     <Field label="JSON" hint={t("schema.jsonObjectHint")} {error}>
       <textarea class="textarea mono" rows="10" spellcheck="false" value={text} aria-label={label} aria-invalid={error ? "true" : undefined}

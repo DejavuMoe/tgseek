@@ -6,10 +6,10 @@
   import Notice from "../../components/Notice.svelte";
   import Select from "../../components/Select.svelte";
   import { ApiError, errorText, learningApi } from "../../lib/api";
-  import { count, datetime, datetimeFull, list, oneLine, relative } from "../../lib/format";
+  import { codeList, count, datetime, datetimeFull, list, oneLine, relative } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import { latest } from "../../lib/request-guard";
-  import type { Chat, LearningEvent, LearningKind, LearningStatus } from "../../lib/types";
+  import type { Chat, LearningEvent, LearningKind, LearningOrigin, LearningStatus } from "../../lib/types";
   import { confirmAction, toast } from "../../lib/ui.svelte";
   import {
     LEARNING_KINDS, LEARNING_STATUS_TONE, LEARNING_STATUSES, learningActionLabel, learningKindLabel, learningOriginHint, learningOriginLabel,
@@ -135,6 +135,35 @@
     return parts.length ? t("lrn.ev", { list: list(parts) }) : "";
   }
 
+  /** Whose evidence it is, at a glance: an owner's weighs most, text from a tool result or a page least. */
+  const ORIGIN_TONE: Record<LearningOrigin, "neutral" | "ok" | "warn" | "accent"> = {
+    owner: "ok", moderator: "accent", member: "neutral", autonomous: "neutral", untrusted: "warn",
+  };
+
+  /** How the linked records failed: the status of a tool call or the kind of a signal. An unknown one shows as it is. */
+  function errorClassLabel(value: string): string {
+    switch (value) {
+      case "error": return t("lrn.ev.class.error");
+      case "refused": return t("lrn.ev.class.refused");
+      case "skipped": return t("lrn.ev.class.skipped");
+      case "tool_error": return t("lrn.ev.class.toolError");
+      case "correction": return t("lrn.ev.class.correction");
+      case "retry": return t("lrn.ev.class.retry");
+      default: return value;
+    }
+  }
+
+  /** What the linked records add to an entry: only names, kinds and counts, never a message. */
+  function evidenceMeta(event: LearningEvent) {
+    const ev = event.evidence ?? {};
+    const tools = ev.toolNames ?? [];
+    const classes = ev.errorClasses ?? [];
+    const conflicts = ev.conflictsWith ?? [];
+    const signals = ev.signalCount ?? 0;
+    const confidence = typeof ev.confidence === "number" ? Math.round(ev.confidence * 100) : null;
+    return { tools, classes, conflicts, signals, confidence, any: tools.length + classes.length + conflicts.length > 0 || signals > 0 || confidence !== null };
+  }
+
   function resolvedText(by: string): string {
     if (by === "auto") return t("lrn.by.auto");
     if (by === "admin") return t("lrn.by.admin");
@@ -195,6 +224,7 @@
           {@const before = stateText(event.before)}
           {@const after = stateText(event.after)}
           {@const evidence = evidenceText(event)}
+          {@const meta = evidenceMeta(event)}
           <div class="list-item">
             <div class="list-body">
               <span class="cell-title">
@@ -210,8 +240,19 @@
                 </dl>
               {/if}
               {#if event.evidence?.reason}<span class="fg-2 break-anywhere lrn-why">{t("lrn.why", { reason: learningReasonLabel(event.evidence.reason) })}</span>{/if}
+              {#if meta.any}
+                <span class="chips lrn-evidence" role="group" aria-label={t("lrn.ev.details")}>
+                  {#if meta.conflicts.length}
+                    <Badge tone="danger" dot title={t("lrn.ev.conflictsHint")}>{t("lrn.ev.conflicts", { ids: codeList(meta.conflicts.map((id) => "#" + id)) })}</Badge>
+                  {/if}
+                  {#each meta.classes as value (value)}<Badge tone="warn">{errorClassLabel(value)}</Badge>{/each}
+                  {#each meta.tools as name (name)}<Badge mono outline title={t("lrn.ev.tool")}>{name}</Badge>{/each}
+                  {#if meta.signals > 0}<span class="lrn-figure tnum">{t("lrn.ev.signals", { n: meta.signals })}</span>{/if}
+                  {#if meta.confidence !== null}<span class="lrn-figure tnum">{t("lrn.ev.confidence", { p: meta.confidence })}</span>{/if}
+                </span>
+              {/if}
               <span class="list-meta">
-                <span class="meta"><span title={learningOriginHint(event.origin)}>{learningOriginLabel(event.origin)}</span>{#if event.originName || event.originUserId}<span class="break-anywhere" title={event.originUserId ?? undefined}>{event.originName || event.originUserId}</span>{/if}</span>
+                <span class="meta"><Badge tone={ORIGIN_TONE[event.origin] ?? "neutral"} title={learningOriginHint(event.origin)}>{learningOriginLabel(event.origin)}</Badge>{#if event.originName || event.originUserId}<span class="break-anywhere" title={event.originUserId ?? undefined}>{event.originName || event.originUserId}</span>{/if}</span>
                 <span class="break-anywhere" title={event.scopeKey}>{scopeName(event)}</span>
                 <span>{learningSourceLabel(event.source)}</span>
                 <span class="tnum" title={datetimeFull(event.createdAt)}>{relative(event.createdAt)}</span>
@@ -250,6 +291,10 @@
   /* Before and after stand in a tinted box, apart from the row's own text. */
   .lrn-diff { padding: 8px 12px; border-radius: var(--r); background: var(--bg-subtle); }
   .lrn-why { font-size: var(--text); }
+  /* Names, kinds and counts from the linked records, one wrapping row between the reason and the provenance. */
+  .lrn-evidence { margin-top: 0; min-width: 0; }
+  .lrn-evidence > :global(.badge) { max-width: 100%; }
+  .lrn-figure { font-size: var(--text-sm); color: var(--fg-2); }
   .lrn-more { display: flex; justify-content: center; }
   @media (max-width: 640px) {
     .lrn-ledger :global(.lrn-filter) { width: auto; flex: 1 1 140px; }

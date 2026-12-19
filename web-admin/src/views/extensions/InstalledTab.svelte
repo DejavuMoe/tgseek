@@ -388,7 +388,9 @@
   </Setting>
 {/snippet}
 
-{#if overlay.kind === "inspect"}<PluginDetailDrawer plugin={overlay.plugin} onclose={() => (overlay = closeIf<OverMap>(overlay, "inspect"))} />{/if}
+{#if overlay.kind === "inspect"}
+  {@const offered = overlay.plugin.removable ? upgrades[overlay.plugin.id] : undefined}
+  <PluginDetailDrawer plugin={overlay.plugin} update={offered ? { version: offered.item.version, sourceName: offered.sourceName } : null} onclose={() => (overlay = closeIf<OverMap>(overlay, "inspect"))} />{/if}
 {#if overlay.kind === "configure"}<PluginConfigDrawer plugin={overlay.plugin} onclose={() => (overlay = closeIf<OverMap>(overlay, "configure"))} onsaved={(next) => { overlay = closeIf<OverMap>(overlay, "configure"); replacePlugin(next); void load(); }} />{/if}
 {#if overlay.kind === "uninstall"}<UninstallModal id={overlay.id} name={overlay.name} jobsUsing={overlay.jobs} onclose={() => (overlay = closeIf<OverMap>(overlay, "uninstall"))} ondone={() => { overlay = closeIf<OverMap>(overlay, "uninstall"); void load(); void loadUpgrades(); onchanged?.(); }} />{/if}
 {#if overlay.kind === "upgrade"}<InstallConfirmDrawer item={overlay.item} sourceName={overlay.sourceName} onclose={() => (overlay = closeIf<OverMap>(overlay, "upgrade"))} oninstalled={upgraded} />{/if}

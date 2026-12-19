@@ -317,7 +317,7 @@ svg { flex-shrink: 0; }
 
 /* Focus is one mechanism: an outline. Items that sit flush in a container draw it inside; fields add theirs below. */
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
-:is(.tab, .segmented button, .rail-item, .select-option, .palette-option, .guide-header, .mcp-toggle, .term-toggle, .term-time, a.stat, a.tile, .picker-item, summary):focus-visible { outline-offset: -2px; }
+:is(.tab, .segmented button, .rail-item, .select-option, .palette-option, .guide-header, .mcp-toggle, .term-toggle, .term-time, .term-kv, a.stat, a.tile, .picker-item, summary):focus-visible { outline-offset: -2px; }
 .main:focus, .drawer:focus, .tabs:focus { outline: none; }
 .skip-link {
   position: fixed; z-index: 70; top: 8px; left: 8px; padding: 8px 12px; border: var(--hairline) solid var(--edge-overlay); border-radius: var(--r);
@@ -747,6 +747,14 @@ a.stat:hover .stat-label { color: var(--fg); }
 /* Tables keep their own sizing: long cells scroll inside .table-scroll instead of breaking every word. */
 /* It is also the containing block of what is positioned inside (`.sr-only` labels in cells scrolled out of view), so they scroll with the table instead of widening the page. */
 .table-scroll { position: relative; overflow-x: auto; overflow-wrap: break-word; }
+/* A table wider than its card fades at the right edge while columns wait there, and stops fading at its end. Like the tab row: without scroll timelines it stays as it is. */
+@supports (animation-timeline: scroll()) {
+  .table-scroll {
+    mask-image: linear-gradient(to right, #000 calc(100% - var(--tabs-fade-end)), transparent);
+    animation: tabs-fade linear both;
+    animation-timeline: scroll(self inline);
+  }
+}
 table.table { width: 100%; border-collapse: collapse; font-size: var(--text); }
 .table th {
   height: var(--h-lg); padding: 0 12px; text-align: left; white-space: nowrap;
@@ -1091,7 +1099,9 @@ details[open] > summary::before { transform: rotate(45deg); }
 /* ---------- Log terminal (components/LogTerminal.svelte) ---------- */
 /* A dock at the bottom of the workbench: one hairline above it, no frame. */
 .terminal { display: flex; flex-direction: column; flex-shrink: 0; min-width: 0; background: var(--bg); border-top: var(--hairline) solid var(--border); overflow: hidden; }
+/* Three heights, one class each: compact, standard, tall. */
 .terminal.open { height: 272px; }
+.terminal.open.sm { height: 168px; }
 .terminal.open.lg { height: min(560px, 58dvh); }
 .term-bar { display: flex; align-items: center; gap: 12px; min-height: var(--h-lg); padding: 0 8px 0 4px; }
 .terminal.open .term-bar { border-bottom: var(--hairline) solid var(--border); }
@@ -1102,6 +1112,8 @@ details[open] > summary::before { transform: rotate(45deg); }
 .term-chev { display: inline-flex; margin-left: 4px; transition: transform var(--t-fast); }
 .term-chev.flip { transform: rotate(180deg); }
 .term-tools { display: flex; align-items: center; gap: 6px; flex: 1 1 auto; justify-content: flex-end; min-width: 0; flex-wrap: wrap; row-gap: 4px; padding: 4px 0; }
+/* Only where the tools take rows of their own (860px and below): one button folds them away. */
+.term-more { display: none; margin-left: auto; }
 .term-select { width: 128px; }
 .term-search { width: 190px; }
 .term-body { flex: 1 1 0; min-height: 0; overflow: auto; padding: 4px 0; background: var(--bg-subtle); font-family: var(--mono); font-size: var(--text-sm); line-height: var(--lh-sm); }
@@ -1118,7 +1130,13 @@ details[open] > summary::before { transform: rotate(45deg); }
 .term-content { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 10px; row-gap: 2px; min-width: 0; }
 .term-msg { min-width: 0; white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; color: var(--fg); font-weight: 500; }
 .term-fields { display: inline-flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; row-gap: 1px; min-width: 0; }
-.term-kv { display: inline-flex; align-items: baseline; max-width: 100%; word-break: break-word; overflow-wrap: anywhere; }
+/* A field is a button that filters by it; its text stays selectable like the rest of the line. */
+.term-kv {
+  display: inline-flex; align-items: baseline; max-width: 100%; padding: 0 2px; margin: 0 -2px; border: 0; border-radius: var(--r-xs);
+  background: transparent; color: inherit; font: inherit; text-align: left; word-break: break-word; overflow-wrap: anywhere; cursor: pointer; user-select: text;
+}
+.term-kv:hover { background: var(--fill-2); }
+.term-kv:hover .term-k { color: var(--fg); }
 .term-k { color: var(--fg-2); flex-shrink: 0; }
 .term-eq { color: var(--fg-2); flex-shrink: 0; }
 .term-v { color: var(--fg); min-width: 0; }
@@ -1190,9 +1208,12 @@ table.table, .kv, .stats, .badge, .kbd, .tab .count, .list-meta, .cell-sub, .car
   .setting { flex-wrap: wrap; }
   .setting.nested { padding-left: 20px; }
   .terminal.open { height: 232px; }
+  .terminal.open.sm { height: 152px; }
   .terminal.open.lg { height: min(480px, 60dvh); }
   .term-bar { flex-wrap: wrap; padding: 0 8px 0 4px; }
+  .term-more { display: inline-flex; }
   .term-tools { flex: 1 1 100%; justify-content: flex-start; padding: 0 0 6px 4px; }
+  .term-tools.folded { display: none; }
   .term-select { flex: 1 1 112px; width: auto; min-width: 0; }
   .term-search { flex: 1 1 100%; width: auto; }
   /* The top bar carries its own search button. */
@@ -1238,7 +1259,13 @@ table.table, .kv, .stats, .badge, .kbd, .tab .count, .list-meta, .cell-sub, .car
 
   /* The toolbar wraps to three rows, so the open dock gets more height to keep log lines in view. */
   .terminal.open { height: min(440px, 58dvh); }
+  .terminal.open.sm { height: min(260px, 36dvh); }
   .terminal.open.lg { height: min(640px, 80dvh); }
+  /* A swipe along a tab row ends on a tab, not in the middle of one; the padding is the fade's width. */
+  .tabs { scroll-snap-type: x proximity; scroll-padding-inline: 32px; }
+  .tab { scroll-snap-align: start; }
+  /* A long model id ends in an ellipsis inside its column instead of making the table a screen wider. */
+  .table .model-name { min-width: 120px; max-width: min(64vw, 280px); }
   /* Log lines: time, level and module on one line, the message and fields below. */
   .term-line { padding: 0 10px; }
   .term-row { grid-template-columns: auto auto minmax(0, 1fr); gap: 2px 8px; padding: 4px 0; }

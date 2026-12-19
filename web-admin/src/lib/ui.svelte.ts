@@ -363,21 +363,22 @@ export function applyAccent(accent: Accent): void {
 export const ROUTES = ["dashboard", "channels", "models", "agent", "extensions", "automation", "system"] as const;
 export type Route = (typeof ROUTES)[number];
 
-interface RouteState { current: Route; sub: string }
+/** `query`: what follows `?` in the hash, so a view that is already open can follow a link to another of its parts. */
+interface RouteState { current: Route; sub: string; query: string }
 
 function parseRoute(): RouteState {
-  const [path = ""] = location.hash.replace(/^#\/?/, "").split("?");
+  const [path = "", query = ""] = location.hash.replace(/^#\/?/, "").split("?");
   const [name = "", sub = ""] = path.split("/");
   // Pre-0.4 links land on their new home.
-  const legacy: Record<string, RouteState> = {
+  const legacy: Record<string, Omit<RouteState, "query">> = {
     status: { current: "dashboard", sub: "" },
     memory: { current: "agent", sub: "memory" },
     permissions: { current: "agent", sub: "rbac" },
     plugins: { current: "extensions", sub: "" },
   };
   const found = legacy[name];
-  if (found) return found;
-  return { current: (ROUTES as readonly string[]).includes(name) ? (name as Route) : "dashboard", sub };
+  if (found) return { ...found, query };
+  return { current: (ROUTES as readonly string[]).includes(name) ? (name as Route) : "dashboard", sub, query };
 }
 
 export const route = $state<RouteState>(parseRoute());
@@ -441,12 +442,19 @@ export function hashParams(): URLSearchParams {
 // ---- Log terminal -----------------------------------------------------------------
 
 const TERMINAL_KEY = "tgseek-admin-terminal";
-export type TerminalSize = "md" | "lg";
+/** Compact, standard and tall: the dock's three heights, each a class of its own (no size is written from script). */
+export const TERMINAL_SIZES = ["sm", "md", "lg"] as const;
+export type TerminalSize = (typeof TERMINAL_SIZES)[number];
+
+/** The height the size button gives next: standard, tall, compact, and round again. */
+export function nextTerminalSize(size: TerminalSize): TerminalSize {
+  return size === "md" ? "lg" : size === "lg" ? "sm" : "md";
+}
 
 function readTerminal(): { open: boolean; size: TerminalSize } {
   try {
     const stored = localStorage.getItem(TERMINAL_KEY);
-    if (stored === "md" || stored === "lg") return { open: true, size: stored };
+    if ((TERMINAL_SIZES as readonly string[]).includes(stored ?? "")) return { open: true, size: stored as TerminalSize };
   } catch { /* storage unavailable */ }
   return { open: false, size: "md" };
 }

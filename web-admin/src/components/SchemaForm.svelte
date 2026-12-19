@@ -10,11 +10,14 @@
    * Renders the fields of a JSON Schema (Zod `toJSONSchema` output) as a form bound to `value`.
    * Unset fields are left out of `value` so the plugin's or driver's defaults apply.
    */
-  let { schema, value = $bindable({}), valid = $bindable(true), exclude = [] }: {
+  let { schema, value = $bindable({}), valid = $bindable(true), exclude = [], labelFor }: {
     schema: JsonSchema | null; value?: Record<string, unknown>; valid?: boolean; exclude?: string[];
+    /** A name for a field in the console's language; null keeps the schema's title, else the key. */
+    labelFor?: (key: string) => string | null;
   } = $props();
 
-  const fields = $derived(fieldsOf(schema).filter((field) => !exclude.includes(field.key)));
+  const fields = $derived(fieldsOf(schema).filter((field) => !exclude.includes(field.key))
+    .map((field) => ({ ...field, label: labelFor?.(field.key) ?? field.label })));
   /** Text of list and JSON fields while they are being typed. */
   let drafts = $state<Record<string, string>>({});
   /** Fields whose text does not parse; `value` keeps their last good value meanwhile. */
