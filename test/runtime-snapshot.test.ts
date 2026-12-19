@@ -361,13 +361,14 @@ describe("shared wiring of the service and the prompt evaluation (src/agent/wiri
         canSpawnBackground: false,
         activeGoals: [{ id: repos.goals.list({ status: "active" })[0]!.id, title: "补货监控", byOwner: true }],
         runningTasks: [{ id: "bg_1", title: "接口调研" }],
-        kbPaths: ["global/rules.md", "group.md"],
+        globalKbPaths: ["rules.md"],
+        kbPaths: ["group.md"],
       }));
       const ownerDm = scopeFromKey(`${INSTANCE}:dm:${OWNER_ID}`);
       const owner = snapshotFor({ scope: ownerDm, caller: { id: OWNER_ID, isOwner: true, caps: new Set(["chat", "system"]) }, isOwnerDm: true });
       expect(owner).toContain("Sandbox: on for the owner");
-      expect(owner).toContain("private.md");
-      expect(owner).toContain("rules.md");
+      expect(owner).toContain('private.md (shared: kb_read scope="global")');
+      expect(owner).toContain('rules.md (shared: kb_read scope="global")');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

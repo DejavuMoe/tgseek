@@ -271,6 +271,8 @@ export class ToolExecutor {
 
   /** Why a tool is not offered to this caller here, or null when it is. The same checks as `isVisible`, in its order. */
   private hiddenBecause(spec: AnyToolSpec, ctx: ToolContext): string | null {
+    // An owner outside their direct chat calling an `ownerDmOnly` tool gets `"owner_dm_only"` even when `scopes` is `["dm"]`.
+    if (spec.ownerDmOnly && ctx.caller.isOwner && !ctx.isOwnerDm) return "owner_dm_only";
     if (!spec.scopes.includes(ctx.scope.type)) return "scope";
     if (spec.ownerDmOnly && !ctx.isOwnerDm) return "owner_dm_only";
     if (!holdsTool(ctx.caller, spec.name, spec.anyOf)) return "permission";
@@ -565,7 +567,7 @@ export class ToolExecutor {
     if (!spec || !route) {
       this.log.warn("blocked tool call outside caller's visible set", audit);
       if (spec && ctx.caller.isOwner && hiddenReason) {
-        if (hiddenReason === "owner_dm_only" || (spec.ownerDmOnly && !ctx.isOwnerDm)) {
+        if (hiddenReason === "owner_dm_only") {
           return {
             content: `Tool ${call.name} is only available in the owner's direct chat.`,
             isError: true,

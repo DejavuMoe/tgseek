@@ -112,14 +112,12 @@ export function createSnapshotFor(deps: SnapshotDeps): (actor: SnapshotActor) =>
       .filter((t) => t.status === "queued" || t.status === "running")
       .map((t) => ({ id: t.id, title: t.title }));
     // Only what `kb_read` will actually open here: the conversation's own files and the shared ones bound to it.
+    // Keep real unprefixed paths so `kb_read` calls match actual files (`scope="global"` vs default `"current"`).
     const readable = deps.kbIndex.readableFor(actor.scope.key, actor.isOwnerDm);
-    const kbPaths = [
-      ...deps.kb.list(GLOBAL_SCOPE_KEY)
-        .map((e) => e.path)
-        .filter((path) => deps.kbIndex.mayRead(readable, GLOBAL_SCOPE_KEY, path))
-        .map((path) => (path.startsWith("global/") ? path : `global/${path}`)),
-      ...deps.kb.list(actor.scope.key).map((e) => e.path),
-    ];
+    const globalKbPaths = deps.kb.list(GLOBAL_SCOPE_KEY)
+      .map((e) => e.path)
+      .filter((path) => deps.kbIndex.mayRead(readable, GLOBAL_SCOPE_KEY, path));
+    const kbPaths = deps.kb.list(actor.scope.key).map((e) => e.path);
     const sandbox = sandboxSnapshot(deps, actor);
     const rawBusy = deps.sandbox.workspaceBusy;
     const sandboxBusy = sandbox.available
@@ -155,6 +153,7 @@ export function createSnapshotFor(deps: SnapshotDeps): (actor: SnapshotActor) =>
       webAdminEnabled: true,
       activeGoals,
       runningTasks,
+      globalKbPaths,
       kbPaths,
     });
   };
