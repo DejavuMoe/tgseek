@@ -126,35 +126,50 @@ describe("v0.6.34 core hardening", () => {
     }
   });
 
-  test("a source edit during import removes documents created by the stale pull", async () => {
+  test("a source edit during a two-document import removes files and rows, then retries unchanged content", async () => {
     const dir = mkdtempSync(join(tmpdir(), "tgseek-v34-sync-mid-import-"));
     try {
       const repos = freshRepos();
       const kb = new KnowledgeBase(dir);
       const tasks = new TaskTracker();
-      let importStarted!: () => void;
-      let releaseImport!: () => void;
+      let secondStarted!: () => void;
+      let releaseSecond!: () => void;
+      let runNumber = 0;
       const importer = {
         importFile: async (input: { scopeKey: string; path?: string; bytes: Uint8Array }) => {
           kb.write(input.scopeKey, input.path!, new TextDecoder().decode(input.bytes), undefined, true);
-          importStarted();
-          await new Promise<void>((resolve) => { releaseImport = resolve; });
+          if (runNumber === 1 && input.path?.endsWith("second.md")) {
+            secondStarted();
+            await new Promise<void>((resolve) => { releaseSecond = resolve; });
+          }
           return { replaced: false } as never;
         },
       };
       const sync = new KbSyncService({ repos, importer, files: kb, tasks, log: silentLog });
       sync.registerImporter({
         pluginId: "test-plugin", id: "source", name: "Source", sourceSchema: z.object({ value: z.string() }),
-        fetch: async () => ({ documents: [{ path: "new.md", content: "# New", format: "markdown" }], complete: true }),
+        fetch: async () => {
+          runNumber++;
+          return runNumber === 1
+            ? { documents: [
+                { path: "first.md", content: "# First", format: "markdown" },
+                { path: "second.md", content: "# Second", format: "markdown" },
+              ], complete: true }
+            : { documents: [{ path: "first.md", content: "# First", format: "markdown" }], complete: true };
+        },
       });
       const source = repos.kbSources.create({ pluginId: "test-plugin", importerId: "source", name: "Source", scopeKey: SCOPE, folder: "docs", config: { value: "old" }, intervalMinutes: 15, enabled: true, createdBy: "test" });
       const pending = sync.run(source.id);
-      await new Promise<void>((resolve) => { importStarted = resolve; });
+      await new Promise<void>((resolve) => { secondStarted = resolve; });
       repos.kbSources.update(source.id, { config: { value: "new" } });
-      releaseImport();
+      releaseSecond();
       await expect(pending).rejects.toMatchObject({ code: "KB_SOURCE_STALE" });
       expect(kb.list(SCOPE)).toEqual([]);
       expect(repos.kbSources.docs(source.id)).toEqual([]);
+      await sync.run(source.id);
+      expect(kb.list(SCOPE).map((file) => file.path)).toEqual(["sources/docs/first.md"]);
+      expect(kb.read(SCOPE, "sources/docs/first.md")).toContain("# First");
+      expect(repos.kbSources.docs(source.id).map((doc) => doc.path)).toEqual(["first.md"]);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

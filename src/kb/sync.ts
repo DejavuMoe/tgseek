@@ -416,12 +416,13 @@ export class KbSyncService {
       }
     };
     const previous = new Map(kbSources.docs(id).map((doc) => [doc.path, doc]));
-    const createdDocs = new Set<string>();
+    const createdDocs = new Map<string, { rawPath: string; putDoc: boolean }>();
     const preexistingPaths = new Set([...previous.values()].map((doc) => doc.kbPath));
     const rollbackCreatedDocs = () => {
-      for (const path of createdDocs) {
+      for (const [path, created] of createdDocs) {
         try {
           this.deps.files.remove(source.scopeKey, path);
+          if (created.putDoc) kbSources.removeDoc(id, created.rawPath);
         } catch (rollbackError) {
           this.deps.log.warn("rolling back a stale knowledge-base document failed", { source: id, path, err: rollbackError });
         }
@@ -539,13 +540,15 @@ export class KbSyncService {
             ...(sourceUrl && format === "html" ? { url: sourceUrl } : {}),
             ...(title ? { title } : {}),
           });
-          if (!preexistingPaths.has(kbPath)) createdDocs.add(kbPath);
+          if (!preexistingPaths.has(kbPath)) createdDocs.set(kbPath, { rawPath, putDoc: false });
           // An edit during an overwrite is bounded to this file and the next pull refreshes it.
           ensureCurrent();
           if (imported.replaced) stats.updated++;
           else stats.added++;
           // Plugin importers still receive the hash of the content alone.
           kbSources.putDoc(id, { path: rawPath, kbPath, hash, contentHash: createHash("sha256").update(text ?? bytes!).digest("hex") });
+          const created = createdDocs.get(kbPath);
+          if (created) created.putDoc = true;
           // Also clean up partial runs and aliases listed as unchanged.
           for (const alias of aliases.get(kbPath) ?? []) {
             ensureCurrent();
