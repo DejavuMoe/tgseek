@@ -923,6 +923,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     cooldowns: hintsDeps.cooldowns,
     hookStats: hintsDeps.hookStats,
     vaultIssues: hintsDeps.vaultIssues,
+    channelRunning: hintsDeps.channelRunning,
     // A minimal runtime (some tests) has no owner directory at all.
     ownerDms: deps.owners?.dmScopes ? () => deps.owners.dmScopes!() : undefined,
     send: port?.sendHtml ? (scopeKey, html) => port.sendHtml!(scopeKey, html, { record: false }) : undefined,

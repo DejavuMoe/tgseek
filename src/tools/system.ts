@@ -123,6 +123,8 @@ export const sysStatus = defineTool({
         repos,
         search: ctx.services.search,
         cooldowns: () => cooldownEntries(ctx.services.llm.cooldowns?.() ?? []),
+        // A reconnecting status counts only while this process has the channel registered.
+        ...(runtimeInfo ? { channelRunning: (id: string) => runtimeInfo.channels().channels.some((c) => c.instanceId === id) } : {}),
       }).hints.map(describeHint),
     };
   },

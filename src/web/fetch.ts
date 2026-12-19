@@ -34,16 +34,63 @@ function isJsonMime(mime: string): boolean {
 }
 
 /**
- * A JSON page as indented text, so it pages and reads line by line. Text that is
- * cut off by the byte cap or does not parse stays exactly as received.
+ * A JSON page as indented text, so it pages and reads line by line. Only the whitespace changes: every string,
+ * number and literal is copied exactly as received, so a 64-bit id, `-0`, `1e400` and repeated keys survive
+ * (`JSON.parse` and back would round, drop or merge them). Text that is cut off by the byte cap or is not
+ * valid JSON stays exactly as received. Formatting stops once the output passes what a caller can page through.
  */
-function prettyJson(body: string, truncated: boolean): string {
+export function prettyJson(body: string, truncated: boolean): string {
   if (truncated) return body;
   try {
-    return JSON.stringify(JSON.parse(body), null, 2) ?? body;
+    JSON.parse(body);
   } catch {
     return body;
   }
+  const limit = ARTICLE_FULL_MAX_CHARS + 1;
+  const space = /[ \t\n\r]/;
+  const stop = /[ \t\n\r,:[\]{}"]/;
+  const pad = (depth: number) => "\n" + "  ".repeat(depth);
+  let out = "";
+  let depth = 0;
+  let i = 0;
+  while (i < body.length && out.length <= limit) {
+    const c = body[i]!;
+    if (space.test(c)) {
+      i++;
+    } else if (c === '"') {
+      let j = i + 1;
+      while (body[j] !== '"') j += body[j] === "\\" ? 2 : 1;
+      out += body.slice(i, j + 1);
+      i = j + 1;
+    } else if (c === "{" || c === "[") {
+      let j = i + 1;
+      while (space.test(body[j]!)) j++;
+      if (body[j] === (c === "{" ? "}" : "]")) {
+        out += c + body[j];
+        i = j + 1;
+      } else {
+        depth++;
+        out += c + pad(depth);
+        i++;
+      }
+    } else if (c === "}" || c === "]") {
+      depth--;
+      out += pad(depth) + c;
+      i++;
+    } else if (c === ",") {
+      out += "," + pad(depth);
+      i++;
+    } else if (c === ":") {
+      out += ": ";
+      i++;
+    } else {
+      let j = i;
+      while (j < body.length && !stop.test(body[j]!)) j++;
+      out += body.slice(i, j);
+      i = j;
+    }
+  }
+  return out;
 }
 
 export class FetchError extends LocalizedError {
