@@ -72,6 +72,21 @@ export class SkillScriptMirror {
   /** What each conversation's directory holds now (by digest); rebuilt once after a restart. */
   private readonly current = new Map<string, string>();
   private swept = false;
+  private readonly revisions = new Map<string, string>();
+  private readonly refs = new Map<string, number>();
+
+  pin(scope: string): () => void {
+    const dir = this.dirFor(scope);
+    this.refs.set(dir, (this.refs.get(dir) ?? 0) + 1);
+    return () => {
+      const left = this.refs.get(dir)! - 1;
+      if (left) this.refs.set(dir, left);
+      else {
+        this.refs.delete(dir);
+        if (dir !== this.dirFor(scope) || !this.current.has(scope)) removeTree(dir);
+      }
+    };
+  }
 
   constructor(sandboxBase: string) {
     this.root = path.join(sandboxBase, SANDBOX_SKILLS_DIR);
@@ -79,7 +94,7 @@ export class SkillScriptMirror {
 
   /** The directory of a conversation (it may not exist yet). */
   dirFor(scopeKey: string): string {
-    return path.join(this.root, scopeDirName(scopeKey));
+    return this.revisions.get(scopeKey) ?? path.join(this.root, scopeDirName(scopeKey));
   }
 
   /**
@@ -87,23 +102,26 @@ export class SkillScriptMirror {
    * enabled skill there has a script.
    */
   sync(scopeKey: string, sets: readonly ScriptSet[]): string | null {
-    const dir = this.dirFor(scopeKey);
+    let dir = this.dirFor(scopeKey);
     const usable = sets.filter((set) => SKILL_ID_RE.test(set.id) && Object.keys(set.files).some(isSkillFilePath));
     this.ensureRoot();
     if (usable.length === 0) {
       this.current.delete(scopeKey);
-      removeTree(dir);
+      this.revisions.delete(scopeKey);
+      if (!this.refs.has(dir)) removeTree(dir);
       return null;
     }
     const digest = digestOf(usable);
     if (this.current.get(scopeKey) === digest && lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return dir;
     const tag = randomUUID();
+    if (this.refs.has(dir)) dir = path.join(this.root, `.revision-${scopeDirName(scopeKey)}-${tag}`);
     const stage = path.join(this.root, `.stage-${tag}`);
     const old = path.join(this.root, `.old-${tag}`);
     try {
       this.build(stage, usable);
       // The previous tree waits at `old` and is dropped only once the new one is in place; a failed swap puts it back.
       const swap = swapDirectory(dir, stage, old, removeTree);
+      this.revisions.set(scopeKey, dir);
       this.current.set(scopeKey, digest);
       swap.commit();
     } finally {
@@ -121,7 +139,7 @@ export class SkillScriptMirror {
     this.swept = true;
     // A refresh that a stop interrupted left its staging tree behind.
     for (const name of readdirSync(this.root)) {
-      if (name.startsWith(".stage-") || name.startsWith(".old-")) removeTree(path.join(this.root, name));
+      if (name.startsWith(".stage-") || name.startsWith(".old-") || name.startsWith(".revision-")) removeTree(path.join(this.root, name));
     }
   }
 

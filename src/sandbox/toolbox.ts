@@ -23,7 +23,7 @@ import { redact } from "../logger";
 // cannot take the same file as text and as a module (scripts/gen-pkg-embed.ts).
 import { HELPER_SOURCE } from "./tgseek-pkg.embedded";
 import {
-  CLI_FOOTER, MANIFEST_FILE, MANIFEST_HISTORY_MAX, capRefusal, readDebState, readManifest, removeDeb, toolboxLibraries, treeSize, writeManifest,
+  withToolboxLock, CLI_FOOTER, MANIFEST_FILE, MANIFEST_HISTORY_MAX, capRefusal, readDebState, readManifest, removeDeb, toolboxLibraries, treeSize, writeManifest,
   type Manifest, type ManifestEntry, type RemovedEntry, type ToolKind,
 } from "./tgseek-pkg";
 
@@ -286,7 +286,8 @@ export class ToolboxManager {
         this.used.set(id, now);
       }
     }
-    if (touched) this.flushUse();
+    if (touched) void withToolboxLock(this.toolbox, () => this.flushUse()).catch(err =>
+      this.opts.log?.warn("toolbox usage lock failed", { error: (err as Error).message }));
   }
 
   private flushUse(): void {
@@ -318,7 +319,7 @@ export class ToolboxManager {
   }
 
   scan(): Promise<ToolboxSnapshot> {
-    this.scanning ??= this.doScan().finally(() => {
+    this.scanning ??= withToolboxLock(this.toolbox, () => this.doScan()).finally(() => {
       this.scanning = null;
     });
     return this.scanning;
@@ -480,14 +481,10 @@ export class ToolboxManager {
       }
     }
 
-    // Merge into the manifest as it is now: tgseek-pkg may have written while we walked.
-    const fresh = readManifest(root);
-    const freshDebs = fresh.entries.filter((e) => e.kind === "deb" && present(e));
-    const others = found.filter((e) => e.kind !== "deb");
-    const entries = [...freshDebs.map((e) => ({ ...e, lastUsedAt: lastUsed(e.id) ?? e.lastUsedAt })), ...others]
+    const entries = found
       .filter((e, i, all) => all.findIndex((o) => o.id === e.id) === i)
       .sort((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name));
-    const manifest: Manifest = { ...fresh, entries };
+    const manifest: Manifest = { ...previous, entries };
     try {
       writeManifest(root, manifest);
       total += lstatSync(path.join(root, MANIFEST_FILE)).size - manifestBytes;
@@ -518,6 +515,13 @@ export class ToolboxManager {
   /** Removes one tool. Returns what to run to install it again. */
   async remove(id: string, opts: { force?: boolean } = {}): Promise<{ id: string; name: string; version: string; installCmd: string; dependents: string[] }> {
     if (this.opts.busy?.()) throw new ToolboxError("The owner sandbox is running a command; try again when it has finished.", "busy");
+    const result = await withToolboxLock(this.toolbox, () => this.removeLocked(id, opts));
+    this.lastScanAt = 0;
+    await this.scan();
+    return result;
+  }
+
+  private async removeLocked(id: string, opts: { force?: boolean }) {
     const manifest = readManifest(this.toolbox);
     const entry = manifest.entries.find((e) => e.id === id);
     if (!entry) throw new ToolboxError("No such tool in the toolbox.", "not_found");
@@ -532,7 +536,15 @@ export class ToolboxManager {
     } else {
       const realRoot = await realpath(this.toolbox);
       const targets = [...entry.paths];
-      for (const bin of entry.bins ?? []) if (entry.kind === "npm" || entry.kind === "uv") targets.push(`bin/${bin}`);
+      for (const bin of entry.bins ?? []) {
+        if (entry.kind === "uv") targets.push(`bin/${bin}`);
+        if (entry.kind !== "npm" || path.basename(bin) !== bin) continue;
+        const link = path.join(realRoot, "bin", bin);
+        const prefix = path.join(realRoot, entry.paths[0] ?? "");
+        if (!(await lstat(link).catch(() => null))?.isSymbolicLink()) continue;
+        const target = await realpath(link).catch(() => null);
+        if (target?.startsWith(prefix + path.sep)) targets.unshift(`bin/${bin}`);
+      }
       if (entry.kind === "uv" && entry.id.startsWith("uv:python-")) {
         // The minor-version links uv keeps next to an interpreter go with it.
         const dir = path.basename(entry.paths[0] ?? "");
@@ -568,8 +580,6 @@ export class ToolboxManager {
       }].slice(-MANIFEST_HISTORY_MAX);
       writeManifest(this.toolbox, fresh);
     }
-    this.lastScanAt = 0;
-    await this.scan();
     return { id, name: entry.name, version: entry.version, installCmd: entry.installCmd, dependents };
   }
 }

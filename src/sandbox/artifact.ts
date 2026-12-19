@@ -37,6 +37,8 @@ function sniff(bytes: Uint8Array): { family: Family; mime: string } | undefined 
   if (ascii(bytes, 4, 8) === "ftyp") {
     const brand = ascii(bytes, 8, 12);
     if (brand === "M4A " || brand === "M4B ") return { family: "audio", mime: "audio/mp4" };
+    if (brand === "avif" || brand === "avis") return { family: "other", mime: "image/avif" };
+    if (!/^(?:mp4.|isom|iso[2-9]|avc1|M4V |qt  )$/.test(brand)) return;
     return { family: "video", mime: brand === "qt  " ? "video/quicktime" : "video/mp4" };
   }
   if (b0 === 0x1a && b1 === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) return { family: "video", mime: "video/webm" };
@@ -54,8 +56,8 @@ function sniff(bytes: Uint8Array): { family: Family; mime: string } | undefined 
 export function detectArtifactMedia(filename: string, bytes: Uint8Array, requested: ArtifactKindRequest = "auto"): ArtifactMedia {
   const found = sniff(bytes);
   const ext = filename.includes(".") ? filename.slice(filename.lastIndexOf(".") + 1).toLowerCase() : "";
-  const asDocument: ArtifactMedia = { kind: "document", mime: found?.mime ?? DOC_MIMES[ext] ?? "application/octet-stream" };
-  if (!found || requested === "document") return asDocument;
+  const asDocument: ArtifactMedia = { kind: "document", mime: found?.mime ?? (Object.hasOwn(DOC_MIMES, ext) ? DOC_MIMES[ext]! : "application/octet-stream") };
+  if (!found || found.family === "other" || requested === "document") return asDocument;
   const { family, mime } = found;
   switch (requested) {
     case "photo": return family === "image" ? { kind: "photo", mime } : asDocument;

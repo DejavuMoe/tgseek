@@ -71,6 +71,20 @@ async function walk(root: string, dest?: string) {
   return { sizeBytes, fileCount };
 }
 
+function syncDir(dir: string) {
+  if (process.platform === "win32") return;
+  const fd = fs.openSync(dir, "r");
+  try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+}
+
+function moveContents(from: string, to: string) {
+  for (const file of fs.readdirSync(from)) {
+    if (!transient.has(file)) fs.renameSync(join(from, file), join(to, file));
+  }
+  syncDir(to);
+  syncDir(from);
+}
+
 export class WorkspaceSnapshotManager {
   private active = false;
   private staging?: string;
@@ -85,6 +99,32 @@ export class WorkspaceSnapshotManager {
     toolbox: ToolboxManager;
     busy: () => boolean;
   }) {}
+
+  // .restore itself marks the evacuation phase. Each phase is replayable after another interruption.
+  recover(owner: string) {
+    const { dir } = this.opts;
+    const stage = join(dir, ".restore");
+    if (!this.opts.ready() || !fs.lstatSync(stage, { throwIfNoEntry: false })) return;
+    directory(dir);
+    directory(stage);
+    directory(owner);
+    const old = join(stage, "old");
+    const next = join(stage, "next");
+    const installing = join(stage, "installing");
+    if (!fs.existsSync(join(stage, "committed"))) {
+      directory(old);
+      directory(next);
+      if (fs.existsSync(installing)) {
+        moveContents(owner, next);
+        fs.unlinkSync(installing);
+        syncDir(stage);
+      }
+      moveContents(old, owner);
+    }
+    // Detach before sweeping so a partially removed tree can never be replayed.
+    fs.renameSync(stage, this.staging ?? join(dir, ".tmp-" + randomUUID()));
+    syncDir(dir);
+  }
 
   private scan() {
     const { dir } = this.opts;
@@ -215,24 +255,21 @@ export class WorkspaceSnapshotManager {
         const next = join(stage, "next");
         const copied = await walk(join(folder, "payload"), next);
         if (copied.sizeBytes !== current.sizeBytes || copied.fileCount !== current.fileCount) throw new SnapshotError("Incomplete snapshot.", "incomplete");
-        // No awaits during the swap. Keep the rollback directory outside staging if recovery itself fails.
-        const old = fs.mkdtempSync(join(this.opts.dir, ".restore-old-"));
-        const installed: string[] = [];
+        const swap = join(this.opts.dir, ".restore");
+        fs.mkdirSync(join(stage, "old"), { mode: 0o700 });
+        syncDir(stage);
+        fs.renameSync(stage, swap);
         try {
-          for (const file of fs.readdirSync(owner)) {
-            if (!transient.has(file)) fs.renameSync(join(owner, file), join(old, file));
-          }
-          for (const file of fs.readdirSync(next)) {
-            fs.renameSync(join(next, file), join(owner, file));
-            installed.push(file);
-          }
-        } catch (err) {
-          for (const file of installed) fs.renameSync(join(owner, file), join(next, file));
-          for (const file of fs.readdirSync(old)) fs.renameSync(join(old, file), join(owner, file));
-          fs.rmdirSync(old);
-          throw err;
+          syncDir(this.opts.dir);
+          moveContents(owner, join(swap, "old"));
+          fs.writeFileSync(join(swap, "installing"), "", { flag: "wx", flush: true });
+          syncDir(swap);
+          moveContents(join(swap, "next"), owner);
+          fs.writeFileSync(join(swap, "committed"), "", { flag: "wx", flush: true });
+          syncDir(swap);
+        } finally {
+          this.recover(owner);
         }
-        await rm(old, { recursive: true });
         return current;
       } finally {
         await rm(stage, { recursive: true, force: true });

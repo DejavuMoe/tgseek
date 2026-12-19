@@ -85,6 +85,7 @@ export interface DurableTaskPatch {
 export interface DurableTaskFilter {
   kind?: DurableTaskKind;
   scopeKey?: string;
+  callerId?: string;
   status?: DurableTaskStatus;
   limit?: number;
 }
@@ -382,6 +383,10 @@ export class DurableTasksRepo {
     if (filter.scopeKey) {
       where.push("scope_key = $scope_key");
       params.scope_key = filter.scopeKey;
+    }
+    if (filter.callerId !== undefined) {
+      where.push("json_extract(caller_json, '$.id') = $caller_id");
+      params.caller_id = filter.callerId;
     }
     if (filter.status) {
       where.push("status = $status");

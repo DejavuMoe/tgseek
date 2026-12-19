@@ -187,6 +187,7 @@ export interface SandboxJobProcess {
 }
 
 export interface SandboxJobExit {
+  logFailed?: boolean;
   exitCode: number | null;
   timedOut: boolean;
   stopped: boolean;
@@ -275,10 +276,15 @@ export function resolveSandboxPath(root: string, relPath: string): string {
 export function sanitizeUploadName(name: string | undefined): string {
   const leaf = (name ?? "").split(/[\\/]/).pop() ?? "";
   let clean = leaf.normalize("NFC").replace(/[^\p{L}\p{N}._ +()\-]/gu, "_").replace(/ +/g, " ").trim().replace(/^[.\-\s_]+/, "");
-  const ext = path.extname(clean).slice(0, 16);
-  clean = clean.slice(0, clean.length - ext.length).slice(0, 100 - ext.length).trim() + ext;
+  if (PROTECTED_FILE.test(clean)) clean = `upload-${clean}`;
+  const suffix = path.extname(clean);
+  const ext = Array.from(suffix).slice(0, 16).join("");
+  const stem = Array.from(clean.slice(0, clean.length - suffix.length)).slice(0, 100 - ext.length);
+  // Reserve "-99" even on filesystems that count UTF-8 bytes.
+  while (Buffer.byteLength(stem.join("") + ext) > 252) stem.pop();
+  clean = stem.join("").trim() + ext;
   if (!clean || clean === ext) clean = `upload${ext}`;
-  return PROTECTED_FILE.test(clean) ? `upload-${clean}` : clean;
+  return clean;
 }
 
 /** A minimal environment: nothing of the parent's (credentials, tokens) is inherited. */
@@ -433,6 +439,7 @@ export class SandboxRunner {
   readonly tools: ToolboxManager;
   readonly snapshots: WorkspaceSnapshotManager;
   private startingJobs = 0;
+  private jobGeneration = 0;
   private readonly base: string;
   private readonly running = new Set<string>();
   /** Long-running jobs (SB-7): they run beside ordinary commands, so they do not hold `running`. */
@@ -460,6 +467,7 @@ export class SandboxRunner {
       toolbox: this.tools,
       busy,
     });
+    this.snapshots.recover(this.root);
     this.skillMirror = new SkillScriptMirror(this.base);
   }
 
@@ -684,14 +692,18 @@ export class SandboxRunner {
     const limits = this.commandLimits(settings, member);
 
     this.running.add(root);
+    let release: (() => void) | undefined;
     try {
-      const { argv, env, report, notice } = await this.plan({ command, root, mount, member, network, limits, settings, actor, isolated });
+      const plan = await this.plan({ command, root, mount, member, network, limits, settings, actor, isolated });
+      const { argv, env, report, notice } = plan;
+      release = plan.release;
       // Aborted while the command was being prepared: nothing is started.
       opts.signal?.throwIfAborted();
       // DU-51: the workspace is listed before and after, so the record can say what the command left behind.
       // While a long-running job writes into the same workspace the difference would not be this command's, and
       // the tree may change under the listing: then nothing is compared and the record says so.
-      const shared = () => root === this.root && this.jobProcs.size > 0;
+      const generation = this.jobGeneration;
+      const shared = () => root === this.root && (this.jobProcs.size > 0 || generation !== this.jobGeneration);
       const before = shared() ? null : listWorkspace(root);
       const ran = await this.run(argv, cwd, env, timeoutSec, maxOutput, isolated, opts.signal, report);
       const result: ExecResult = { ...ran, changes: workspaceChanges(before, before && !shared() ? listWorkspace(root) : null) };
@@ -719,6 +731,7 @@ export class SandboxRunner {
       return notices.length ? { ...result, notice: notices.join(" ") } : result;
     } finally {
       this.running.delete(root);
+      release?.();
     }
   }
 
@@ -729,7 +742,7 @@ export class SandboxRunner {
   private async plan(p: {
     command: string; root: string; mount?: string; member: boolean; network: boolean; limits: CommandLimits;
     settings: SandboxSettings; actor?: SandboxActor; isolated: boolean;
-  }): Promise<{ argv: string[]; env: Record<string, string>; report: string; notice?: string }> {
+  }): Promise<{ argv: string[]; env: Record<string, string>; report: string; notice?: string; release?: () => void }> {
     let route: SandboxRoute = { mode: "direct" };
     let notice: string | undefined;
     if (p.network && this.opts.egress) {
@@ -758,7 +771,8 @@ export class SandboxRunner {
       p.member ? undefined : Math.max(1, this.tools.maxBytes - this.snapshots.totalBytes));
     if (p.isolated) env.TGSEEK_SANDBOX_REPORT = report;
     if (skills.dir) env[SKILLS_DIR_ENV] = skills.dir;
-    return { argv, env, report, ...(notice ? { notice } : {}) };
+    const release = skills.dir && p.actor ? this.skillMirror.pin(p.actor.scope.key) : undefined;
+    return { argv, env, report, release, ...(notice ? { notice } : {}) };
   }
 
   private async run(argv: string[], cwd: string, env: Record<string, string>, timeoutSec: number, maxOutput: number, isolated: boolean,
@@ -902,11 +916,19 @@ export class SandboxRunner {
     this.startingJobs++;
     try {
       plan = await this.plan({ command, root, mount, member: false, network: true, limits, settings, actor, isolated });
-      proc = Bun.spawn(plan.argv, { cwd, env: plan.env, stdin: "ignore", stdout: fd, stderr: fd });
+      if (isolated) plan.argv.splice(1, 0, "--job-log");
+      try {
+        proc = Bun.spawn(plan.argv, { cwd, env: plan.env, stdin: "ignore", stdout: fd, stderr: isolated ? "pipe" : fd });
+        this.jobGeneration++;
+      } catch (err) {
+        plan.release?.();
+        throw err;
+      }
     } finally {
       this.startingJobs--;
       closeSync(fd);
     }
+    const diagnostic = isolated ? new Response(proc.stderr as ReadableStream<Uint8Array>).text() : "";
     const started = performance.now();
     const pid = proc.pid;
     let timedOut = false;
@@ -964,9 +986,12 @@ export class SandboxRunner {
           // nothing left
         }
         this.jobProcs.delete(handle);
+        plan.release?.();
+        const report = await diagnostic;
+        const logFailed = report.includes(plan.report + " output-error=");
         let limitExceeded: SandboxLimit | undefined;
         if (isolated) {
-          const reported = LIMIT_REPORT_RE.exec(this.jobLogBytes(opts.jobId, 0, REPORT_TAIL_BYTES)?.tail.toString("latin1") ?? "");
+          const reported = LIMIT_REPORT_RE.exec(report);
           if (reported?.[1] === plan.report) limitExceeded = reported[2] as SandboxLimit;
         }
         try {
@@ -974,9 +999,10 @@ export class SandboxRunner {
         } catch {
           // the manifest is refreshed by the next scan
         }
-        const notices = [limitExceeded ? LIMIT_TEXT[limitExceeded](limits) : undefined, plan.notice].filter(Boolean);
+        const notices = [logFailed ? "Job log write failed. Output may be incomplete." : undefined, limitExceeded ? LIMIT_TEXT[limitExceeded](limits) : undefined, plan.notice].filter(Boolean);
         return {
-          exitCode: timedOut || stopped ? null : code,
+          exitCode: timedOut || stopped || logFailed ? null : code,
+          ...(logFailed ? { logFailed } : {}),
           timedOut,
           stopped: stopped && !timedOut,
           durationMs: Math.round(performance.now() - started),
@@ -1125,7 +1151,7 @@ export class SandboxRunner {
     const existingDir = lstatSync(dir, { throwIfNoEntry: false });
     if (existingDir && !existingDir.isDirectory()) throw new SandboxError("Invalid inbox directory.");
     const member = this.memberId(actor) !== null;
-    if (member) this.assertQuota(root, Math.max(bytes.byteLength, 4096) + (existingDir ? 0 : 4096));
+    if (member && !existingDir) this.assertQuota(root, 4096 + Math.max(bytes.byteLength, 4096));
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const realDir = realpathSync(dir);
     if (!isInside(realpathSync(root), realDir)) throw new SandboxError("Invalid inbox directory.");
@@ -1143,6 +1169,7 @@ export class SandboxRunner {
           && Buffer.compare(this.readBytes(file, SANDBOX_INBOX_MAX_BYTES).bytes, bytes) === 0) return rel;
         continue;
       }
+      if (member && existingDir) this.assertQuota(root, Math.max(bytes.byteLength, 4096));
       try {
         writeFileSync(file, bytes, { flag: "wx", mode: 0o600 });
         return rel;
