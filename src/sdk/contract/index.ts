@@ -203,6 +203,8 @@ export type {
   PluginSearchProvider,
   PluginSearchQuery,
   PluginSearchResult,
+  PluginWebSocket,
+  PluginWebSocketOptions,
   PluginAudioFormat,
   PluginTtsRequest,
   PluginTtsResult,
