@@ -25,6 +25,7 @@ import { BRIDGE_ERROR_HEADER } from "../web/socks";
 import { isIP } from "node:net";
 import { isPublicIp, pinPublicDestination, privateDestination, type LookupFn } from "../web/ssrf";
 import { mcpToolSchema, type McpServerConfig } from "./types";
+import type { StdioSandboxOptions } from "./stdio-client";
 
 export const MCP_VERSIONS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"] as const;
 /** Largest single JSON-RPC message accepted from a server. */
@@ -90,6 +91,8 @@ export interface McpClientOptions {
   egress?: (mode: McpServerConfig["proxyMode"]) => { proxy?: FetchProxy };
   /** `<DATA_DIR>`; stdio servers run in `<DATA_DIR>/mcp-work/<id>`. */
   dataDir?: string;
+  /** Where the Linux sandbox launcher that confines stdio servers is, and their limits (DU-82; tests override it). */
+  stdioSandbox?: StdioSandboxOptions;
 }
 
 /** One connected transport: requests and notifications, already framed. */
