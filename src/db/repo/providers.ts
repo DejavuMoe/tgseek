@@ -11,7 +11,8 @@ export type Protocol = (typeof PROTOCOLS)[number];
  */
 export const TEXT_MODEL_SLOTS = ["chat", "guard", "digest", "planner", "fast", "agent"] as const;
 export const MULTIMODAL_SLOTS = ["stt", "tts", "image", "embedding"] as const;
-export const MODEL_SLOTS = [...TEXT_MODEL_SLOTS, ...MULTIMODAL_SLOTS] as const;
+// Decisions use a dedicated endpoint, outside the text playground and media clients.
+export const MODEL_SLOTS = [...TEXT_MODEL_SLOTS, "decision", ...MULTIMODAL_SLOTS] as const;
 export type ModelSlotName = (typeof MODEL_SLOTS)[number];
 export type MultimodalSlotName = (typeof MULTIMODAL_SLOTS)[number];
 
@@ -21,8 +22,8 @@ export type ReasoningEffort = (typeof REASONING_EFFORTS)[number];
 
 /** Where a model row's capabilities and prices came from; a later source never overwrites an earlier one in this list. */
 export const META_SOURCES = ["manual", "provider", "preset"] as const;
-/** What a model is for (DU-98): a text model answers chats; the others serve the optional slot of the same name. */
-export const MODEL_KINDS = ["chat", "embedding", "stt", "tts", "image"] as const;
+/** Discovery also identifies specialized models for which there is no slot yet. */
+export const MODEL_KINDS = ["chat", "decision", "embedding", "stt", "tts", "image", "music", "video", "realtime", "moderation"] as const;
 export type ModelKind = (typeof MODEL_KINDS)[number];
 const modelKind = (value: string | null | undefined): ModelKind | null =>
   value && (MODEL_KINDS as readonly string[]).includes(value) ? (value as ModelKind) : null;
