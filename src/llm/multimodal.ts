@@ -225,14 +225,15 @@ export class MultimodalClient {
   private readonly mp3Only = new Set<string>();
 
   /**
-   * Whether the slot can serve now. With `scopeKey`, a plugin chosen for the slot counts only where it is switched on
-   * in that conversation; otherwise the slot's own model decides, so a plugin switched off here never reports the slot
-   * as available.
+   * Whether the slot can serve now, as a call for the conversation `scopeKey` would find it. A plugin chosen for the
+   * slot and running overrides the slot's model (`chosenPlugin`), so then the answer is whether the plugin is switched
+   * on there: a plugin that is off in that conversation never reports the slot as available, and the call is refused
+   * the same way. Only with no chosen plugin does the slot's own model decide.
    */
   configured(slot: MultimodalSlotName, scopeKey?: string): boolean {
     if (slot !== "embedding") {
       const plugin = this.chosenPlugin(slot);
-      if (plugin && (scopeKey === undefined || plugin.backend.enabledIn?.(scopeKey) !== false)) return true;
+      if (plugin) return scopeKey === undefined || plugin.backend.enabledIn?.(scopeKey) !== false;
     }
     try {
       return this.resolve(slot) !== null;

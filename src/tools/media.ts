@@ -100,7 +100,7 @@ export const mediaGenerateImage = defineTool({
   anyOf: ["chat"],
   scopes: ["chat", "dm"],
   phase: 1,
-  visible: (ctx) => ctx.services.multimodal?.configured("image") === true && ctx.services.port.supports(ctx.scope.key, "sendMedia", "photo"),
+  visible: (ctx) => ctx.services.multimodal?.configured("image", ctx.scope.key) === true && ctx.services.port.supports(ctx.scope.key, "sendMedia", "photo"),
   async execute(args, ctx) {
     const { multimodal, privacy, port } = ctx.services;
     if (!multimodal) throw new ToolError("Configure the image slot in the model settings first.");
@@ -127,7 +127,7 @@ export const mediaGenerateSpeech = defineTool({
   anyOf: ["chat"],
   scopes: ["chat", "dm"],
   phase: 1,
-  visible: (ctx) => ctx.services.multimodal?.configured("tts") === true && ctx.services.port.supports(ctx.scope.key, "sendMedia", "voice"),
+  visible: (ctx) => ctx.services.multimodal?.configured("tts", ctx.scope.key) === true && ctx.services.port.supports(ctx.scope.key, "sendMedia", "voice"),
   async execute(args, ctx) {
     const { multimodal, privacy, port } = ctx.services;
     if (!multimodal) throw new ToolError("Configure the tts slot in the model settings first.");

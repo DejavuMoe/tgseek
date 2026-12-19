@@ -18,8 +18,10 @@ import { createToolExecutor } from "../src/tools";
 import { ToolExecutor } from "../src/tools/executor";
 import { JOB_FINISH_TOOL } from "../src/tools/job-finish";
 import { createContextInspectTool } from "../src/tools/inspect";
+import { mediaGenerateSpeech } from "../src/tools/media";
 import { defineTool, ToolError, type ToolContext, type ToolServices } from "../src/tools/types";
-import { freshRepos, GROUP_ID, GROUP_SCOPE, groupScope, makePort, makeServices, OWNER_ID, silentLog, toolCtx } from "./helpers";
+import { runAgentLoop } from "../src/llm/agent-loop";
+import { FakeLlm, freshRepos, GROUP_ID, GROUP_SCOPE, groupScope, makePort, makeServices, OWNER_ID, silentLog, toolCtx } from "./helpers";
 
 const cleanup: Array<() => unknown> = [];
 afterEach(async () => {
@@ -145,6 +147,86 @@ describe("DU-113: a reply that denies a core tool the caller is offered goes bac
   });
 });
 
+// A caller with more than DEFER_ABOVE tools: the memory, knowledge and history groups start deferred behind tool_load.
+const DEFERRED_GROUP_TOOLS: Record<string, string[]> = {
+  memory: ["memory_list", "memory_update", "memory_delete", "session_forget"],
+  knowledge: ["kb_list", "kb_read", "kb_write", "kb_import", "kb_share"],
+  history: ["chat_lookup", "chat_history_query", "chat_history_export"],
+};
+
+function deferredWorld() {
+  const fillers = Array.from({ length: 20 }, (_, i) => `filler_tool_${i}`);
+  const names = [...CORE_TOOLS, ...fillers, ...Object.values(DEFERRED_GROUP_TOOLS).flat()];
+  const repos = freshRepos();
+  cleanup.push(() => repos.db.close());
+  const { port } = makePort(repos);
+  const executor = new ToolExecutor(names.map((name) => stub(name)), silentLog);
+  const services = makeServices(repos, port, { tools: executor });
+  const ctx = toolCtx(services, { callerId: "7", scopeKey: GROUP_SCOPE, caps: ["chat"], isOwner: false });
+  let lane = 0;
+  const runner = () => executor.runner(ctx, undefined, { lane: `du113-deferred-${lane++}` });
+  return { executor, ctx, runner };
+}
+
+const toolCall = (name: string) => ({ id: `c-${name}`, name, argumentsJson: "{}" });
+
+describe("DU-113: one kind is corrected once, across its core tools and its deferred group", () => {
+  const cases: Array<{ used: string; reply: string; request: string; group: string; sibling: string }> = [
+    { used: "memory_search", reply: "I don't have memory tools.", request: "do you remember my memory settings?", group: "memory", sibling: "memory_list" },
+    { used: "kb_search", reply: "I don't have a tool to search the knowledge base.", request: "look in the knowledge base", group: "knowledge", sibling: "kb_list" },
+    { used: "chat_history_search", reply: "I don't have tools to read the chat history.", request: "what is in the chat history?", group: "history", sibling: "chat_history_query" },
+  ];
+
+  for (const c of cases) {
+    test(`${c.used} ran, then the reply denies the kind: no correction and the ${c.group} group stays deferred`, async () => {
+      const w = deferredWorld();
+      const runner = w.runner();
+      // The group really starts deferred: its tools are not in the first request.
+      expect(runner.definitions().map((d) => d.name)).not.toContain(c.sibling);
+      const llm = new FakeLlm((_p, n) => (n === 0 ? { toolCalls: [toolCall(c.used)] } : { text: c.reply }));
+      const res = await runAgentLoop(llm, {
+        purpose: "chat", slot: "chat", sessionKey: `s-${c.used}`, request: c.request,
+        messages: [{ role: "user", content: c.request }], tools: runner,
+      });
+      expect(res.denialCorrected).toBeUndefined();
+      expect(res.llmCalls).toBe(2);
+      expect(runner.definitions().map((d) => d.name)).not.toContain(c.sibling);
+    });
+
+    test(`${c.used} not used: the same denial is corrected once and may attach the ${c.group} group`, async () => {
+      const w = deferredWorld();
+      const runner = w.runner();
+      const llm = new FakeLlm((_p, n) => (n === 0 ? { text: c.reply } : { text: "Done." }));
+      const res = await runAgentLoop(llm, {
+        purpose: "chat", slot: "chat", sessionKey: `s2-${c.used}`, request: c.request,
+        messages: [{ role: "user", content: c.request }], tools: runner,
+      });
+      expect(res.denialCorrected).toBe(true);
+      expect(res.llmCalls).toBe(2);
+    });
+  }
+
+  test("a tool of the deferred group that ran silences both its core kind and the group", () => {
+    const w = deferredWorld();
+    const denial = (reply: string, request: string, called: string[]) => w.runner().correctDenial!(reply, request, new Set(called));
+    // The knowledge group: kb_write, kb_import and kb_share each silence the kb_search denial.
+    for (const used of ["kb_write", "kb_import", "kb_share", "kb_list", "kb_read"]) {
+      expect([used, denial("I can't search the knowledge base.", "look in the knowledge base", [used])]).toEqual([used, null]);
+    }
+    expect(denial("I can't search the knowledge base.", "look in the knowledge base", [])?.tools).toContain("kb_search");
+    // The history group: an export silences the chat history denial.
+    for (const used of ["chat_history_export", "chat_history_query", "chat_lookup"]) {
+      expect([used, denial("I can't see earlier messages in this chat.", "what did Bob say in the chat history?", [used])]).toEqual([used, null]);
+    }
+    // The memory group: session_forget (and the rest) silence the memory denial.
+    for (const used of ["session_forget", "memory_list", "memory_update", "memory_delete", "memory_profile", "session_search"]) {
+      expect([used, denial("I don't have memory tools.", "do you remember my memory settings?", [used])]).toEqual([used, null]);
+    }
+    // Another kind's tool does not silence this one.
+    expect(denial("I can't search the knowledge base.", "look in the knowledge base", ["memory_search"])?.tools).toContain("kb_search");
+  });
+});
+
 // ---------------------------------------------------------------------------
 // context_inspect: the host's own answer for enabled plugins
 // ---------------------------------------------------------------------------
@@ -250,10 +332,27 @@ describe("MultimodalClient plugin backends", () => {
     expect(w.multimodal.configured("tts")).toBe(true);
     expect(w.multimodal.configured("tts", ON)).toBe(true);
     expect(w.multimodal.configured("tts", OFF)).toBe(false);
-    // The slot's own model then decides: with one configured, the slot still serves where the plugin is off.
+  });
+
+  test("a running chosen plugin overrides the slot's model: configured, the tool and the call agree where it is off", async () => {
+    const w = mediaWorld();
+    // Both a plugin and a speech model are configured; the plugin is chosen and switched off in OFF.
     w.repos.providers.upsert({ id: "speech", protocol: "openai", baseUrl: "https://speech.example/v1", apiKey: "sk-speech-12345678", extraHeaders: {}, enabled: true });
     w.repos.providers.assignSlot({ slot: "tts", providerId: "speech", modelId: "tts-1", ...SLOT_DEFAULTS.tts });
-    expect(w.multimodal.configured("tts", OFF)).toBe(true);
+    const refused = await w.multimodal.synthesize("hi", { subject: { scopeKey: OFF } }).catch((e: unknown) => e) as ToolError;
+    expect(refused.msg?.key).toBe("llm.media.providerUnavailable");
+    expect(w.multimodal.configured("tts", OFF)).toBe(false);
+    expect(w.multimodal.configured("tts", ON)).toBe(true);
+    expect(w.multimodal.configured("tts")).toBe(true);
+
+    const { port } = makePort(w.repos);
+    const services = { ...makeServices(w.repos, port, { multimodal: w.multimodal }), port: { supports: () => true } as unknown as ToolServices["port"] };
+    const ctxFor = (scopeKey: string) => toolCtx(services, { callerId: "2000", scopeKey, isOwner: false });
+    expect(mediaGenerateSpeech.visible!(ctxFor(OFF))).toBe(false);
+    expect(mediaGenerateSpeech.visible!(ctxFor(ON))).toBe(true);
+    // Without a chosen plugin the slot's own model decides.
+    const modelOnly = new MultimodalClient(new LlmRegistry(w.repos, silentLog), w.repos);
+    expect(modelOnly.configured("tts", OFF)).toBe(true);
   });
 });
 
