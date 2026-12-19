@@ -2,7 +2,7 @@
 
 [English](../roadmap.md) | 简体中文
 
-> **当前基线**：`master` 已发布 **`v0.6.29`**，数据库结构 `v16`（`tgseek.sqlite`，服务商与模型能力、探测记录和媒体会话）。`@tgseek/sdk` 和 `create-tgseek-plugin` 为 `2.8.0`（§4.1）。官方插件在 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)，各插件的版本见那里的 `marketplace.json`。
+> **当前基线**：`master` 已发布 **`v0.6.30`**，数据库结构 `v16`（`tgseek.sqlite`，服务商与模型能力、探测记录和媒体会话）。`@tgseek/sdk` 和 `create-tgseek-plugin` 为 `2.8.0`（§4.1）。官方插件在 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)，各插件的版本见那里的 `marketplace.json`。
 >
 > **每次发版都要通过的检查**：`pnpm run build:ui` · `pnpm run typecheck` · `pnpm test` · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run release:check` · `plugins/` 下的 `bun test` 与 `build-plugins.ts --check`。
 >
@@ -473,7 +473,7 @@ DU-108 至 DU-112 和 DU-114 已经实现，并由真实进程加脚本模型和
 - [x] 官方商店下架 `release-watch` 和 `rss-watch`，引导用户改用 `feed-watch`。新增本地化 `media_job` 徽章，官方 Discord 与 Slack 更新为 `2.2.3`，飞书更新为 `2.2.2`，支持 SDK `2.8.0`。
 - [x] 私聊按话题分开排队、使用独立的上游会话，`/new` 只重置当前话题。`/usage` 按槽位统计，标明未定价的调用，包括零 Token 的媒体调用。日志、回复和媒体标签都能遮盖被零宽字符拆开的密钥，同时保留正文中的完整组合表情。补上技能重新启用宽限期覆盖，并刷新双语路线图。
 
-### 2.7 `v0.6.29` — 改版沙盒文件管理器
+### 2.7 `v0.6.28` — 改版沙盒文件管理器
 
 已于 2026-12-20 基于 `v0.6.27` 发布，数据库结构沿用 `v16`。
 
@@ -483,19 +483,27 @@ DU-108 至 DU-112 和 DU-114 已经实现，并由真实进程加脚本模型和
 
 ### 2.8 `v0.6.29` — 原生 Gemini TTS、OpenAI 图像编辑、任务与审计 API、经验排序
 
-已于 2026-12-20 基于 `v0.6.29` 发布，数据库结构沿用 `v16`。
+已于 2026-12-20 基于 `v0.6.28` 发布，数据库结构沿用 `v16`。
 
 - [x] 增加原生 Gemini TTS、音频容器校验、WAVE 封装和按字符计量用量。
 - [x] 为参考图增加原生 OpenAI 图像编辑，统一媒体凭据脱敏，并为 Lyria 3.5 音乐生成增加可选的附加图像输入。
 - [x] 增加脱敏的任务投影、只读沙箱管理员审计 API，以及对负反馈经验的有界排序惩罚。
 - [x] 官方 `channel-slack` 更新为 `2.2.4`、`channel-feishu` 更新为 `2.2.3`，并把 `plugins` 指针移到 `4d43f25`。
 
-### 2.9 `v0.6.30` — 统一控制台图标，打磨动效
+### 2.9 `v0.6.30` — 深度安全与可靠性加固
+
+已于 2026-12-20 基于 `v0.6.29` 发布，数据库结构保持 `v16` 不变。
+
+- [x] 加固媒体任务清理和后台取消，并拒绝原生 OpenAI Decisions 中重复或不完整的答案名称。
+- [x] 让 OpenAI 视频上传能够有界恢复孤儿文件，防止插件媒体超时后叠加重复请求，并保持私聊话题的历史搜索隔离。
+- [x] 中止断开或超时的服务商探测，防止并发服务商编辑覆盖探测写入，将繁忙的沙箱重置映射为 HTTP 409，并仅在工作区空闲后重试临时文件清理。
+
+### 2.10 `v0.6.31` — 统一控制台图标，打磨动效
 
 - [ ] 本地托管采用 MIT 许可的 `kubai-icons-static` 图标。用纯 Svelte 模板渲染分层 SVG，沿用严格的 CSP，不使用 `{@html}`。
 - [ ] 控制台所有页面使用一致、轻微的悬停动效。遵循 `prefers-reduced-motion`，关闭动效时仍能看清键盘焦点。
 
-### 2.10 `v0.7.0+` — 可恢复的对话、主动动态、例行任务和受审批保护的写入连接器
+### 2.11 `v0.7.0+` — 可恢复的对话、主动动态、例行任务和受审批保护的写入连接器
 
 延续 §2.1 的长期方向。重启或审批后从中断处继续，让用户设置主动通知的紧急程度，把定时和事件触发的工作统一为例行任务。写入连接器须经明确审批并重新核验权限。在此之前，插件的 HTTP 访问保持只读。
 

@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.6.30] - 2026-12-20
+
+Deep Security & Reliability Hardening (`v0.6.24`–`v0.6.29` 3-Domain Audit Fixes) is complete. Schema `v16` stays unchanged, and `@tgseek/sdk` and `create-tgseek-plugin` stay at `2.8.0`.
+
+### Fixed
+
+- **Media Jobs & Decisions.** Wrapped both the status edit and fallback delete in `MediaJobManager`'s `finally` block so channel cleanup failures never mask a successful delivery or provoke duplicate paid retries. Added `hasLive` and `cancelById`, wired to `POST /api/background-tasks/:id/cancel`, which returns HTTP 200 for live media jobs and HTTP 409 for already-finished ones. Rejected duplicate or incomplete answer names in native OpenAI Decisions responses.
+- **OpenAI Files & Plugin Media Safety.** Assigned unique filenames (`tgseek-vid-<uuid>.mp4`) with bounded best-effort orphan recovery (`GET /files` → `DELETE`) when an upload acknowledgment is lost or malformed. Marked timed-out plugin media operations non-retryable and tracked them in-flight until settled to prevent stacked duplicate paid requests.
+- **DM Topic Isolation.** Aligned `MessagesRepo.searchText` (`chat_history_search`) with `contextThread` so main-DM searches never return messages from separate DM topics while preserving group main-thread and explicit-topic searches.
+- **Provider Probes, Sandbox Reset & Temp Pruning.** Propagated `AbortSignal` into `LlmRegistry.probe` so timed-out or disconnected batch probes abort upstream requests. Fenced `recordModelProbe` writes against concurrent provider edits. Mapped busy `POST /api/sandbox/reset` refusals cleanly to HTTP 409 instead of 500. Distinguished busy `pruneTemporary` skips so the scheduler retries only temporary cleanup once idle without re-running daily housekeeping.
+
+### Configuration Changes
+
+- `compose.yaml` has no changes.
+- `.env.example` pins the new image.
+
+```diff
+-TGSEEK_VERSION=v0.6.29
++TGSEEK_VERSION=v0.6.30
+```
+
 ## [v0.6.29] - 2026-12-20
 
 Native Gemini TTS, OpenAI image editing, Lyria 3.5 image inputs, task and sandbox audit APIs, and lesson ranking are complete. Schema `v16` stays unchanged, and `@tgseek/sdk` and `create-tgseek-plugin` stay at `2.8.0`.
