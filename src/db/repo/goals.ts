@@ -303,12 +303,20 @@ export class GoalsRepo {
   }
 
   /** Active goals with at least one event trigger, in one scope or (without `scopeKey`) everywhere. */
-  listEventCandidates(scopeKey?: string): Goal[] {
-    const rows = scopeKey === undefined
-      ? this.db.query<GoalRow, []>("SELECT * FROM goals WHERE status = 'active' AND event_trigger_json <> '{}' LIMIT 500").all()
-      : this.db
-        .query<GoalRow, [string]>("SELECT * FROM goals WHERE scope_key = ? AND status = 'active' AND event_trigger_json <> '{}' LIMIT 500")
-        .all(scopeKey);
+  listEventCandidates(scopeKey?: string, webhookTag?: string): Goal[] {
+    const params: Record<string, string> = {};
+    let condition = "";
+    if (scopeKey !== undefined) {
+      condition += " AND scope_key = $scope";
+      params.scope = scopeKey;
+    }
+    if (webhookTag !== undefined) {
+      condition += " AND CASE WHEN json_valid(event_trigger_json) THEN json_extract(event_trigger_json, '$.webhookTag') END = $tag";
+      params.tag = webhookTag;
+    }
+    const rows = this.db.query<GoalRow, typeof params>(
+      `SELECT * FROM goals WHERE status = 'active' AND event_trigger_json <> '{}'${condition} ORDER BY id`,
+    ).all(params);
     return rows.map(toGoal).filter((g) => hasEventTrigger(g.eventTrigger));
   }
 

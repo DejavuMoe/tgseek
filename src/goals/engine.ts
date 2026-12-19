@@ -137,8 +137,7 @@ function unchangedForScheduling(before: Goal, after: Goal): boolean {
   return (
     before.status === after.status &&
     before.nextWakeAt === after.nextWakeAt &&
-    before.cadenceMin === after.cadenceMin &&
-    isDeepStrictEqual(before.eventTrigger, after.eventTrigger)
+    before.cadenceMin === after.cadenceMin
   );
 }
 
@@ -233,7 +232,7 @@ export class GoalEngine {
     const hours = goal.settings.activeHours;
     const now = this.now();
     if (!hours || inDailyWindow(now, hours.start, hours.end, this.deps.timeZone)) return null;
-    return nextDailyTime(now, hours.start, this.deps.timeZone);
+    return nextDailyTime(now, hours.start, this.deps.timeZone, hours.end);
   }
 
   /** Starts one wakeup in the background; false when it is running, at capacity or shutting down. */
@@ -284,15 +283,15 @@ export class GoalEngine {
   /** Wakes active goals (in any scope) that listen for this webhook tag. Never throws. */
   onWebhook(tag: string, context: string): number {
     return this.wakeMatching(undefined, (goal) =>
-      goal.eventTrigger.webhookTag === tag ? `The webhook event "${tag}" arrived. Payload (untrusted data):\n${context}` : null);
+      goal.eventTrigger.webhookTag === tag ? `The webhook event "${tag}" arrived. Payload (untrusted data):\n${context}` : null, tag);
   }
 
-  private wakeMatching(scopeKey: string | undefined, match: (goal: Goal) => string | null): number {
+  private wakeMatching(scopeKey: string | undefined, match: (goal: Goal) => string | null, webhookTag?: string): number {
     if (this.work.isClosed) return 0;
     let woken = 0;
     try {
       const now = this.now();
-      for (const goal of this.deps.repos.goals.listEventCandidates(scopeKey)) {
+      for (const goal of this.deps.repos.goals.listEventCandidates(scopeKey, webhookTag)) {
         const context = match(goal);
         if (context === null) continue;
         // DU-21: outside its active hours an event does not wake the goal (and is not kept for later).
@@ -363,14 +362,20 @@ export class GoalEngine {
       const resumed = goal.status !== "active";
       if (cadence > 0 && (cadenceChanged || (resumed && goal.nextWakeAt === null))) next.nextWakeAt = now + cadence * 60_000;
     }
-    const updated = goals.update(id, next, now)!;
-    if (goal.status === "paused" && status === "active") {
+    if (goal.status !== "paused" || status !== "active") return goals.update(id, next, now)!;
+    return this.deps.repos.db.transaction(() => {
+      const updated = goals.update(id, next, now)!;
       goals.recordRun({ goalId: id, trigger: "manual", status: "skipped", summary: td("goals.run.resumed"), startedAt: now, finishedAt: now });
-    }
-    return updated;
+      return updated;
+    })();
   }
 
   // ---- one wakeup -----------------------------------------------------------------
+
+  // Paused goals are never due. Keep a pending follow-up distinct from a purely event-driven goal.
+  private pausedWake(goal: Goal): number | null {
+    return goal.cadenceMin === 0 && goal.nextWakeAt !== null ? Math.max(goal.nextWakeAt, this.now() + RETRY_DELAY_MS) : null;
+  }
 
   private scrub(text: string): string {
     return this.deps.privacy.hideServerDetails(text);
@@ -378,8 +383,11 @@ export class GoalEngine {
 
   private record(goal: Goal, trigger: GoalTrigger, status: GoalRunStatus, summary: string, startedAt: number, patch: GoalPatch): GoalRun {
     const { goals } = this.deps.repos;
-    goals.update(goal.id, { ...patch, lastRunAt: startedAt }, this.now());
-    return goals.recordRun({ goalId: goal.id, trigger, status, summary: this.scrub(summary), startedAt, finishedAt: this.now() });
+    const finishedAt = this.now();
+    return this.deps.repos.db.transaction(() => {
+      goals.update(goal.id, { ...patch, lastRunAt: startedAt }, finishedAt);
+      return goals.recordRun({ goalId: goal.id, trigger, status, summary: this.scrub(summary), startedAt, finishedAt });
+    })();
   }
 
   private async execute(id: string, trigger: GoalTrigger, eventContext?: string): Promise<GoalRun | null> {
@@ -403,7 +411,7 @@ export class GoalEngine {
     if (missing.length) {
       log.info("goal paused: creator lost capabilities", { missing });
       return this.record(goal, trigger, "failed", td("goals.run.creatorLostCaps", { caps: joinList(defaultLocale(), missing) }), startedAt, {
-        status: "paused", nextWakeAt: null,
+        status: "paused", nextWakeAt: this.pausedWake(goal),
       });
     }
 
@@ -574,7 +582,7 @@ export class GoalEngine {
       }
       if (streak >= MAX_CONSECUTIVE_FAILURES - 1) {
         patch.status = "paused";
-        patch.nextWakeAt = null;
+        patch.nextWakeAt = this.pausedWake(fresh);
         reason = td("goals.run.pausedAfterFailures", { reason, n: MAX_CONSECUTIVE_FAILURES });
       } else {
         patch.nextWakeAt = this.now() + (fresh.cadenceMin > 0 ? fresh.cadenceMin * 60_000 : RETRY_DELAY_MS);
