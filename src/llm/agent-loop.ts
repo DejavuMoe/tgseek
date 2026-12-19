@@ -12,12 +12,29 @@ export const MAX_CALLS_PER_ROUND = 8;
 /** Read-only tool calls of one response that may run at the same time. */
 export const MAX_PARALLEL_READS = 4;
 
+/** Machine-readable error classification attached to failed tool runs. */
+export type ToolErrorCode =
+  | "not_visible"
+  | "not_allowed"
+  | "owner_dm_only"
+  | "unavailable"
+  | "invalid_json"
+  | "invalid_arguments"
+  | "tool_error"
+  | "execution_failed"
+  | "skipped"
+  | (string & {});
+
 export interface ToolRunOutcome {
   content: string;
   isError: boolean;
   images?: LlmImagePart[];
   /** The call never ran: the tool is not the caller's here, not in a job's tools, or there was no time or room left. */
   refused?: "not_visible" | "not_allowed" | "skipped";
+  /** Machine-readable error category when `isError` is true. */
+  errorCode?: ToolErrorCode;
+  /** Whether retrying the call could succeed (false for permission, unavailability or argument-validation refusals). */
+  retryable?: boolean;
 }
 
 export interface ToolRunLimits {
@@ -114,6 +131,10 @@ export interface AgentLoopOptions {
   onRequest?: (info: ModelRequestInfo) => void;
   /** The check of a reply that said a tool was missing sent the model back once (DU-113). Must not throw. */
   onCorrection?: (correction: DenialCorrection) => void;
+  /** Optional wrap-up notice when `maxIterations` is reached (defaults to `JOB_LIMIT_NOTICE` for `purpose === "job" && slot === "agent"`, else `LIMIT_NOTICE`). */
+  limitNotice?: string;
+  /** Custom self-reference names (bot display name / persona self-name) for the own-action guard. */
+  selfNames?: readonly string[];
   /** Watches the answer while it is generated; with it the model calls are streamed. */
   stream?: AgentLoopStream;
   log?: Logger;
@@ -154,6 +175,10 @@ export interface AgentLoopResult {
 
 const LIMIT_NOTICE =
   "[system notice] The tool rounds of this turn are used up. Do not call any more tools. Tell the user in plain words what you have finished and what is still open.";
+
+/** Wrap-up notice when an autonomous scheduled job run reaches its tool-round limit. */
+export const JOB_LIMIT_NOTICE =
+  "[system notice] The tool rounds of this scheduled job run are used up. Do not call any more tools. If all required work is already complete, output the final message now. Otherwise, reply only with [FAIL] followed by one short sentence explaining what remained unfinished.";
 
 /** Wrap-up request when a turn runs out of time and nothing took the work over. */
 export const SOFT_DEADLINE_NOTICE =
@@ -228,6 +253,8 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
 
   /** A tool that may change something ran (or was tried) in this turn. */
   let acted = false;
+  /** Names of side-effecting tools that succeeded in this turn (so denial correction never repeats them). */
+  const actedTools = new Set<string>();
   const finish = ({ text, finishReason }: LlmGenerateResult) => {
     result.text = text;
     if (opts.noMemberActions && looksLikeMemberActionClaim(text)) {
@@ -360,13 +387,14 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
         continue;
       }
       // DU-113: a reply that says a tool is missing, while the caller has a tool of that kind here, goes back once.
-      // Only after a reply without tool calls (nothing is run twice), within the rounds and the time left; never
-      // once something was changed in this turn (the nudge to finish must not repeat it), and never when the model
-      // answered without its tools (a backup that takes none: then the reply is true).
-      if (!result.denialCorrected && !result.guardFired && !acted && !response.toolsDropped && opts.tools?.correctDenial && tools
+      // Only after a reply without tool calls, within the rounds and the time left, and never when the model
+      // answered without its tools (a backup that takes none: then the reply is true). Even if an unrelated write
+      // tool already ran in this turn (e.g. memory_save), still correct a false denial of an untouched group while
+      // never re-running a group that already acted.
+      if (!result.denialCorrected && !result.guardFired && !response.toolsDropped && opts.tools?.correctDenial && tools
         && round + 1 < max && !opts.softDeadline?.signal.aborted) {
         const correction = opts.tools.correctDenial(response.text, opts.request ?? "", new Set(result.toolRuns.map((run) => run.name)));
-        if (correction) {
+        if (correction && !correction.tools.some((name) => actedTools.has(name))) {
           result.denialCorrected = true;
           opts.log?.warn("agent loop caught a reply that says a tool is missing while the caller has one; sending it back once", {
             slot: opts.slot, groups: correction.groups, tools: correction.tools.length,
@@ -376,8 +404,11 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
           } catch {
             // a record never changes the turn
           }
+          const notice = acted
+            ? `${correction.notice} Do not repeat any action you already completed earlier in this turn.`
+            : correction.notice;
           messages.push({ role: "assistant", content: response.text });
-          messages.push({ role: "user", content: correction.notice });
+          messages.push({ role: "user", content: notice });
           stream?.reset();
           // The groups it attached are part of the next request.
           tools = currentTools();
@@ -390,7 +421,7 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
         tools &&
         !acted &&
         round + 1 < max &&
-        (readOnlyTurn ? looksLikeOwnActionClaim(response.text) : looksLikeUnperformedActionClaim(response.text))
+        (readOnlyTurn ? looksLikeOwnActionClaim(response.text, opts.selfNames) : looksLikeUnperformedActionClaim(response.text))
       ) {
         result.guardFired = true;
         opts.log?.warn("agent loop caught unperformed action claim; retrying", {
@@ -423,7 +454,10 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
     const record = (call: LlmToolCall, outcome: ToolRunOutcome, ms?: number) => {
       result.toolRuns.push({ name: call.name, isError: outcome.isError });
       // A runner that does not say which tools only read is taken at its word that any of them may act.
-      if (!outcome.isError && call.name !== "access_report" && !runner.readOnly?.(call.name)) acted = true;
+      if (!outcome.isError && call.name !== "access_report" && !runner.readOnly?.(call.name)) {
+        acted = true;
+        actedTools.add(call.name);
+      }
       opts.onToolRun?.(call, outcome, ms);
       if (outcome.images) {
         const accepted = outcome.images.slice(0, Math.max(0, remainingImages));
@@ -444,12 +478,12 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
       opts.signal?.throwIfAborted();
       // Only the first batch of the entire turn may start after the soft deadline.
       if (opts.softDeadline?.signal.aborted && result.toolRuns.length > 0) {
-        record(calls[i]!, { content: SKIPPED_FOR_TIME_NOTICE, isError: true, refused: "skipped" });
+        record(calls[i]!, { content: SKIPPED_FOR_TIME_NOTICE, isError: true, refused: "skipped", errorCode: "skipped", retryable: false });
         i++;
         continue;
       }
       if (i >= MAX_CALLS_PER_ROUND) {
-        record(calls[i]!, { content: `At most ${MAX_CALLS_PER_ROUND} tool calls run per round; this call was skipped.`, isError: true, refused: "skipped" });
+        record(calls[i]!, { content: `At most ${MAX_CALLS_PER_ROUND} tool calls run per round; this call was skipped.`, isError: true, refused: "skipped", errorCode: "skipped", retryable: false });
         i++;
         continue;
       }
@@ -485,5 +519,5 @@ export async function runAgentLoop(llm: LlmClient, opts: AgentLoopOptions): Prom
 
   result.hitIterationLimit = true;
   opts.log?.warn("agent loop hit iteration limit", { slot: opts.slot, toolRuns: result.toolRuns.length });
-  return wrapUp(LIMIT_NOTICE);
+  return wrapUp(opts.limitNotice ?? (opts.purpose === "job" && opts.slot === "agent" ? JOB_LIMIT_NOTICE : LIMIT_NOTICE));
 }

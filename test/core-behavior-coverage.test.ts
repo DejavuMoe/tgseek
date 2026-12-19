@@ -37,11 +37,12 @@ test("only the owner DM can inspect the first 100 of 101 chats and their bounded
     recordInbound(repos, inbound({ chatId: GROUP_ID, messageId: id, text: id.repeat(301), chatUsername: "target" }));
   }
   repos.acl.grant(GROUP_SCOPE, "role", "everyone", ["chat"], OWNER_ID);
-  for (const ctx of [toolCtx(services, { scopeKey: GROUP_SCOPE }), toolCtx(services, { callerId: "7" })]) {
-    expect(await inspect({ chat: GROUP_SCOPE }, ctx)).toMatchObject({
-      isError: true, refused: "not_visible", content: "Tool sys_inspect_chats does not exist or the current user may not use it.",
-    });
-  }
+  expect(await inspect({ chat: GROUP_SCOPE }, toolCtx(services, { scopeKey: GROUP_SCOPE }))).toMatchObject({
+    isError: true, refused: "not_visible", errorCode: "owner_dm_only", content: "Tool sys_inspect_chats is only available in the owner's direct chat.",
+  });
+  expect(await inspect({ chat: GROUP_SCOPE }, toolCtx(services, { callerId: "7" }))).toMatchObject({
+    isError: true, refused: "not_visible", content: "Tool sys_inspect_chats does not exist or the current user may not use it.",
+  });
   const list = await inspect({});
   expect(list.isError).toBe(false);
   const { count, shown, truncated, chats } = JSON.parse(list.content);
@@ -276,11 +277,11 @@ test("a persisted button expiring during authorization cannot run its handler", 
   const data = h.actions.issue({ kind: "check", scopeKey: GROUP_SCOPE, requiredCaps: ["chat"], payload: null });
   const token = h.actions.get(data)!;
   expect(h.repos.actionTokens.get(data)).not.toBeNull();
-  const check = h.auth.capabilitiesFor.bind(h.auth);
-  h.auth.capabilitiesFor = async (...args) => {
-    const caps = await check(...args);
+  const check = h.auth.accessFor.bind(h.auth);
+  h.auth.accessFor = async (...args) => {
+    const access = await check(...args);
     token.expiresAt = 0;
-    return caps;
+    return access;
   };
   await h.pipeline.handle({ type: "action", action: { ...group, user: alice, data, actionId: "cb", timestampMs: Date.now() } });
   expect(runs).toBe(0);

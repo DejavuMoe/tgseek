@@ -77,7 +77,7 @@ describe("who may use plugin_scope", () => {
       // Even under the owner's full authority.
       const ctx = { ...toolCtx(w.services, { scopeKey: GROUP_SCOPE }), ...autonomous };
       expect(visible(w, ctx), JSON.stringify(autonomous)).toBe(false);
-      expect((await w.run(ctx, { action: "enable", plugin: "observer" })).error, JSON.stringify(autonomous)).toContain("may not use it");
+      expect((await w.run(ctx, { action: "enable", plugin: "observer" })).error, JSON.stringify(autonomous)).toContain("currently unavailable");
     }
     expect(w.repos.pluginScopes.all()).toEqual([]);
   });

@@ -1,14 +1,17 @@
 /**
  * `plugin_scope`: a moderator decides whether a running plugin acts in their
- * own conversation.
+ * own conversation; in their direct chat the owner may also target a group on
+ * the same channel instance.
  *
  * The plugin was installed and its permissions approved by the operator in the
- * Web Admin Console; this tool grants nothing. It only writes the switch of
- * the trusted conversation (`ctx.scope`, never an argument) to
- * `plugin_scopes`, the same switch the console writes.
+ * Web Admin Console; this tool grants nothing. It writes the switch of the
+ * trusted conversation (or, in the owner's direct chat only, a same-instance
+ * group) to `plugin_scopes`, the same switch the console writes.
  */
 import { z } from "zod";
 import type { PluginScopes } from "../plugins/scopes";
+import { instanceIdOfScope } from "../scope";
+import { parseChatRef, resolveChat } from "./resolve";
 import { ANONYMOUS_ADMIN_ACTOR, defineTool, ToolError, type ToolSpec } from "./types";
 
 export interface SwitchablePlugin {
@@ -37,6 +40,13 @@ export function createPluginScopeTool(options: PluginScopeToolOptions): ToolSpec
     schema: z.object({
       action: z.enum(["list", "enable", "disable", "default"]).describe("list: show the plugins and their state here; enable / disable: switch one here; default: return it to the plugin's default"),
       plugin: pluginArg.optional().describe("The plugin id (from list); required for enable, disable and default"),
+      target: z
+        .string()
+        .trim()
+        .min(1)
+        .max(128)
+        .optional()
+        .describe("Owner only (in direct chat): target group scope_key, @username, title or chat_id to inspect or switch plugins for"),
     }),
     anyOf: ["mod"],
     scopes: ["chat", "dm"],
@@ -44,7 +54,21 @@ export function createPluginScopeTool(options: PluginScopeToolOptions): ToolSpec
     // Autonomous work never changes where a plugin acts, and a private chat is the owner's to decide.
     visible: (ctx) => !ctx.job && !ctx.goalId && !ctx.backgroundTaskId && (ctx.scope.type !== "dm" || ctx.isOwnerDm) && options.running().length > 0,
     async execute(args, ctx) {
-      const scopeKey = ctx.scope.key;
+      let scopeKey = ctx.scope.key;
+      if (args.target !== undefined) {
+        if (!ctx.caller.isOwner || !ctx.isOwnerDm) {
+          throw new ToolError("Managing plugins for another conversation is only available in the owner's direct chat.");
+        }
+        const ref = parseChatRef(args.target);
+        if (ref.kind === "scope" && instanceIdOfScope(ref.scopeKey) !== ctx.scope.instanceId) {
+          throw new ToolError("Can only manage plugins for groups on the same channel instance.");
+        }
+        const target = await resolveChat(ctx, args.target, { types: ["group"] });
+        if (target.instanceId !== ctx.scope.instanceId) {
+          throw new ToolError("Can only manage plugins for groups on the same channel instance.");
+        }
+        scopeKey = target.scopeKey;
+      }
       const view = (plugin: SwitchablePlugin) => {
         const state = options.scopes.state(plugin.id, scopeKey);
         return {
@@ -58,7 +82,7 @@ export function createPluginScopeTool(options: PluginScopeToolOptions): ToolSpec
         };
       };
       const plugins = options.running();
-      if (args.action === "list") return { plugins: plugins.map(view) };
+      if (args.action === "list") return { ...(args.target ? { scopeKey } : {}), plugins: plugins.map(view) };
       if (!args.plugin) throw new ToolError(`${args.action} needs plugin (an id from list).`);
       const wanted = args.plugin.toLowerCase();
       const plugin = plugins.find((p) => p.id === wanted) ?? plugins.find((p) => p.name.toLowerCase() === wanted);
@@ -66,7 +90,7 @@ export function createPluginScopeTool(options: PluginScopeToolOptions): ToolSpec
       const by = ctx.caller.id ?? ANONYMOUS_ADMIN_ACTOR;
       options.scopes.set(plugin.id, scopeKey, args.action === "default" ? null : args.action === "enable", by);
       ctx.log.info("plugin switched in a conversation", { plugin: plugin.id, scopeKey, action: args.action, by });
-      return { ok: true, plugin: view(plugin) };
+      return { ok: true, ...(args.target ? { scopeKey } : {}), plugin: view(plugin) };
     },
   });
 }
