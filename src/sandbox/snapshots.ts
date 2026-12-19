@@ -96,6 +96,7 @@ export class WorkspaceSnapshotManager {
     dir: string;
     ready: () => boolean;
     owner: () => string;
+    invalidateTmp: () => void;
     toolbox: ToolboxManager;
     busy: () => boolean;
   }) {}
@@ -108,6 +109,7 @@ export class WorkspaceSnapshotManager {
     directory(dir);
     directory(stage);
     directory(owner);
+    this.opts.invalidateTmp();
     const old = join(stage, "old");
     const next = join(stage, "next");
     const installing = join(stage, "installing");
@@ -258,6 +260,7 @@ export class WorkspaceSnapshotManager {
         const swap = join(this.opts.dir, ".restore");
         fs.mkdirSync(join(stage, "old"), { mode: 0o700 });
         syncDir(stage);
+        this.opts.invalidateTmp();
         fs.renameSync(stage, swap);
         try {
           syncDir(this.opts.dir);

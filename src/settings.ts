@@ -196,6 +196,8 @@ export const runtimeSettingsSchema = z.strictObject({
    * refused with the largest and least used tools listed; nothing is ever removed automatically.
    */
   sandboxToolboxMaxGiB: z.number().min(0.5).max(500).default(10),
+  /** Days to retain files in the owner's managed tmp/. Zero disables automatic pruning. */
+  sandboxTmpRetentionDays: z.number().int().min(0).max(365).default(7),
   /** Processes and threads one owner command may have at once. */
   sandboxMaxProcs: z.number().int().min(16).max(4096).default(512),
   /** CPU time all processes of one owner command may use together, in seconds. */

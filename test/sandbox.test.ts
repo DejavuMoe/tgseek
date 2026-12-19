@@ -804,7 +804,7 @@ describe("paths and workspace files", () => {
     expect(r.listFiles("a/b").entries).toEqual([{ name: "c.txt", type: "file", size: 5 }]);
     r.resetWorkspace();
     expect(existsSync(r.root)).toBe(true);
-    expect(r.listFiles().entries.map((e) => e.name)).toEqual([".cache", ".tmp"]);
+    expect(r.listFiles().entries.map((e) => e.name)).toEqual([".cache", ".tmp", "tmp"]);
     expect(readFileSync(path.join(dataDir, "keep.txt"), "utf8")).toBe("outside the workspace");
   });
 
