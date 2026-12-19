@@ -19,7 +19,7 @@ export function pluginDesc(item: { description?: string; descriptions?: Partial<
 }
 
 export const CHANNEL_TONE: Record<ChannelState, DotTone> = {
-  running: "ok", starting: "warn", registered: "warn", stopped: "off", disabled: "off", unavailable: "warn", error: "danger", awaiting_qr: "warn",
+  running: "ok", starting: "warn", registered: "warn", stopped: "off", disabled: "off", unavailable: "warn", error: "danger", awaiting_qr: "warn", reconnecting: "warn",
 };
 
 export function channelStateLabel(state: ChannelState): string {
@@ -31,6 +31,7 @@ export function channelStateLabel(state: ChannelState): string {
     case "disabled": return t("chan.state.disabled");
     case "unavailable": return t("chan.state.unavailable");
     case "awaiting_qr": return t("chan.state.awaiting_qr");
+    case "reconnecting": return t("chan.state.reconnecting");
     default: return t("chan.state.error");
   }
 }
@@ -120,7 +121,8 @@ export const RESERVED_INSTANCE_IDS: readonly string[] = ["global", "chat", "chan
  */
 export function channelError(channel: ChannelInstance): string {
   if (channel.health?.lastError) return channel.health.lastError;
-  return channel.state === "error" && typeof channel.status?.error === "string" ? channel.status.error : "";
+  // A driver that is dialling again says why it lost the connection the same way a failed one does.
+  return (channel.state === "error" || channel.state === "reconnecting") && typeof channel.status?.error === "string" ? channel.status.error : "";
 }
 
 export const CAPABILITY_ORDER = ["chat", "mod", "task", "acl", "code", "system"] as const;

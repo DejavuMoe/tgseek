@@ -146,11 +146,13 @@
   }
 
   /**
-   * After a switch the new content starts at its top. Stacked (≤ 860px) the workspace sits below the list, so it is
-   * brought into view; side by side the page scrolls (DEF-04), so it only moves when its top was scrolled away.
+   * After a switch the new content starts at its top. Side by side the workspace scrolls inside the frame, so its own
+   * scroll goes back to the start; stacked (≤ 860px) it sits below the list and is brought into view, as it is in a
+   * window so short that the page scrolls and its top was scrolled away.
    */
   function reveal() {
     if (!workspace) return;
+    workspace.querySelector(".workspace-body")?.scrollTo({ top: 0 });
     if (window.matchMedia("(max-width: 860px)").matches || workspace.getBoundingClientRect().top < 0) workspace.scrollIntoView({ block: "start" });
   }
 
@@ -340,18 +342,11 @@
 {:else if drawer.kind === "override"}<OverrideDrawer scopeKey={drawer.scopeKey} {chats} onclose={closeDrawer} onsaved={closeDrawer} />{/if}
 
 <style>
-  .memory-tab { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 20px; }
   /*
-   * DEF-04: above 860px the split is at least as tall as the window leaves it (shell margins and the collapsed log
-   * dock ~64px, the container's padding 56px, the page header ~90px, the tab strip 40px and this tab's top gap 20px)
-   * and grows with its content, so the page scrolls and a long list is never a short box of its own. The chat list
-   * stays in view while it does (`clip` keeps the rounded corners without making the split a scroll container).
-   * Below that the shared rules stack it.
+   * A column whose last item, the split, takes the height the window leaves (styles.css: `.main:has(.split)`): the
+   * chat list and the workspace scroll inside the frame and the page does not, with the log dock open or closed.
+   * At 860px and below the shared rules stack the two and the page scrolls.
    */
-  @media (min-width: 861px) {
-    .memory-tab .split { height: auto; min-height: calc(100dvh - 270px); overflow: clip; }
-    .memory-tab .rail { position: sticky; top: 0; align-self: start; max-height: calc(100dvh - 120px); border-inline-end: 0; }
-    .memory-tab .workspace { border-inline-start: var(--hairline) solid var(--border); }
-    .memory-tab .workspace-body { flex: none; overflow: visible; }
-  }
+  .memory-tab { display: flex; flex-direction: column; flex: 1 1 auto; gap: 12px; min-width: 0; min-height: 0; margin-top: 20px; }
+  .memory-tab > :global(.notice) { flex-shrink: 0; margin: 0; }
 </style>

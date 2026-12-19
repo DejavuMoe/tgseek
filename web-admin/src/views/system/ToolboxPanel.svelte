@@ -6,6 +6,7 @@
   import Icon from "../../components/Icon.svelte";
   import Notice from "../../components/Notice.svelte";
   import Section from "../../components/Section.svelte";
+  import Select from "../../components/Select.svelte";
   import { ApiError, api, errorText } from "../../lib/api";
   import { count, relative, size } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
@@ -13,11 +14,13 @@
   import type { ToolboxSnapshot, ToolboxTool } from "../../lib/types";
   import { confirmAction, toast } from "../../lib/ui.svelte";
 
-  /** Changes when the cap is saved, so the bar shows the new limit. */
-  let { reloadKey }: { reloadKey: string } = $props();
+  /** `reloadKey` changes when the cap is saved, so the bar shows the new limit; `onusage` hands every answer to the workbench's summary. */
+  let { reloadKey, onusage }: { reloadKey: string; onusage?: (toolbox: ToolboxSnapshot) => void } = $props();
 
   let toolbox = $state<ToolboxSnapshot | null>(null);
   const requests = latest();
+  // Every answer of the service also reaches the summary above the views.
+  $effect(() => { if (toolbox) onusage?.(toolbox); });
   let op = $state<{ s: "scan" } | { s: "remove"; id: string } | null>(null);
   const busy = $derived(op !== null);
   let reloadPending = false;
@@ -25,6 +28,8 @@
 
   const KINDS = ["deb", "npm", "uv", "binary", "browser", "other"] as const;
   const kindLabel = (kind: string) => (KINDS as readonly string[]).includes(kind) ? t(`tbx.kind.${kind}`) : kind;
+  /** The kinds every toolbox is filled with; the others are offered once a tool of that kind is installed. */
+  const MAIN_KINDS: readonly string[] = ["deb", "uv", "binary"];
 
   const percent = $derived(toolbox && toolbox.maxBytes > 0 ? Math.min(100, Math.round((toolbox.totalBytes / toolbox.maxBytes) * 100)) : 0);
   const tools = $derived([...(toolbox?.tools ?? [])].sort((a, b) => b.sizeBytes - a.sizeBytes));
@@ -35,12 +40,18 @@
    */
   const PAGE = 30;
   let query = $state("");
+  let category = $state("");
   let hideAuto = $state(true);
   let shown = $state(PAGE);
+  const categories = $derived([
+    { value: "", label: t("tbx.allKinds") },
+    ...KINDS.filter((kind) => MAIN_KINDS.includes(kind) || tools.some((tool) => tool.kind === kind)).map((kind) => ({ value: kind as string, label: kindLabel(kind) })),
+  ]);
   const found = $derived.by(() => {
     const needle = query.trim().toLowerCase();
-    if (!needle) return tools;
-    return tools.filter((tool) => [tool.name, tool.version, tool.installCmd, kindLabel(tool.kind)].some((text) => text?.toLowerCase().includes(needle)));
+    const ofKind = category ? tools.filter((tool) => tool.kind === category) : tools;
+    if (!needle) return ofKind;
+    return ofKind.filter((tool) => [tool.name, tool.version, tool.installCmd, kindLabel(tool.kind)].some((text) => text?.toLowerCase().includes(needle)));
   });
   /** Dependencies the box keeps out of the list, among what the search found. */
   const hidden = $derived(hideAuto ? found.filter((tool) => tool.auto).length : 0);
@@ -49,6 +60,7 @@
   // A new search or filter starts at its first page.
   $effect(() => {
     void query;
+    void category;
     void hideAuto;
     shown = PAGE;
   });
@@ -135,16 +147,17 @@
   {#if toolbox}
     <div class="card">
       <div class="card-body form">
-        <span class="tnum">{t("tbx.usage", { used: size(toolbox.totalBytes), cap: size(toolbox.maxBytes) })}</span>
-        <progress class="share-bar" max="100" value={percent} aria-label={t("tbx.title")}>{percent}%</progress>
+        <div class="tbx-usage"><span class="tnum">{t("tbx.usage", { used: size(toolbox.totalBytes), cap: size(toolbox.maxBytes) })}</span><span class="fg-2 tnum">{percent}%</span></div>
+        <progress class="share-bar wide" max="100" value={percent} aria-label={t("tbx.title")}>{percent}%</progress>
         {#if toolbox.over}<Notice tone="warn">{t("tbx.over")}</Notice>{/if}
         {#if toolbox.otherBytes > 0}<span class="field-hint">{t("tbx.other", { size: size(toolbox.otherBytes) })}</span>{/if}
       </div>
       {#if tools.length === 0}
         <Empty title={t("tbx.empty")} hint={t("tbx.emptyHint")} />
       {:else}
-        <div class="card-body tbx-filter">
+        <div class="card-body toolbar tbx-filter">
           <div class="search"><Icon name="search" size={14} /><input class="input sm" type="search" placeholder={t("tbx.search")} aria-label={t("tbx.search")} bind:value={query} /></div>
+          <Select label={t("tbx.col.kind")} size="sm" options={categories} bind:value={category} />
           <Checkbox bind:checked={hideAuto} label={t("tbx.hideAuto")} title={t("tbx.autoHint")} />
           {#if hidden > 0}<Badge title={t("tbx.autoHint")}>{t("tbx.hiddenAuto", { n: hidden })}</Badge>{/if}
         </div>
@@ -174,8 +187,8 @@
                   <td class="cell-nowrap"><Badge outline>{kindLabel(tool.kind)}</Badge></td>
                   <td class="num tnum cell-nowrap">{size(tool.sizeBytes)}</td>
                   <td class="cell-nowrap">{tool.lastUsedAt ? relative(Date.parse(tool.lastUsedAt)) : t("tbx.neverUsed")}</td>
-                  <td class="mono">{tool.installCmd || "—"}</td>
-                  <td class="cell-nowrap"><button class="btn danger" type="button" disabled={busy} aria-busy={op?.s === "remove" && op.id === tool.id} onclick={() => remove(tool)}>{t("common.remove")}</button></td>
+                  <td><span class="mono cell-text clamp-2" title={tool.installCmd}>{tool.installCmd || "—"}</span></td>
+                  <td class="cell-nowrap"><button class="btn sm danger" type="button" disabled={busy} aria-busy={op?.s === "remove" && op.id === tool.id} onclick={() => remove(tool)}>{t("common.remove")}</button></td>
                 </tr>
               {/each}
             </tbody>
@@ -200,7 +213,8 @@
 </Section>
 
 <style>
-  .tbx-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; border-top: var(--hairline) solid var(--border); }
+  .tbx-usage { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+  .tbx-filter { gap: 8px 12px; border-top: var(--hairline) solid var(--border); }
   .tbx-filter > .search { flex: 1 1 220px; max-width: 360px; }
   .tbx-more { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
 </style>
