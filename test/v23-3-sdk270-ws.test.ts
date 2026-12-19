@@ -166,12 +166,23 @@ test("media sockets follow live webAndPlugins policy, share four slots and close
   expect(others.every(s => s.readyState === WebSocket.CLOSED)).toBe(true);
 });
 
-test.each(["abort", "disable"])("forged socket state and shadowed close cannot free a slot or prevent %s cleanup", async (action) => {
+test.each([
+  ["abort", "normal"], ["disable", "normal"],
+  ["abort", "overridden"], ["disable", "overridden"],
+])("forged socket state and shadowed close cannot free a slot or prevent %s cleanup with %s Symbol.hasInstance", async (action, mode) => {
   const { settings, router, start, disable } = await mounted();
   const request = loopbackProxy(settings);
   await router.settled();
   const call = start();
-  const sockets = Array.from({ length: 4 }, () => call.ws.connect(endpoint));
+  const original = Object.getOwnPropertyDescriptor(WebSocket, Symbol.hasInstance);
+  let sockets: WebSocket[];
+  try {
+    if (mode === "overridden") Object.defineProperty(WebSocket, Symbol.hasInstance, { value: () => false, configurable: true });
+    sockets = Array.from({ length: 4 }, () => call.ws.connect(endpoint));
+  } finally {
+    if (original) Object.defineProperty(WebSocket, Symbol.hasInstance, original);
+    else Reflect.deleteProperty(WebSocket, Symbol.hasInstance);
+  }
   await request;
   const socket = sockets[0]!;
   const state = Object.getOwnPropertyDescriptor(WebSocket.prototype, "readyState")!.get!;
