@@ -6,9 +6,9 @@ import { chromium, type Page, type Route } from "playwright";
 import { EN, ZH } from "../web-admin/src/lib/i18n";
 import {
   CHANNEL_NAMES, PERSONA_REPEAT_RULE, ENDED_GOAL_TITLE, ENDED_JOB_TITLE, EPISODE_TITLE, GOAL_TITLE, GROUP_TITLE, JOB_TITLE, KB_PATHS, KB_SOURCE_GROUP, KB_SOURCE_NAME, LEARNING_FACT, LEARNING_PENDING, LESSON_TEXT, LONG_MODEL, MEMBER_ID,
-  MEMBER_LESSON, MEMORY_FACT, MODEL_IDS, OWNER_NAMES, PASSWORD, PERSON_NAME, PRIVATE_FACT, PROFILE_FACT, PROVIDER_KEY, PURPOSES, RETIRED_FACT, RETIRED_LESSON,
+  MEDIA_PROVIDER, MEMBER_LESSON, MEMORY_FACT, MODEL_IDS, MUSIC_MODEL, OWNER_NAMES, PASSWORD, PERSON_NAME, PRIVATE_FACT, PROFILE_FACT, PROVIDER_KEY, PURPOSES, RETIRED_FACT, RETIRED_LESSON,
   CHANNEL_PLUGIN_DESCRIPTION_ZH, GONE_PLUGIN_ID, GONE_SECRET_NAME, RETIRED_PLUGIN_ID, RETIRED_SKILL_NAME, SECRET_NAME, SKILL_NAME, SPEECH_MODEL,
-  TASK_SUMMARY, TASK_TITLE, TRANSCRIPT_REPLY, UNBROKEN_MODEL, UNBROKEN_TITLE, URL_FACT, USERNAME,
+  TASK_SUMMARY, TASK_TITLE, TRANSCRIPT_REPLY, UNBROKEN_MODEL, UNBROKEN_TITLE, URL_FACT, USERNAME, VIDEO_MODEL,
   seedBackgroundTask, seedStorage, startModelFixture,
 } from "./ui-e2e-fixture";
 import { measureLayout } from "./ui-e2e-geometry";
@@ -34,6 +34,10 @@ function say(table: Record<string, string>, key: string, values: Record<string, 
   const [one, other = one] = text.split("|") as [string, string?];
   const form = values.n === undefined ? text : Number(values.n) === 1 ? one : other;
   return form.replace(/\{(\w+)\}/g, (_, name: string) => String(values[name] ?? ""));
+}
+/** The named fields of an answer, to compare a part of it. */
+function fields(value: unknown, ...names: string[]): Record<string, unknown> {
+  return Object.fromEntries(names.map((name) => [name, (value as Record<string, unknown>)[name]]));
 }
 
 async function startApp(dataDir: string) {
@@ -301,8 +305,11 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   for (const key of ["slots.title", "providers.title", "fb.title", "usage.title"] as const) await heading(zh[key]).waitFor();
   const [slots, usage, ...catalogs] = await main.locator("table").all();
   assert.ok(slots && usage, "Models must show slot and usage tables");
-  assert.equal(catalogs.length, 2, "Provider catalog count");
-  assert.equal(await slots.locator("tbody tr").count(), 11, "Core, optional, decision and multimodal slot rows");
+  assert.equal(catalogs.length, 3, "Provider catalog count");
+  assert.equal(await slots.locator("tbody tr").count(), 13, "Core, optional, decision and multimodal slot rows");
+  // v0.6.26: music and video sit between images and search, in the service's own order.
+  assert.deepEqual((await slots.locator("tbody tr td:first-child .cell-sub").allTextContents()).slice(-4),
+    [zh["slot.image.hint"], zh["slot.music.hint"], zh["slot.video.hint"], zh["slot.embedding.hint"]], "The media slots are listed in order");
   assert.equal(await slots.getByRole("button", { name: zh["slots.change"], exact: true }).count(), 8, "Assigned slots can be changed");
   // `fast` and `agent` are empty: each names the slot that answers for it now.
   await slots.getByText(zh["slots.servedBy"].replace("{slot}", zh["slot.digest"]), { exact: true }).waitFor();
@@ -744,7 +751,7 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   // The catalog is long now: it gets a search, a kind filter and a selection; the short one beside it does not.
   await deepseekRows.nth(3 + NEW_IDS.length - 1).waitFor();
   assert.equal(await deepseekRows.count(), 3 + NEW_IDS.length);
-  assert.equal(await main.locator("table").count(), 4, "The tools add no table");
+  assert.equal(await main.locator("table").count(), 5, "The tools add no table");
   const savedSearch = main.getByRole("searchbox", { name: zh["catalog.search"], exact: true });
   assert.equal(await savedSearch.count(), 1, "Only the long catalog has a search");
   const savedKinds = deepseekCard.getByRole("tablist", { name: zh["upstream.kindFilter"], exact: true });
@@ -905,6 +912,95 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await setLanguage("zh-CN");
   await closeToasts();
   assert.equal(await slotChanges.count(), 8, "The slots are as the fixture left them");
+
+  // v0.6.26 V26-3: music and video are two more optional slots. The fixture leaves both empty: nothing stands in for
+  // them and neither has a test. Each is assigned from the Gemini provider and cleared again in every viewport.
+  const slotCall = (slot: string, method: string) => page.waitForResponse((response) =>
+    response.request().method() === method && new URL(response.url()).pathname === "/api/llm/slots/" + slot);
+  const startsWith = (text: string) => new RegExp("^" + text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const GENERATION = [
+    { slot: "music", modelId: MUSIC_MODEL, otherModel: VIDEO_MODEL, timeoutSec: 300, memberSwitch: "conv.memberMusic" },
+    { slot: "video", modelId: VIDEO_MODEL, otherModel: MUSIC_MODEL, timeoutSec: 240, memberSwitch: "conv.memberVideo" },
+  ] as const;
+  for (const { slot, modelId, otherModel, timeoutSec, memberSwitch } of GENERATION) {
+    const row = slots.getByRole("row").filter({ hasText: zh[`slot.${slot}.hint`] });
+    await row.locator(".cell-title").filter({ hasText: zh[`slot.${slot}`] }).getByText(zh["common.optional"], { exact: true }).waitFor();
+    await row.getByText(zh["slots.unassigned"], { exact: true }).waitFor();
+    await row.getByRole("button", { name: zh["slots.assign"], exact: true }).click();
+    const drawer = page.getByRole("dialog", { name: say(zh, "sdrawer.title", { slot: zh[`slot.${slot}`] }), exact: true });
+    await drawer.getByText(zh["sdrawer.generationSub"], { exact: true }).waitFor();
+    // Who may use it is said where the model is chosen, with the group switch named as the group's settings name it.
+    await drawer.getByText(say(zh, "sdrawer.ownersOnly", { switch: zh[memberSwitch] }), { exact: true }).waitFor();
+    // The drawer opens on the provider that has a model of the slot's kind, with that model and the slot's own timeout.
+    const providerPick = drawer.getByRole("combobox", { name: zh["sdrawer.provider"], exact: true });
+    const modelPick = drawer.getByRole("combobox", { name: zh["sdrawer.model"], exact: true });
+    await providerPick.getByText(MEDIA_PROVIDER, { exact: true }).waitFor();
+    await modelPick.getByText(modelId, { exact: true }).waitFor();
+    const timeout = drawer.getByLabel(zh["sdrawer.timeout"], { exact: true });
+    assert.equal(await timeout.inputValue(), String(timeoutSec), "A " + slot + " slot starts from its own timeout");
+    for (const key of ["sdrawer.temp", "sdrawer.maxTokens", "sdrawer.effort"] as const) {
+      assert.equal(await drawer.getByText(zh[key], { exact: true }).count(), 0, key + " is not offered for the " + slot + " slot");
+    }
+    await drawer.getByText(zh["sdrawer.backups"], { exact: true }).waitFor();
+    // Only a model of the slot's kind is offered: the provider's other model is of the other kind.
+    await modelPick.click();
+    await page.getByRole("option", { name: startsWith(modelId) }).waitFor();
+    assert.equal(await page.getByRole("option", { name: startsWith(otherModel) }).count(), 0, "A " + slot + " slot does not offer a model of another kind");
+    await page.getByRole("option", { name: startsWith(modelId) }).click();
+    // A provider on another protocol can be picked, and the drawer says that nothing would be generated.
+    const wrongProtocol = drawer.getByText(say(zh, "sdrawer.generationProtocol", { id: "opencode-go" }), { exact: true });
+    assert.equal(await drawer.getByText(say(zh, "sdrawer.generationProtocol", { id: MEDIA_PROVIDER }), { exact: true }).count(), 0, "The Gemini protocol serves the slot");
+    await providerPick.click();
+    await page.getByRole("option", { name: startsWith("opencode-go") }).click();
+    await wrongProtocol.waitFor();
+    await check("Models " + slot + " slot drawer", 4);
+    await providerPick.click();
+    await page.getByRole("option", { name: startsWith(MEDIA_PROVIDER) }).click();
+    await wrongProtocol.waitFor({ state: "detached" });
+    await modelPick.getByText(modelId, { exact: true }).waitFor();
+    const [assigned] = await Promise.all([slotCall(slot, "PUT"), drawer.getByRole("button", { name: zh["common.save"], exact: true }).click()]);
+    assert.equal(assigned.status(), 200, "Assigning the " + slot + " slot failed: " + await assigned.text());
+    assert.deepEqual(assigned.request().postDataJSON(), { providerId: MEDIA_PROVIDER, modelId, timeoutMs: timeoutSec * 1000, fallbacks: [] }, "Only a model, a timeout and the backups are sent");
+    assert.ok(assigned.request().headers()["x-csrf-token"], "A slot is saved with the CSRF token");
+    assert.deepEqual(fields(await assigned.json(), "slot", "providerId", "modelId", "timeoutMs", "maxTokens"), { slot, providerId: MEDIA_PROVIDER, modelId, timeoutMs: timeoutSec * 1000, maxTokens: 0 }, "The service kept the " + slot + " slot");
+    await drawer.waitFor({ state: "detached" });
+    await closeToasts();
+    await row.getByText(modelId, { exact: true }).waitFor();
+    await row.getByText(say(zh, "slots.timeout", { timeout: timeoutSec + "s" }), { exact: true }).waitFor();
+    await row.getByRole("button", { name: zh["slots.change"], exact: true }).waitFor();
+    assert.equal(await row.getByRole("button", { name: say(zh, "probe.testNamed", { name: zh[`slot.${slot}`] }), exact: true }).count(), 0, "A " + slot + " slot has no test: one would generate for real");
+    assert.equal(await row.getByText(zh["slots.decisionIdle"], { exact: true }).count(), 0, "A " + slot + " slot on the Gemini protocol is in effect");
+    await row.scrollIntoViewIfNeeded();
+    await check("Models " + slot + " slot assigned", 4);
+  }
+  assert.equal(await slotChanges.count(), 10, "Both generation slots are assigned");
+  const listed = (await (await page.request.get("/api/llm/slots")).json() as { slots: Array<{ slot: string; modelId: string }> }).slots;
+  assert.deepEqual(listed.filter((item) => item.slot === "music" || item.slot === "video").map((item) => item.slot + ":" + item.modelId).sort(),
+    ["music:" + MUSIC_MODEL, "video:" + VIDEO_MODEL], "The service lists both generation slots");
+  // The same two drawers in English, each cleared from there: the slots are empty again for the next width.
+  await setLanguage("en");
+  for (const { slot, modelId, memberSwitch } of GENERATION) {
+    const rowEn = slots.getByRole("row").filter({ hasText: en[`slot.${slot}.hint`] });
+    await rowEn.locator(".cell-title").filter({ hasText: en[`slot.${slot}`] }).waitFor();
+    await rowEn.getByRole("button", { name: en["slots.change"], exact: true }).click();
+    const drawerEn = page.getByRole("dialog", { name: say(en, "sdrawer.title", { slot: en[`slot.${slot}`] }), exact: true });
+    await drawerEn.getByText(en["sdrawer.generationSub"], { exact: true }).waitFor();
+    await drawerEn.getByText(say(en, "sdrawer.ownersOnly", { switch: en[memberSwitch] }), { exact: true }).waitFor();
+    await drawerEn.getByRole("combobox", { name: en["sdrawer.model"], exact: true }).getByText(modelId, { exact: true }).waitFor();
+    await check("Models " + slot + " slot drawer (en)", 4);
+    await drawerEn.getByRole("button", { name: en["slots.clear"], exact: true }).click();
+    const confirmEmpty = page.getByRole("alertdialog");
+    await confirmEmpty.getByText(en["sdrawer.clearBody"], { exact: true }).waitFor();
+    const [emptied] = await Promise.all([slotCall(slot, "DELETE"), confirmEmpty.getByRole("button", { name: en["slots.clear"], exact: true }).click()]);
+    assert.deepEqual(await emptied.json(), { cleared: true }, "The " + slot + " slot is empty again");
+    assert.ok(emptied.request().headers()["x-csrf-token"], "A slot is cleared with the CSRF token");
+    await drawerEn.waitFor({ state: "detached" });
+    await rowEn.getByText(en["slots.unassigned"], { exact: true }).waitFor();
+    await closeToasts();
+  }
+  await setLanguage("zh-CN");
+  await closeToasts();
+  assert.equal(await slotChanges.count(), 8, "The generation slots are empty as the fixture left them");
 
   // The fallback card lists the manual chain in order; the drawer reorders it.
   const chainIds = (scope: ReturnType<Page["locator"]>) => scope.locator("li .model-id").allTextContents();
@@ -1183,7 +1279,16 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await page.getByRole("option", { name: new RegExp("^" + zh[streamingOff ? "conv.selfMute.off" : "conv.selfMute.10m"]) }).click();
   // V23-4 (AD-6): members' requests to the moderators sit with the self-service switches and alternate with them.
   await conversationDrawer.getByText(zh["conv.modRequestsHint"], { exact: true }).waitFor();
-  for (const key of ["conv.selfKick", "conv.selfRemind", "conv.modRequests"] as const) await conversationDrawer.getByRole("switch", { name: zh[key] }).click();
+  // v0.6.26 (decision 4A): the two switches that let a group's members generate music or video alternate with them.
+  await conversationDrawer.getByText(zh["conv.media.title"], { exact: true }).waitFor();
+  for (const key of ["conv.memberMusicHint", "conv.memberVideoHint"] as const) await conversationDrawer.getByText(zh[key], { exact: true }).waitFor();
+  for (const key of ["conv.selfKick", "conv.selfRemind", "conv.modRequests", "conv.memberMusic", "conv.memberVideo"] as const) {
+    const control = conversationDrawer.getByRole("switch", { name: zh[key], exact: true });
+    assert.equal(await control.getAttribute("aria-checked"), String(streamingOff), key + " starts from what the last screen saved");
+    await control.click();
+  }
+  await conversationDrawer.getByRole("switch", { name: zh["conv.memberVideo"], exact: true }).scrollIntoViewIfNeeded();
+  await check("Conversation settings drawer, members' media switches");
   await conversationDrawer.getByRole("combobox", { name: zh["conv.selfDelete"], exact: true }).click();
   await page.getByRole("option", { name: new RegExp("^" + zh[streamingOff ? "conv.selfDelete.off" : "conv.selfDelete.1h"]) }).click();
   const [conversationSaved] = await Promise.all([
@@ -1191,13 +1296,15 @@ async function verifyViewport(page: Page, width: number, height: number, browser
     conversationDrawer.getByRole("button", { name: zh["common.save"], exact: true }).click(),
   ]);
   assert.equal(conversationSaved.status(), 200, "Conversation settings save failed: " + await conversationSaved.text());
-  const conversationNow = await conversationSaved.json() as { streaming: string; selfMuteMaxSec: number; selfKick: boolean; selfDeleteMaxMin: number; selfRemind: boolean; allowModRequests: boolean };
+  const conversationNow = await conversationSaved.json() as { streaming: string; selfMuteMaxSec: number; selfKick: boolean; selfDeleteMaxMin: number; selfRemind: boolean; allowModRequests: boolean; allowMemberMusic: boolean; allowMemberVideo: boolean };
   assert.equal(conversationNow.streaming, streamingOff ? "auto" : "off", "Streaming saved");
   assert.equal(conversationNow.selfMuteMaxSec, streamingOff ? 0 : 600, "Self-mute limit saved");
   assert.equal(conversationNow.selfKick, !streamingOff);
   assert.equal(conversationNow.selfDeleteMaxMin, streamingOff ? 0 : 60);
   assert.equal(conversationNow.selfRemind, !streamingOff);
   assert.equal(conversationNow.allowModRequests, !streamingOff, "Members' moderation requests saved");
+  assert.deepEqual([conversationNow.allowMemberMusic, conversationNow.allowMemberVideo], [!streamingOff, !streamingOff], "Members' music and video switches saved");
+  assert.ok(conversationSaved.request().headers()["x-csrf-token"], "Conversation settings are saved with the CSRF token");
   await conversationDrawer.waitFor({ state: "detached" });
   await closeToasts();
   await openRetired(5, RETIRED_FACT, "Agent / Retired group memories");
@@ -1365,6 +1472,40 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   const selfServiceCard = main.locator(".card").filter({ has: page.getByRole("switch", { name: zh["conv.modRequests"] }) }).last();
   await selfServiceCard.getByRole("button", { name: zh["common.revert"], exact: true }).click();
   assert.equal(await modRequests.getAttribute("aria-checked"), String(!streamingOff), "Revert restores the saved switch");
+  // v0.6.26 (decision 4A): the group's two media switches sit in the same card and show what the drawer saved. One is
+  // saved from here, alone and with the CSRF token, read back from the service and put back as it was.
+  const memberMusic = main.getByRole("switch", { name: zh["conv.memberMusic"], exact: true });
+  const memberVideo = main.getByRole("switch", { name: zh["conv.memberVideo"], exact: true });
+  for (const key of ["conv.media.title", "conv.media.desc", "conv.memberMusicHint", "conv.memberVideoHint"] as const) await selfServiceCard.getByText(zh[key], { exact: true }).waitFor();
+  assert.deepEqual([await memberMusic.getAttribute("aria-checked"), await memberVideo.getAttribute("aria-checked")], [String(!streamingOff), String(!streamingOff)],
+    "The group's media switches show what the drawer saved");
+  await memberVideo.scrollIntoViewIfNeeded();
+  await check("Group media switches next to the access matrix", 1);
+  const groupSaved = () => page.waitForResponse((r) => new URL(r.url()).pathname.endsWith("/conversation") && r.request().method() === "PUT");
+  const saveGroup = selfServiceCard.getByRole("button", { name: zh["common.save"], exact: true });
+  assert.ok(await saveGroup.isDisabled(), "Nothing to save until a switch is flipped");
+  await memberMusic.click();
+  const [musicSaved] = await Promise.all([groupSaved(), saveGroup.click()]);
+  assert.equal(musicSaved.status(), 200, "Saving the group's music switch failed: " + await musicSaved.text());
+  assert.deepEqual(musicSaved.request().postDataJSON(), { allowMemberMusic: streamingOff }, "Only the switch that changed is sent");
+  assert.ok(musicSaved.request().headers()["x-csrf-token"], "A group's switch is saved with the CSRF token");
+  assert.deepEqual(fields(await musicSaved.json(), "allowMemberMusic", "allowMemberVideo", "allowModRequests"), { allowMemberMusic: streamingOff, allowMemberVideo: !streamingOff, allowModRequests: !streamingOff }, "The other switches keep their values");
+  await closeToasts();
+  const groupPath = new URL(musicSaved.url()).pathname;
+  assert.deepEqual(fields(await (await page.request.get(groupPath)).json(), "chatType", "allowMemberMusic", "allowMemberVideo"), { chatType: "group", allowMemberMusic: streamingOff, allowMemberVideo: !streamingOff }, "The service kept the group's music switch");
+  assert.equal(await memberMusic.getAttribute("aria-checked"), String(streamingOff));
+  await setLanguage("en");
+  const memberMusicEn = main.getByRole("switch", { name: en["conv.memberMusic"], exact: true });
+  for (const key of ["conv.media.title", "conv.memberMusicHint", "conv.memberVideo", "conv.memberVideoHint"] as const) await main.getByText(en[key], { exact: true }).first().waitFor();
+  await main.getByRole("switch", { name: en["conv.memberVideo"], exact: true }).scrollIntoViewIfNeeded();
+  await check("Group media switches (en)", 1);
+  await memberMusicEn.click();
+  const [musicRestored] = await Promise.all([groupSaved(), main.locator(".card").filter({ has: page.getByRole("switch", { name: en["conv.memberMusic"], exact: true }) }).last().getByRole("button", { name: en["common.save"], exact: true }).click()]);
+  assert.deepEqual(musicRestored.request().postDataJSON(), { allowMemberMusic: !streamingOff });
+  assert.deepEqual(fields(await musicRestored.json(), "allowMemberMusic", "allowMemberVideo"), { allowMemberMusic: !streamingOff, allowMemberVideo: !streamingOff }, "The group's media switches are as the drawer saved them");
+  await setLanguage("zh-CN");
+  await closeToasts();
+  assert.equal(await memberMusic.getAttribute("aria-checked"), String(!streamingOff));
   const review = main.getByRole("combobox", { name: zh["ver.spam"], exact: true });
   if (width === 1440) {
     await review.click();

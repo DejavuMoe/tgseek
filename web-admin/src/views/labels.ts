@@ -2,9 +2,10 @@
 import { relative } from "../lib/format";
 import { i18n, t, type Lang } from "../lib/i18n.svelte";
 import type {
-  ChannelState, Deprecation, GoalRunStatus, GoalRunTrigger, GoalStatus, JobStatus, KbEmbeddingStatus, LearningStatus, MultimodalSlotName, Retirement, SlotName,
+  ChannelState, Deprecation, GoalRunStatus, GoalRunTrigger, GoalStatus, JobStatus, KbEmbeddingStatus, LearningStatus, Retirement, SlotName,
 } from "../lib/types";
-import type { ChannelInstance, EffectiveCapabilities, ModelKind } from "../lib/types";
+import type { ChannelInstance, ModelKind } from "../lib/types";
+import { SLOT_ROWS } from "./models/slots";
 
 export type DotTone = "ok" | "warn" | "danger" | "off";
 
@@ -55,30 +56,11 @@ export function proxyModeLabel(mode: string): string {
   return t(mode === "proxy" ? "common.proxyProxy" : mode === "direct" ? "common.proxyDirect" : "common.proxyInherit");
 }
 
-export const SLOT_ORDER = ["chat", "guard", "digest", "planner", "fast", "agent"] as const;
-/** Text slots that may stay empty: while empty, the first assigned slot of their stand-in list answers for them. */
-export const OPTIONAL_TEXT_SLOTS: readonly SlotName[] = ["fast", "agent"];
-/** Who answers an empty slot, in order: `SLOT_FALLBACKS` in src/llm/registry.ts. */
-export const SLOT_STAND_INS: Readonly<Partial<Record<SlotName, readonly SlotName[]>>> = {
-  digest: ["chat"], planner: ["chat"], fast: ["digest", "guard", "chat"], agent: ["planner", "chat"],
-};
-export const MULTIMODAL_SLOT_ORDER = ["stt", "tts", "image", "embedding"] as const;
-export function isMultimodalSlot(slot: SlotName): slot is MultimodalSlotName {
-  return MULTIMODAL_SLOT_ORDER.some((name) => name === slot);
-}
-/** Every slot, in the order the console lists them: the text slots, the decision slot, then speech, images and search. */
-export const SLOT_ROWS: readonly SlotName[] = [...SLOT_ORDER, "decision", ...MULTIMODAL_SLOT_ORDER];
-/**
- * A slot whose model answers on an endpoint of its own, not on a chat endpoint: it may stay empty, and takes no
- * reasoning effort and (speech-to-text aside) no sampling settings.
- */
-export function isEndpointSlot(slot: SlotName): boolean {
-  return slot === "decision" || isMultimodalSlot(slot);
-}
-/** The Decisions endpoint exists only on the OpenAI protocols (`DecisionClient` in src/llm/decisions.ts). */
-export function servesDecisions(protocol: string): boolean {
-  return protocol === "openai" || protocol === "openai-responses";
-}
+// The slots' own rules (order, kinds, protocols, defaults) read neither the page nor the dictionary: views/models/slots.ts.
+export {
+  firstFitting, fitsSlot, GENERATION_SLOTS, isEndpointSlot, isGenerationSlot, isMultimodalSlot, kindUncertain, MULTIMODAL_SLOT_ORDER, OPTIONAL_TEXT_SLOTS,
+  servesDecisions, servesGeneration, SLOT_FORM_DEFAULTS, SLOT_ORDER, SLOT_ROWS, SLOT_STAND_INS, slotModelKind,
+} from "./models/slots";
 export function slotLabel(slot: SlotName): string {
   return t(`slot.${slot}`);
 }
@@ -125,25 +107,6 @@ export function modelKindBadge(kind: string): string {
     case "moderation": return t("kind.short.moderation");
     default: return t("kind.short.chat");
   }
-}
-/** The kind of model a slot takes (same rule as `slotKind` in src/llm/model-catalog.ts). */
-export function slotModelKind(slot: string): ModelKind {
-  return slot === "stt" || slot === "tts" || slot === "image" || slot === "embedding" || slot === "decision" ? slot : "chat";
-}
-/**
- * Whether a model may go on a slot (the service's `kindServes`): its kind is the slot's, nobody knows its kind, or it is
- * a chat model on the speech-to-text slot of the Gemini protocol, which transcribes with chat models.
- */
-export function fitsSlot(model: { effective: Pick<EffectiveCapabilities, "kind" | "kindKnown">; effectiveProtocol?: string }, slot: string): boolean {
-  const { kind, kindKnown } = model.effective;
-  return !kindKnown || kind === slotModelKind(slot) || (slot === "stt" && model.effectiveProtocol === "gemini" && kind === "chat");
-}
-/**
- * OPS-02: a speech, image or embedding slot holding a model whose kind nobody knows. The service lets it through
- * (the operator may know better than the catalog), so the console says the kind is unverified instead of staying silent.
- */
-export function kindUncertain(model: { effective: Pick<EffectiveCapabilities, "kindKnown"> }, slot: string): boolean {
-  return slotModelKind(slot) !== "chat" && !model.effective.kindKnown;
 }
 /**
  * Readable name of a model API protocol; an unknown id shows as it is. `media`: for a speech, image, embedding or

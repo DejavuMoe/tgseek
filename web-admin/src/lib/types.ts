@@ -1,5 +1,7 @@
 export type Protocol = "openai" | "openai-responses" | "anthropic" | "gemini";
-export type MultimodalSlotName = "stt" | "tts" | "image" | "embedding";
+/** Music and video generation (v0.6.26): owners only until a group lets its members (`allowMemberMusic` / `allowMemberVideo`). */
+export type GenerationSlotName = "music" | "video";
+export type MultimodalSlotName = "stt" | "tts" | "image" | GenerationSlotName | "embedding";
 export type TextSlotName = "chat" | "guard" | "digest" | "planner" | "fast" | "agent";
 /** `decision`: a model on the Decisions endpoint; while empty, the text slot of whoever asks decides. */
 export type SlotName = TextSlotName | "decision" | MultimodalSlotName;
@@ -538,6 +540,10 @@ export interface ConversationView {
   selfRemind: boolean;
   /** Groups: members may ask the moderators for a moderation action, which runs only once a moderator approves it. */
   allowModRequests: boolean;
+  /** Groups (v0.6.26): members who may talk to the bot may generate music; off (the default) leaves it to owners. */
+  allowMemberMusic: boolean;
+  /** Groups (v0.6.26): members who may talk to the bot may generate video; off (the default) leaves it to owners. */
+  allowMemberVideo: boolean;
   /** The model this conversation answers with; null uses the chat slot's. */
   modelOverride: ModelRef | null;
   reasoningEffort?: ReasoningEffort | null;
