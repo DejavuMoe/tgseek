@@ -1042,6 +1042,8 @@ details[open] > summary::before { transform: rotate(45deg); }
 .dialog-body { display: grid; gap: 8px; padding: 24px 24px 20px; }
 .dialog-body h2 { font-size: var(--text); font-weight: 600; line-height: var(--lh); letter-spacing: var(--tracking-tight); overflow-wrap: anywhere; }
 .dialog-body p { color: var(--fg-2); font-size: var(--text); word-break: break-word; overflow-wrap: anywhere; }
+.dialog-list { display: grid; gap: 2px; max-height: 40vh; overflow-y: auto; margin: 0; padding: 8px 12px; list-style: none; border-radius: var(--r-xs); background: var(--fill-1); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.dialog-body p.dialog-note { color: var(--danger-fg); }
 .dialog-footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; padding: 16px 24px; border-top: var(--hairline) solid var(--border); }
 .backdrop.top { z-index: 50; }
 /* Closing slides the sheet back to the edge it came from (object permanence), then the parent removes it. */
