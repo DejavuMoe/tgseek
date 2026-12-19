@@ -60,6 +60,8 @@ export interface AgentApiDeps {
   /** Whether an installed skill is an official pack the marketplace no longer maintains. */
   retiredSkill?: (skill: { id: string; sourceUrl: string | null }) => RetirementNotice | null;
   background?: BackgroundTaskManager;
+  /** Live media-job cancellation, when the media manager version provides it. */
+  mediaJobs?: { hasLive(id: string): boolean; cancelById(id: string): boolean };
   /** Long-running sandbox jobs (SB-7): the console lists them and stops one. */
   sandboxJobs?: Pick<SandboxJobManager, "list" | "stop" | "get">;
   sandbox?: { files?: Pick<import("../sandbox/files").SandboxFiles, "readSandboxAdminAudit"> };
@@ -188,7 +190,8 @@ async function dispatch(req: Request, url: URL, deps: AgentApiDeps): Promise<Res
             status: task.status === "queued" || task.status === "running" ? "running" : task.status === "timeout" ? "failed" : task.status,
             steps: task.steps.map((step) => scrub(step, 160) ?? ""), startedAt: task.startedAt, finishedAt: task.finishedAt,
             resultSummary: scrub(task.resultSummary, 2_000), error: scrub(task.error), summary: scrub(task.resultSummary ?? task.error),
-            createdAt: task.createdAt, updatedAt: task.updatedAt, cancellable: false,
+            createdAt: task.createdAt, updatedAt: task.updatedAt,
+            cancellable: task.status === "running" && Boolean(deps.mediaJobs?.hasLive(task.id)),
           })) ?? [];
         const taskTime = (task: typeof background[number] | typeof media[number]) => "updatedAt" in task ? task.updatedAt : task.finishedAt ?? task.startedAt ?? 0;
         return json({ tasks: [...background, ...media].sort((a, b) => Number((b.status === "running")) - Number((a.status === "running")) || taskTime(b) - taskTime(a)).slice(0, 100) });
@@ -196,7 +199,12 @@ async function dispatch(req: Request, url: URL, deps: AgentApiDeps): Promise<Res
       if (rest.length === 2 && rest[0] && rest[1] === "cancel" && method === "POST") {
         const background = need(deps.background);
         const task = background.get(rest[0]);
-        if (!task) throw new RouteError(404, msg("api.background.notFound"));
+        if (!task) {
+          if (deps.mediaJobs?.cancelById(rest[0])) return json({ ok: true, cancelled: true });
+          const media = deps.repos.durableTasks?.get(rest[0]);
+          if (media?.kind === "media_job") throw new RouteError(409, msg("api.background.finished"));
+          throw new RouteError(404, msg("api.background.notFound"));
+        }
         if (!background.cancel(task.id)) throw new RouteError(409, msg("api.background.finished"));
         return json({ ok: true });
       }

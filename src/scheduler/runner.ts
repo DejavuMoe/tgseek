@@ -10,6 +10,7 @@ import { TOOL_AUDIT_RETENTION_MS } from "../db/repo/tool-audits";
 import { ConsolidationCoordinator } from "../memory/consolidator";
 import type { ReflectionService } from "../learning/reflection";
 import { localDate, localParts } from "../util/time";
+import type { TemporaryPruneResult } from "../sandbox/files";
 
 export const VERIFY_SWEEP_MS = 10_000;
 const HOUSEKEEPING_CHECK_MS = 10 * 60_000;
@@ -39,7 +40,7 @@ export interface RunnerDeps {
   learning?: { nightly(now?: number): void };
   /** Removes the logs of sandbox jobs whose record is gone. */
   sandboxJobs?: { pruneLogs(now?: number): number };
-  pruneTemporary?: (now: number) => Promise<{ deletedFiles: number; freedBytes: number } | null>;
+  pruneTemporary?: (now: number) => Promise<TemporaryPruneResult | { deletedFiles: number; freedBytes: number } | null>;
   /** Removes the bot's welcomes and notices whose time came (group rules, DU-92). */
   groupRules?: { sweepDeletions(): Promise<number> };
 }
@@ -52,20 +53,33 @@ export interface RunnerDeps {
 export class Runner {
   private timers: Array<ReturnType<typeof setInterval>> = [];
   private sweeping = false;
+  private tmpPrunePendingDate: string | undefined;
+  private tmpPruneInFlight: Promise<void> | undefined;
   private readonly consolidation: ConsolidationCoordinator;
 
   constructor(private readonly deps: RunnerDeps) {
     this.consolidation = deps.consolidation ?? new ConsolidationCoordinator(deps.repos, { llm: deps.memoryLlm, log: deps.log });
   }
 
-  private async pruneTemporary(now: number) {
-    const { log, pruneTemporary } = this.deps;
-    try {
-      const result = await pruneTemporary?.(now);
-      if (result) log.info("temporary sandbox files removed", { deletedFiles: result.deletedFiles, freedBytes: result.freedBytes });
-    } catch {
-      log.warn("removing temporary sandbox files failed");
-    }
+  private startTemporaryPrune(now: number, today: string): void {
+    if (!this.deps.pruneTemporary || this.tmpPruneInFlight) return;
+    this.tmpPruneInFlight = (async () => {
+      try {
+        const result = await this.deps.pruneTemporary!(now);
+        if (result && "status" in result && result.status === "busy") {
+          this.tmpPrunePendingDate = today;
+          return;
+        }
+        this.tmpPrunePendingDate = undefined;
+        if (result && (!('status' in result) || result.status === "pruned")) {
+          this.deps.log.info("temporary sandbox files removed", { deletedFiles: result.deletedFiles, freedBytes: result.freedBytes });
+        }
+      } catch {
+        this.deps.log.warn("removing temporary sandbox files failed");
+      } finally {
+        this.tmpPruneInFlight = undefined;
+      }
+    })();
   }
 
   start(): void {
@@ -109,7 +123,10 @@ export class Runner {
     const { repos, timeZone, log } = this.deps;
     const today = localDate(now, timeZone);
     const last = repos.settings.get("last_housekeeping_date");
-    if (last === today) return false;
+    if (last === today) {
+      if (this.tmpPrunePendingDate === today) this.startTemporaryPrune(now, today);
+      return false;
+    }
     if (last !== null && localParts(now, timeZone).hour < HOUSEKEEPING_HOUR) return false;
     try {
       if (!this.consolidation.start("nightly", this.deps.memoryLlm ? "full" : "deterministic", undefined, now)) return false;
@@ -141,7 +158,7 @@ export class Runner {
       } catch (err) {
         log.warn("removing old sandbox job logs failed", { err });
       }
-      if (this.deps.pruneTemporary) void this.pruneTemporary(now);
+      this.startTemporaryPrune(now, today);
       repos.pairingCodes.purgeExpired(now);
       repos.db.run("PRAGMA optimize;");
       repos.db.run("PRAGMA wal_checkpoint(PASSIVE);");

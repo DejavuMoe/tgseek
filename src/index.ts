@@ -493,10 +493,12 @@ async function main(): Promise<void> {
   const jobReview = new JobReviewer({ repos, auth, owners, tools: executor, services: () => services, log: log.child({ mod: "job-review" }) });
   services.jobReview = jobReview;
   const actions = new ActionTokenStore({ repo: repos.actionTokens });
-  mediaJobsFor(repos, {
+  const mediaJobs = mediaJobsFor(repos, {
     concurrency: () => settings.values.mediaConcurrency,
     dailyLimit: (kind) => settings.values[mediaLimitKeys[kind]],
-  }).register(actions);
+  });
+  mediaJobs.register(actions);
+  const mediaJobAdmin = mediaJobs as unknown as Partial<{ hasLive(id: string): boolean; cancelById(id: string): boolean }>;
   const ruleProposals: RuleProposalDeps = { repos, actions, port, log: log.child({ mod: "memory" }) };
   registerRuleProposalActions(ruleProposals);
   // A group that is not open to its members: one notice there, and the owners are asked who may talk.
@@ -842,6 +844,7 @@ async function main(): Promise<void> {
     kbMaxChunks: () => settings.values.kbMaxChunks,
     recordEpisodes: () => episodeWriter.sweep({ force: true }),
     background,
+    ...(mediaJobAdmin.hasLive && mediaJobAdmin.cancelById ? { mediaJobs: mediaJobAdmin as { hasLive(id: string): boolean; cancelById(id: string): boolean } } : {}),
     sandboxJobs,
     goals,
     playground,
