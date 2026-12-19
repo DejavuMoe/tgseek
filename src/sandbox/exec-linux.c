@@ -1015,6 +1015,14 @@ static void run_child(int out, int err, int abi, int proc_visible) {
     sigprocmask(SIG_SETMASK, &none, NULL);
     signal(SIGPIPE, SIG_DFL);
     if (dup2(out, STDOUT_FILENO) < 0 || dup2(err, STDERR_FILENO) < 0) fail("Sandbox cannot connect the output");
+    if (!cfg.exec_argv) {
+        // A shell command reads nothing: its standard input is /dev/null whatever the launcher was given. Only
+        // `--exec` keeps it, for a stdio MCP server's requests (DU-82).
+        int none = open("/dev/null", O_RDONLY);
+        if (none < 0) fail("Sandbox cannot detach the input");
+        if (dup2(none, STDIN_FILENO) < 0) fail("Sandbox cannot detach the input");
+        if (none > STDERR_FILENO) close(none);
+    }
     if (syscall(SYS_close_range, 3U, ~0U, 0) < 0) fail("Sandbox cannot isolate the child process");
     // A session of its own: the command's process groups never include the service.
     if (setsid() < 0) fail("Sandbox cannot start a session");

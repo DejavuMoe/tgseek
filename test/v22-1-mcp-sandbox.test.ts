@@ -13,7 +13,9 @@ import { compileLauncher, probeLauncher } from "../src/sandbox/launcher";
 import { missingStdioCommands, resolveStdioCommand, StdioTransport, stdioEnvironment } from "../src/mcp/stdio-client";
 import { mcpServerConfigSchema } from "../src/mcp/types";
 import { SecretsVault } from "../src/secrets/vault";
-import { freshRepos, TEST_KEY } from "./helpers";
+import { RuntimeSettings } from "../src/settings";
+import { ProxyRouter } from "../src/web/proxy-router";
+import { freshRepos, silentLog, TEST_KEY } from "./helpers";
 
 const linux = process.platform === "linux";
 const posix = process.platform !== "win32";
@@ -173,6 +175,21 @@ describe.skipIf(!linux)("the launcher's --exec mode", () => {
     expect(run("--", "true", "extra").exitCode).toBe(125);
   });
 
+  test.skipIf(!landlock)("a shell command reads /dev/null whatever standard input the launcher was given", async () => {
+    const f = fixture();
+    const work = join(f.dataDir, "mcp-work", "shell");
+    mkdirSync(work, { recursive: true });
+    const child = Bun.spawn([launcher, "--workspace", work, "--data", f.dataDir, "--net", "offline", "--max-cpu", "10", "--",
+      "if IFS= read -r line; then echo \"GOT:$line\"; else echo EOF; fi"], { cwd: work, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+    // The pipe stays open and holds a line: only /dev/null in its place gives the command an immediate end of input.
+    child.stdin.write("hello from the service\n");
+    await child.stdin.flush();
+    const out = await new Response(child.stdout).text();
+    expect(await child.exited).toBe(0);
+    expect(out.trim()).toBe("EOF");
+    await child.stdin.end();
+  });
+
   test.skipIf(!landlock)("a program runs without a shell and speaks JSON-RPC over the kept standard input", async () => {
     const f = fixture();
     const work = join(f.dataDir, "mcp-work", "raw");
@@ -282,6 +299,83 @@ describe.skipIf(!landlock)("a confined stdio MCP server (DU-82)", () => {
       socket.once("error", () => resolve(true));
     });
     expect(refused).toBe(true);
+  }, 20_000);
+
+  test("a socks5h proxy configured in the ProxyRouter reaches the server through the forwarder and the bridge", async () => {
+    const f = fixture();
+    emptyPath();
+    // A SOCKS5 proxy with a user name and password: it records the login and the CONNECT target, then accepts.
+    const logins: string[] = [];
+    const targets: string[] = [];
+    const socks = net.createServer((socket) => {
+      let buffered = Buffer.alloc(0);
+      const waiters: (() => void)[] = [];
+      socket.on("data", (chunk: Buffer) => {
+        buffered = Buffer.concat([buffered, chunk]);
+        while (waiters.length) waiters.shift()!();
+      });
+      socket.on("error", () => socket.destroy());
+      const take = async (n: number): Promise<Buffer> => {
+        while (buffered.length < n) await new Promise<void>((resolve) => waiters.push(resolve));
+        const out = buffered.subarray(0, n);
+        buffered = buffered.subarray(n);
+        return out;
+      };
+      void (async () => {
+        const [, methods = 0] = await take(2);
+        const offered = [...await take(methods)];
+        if (!offered.includes(2)) return socket.end(Buffer.from([5, 0xff]));
+        socket.write(Buffer.from([5, 2]));
+        const [, userLength = 0] = await take(2);
+        const user = (await take(userLength)).toString();
+        const [passLength = 0] = await take(1);
+        logins.push(`${user}:${(await take(passLength)).toString()}`);
+        socket.write(Buffer.from([1, 0]));
+        const [, , , kind] = await take(4);
+        if (kind !== 3) return socket.end(Buffer.from([5, 8, 0, 1, 0, 0, 0, 0, 0, 0]));
+        const [nameLength = 0] = await take(1);
+        const name = (await take(nameLength)).toString();
+        const port = (await take(2)).readUInt16BE(0);
+        targets.push(`${name}:${port}`);
+        socket.write(Buffer.from([5, 0, 0, 1, 0, 0, 0, 0, 0, 0]));
+      })().catch(() => socket.destroy());
+    });
+    await new Promise<void>((resolve) => socks.listen(0, "127.0.0.1", resolve));
+    cleanup.push(() => new Promise<void>((resolve) => socks.close(() => resolve())));
+    const socksPort = (socks.address() as net.AddressInfo).port;
+
+    const repos = freshRepos();
+    const settings = new RuntimeSettings(repos.settings);
+    settings.update({ webProxy: `socks5h://socks-user:socks-pass@127.0.0.1:${socksPort}` });
+    const router = new ProxyRouter({ settings, log: silentLog });
+    await router.start();
+    cleanup.push(async () => {
+      await router.stop();
+      repos.db.close();
+    });
+    expect(router.status()).toMatchObject({ kind: "socks5h", broken: false });
+    // As the service wires MCP egress (src/index.ts).
+    const t = transport(f, "bridged", (mode) => router.fetchOptions("webAndPlugins", mode));
+    await t.request("probe", {}, deadline());
+    const port = t.proxyPort!;
+    expect(port).toBeGreaterThan(0);
+    expect(t.network).toBe(`proxy:${port}`);
+    const env = readFileSync(join(f.dataDir, "mcp-work", "bridged", "env.txt"), "utf8");
+    expect(env).toContain(`HTTPS_PROXY=http://127.0.0.1:${port}`);
+    for (const hidden of ["socks-pass", "socks-user", "socks5", String(socksPort)]) expect(env).not.toContain(hidden);
+    // The bridge's own token stays in the service too.
+    expect(env).not.toContain("Bearer");
+    const answer = await new Promise<string>((resolve, reject) => {
+      const socket = net.connect(port, "127.0.0.1", () => socket.write("CONNECT example.com:443 HTTP/1.1\r\nHost: example.com:443\r\n\r\n"));
+      socket.once("data", (chunk) => {
+        resolve(chunk.toString("latin1"));
+        socket.destroy();
+      });
+      socket.once("error", reject);
+    });
+    expect(answer).toStartWith("HTTP/1.1 200");
+    expect(targets).toEqual(["example.com:443"]);
+    expect(logins).toEqual(["socks-user:socks-pass"]);
   }, 20_000);
 
   test("a required proxy that is missing or unusable leaves the server offline, never direct", async () => {
