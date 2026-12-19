@@ -342,9 +342,18 @@ export class LlmRegistry implements LlmClient {
   onFallback: ((e: FallbackEvent) => void) | null = null;
   /** Set at startup: the operator's switch of each provider's own web search (DU-36); absent: `auto` everywhere. */
   nativeSearchPolicy: ((providerId: string) => NativeSearchPolicy) | null = null;
+  private readonly filesUnsupportedUntil = new Map<string, number>();
   filesEndpointSupported?: (providerId: string) => boolean | undefined;
   onFilesUnsupported?: (providerId: string) => void;
   strictLocalOnly = false;
+
+  private rememberFilesUnsupported(providerId: string): void {
+    const cache = this.filesUnsupportedUntil;
+    cache.delete(providerId);
+    cache.set(providerId, this.now() + 30 * 60_000);
+    if (cache.size > 200) cache.delete(cache.keys().next().value!);
+    this.onFilesUnsupported?.(providerId);
+  }
 
   private videoReadMode() {
     try {
@@ -853,6 +862,10 @@ export class LlmRegistry implements LlmClient {
       const timeout = idle?.signal ?? AbortSignal.timeout(target.timeoutMs);
       const signal = params.abortSignal ? AbortSignal.any([timeout, params.abortSignal]) : timeout;
       try {
+        // Recheck on each attempt, including key rotation and a retry without streaming.
+        if (request.onFilesUnsupported && (this.filesUnsupportedUntil.get(target.provider.id) ?? 0) > this.now()) {
+          request = { ...request, filesEndpointSupported: false };
+        }
         return idle ? await adapter.stream({ ...request, signal, onActivity: idle.touch }, emit) : await adapter.generate({ ...request, signal });
       } catch (err) {
         if (timeout.aborted) timedOut = true;
@@ -925,7 +938,7 @@ export class LlmRegistry implements LlmClient {
           openaiVideoReadMode: this.videoReadMode(),
           strictLocalOnly: this.strictLocalOnly,
           filesEndpointSupported: this.filesEndpointSupported?.(target.provider.id),
-          onFilesUnsupported: () => this.onFilesUnsupported?.(target.provider.id),
+          onFilesUnsupported: () => this.rememberFilesUnsupported(target.provider.id),
           warn: (message: string) => this.log.warn(message, { provider: target.provider.id }),
         } : {}),
         sessionKey: params.sessionKey,
@@ -1002,11 +1015,13 @@ export class LlmRegistry implements LlmClient {
         this.rememberStreamRefusal(providerTarget);
         this.log.info("model does not stream; its answers come in one piece from now on", { provider: target.provider.id, model: target.modelId, status: err.status });
       }
-      if (hasToolImages) {
+      if (hasToolImages || hasAv) {
         for (const message of params.messages) {
-          if (message.role !== "user" || !message.toolImages || typeof message.content === "string") continue;
+          if (message.role !== "user" || typeof message.content === "string") continue;
           for (const part of message.content) {
-            if (part.type === "image" && part.base64) result.text = result.text.replaceAll(part.base64, "[image data]");
+            if ((part.type === "audio" || part.type === "video" || (message.toolImages && part.type === "image")) && part.base64) {
+              result.text = result.text.replaceAll(part.base64, `[${part.type} data]`);
+            }
           }
         }
       }

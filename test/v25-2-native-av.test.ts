@@ -34,6 +34,10 @@ test("audio and video signatures, declared types and actual byte limits", () => 
   expect(videoMime(ogg)).toBeUndefined();
   expect(matchesMediaType("audio/wav", "audio/ogg")).toBeFalse();
   expect(matchesMediaType("audio/ogg; codecs=opus", "audio/ogg")).toBeTrue();
+  for (const [alias, mime] of [["audio/opus", "audio/ogg"], ["audio/oga", "audio/ogg"], ["audio/wave", "audio/wav"],
+    ["audio/x-wav", "audio/wav"], ["audio/mp3", "audio/mpeg"], ["audio/x-m4a", "audio/mp4"], ["application/octet-stream", "audio/ogg"]] as const) {
+    expect(matchesMediaType(alias, mime)).toBeTrue();
+  }
   const big = Buffer.alloc(MAX_VIDEO_BYTES + 1);
   big.set(ogg);
   expect(audioMime(big.subarray(0, MAX_AUDIO_BYTES))).toBe("audio/ogg");
@@ -43,7 +47,7 @@ test("audio and video signatures, declared types and actual byte limits", () => 
   expect(videoMime(big)).toBeUndefined();
 });
 
-function fixture(options: { files?: number; deletion?: number; responses?: number; failGemini?: boolean } = {}) {
+function fixture(options: { files?: number; deletion?: number; responses?: number; failGemini?: boolean; reply?: string } = {}) {
   const paths: string[] = [];
   const bodies: Record<string, any>[] = [];
   const uploads: FormData[] = [];
@@ -64,7 +68,7 @@ function fixture(options: { files?: number; deletion?: number; responses?: numbe
     bodies.push(await req.json() as Record<string, any>);
     if (path.includes(":generateContent")) return Response.json({ candidates: [{ content: { parts: blocks } }] }, { status: options.failGemini ? 500 : 200 });
     if (path.endsWith("/chat/completions")) return Response.json({ choices: [{ message: { content: "ok" } }] });
-    return Response.json({ output: [{ type: "message", content: [{ type: "output_text", text: "ok" }] }] }, { status: options.responses ?? 200 });
+    return Response.json({ output: [{ type: "message", content: [{ type: "output_text", text: options.reply ?? "ok" }] }] }, { status: options.responses ?? 200 });
   } });
   cleanup.push(() => server.stop(true));
   const req: AdapterRequest = {
@@ -101,6 +105,7 @@ for (const status of [200, 400]) test(`auto uploads once and deletes after Respo
   else expect((await answer).text).toBe("ok");
   expect(paths).toEqual(["POST /v1/files", "POST /v1/responses", "DELETE /v1/files/file-test"]);
   expect(uploads[0]!.get("purpose")).toBe("user_data");
+  expect(uploads[0]!.has("expires_after[anchor]")).toBeFalse();
   expect(await (uploads[0]!.get("file") as File).text()).toBe(mp4.toString());
   expect(bodies[0]!.input[0].content).toEqual([
     { type: "input_audio", input_audio: { data: audio.base64, format: "ogg" } },
@@ -129,6 +134,42 @@ test("the official endpoint uses video references and audio data URLs without cl
     { type: "input_audio", audio_url: `data:audio/ogg;base64,${audio.base64}` },
     { type: "input_video_reference", execution: "server", file_id: "file-test" },
   ]);
+});
+
+test("an abort while Files returns the id waits for cleanup and skips generation", async () => {
+  const { req } = fixture();
+  req.target.provider.baseUrl = "https://api.openai.com/v1";
+  const controller = new AbortController();
+  const reason = new Error("turn cancelled");
+  req.signal = controller.signal;
+  const original = globalThis.fetch;
+  cleanup.push(() => { globalThis.fetch = original; });
+  const events: string[] = [];
+  let form: FormData | undefined;
+  globalThis.fetch = (async (url, init) => {
+    events.push(`${init?.method} ${new URL(String(url)).pathname}`);
+    if (init?.method === "DELETE") {
+      init.signal?.throwIfAborted();
+      await Promise.resolve();
+      events.push("deleted");
+      return Response.json({ deleted: true });
+    }
+    form = init?.body as FormData;
+    const response = Response.json({ id: "file-abort" });
+    const read = response.json.bind(response);
+    response.json = async () => {
+      controller.abort(reason);
+      init?.signal?.throwIfAborted();
+      return read();
+    };
+    return response;
+  }) as typeof fetch;
+  expect(await openAiResponsesAdapter.generate(req).catch(err => err)).toBe(reason);
+  expect(events).toEqual(["POST /v1/files", "DELETE /v1/files/file-abort", "deleted"]);
+  expect(form?.get("expires_after[anchor]")).toBe("created_at");
+  expect(form?.get("expires_after[seconds]")).toBe("3600");
+  expect(await openAiResponsesAdapter.generate(req).catch(err => err)).toBe(reason);
+  expect(events).toHaveLength(3);
 });
 
 test("cancelling a response still deletes with an independent signal", async () => {
@@ -249,49 +290,118 @@ test("saved off mode and provider Files hook are honored on the live registry", 
   expect(paths.filter(p => p.endsWith("/files"))).toHaveLength(1);
 });
 
-test("an authorized media-only turn validates references from the trigger and reply, then drops them", async () => {
+test("Files refusal cools down locally, retries after expiry and scrubs media echoed in text", async () => {
+  const { req, paths } = fixture({ files: 404, reply: `${audio.base64} ${video.base64} ${audio.base64}` });
+  const repos = freshRepos();
+  cleanup.push(() => repos.db.close());
+  repos.providers.upsert(req.target.provider);
+  let now = Date.now();
+  const registry = new LlmRegistry(repos, silentLog, () => now);
+  const run = () => registry.generateWith(req.target, { purpose: "chat", sessionKey: req.sessionKey, messages: req.messages });
+  const first = await run();
+  await run();
+  expect(paths.filter(path => path.endsWith("/files"))).toHaveLength(1);
+  expect(first.text).toBe("[audio data] [video data] [audio data]");
+  now += 30 * 60_000;
+  await run();
+  expect(paths.filter(path => path.endsWith("/files"))).toHaveLength(2);
+});
+
+function inboundFixture(native: boolean, imageTool = false) {
   const repos = freshRepos();
   cleanup.push(() => repos.db.close());
   const { port, channels } = makePort(repos);
   const admins = new AdminCache(channels, silentLog);
   const auth = new AuthService(repos.acl, admins, new OwnerDirectory(repos.owners));
   const llm = Object.assign(new FakeLlm(() => ({ text: "ok" })), {
-    answersWithVision: () => true, answersWithAudio: () => true, answersWithVideo: () => true,
+    answersWithVision: () => native, answersWithAudio: () => native, answersWithVideo: () => native,
   });
   const executor = createToolExecutor(silentLog);
   const visible = executor.visibleSpecs.bind(executor);
   let turn: ToolContext["turn"];
   executor.visibleSpecs = ctx => { turn = ctx.turn; return visible(ctx); };
   const tasks = new TaskTracker();
+  const transcribed: (string | undefined)[] = [];
   const pipeline = new InboundPipeline({
     timeZone: "Asia/Shanghai", repos, port, llm, auth, admins, executor,
-    services: makeServices(repos, port, { admins, channels, tools: executor }),
+    services: makeServices(repos, port, { admins, channels, tools: executor, multimodal: {
+      configured: slot => slot === "stt" || (slot === "image" && imageTool),
+      transcribe: async (_, opts) => {
+        transcribed.push(opts.mime);
+        return { text: "heard", latencyMs: 1 };
+      },
+      synthesize: async () => { throw new Error("unexpected speech request"); },
+      generateImage: async () => { throw new Error("unexpected image request"); },
+    } }),
     verification: { startMemberVerification: async () => {}, startJoinRequestVerification: async () => {}, cancelOnLeave: async () => {}, handleAnswer: async () => {} },
     tasks, shutdown: new AbortController().signal, log: silentLog, compactor: null,
   });
+  return { llm, tasks, pipeline, transcribed, get turn() { return turn; } };
+}
+
+test("a text-only model skips video and only downloads images for an enabled image tool", async () => {
+  for (const imageTool of [false, true]) {
+    const f = inboundFixture(false, imageTool);
+    let images = 0;
+    let videos = 0;
+    await f.pipeline.handle({ type: "message", message: inbound({
+      text: "describe", kind: "media",
+      images: [{ mime: "image/gif", load: async () => { images++; return Buffer.from("GIF89a"); } }],
+      attachments: [{ kind: "video", mime: "video/mp4", load: async () => { videos++; return mp4; } }],
+    }) });
+    expect(await f.tasks.idle(5000)).toBeTrue();
+    expect(videos).toBe(0);
+    expect(images).toBe(imageTool ? 1 : 0);
+    expect(f.turn?.images?.length ?? 0).toBe(images);
+    expect(JSON.stringify(f.llm.calls[0]?.messages)).toContain("video cannot be read directly");
+  }
+});
+
+test("Opus and WAVE aliases reach native audio and STT with the detected MIME", async () => {
+  for (const native of [true, false]) {
+    const f = inboundFixture(native);
+    await f.pipeline.handle({ type: "message", message: inbound({ text: "", kind: "media", attachments: [
+      { kind: "voice", mime: "audio/opus", load: async () => ogg },
+      { kind: "audio", mime: "audio/wave", load: async () => Buffer.from("RIFF1234WAVE") },
+    ] }) });
+    expect(await f.tasks.idle(5000)).toBeTrue();
+    const types: LlmAudioPart["mimeType"][] = ["audio/ogg", "audio/wav"];
+    expect(f.turn?.audio?.map(p => p.mimeType)).toEqual(types);
+    expect(f.transcribed).toEqual(native ? [] : types);
+    const content = f.llm.calls[0]?.messages.at(-1)?.content;
+    if (native) expect(Array.isArray(content) && content.filter(p => p.type === "audio").map(p => p.mimeType)).toEqual(types);
+    else expect(content).toContain("[voice transcript]: heard");
+  }
+});
+
+test("an authorized media-only turn validates references from the trigger and reply, then drops them", async () => {
+  const f = inboundFixture(true);
+  const { pipeline, tasks, llm } = f;
   let extra = 0;
+  let imageLoads = 0;
   const voice = { kind: "voice" as const, mime: "audio/ogg", load: async () => ogg };
   const clip = { kind: "video" as const, mime: "video/mp4", load: async () => mp4 };
   await pipeline.handle({ type: "message", message: inbound({
     text: "", kind: "media", attachments: [voice, { ...voice, mime: "audio/wav" },
       { ...voice, size: MAX_AUDIO_BYTES + 1, load: async () => { extra++; return ogg; } }],
-    replyTo: { messageId: "100", images: [{ mime: "image/gif", load: async () => Buffer.from("GIF89a") }],
+    replyTo: { messageId: "100", images: [{ mime: "image/gif", load: async () => { imageLoads++; return Buffer.from("GIF89a"); } }],
       attachments: [clip, { ...clip, load: async () => { extra++; return mp4; } }] },
   }) });
   expect(await tasks.idle(5000)).toBeTrue();
   expect(extra).toBe(0);
-  expect(turn?.images).toHaveLength(1);
-  expect(turn?.audio).toHaveLength(1);
-  expect(turn?.video).toHaveLength(1);
-  expect({ ...turn }.video).toBeUndefined();
+  expect(imageLoads).toBe(1);
+  expect(f.turn?.images).toHaveLength(1);
+  expect(f.turn?.audio).toHaveLength(1);
+  expect(f.turn?.video).toHaveLength(1);
+  expect({ ...f.turn }.video).toBeUndefined();
   const first = JSON.stringify(llm.calls[0]?.messages);
   expect(first).toContain(audio.base64);
   expect(first).toContain(video.base64!);
   expect(first).toContain("mislabelled audio");
   await pipeline.handle({ type: "message", message: inbound({ text: "again" }) });
   expect(await tasks.idle(5000)).toBeTrue();
-  expect(turn?.images).toBeUndefined();
-  expect(turn?.audio).toBeUndefined();
-  expect(turn?.video).toBeUndefined();
+  expect(f.turn?.images).toBeUndefined();
+  expect(f.turn?.audio).toBeUndefined();
+  expect(f.turn?.video).toBeUndefined();
   expect(JSON.stringify(llm.calls.at(-1)?.messages)).not.toContain(video.base64!);
 });

@@ -46,6 +46,7 @@ export function videoMime(bytes: Uint8Array): LlmVideoMime | undefined {
 }
 
 const aliases: Record<string, string> = {
+  "audio/opus": "audio/ogg", "audio/oga": "audio/ogg", "audio/wave": "audio/wav",
   "audio/mp3": "audio/mpeg", "audio/x-wav": "audio/wav", "audio/x-m4a": "audio/mp4",
   "audio/m4a": "audio/mp4", "audio/x-flac": "audio/flac", "application/ogg": "audio/ogg",
   "video/mov": "video/quicktime", "video/mkv": "video/x-matroska",
