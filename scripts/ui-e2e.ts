@@ -1028,14 +1028,21 @@ async function verifyViewport(page: Page, width: number, height: number, browser
     resources: false, proxyMode: "inherit", timeoutMs: 20_000, status: "connected", lastSyncAt: Date.now() - 60_000, lastError: null,
     tools: [] as Array<ReturnType<typeof mcpTool>>, ...over,
   });
+  // The network of a confined server as `StdioTransport.network` reports it: `proxy:<port>` (the loopback forwarder's
+  // port, which the console never shows), `direct` or `offline`; the last server reports a value no console knows.
   const mcpServers = [
     mcpServer("files", "浏览器验证文件服务", {
-      confinement: { confined: true, network: "proxy" },
+      confinement: { confined: true, network: "proxy:41234" },
       tools: [mcpTool("files", "read_file", { readOnly: true }), mcpTool("files", "write_file"), mcpTool("files", "delete_file", { destructive: true, destructiveAllowed: false })],
     }),
     mcpServer("notes", "浏览器验证笔记服务", { confinement: { confined: false, network: null }, tools: [mcpTool("notes", "append_note")] }),
+    mcpServer("fetch", "浏览器验证直连服务", { confinement: { confined: true, network: "direct" } }),
+    mcpServer("local", "浏览器验证离线服务", { confinement: { confined: true, network: "offline" } }),
+    mcpServer("odd", "浏览器验证未知联网服务", { confinement: { confined: true, network: "tunnel:59999" } }),
   ];
   const askPatches: unknown[] = [];
+  /** While set, the save of an ask list is not answered: the moment in which a second click used to undo the first. */
+  let askGate: Promise<void> | null = null;
   const mcpMatches = (url: URL) => /^\/api\/mcp\/servers(?:\/[a-z-]+)?$/.test(url.pathname);
   const mcpHandler = async (route: Route) => {
     const request = route.request();
@@ -1052,6 +1059,7 @@ async function verifyViewport(page: Page, width: number, height: number, browser
       tool.writeAllowed = tool.askRequired || server.allowedWriteTools.includes(tool.remoteName);
       tool.registered = tool.writeAllowed && tool.destructiveAllowed;
     }
+    if (askGate) await askGate;
     return route.fulfill({ json: { server } });
   };
   await page.route(mcpMatches, mcpHandler);
@@ -1059,9 +1067,20 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await tab(zh["ext.tabs"], zh["ext.tab.mcp"]);
   const filesCard = main.locator(".mcp-card").filter({ hasText: "浏览器验证文件服务" });
   const notesCard = main.locator(".mcp-card").filter({ hasText: "浏览器验证笔记服务" });
-  // A confined process says so and how it reaches the network; an unconfined one is marked and keeps the general remark.
-  await filesCard.getByText(zh["mcp.confinedNet"].replace("{network}", zh["mcp.net.proxy"]), { exact: true }).waitFor();
-  assert.equal(await filesCard.getByText(zh["mcp.ownNetwork"], { exact: true }).count(), 0, "A confined server's network is routed: no 'own network' remark");
+  const routeCards = ([["浏览器验证文件服务", "mcp.net.proxy"], ["浏览器验证直连服务", "mcp.net.direct"], ["浏览器验证离线服务", "mcp.net.offline"], ["浏览器验证未知联网服务", "mcp.net.other"]] as const)
+    .map(([name, key]) => ({ card: main.locator(".mcp-card").filter({ hasText: name }), key }));
+  // A confined process says so and how it reaches the network, in the console's own words: the forwarder's port and a
+  // value the console does not know appear nowhere, not in a tooltip either.
+  async function confinedRoutes(words: Record<string, string>) {
+    for (const { card, key } of routeCards) {
+      await card.getByText(words["mcp.confinedNet"]!.replace("{network}", words[key]!), { exact: true }).waitFor();
+      assert.equal(await card.getByText(words["mcp.ownNetwork"]!, { exact: true }).count(), 0, "A confined server's network is routed: no 'own network' remark");
+    }
+    const shown = await main.innerHTML();
+    for (const raw of ["41234", "proxy:", "59999", "tunnel"]) assert.equal(shown.includes(raw), false, "The network a server reports is never shown as it came: " + raw);
+  }
+  await confinedRoutes(zh);
+  // An unconfined one is marked and keeps the general remark.
   await notesCard.getByText(zh["mcp.unconfined"], { exact: true }).waitFor();
   await notesCard.getByText(zh["mcp.ownNetwork"], { exact: true }).waitFor();
   assert.ok((await notesCard.locator(".badge.warn").filter({ hasText: zh["mcp.unconfined"] }).count()) === 1, "An unconfined server is marked in the warning tone");
@@ -1101,7 +1120,7 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await setLanguage("en");
   await writeRow.getByText(en["mcp.tool.askBadge"], { exact: true }).waitFor();
   await writeRow.getByRole("switch", { name: en["mcp.tool.ask"] + " mcp_files_write_file", exact: true }).waitFor();
-  await filesCard.getByText(en["mcp.confinedNet"].replace("{network}", en["mcp.net.proxy"]), { exact: true }).waitFor();
+  await confinedRoutes(en);
   await notesCard.getByText(en["mcp.unconfined"], { exact: true }).waitFor();
   await writeRow.scrollIntoViewIfNeeded();
   await check("Extensions / MCP tool that asks before running (en)");
@@ -1114,6 +1133,38 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   assert.deepEqual(askPatches[1], { askTools: [] });
   await writeRow.getByText(zh["mcp.tool.askBadge"], { exact: true }).waitFor({ state: "detached" });
   assert.equal(await allowWrite.isDisabled(), false);
+  await closeToasts();
+
+  // The ask list is saved whole, from the list on screen. While one save is on its way, no switch of that server takes
+  // a click: a second save would be built from the list the first has not updated yet and undo it.
+  const askSwitch = (tool: string, disabled: boolean) => filesCard.getByRole("switch", { name: zh["mcp.tool.ask"] + " mcp_files_" + tool, exact: true, disabled });
+  const filesPatch = (request: { url(): string; method(): string }) => new URL(request.url()).pathname === "/api/mcp/servers/files" && request.method() === "PATCH";
+  let releaseAsk = () => {};
+  askGate = new Promise<void>((resolve) => { releaseAsk = resolve; });
+  const heldSave = page.waitForResponse((response) => filesPatch(response.request()));
+  await Promise.all([page.waitForRequest(filesPatch), askWrite.click()]);
+  for (const tool of ["read_file", "write_file", "delete_file"]) await askSwitch(tool, true).waitFor();
+  for (const name of [zh["mcp.tool.read.allow"] + " mcp_files_read_file", zh["mcp.tool.on"] + " mcp_files_delete_file", zh["inst.disableLabel"].replace("{name}", "浏览器验证文件服务")]) {
+    assert.equal(await filesCard.getByRole("switch", { name, exact: true }).isDisabled(), true, "Nothing else of the server is changed while its ask list is saved: " + name);
+  }
+  assert.equal(await notesCard.getByRole("switch", { name: zh["inst.disableLabel"].replace("{name}", "浏览器验证笔记服务"), exact: true }).isDisabled(), false, "Another server is not held up");
+  await check("Extensions / MCP ask list being saved");
+  // Even a click that reaches the held switch sends nothing.
+  await askSwitch("read_file", true).click({ force: true });
+  assert.equal(askPatches.length, 3, "One save of the ask list at a time");
+  assert.deepEqual(askPatches[2], { askTools: ["write_file"] });
+  releaseAsk();
+  askGate = null;
+  assert.equal((await heldSave).status(), 200);
+  for (const tool of ["read_file", "write_file", "delete_file"]) await askSwitch(tool, false).waitFor();
+  assert.equal(askPatches.length, 3, "The held click was not queued either");
+  // The next change starts from the list the first one saved, so both stand.
+  await Promise.all([page.waitForResponse((response) => filesPatch(response.request())), askSwitch("read_file", false).click()]);
+  assert.deepEqual(askPatches[3], { askTools: ["write_file", "read_file"] }, "A second change keeps the first");
+  for (const tool of ["read_file", "write_file"]) {
+    await filesCard.locator(".setting.nested").filter({ hasText: "mcp_files_" + tool }).getByText(zh["mcp.tool.askBadge"], { exact: true }).waitFor();
+  }
+  await filesCard.locator(".mcp-toggle").getByText(new RegExp(zh["mcp.toolsAsk"].replace("{n}", "2") + "$")).waitFor();
   await closeToasts();
   await page.unroute(mcpMatches, mcpHandler);
 
