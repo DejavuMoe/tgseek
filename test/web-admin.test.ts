@@ -1186,7 +1186,7 @@ describe("web admin management API", () => {
       sandboxEnabled: false, sandboxTimeoutSec: 120, sandboxMaxOutputBytes: 65536,
       sandboxMode: "off", sandboxMountEnabled: false, sandboxCodeTimeoutSec: 20,
       sandboxCodeMaxOutputBytes: 32768, sandboxCodeAllowNetwork: false, sandboxCodeAllowedHosts: [], sandboxEnv: {},
-      sandboxToolboxMaxGiB: 10, sandboxMaxProcs: 512, sandboxMaxCpuSec: 1200, sandboxMaxMemMiB: 2048,
+      sandboxToolboxMaxGiB: 10, sandboxTmpRetentionDays: 7, sandboxMaxProcs: 512, sandboxMaxCpuSec: 1200, sandboxMaxMemMiB: 2048,
       sandboxCodeMaxProcs: 64, sandboxCodeMaxCpuSec: 60, sandboxCodeMaxMemMiB: 512, sandboxCodeDiskMiB: 50, sandboxCodeExecPerMin: 12,
       learningMode: "auto", autoExtractEnabled: true, reflectionEnabled: true,
       factLearningMode: "auto", lessonLearningMode: "auto", preferenceLearningMode: "confirm",
@@ -1235,7 +1235,7 @@ describe("web admin management API", () => {
     expect(maskProxyPassword(null)).toBeNull();
   });
 
-  test("the sandbox file view is read-only, redacted and stays inside the sandbox", async () => {
+  test("the sandbox file view is redacted and stays inside the sandbox", async () => {
     const { deps, repos } = fixture();
     const dataDir = mkdtempSync(join(tmpdir(), "tgseek-sbx-files-"));
     try {
@@ -1246,7 +1246,7 @@ describe("web admin management API", () => {
       const browser = client(serve(deps).base);
       expect((await browser.call("sandbox/files")).status).toBe(401);
       await browser.login();
-      expect(await (await browser.call("sandbox/files")).json()).toEqual({ path: ".", entries: [], truncated: false });
+      expect(await (await browser.call("sandbox/files")).json()).toMatchObject({ path: ".", entries: [], truncated: false, summary: { tmpState: "missing", totalListed: 0 } });
 
       const secret = "sbx-view-secret-9931";
       registerSecret(secret);
@@ -1277,7 +1277,7 @@ describe("web admin management API", () => {
         expect([bad, res.status >= 400 && res.status < 500]).toEqual([bad, true]);
         expect(await res.text()).not.toContain("private");
       }
-      // Reading is all there is.
+      // Preview is GET only and deletion requires the explicit batch route.
       expect((await browser.call("sandbox/files?path=out", "DELETE")).status).toBeGreaterThanOrEqual(400);
       expect((await browser.call("sandbox/files/preview?path=out/report.txt", "POST", {})).status).toBeGreaterThanOrEqual(400);
       expect(readFileSync(join(root, "out", "report.txt"), "utf8")).toBe(`total ${secret}`);

@@ -75,6 +75,7 @@ import {
   type GrantableCapability,
   type RoleSubject,
 } from "../scope";
+import { FileOperationError } from "../sandbox/files";
 import { SANDBOX_VIEW_AREAS, SandboxError, type SandboxRunner } from "../sandbox/runner";
 import { ToolboxError } from "../sandbox/toolbox";
 import { MAX_SNAPSHOT_NOTE, MAX_SNAPSHOTS, SnapshotError } from "../sandbox/snapshots";
@@ -209,7 +210,7 @@ export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "kbIndex" | "kbI
     cancel(approvalId: string, by?: string): Promise<boolean>;
   };
   /** Owner sandbox workspace (`<DATA_DIR>/sandbox`) and what the kernel enforces for it. */
-  sandbox?: Pick<SandboxRunner, "resetWorkspace"> & Partial<Pick<SandboxRunner, "environment" | "currentEnvironment" | "tools" | "snapshots" | "browse" | "peek" | "fetchFile">>;
+  sandbox?: Pick<SandboxRunner, "resetWorkspace"> & Partial<Pick<SandboxRunner, "environment" | "currentEnvironment" | "tools" | "snapshots" | "files" | "browse" | "peek" | "fetchFile">>;
 }
 
 /** Preview through the normal collector without delivering or advancing the stored baseline. */
@@ -381,6 +382,8 @@ function checkedLimits(deps: Pick<WebAdminDeps, "tools">, granted: readonly Gran
 }
 const presets = { viewer: ["chat"], moderator: ["chat", "mod"], automation: ["chat", "task"], admin: ["chat", "mod", "task", "acl"] } as const;
 const jsonObject = z.record(z.string(), z.unknown());
+const ownerArea = { area: z.literal("owner") };
+const fileBatch = { ...ownerArea, paths: z.array(z.string().min(1).max(1024)).min(1).max(100) };
 const sandboxFileQuery = z.object({ area: z.enum(SANDBOX_VIEW_AREAS).default("owner"), path: z.string().max(1024).default("") });
 const enabledPatch = z.object({ enabled: z.boolean(), confirmSelfDisable: z.boolean().optional() });
 const memoryPatch = z.object({
@@ -1560,7 +1563,38 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     throw new ApiError(404, msg("api.common.pageNotFound"));
   }
 
-  // The read-only file view (SB-9): directories, a redacted text preview and a download. Nothing here writes.
+  if (resource === "sandbox" && id === "files" && method === "POST") {
+    const files = available(deps.sandbox?.files);
+    try {
+      switch (action) {
+        case "delete": return json(files.delete(await read(req, z.strictObject({
+          ...fileBatch, expectedEtags: z.record(z.string(), z.string()).optional(), allowNonEmptyDirs: z.boolean().optional(),
+        }))));
+        case "move": return json(files.move(await read(req, z.strictObject({
+          ...fileBatch, destination: z.enum(["temp", "persistent"]),
+        }))));
+        case "clean-temp": return json(files.clean(await read(req, z.strictObject({
+          ...ownerArea, mode: z.enum(["expired", "all"]), dryRun: z.boolean().optional(),
+        }))));
+        case "adopt-tmp":
+          await read(req, z.strictObject(ownerArea));
+          return json(files.adopt());
+        default: throw new ApiError(404, msg("api.common.pageNotFound"));
+      }
+    } catch (err) {
+      if (err instanceof ApiError) throw err;
+      if (err instanceof FileOperationError) {
+        switch (err.code) {
+          case "busy": throw new ApiError(409, msg("api.sandbox.fileBusy"), "SANDBOX_BUSY");
+          case "conflict": throw new ApiError(409, msg("api.sandbox.fileConflict"), "SANDBOX_FILE_CONFLICT");
+          case "invalid": throw new ApiError(400, msg("api.common.invalidInput"), "INVALID_INPUT");
+          case "audit": throw new ApiError(500, msg("api.sandbox.auditFailed"), "SANDBOX_AUDIT_FAILED");
+        }
+      }
+      throw new ApiError(500, msg("api.sandbox.fileFailed"), "SANDBOX_FILE_FAILED");
+    }
+  }
+
   if (resource === "sandbox" && id === "files" && method === "GET") {
     const sandbox = available(deps.sandbox);
     const q = sandboxFileQuery.parse(Object.fromEntries(query));

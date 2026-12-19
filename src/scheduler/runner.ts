@@ -39,6 +39,7 @@ export interface RunnerDeps {
   learning?: { nightly(now?: number): void };
   /** Removes the logs of sandbox jobs whose record is gone. */
   sandboxJobs?: { pruneLogs(now?: number): number };
+  pruneTemporary?: (now: number) => Promise<{ deletedFiles: number; freedBytes: number } | null>;
   /** Removes the bot's welcomes and notices whose time came (group rules, DU-92). */
   groupRules?: { sweepDeletions(): Promise<number> };
 }
@@ -55,6 +56,16 @@ export class Runner {
 
   constructor(private readonly deps: RunnerDeps) {
     this.consolidation = deps.consolidation ?? new ConsolidationCoordinator(deps.repos, { llm: deps.memoryLlm, log: deps.log });
+  }
+
+  private async pruneTemporary(now: number) {
+    const { log, pruneTemporary } = this.deps;
+    try {
+      const result = await pruneTemporary?.(now);
+      if (result) log.info("temporary sandbox files removed", { deletedFiles: result.deletedFiles, freedBytes: result.freedBytes });
+    } catch {
+      log.warn("removing temporary sandbox files failed");
+    }
   }
 
   start(): void {
@@ -130,6 +141,7 @@ export class Runner {
       } catch (err) {
         log.warn("removing old sandbox job logs failed", { err });
       }
+      if (this.deps.pruneTemporary) void this.pruneTemporary(now);
       repos.pairingCodes.purgeExpired(now);
       repos.db.run("PRAGMA optimize;");
       repos.db.run("PRAGMA wal_checkpoint(PASSIVE);");
