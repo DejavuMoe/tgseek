@@ -40,15 +40,91 @@ export class JobRunFailure extends LocalizedError {
 }
 
 // i18n-exempt-begin: the protocol marker the job prompt asks for
+const FAIL_LABEL_PREFIX =
+  "(?:[*_]{0,3}(?:result|status|output|outcome|error|结果|状态|输出|结论|错误)[*_]{0,3}\\s*[:：]\\s*)?";
+const FAIL_LINE_RE = new RegExp(
+  `^\\s*(?<outerQuote>["'])?${FAIL_LABEL_PREFIX}(?<innerQuote>["'])?[*_]{0,3}\\[(?:fail|failed|failure|失败)\\](?!\\()[*_]{0,3}`,
+  "i",
+);
+const SHORT_HEADER_MAX_CHARS = 24;
+const STATUS_TAG_LINE_RE =
+  /^\s*(?:[-*•]\s+)?[*_]{0,3}\[(?:pass|passed|ok|success|warn|warning|info|skip|skipped|fail|failed|failure|error|err|成功|通过|警告|提示|跳过|失败|错误)\](?!\()/i;
+
+function isShortHeaderLabel(line: string): boolean {
+  const trimmed = line.trim();
+  if (!trimmed || /^[>`~-]|^\*\s/.test(trimmed)) return false;
+  const plain = trimmed.replace(/[*_]/g, "").trim();
+  return [...plain].length <= SHORT_HEADER_MAX_CHARS && /[:：]$/.test(plain) && /[^\s:：]/.test(plain.slice(0, -1));
+}
+
+function hasSubsequentStatusTag(lines: readonly string[], startIndex: number): boolean {
+  let fence: { char: string; len: number } | null = null;
+  for (let i = startIndex; i < lines.length; i++) {
+    const line = lines[i]!;
+    const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (fenceMatch) {
+      const marker = fenceMatch[1]!;
+      if (!fence) fence = { char: marker[0]!, len: marker.length };
+      else if (marker[0] === fence.char && marker.length >= fence.len && /^\s*$/.test(line.slice(fenceMatch[0].length))) {
+        fence = null;
+      }
+      continue;
+    }
+    if (fence) continue;
+    if (STATUS_TAG_LINE_RE.test(line)) return true;
+  }
+  return false;
+}
+
+function extractFailReason(lines: readonly string[], lineIndex: number): string | null {
+  const line = lines[lineIndex]!;
+  const match = FAIL_LINE_RE.exec(line);
+  if (!match) return null;
+  const openQuote = match.groups?.innerQuote ?? match.groups?.outerQuote ?? null;
+  let tail = line.slice(match[0].length);
+  let quoteClosed = false;
+  if (openQuote && tail.startsWith(openQuote)) {
+    tail = tail.slice(1).replace(/^[*_]{0,3}/, "");
+    quoteClosed = true;
+  }
+  const first = tail.replace(/^[\s:：.\-—]+/, "").trim();
+  const rest = lines.slice(lineIndex + 1).join("\n").trim();
+  let combined = [first, rest].filter(Boolean).join("\n").trim();
+  if (openQuote && !quoteClosed && combined.endsWith(openQuote)) {
+    combined = combined.slice(0, -1).trim();
+  }
+  return combined;
+}
+
 /**
- * `[FAIL] reason`: the model says the run could not do what the instruction asks. A model's word that it failed is
- * enough to stop a result from being posted; its word that it succeeded is never taken as proof. Returns the reason
- * (possibly empty), or null when the reply is not a failure report.
+ * `[FAIL] reason` (or `[FAILED]`, `[FAILURE]`, `[失败]`): the model says the run could not do what the instruction
+ * asks. Matches only on (a) the first non-blank line (allowing optional leading emphasis/quotes `*`, `_`, `"`, `'`
+ * or a short label prefix such as `结果：` / `Result:`) or (b) the second non-blank line when the first non-blank line
+ * is a short header label (`<= 24` chars ending in `:` or `：`) and no subsequent line looks like a multi-item status
+ * list (`[PASS]`, `[OK]`, `[WARN]`, `[INFO]`, `[SKIP]`, `[FAIL]`, `[成功]`, `[通过]`, etc.). Ignores backtick-quoted
+ * inline code, code fences, blockquotes, bullets, markdown links, and mid-sentence prose. A model's word that it
+ * failed is enough to stop a result from being posted; its word that it succeeded is never taken as proof. Returns the
+ * reason (possibly empty), or null when the reply is not a failure report.
  */
 export function parseFailMarker(text: string): string | null {
-  const match = /^[\s`*_"']*\[(?:fail|failed|failure)\][\s`*_"':：.\-—]*/i.exec(text);
-  if (!match) return null;
-  return text.slice(match[0].length).trim();
+  const lines = text.split(/\r?\n/);
+  const firstIdx = lines.findIndex((line) => line.trim().length > 0);
+  if (firstIdx < 0) return null;
+
+  const firstReason = extractFailReason(lines, firstIdx);
+  if (firstReason !== null) return firstReason;
+
+  if (!isShortHeaderLabel(lines[firstIdx]!)) return null;
+  let secondIdx = -1;
+  for (let i = firstIdx + 1; i < lines.length; i++) {
+    if (lines[i]!.trim().length > 0) {
+      secondIdx = i;
+      break;
+    }
+  }
+  if (secondIdx < 0) return null;
+  if (hasSubsequentStatusTag(lines, secondIdx + 1)) return null;
+  return extractFailReason(lines, secondIdx);
 }
 // i18n-exempt-end
 

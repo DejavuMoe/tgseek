@@ -15,6 +15,16 @@ import { defineTool, ToolError, type ToolContext } from "./types";
 
 const MAX_LISTED = 50;
 const MAX_FOLLOWUP_MINUTES = 43_200;
+const SELF_TOOL_MENTION = /\bself_(?:delete|mute|unmute|ban|kick)\b/i;
+
+function assertNoSelfServiceInGoal(ctx: ToolContext, title: string, detail: string): void {
+  if (ctx.caller.isOwner || ctx.caller.caps.has("mod") || (ctx.caller.tools?.mod?.size ?? 0) > 0) return;
+  if (SELF_TOOL_MENTION.test(`${title} ${detail}`)) {
+    throw new ToolError(
+      "Self-service tools (self_delete, self_mute, self_kick, etc.) cannot run in scheduled follow-ups or goals. Perform the action in the current turn instead, or ask a moderator.",
+    );
+  }
+}
 
 function engine(ctx: ToolContext): GoalEngine {
   const goals = ctx.services.goals;
@@ -90,7 +100,8 @@ const goalManage = defineTool({
   description:
     "Manage long-running goals: a goal wakes you automatically on its heartbeat interval or on a keyword / member-join event, so you keep working on it with your progress notes until it is done. "
     + "create creates one in the current conversation; list/get view goals; update changes the content, heartbeat interval or triggers; pause/resume/complete/cancel change the status; "
-    + "update_state overwrites the progress notes (Markdown). During a goal wakeup, goal_id may be omitted to mean the current goal.",
+    + "update_state overwrites the progress notes (Markdown). During a goal wakeup, goal_id may be omitted to mean the current goal. "
+    + "Self-service tools (self_delete, self_mute, etc.) are never available in goal wakeups or background tasks; do not schedule a goal or follow-up that relies on them.",
   schema: z.object({
     action: z.enum(["create", "list", "get", "update", "pause", "resume", "complete", "cancel", "update_state"]),
     goal_id: z.string().regex(GOAL_ID_RE).optional(),
@@ -112,6 +123,16 @@ const goalManage = defineTool({
   maxResultChars: 32_000,
   visible: (ctx) => !!ctx.services.goals,
   async execute(args, ctx) {
+    const hasTaskPrivilege = ctx.caller.isOwner || ctx.caller.caps.has("task") || ctx.caller.caps.has("system");
+    if (!hasTaskPrivilege) {
+      if (!ctx.goalId) throw new ToolError("You do not have permission to manage goals.");
+      if (args.action !== "get" && args.action !== "update_state" && args.action !== "complete") {
+        throw new ToolError("During this wakeup, only get, update_state, and complete on the current goal are allowed.");
+      }
+      if (args.goal_id !== undefined && args.goal_id !== ctx.goalId) {
+        throw new ToolError("You can only update the current goal during this wakeup.");
+      }
+    }
     const goals = engine(ctx);
     const { repos } = ctx.services;
     const now = Date.now();
@@ -126,6 +147,7 @@ const goalManage = defineTool({
     switch (args.action) {
       case "create": {
         if (!args.title || !args.objective) throw new ToolError("Creating a goal needs title and objective.");
+        assertNoSelfServiceInGoal(ctx, args.title, args.objective);
         const goal = guard(() => goals.create({
           scopeKey: ctx.scope.key,
           ownerId: creatorId(ctx),
@@ -189,7 +211,8 @@ const scheduleFollowup = defineTool({
   name: "schedule_followup",
   description:
     "Schedule one wakeup for yourself: at that time you come back to the current conversation with this note and follow up (e.g. a reminder later, or checking a result after a while). "
-    + "Called during a goal wakeup, it reschedules the current goal's next wakeup instead.",
+    + "Called during a goal wakeup, it reschedules the current goal's next wakeup instead. "
+    + "Self-service tools (self_delete, self_mute, etc.) are never available in goal wakeups or background tasks; do not schedule a goal or follow-up that relies on them.",
   schema: z.object({
     delay_minutes: z.number().int().min(1).max(MAX_FOLLOWUP_MINUTES),
     title: z.string().trim().min(1).max(GOAL_TITLE_MAX),
@@ -213,6 +236,7 @@ const scheduleFollowup = defineTool({
       }));
       return { goalId: updated.id, rescheduled: true, nextWake: at(ctx, wakeAt) };
     }
+    assertNoSelfServiceInGoal(ctx, title, note);
     const goal = guard(() => goals.create({
       scopeKey: ctx.scope.key,
       ownerId: creatorId(ctx),

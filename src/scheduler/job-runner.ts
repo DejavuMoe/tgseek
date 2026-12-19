@@ -4,7 +4,7 @@ import { TurnTranscript } from "../agent/transcript";
 import { skillIdOfCall, type AutonomousRun } from "../learning/autonomous";
 import { personOriginOf } from "../learning/safety";
 import { personaFor } from "../llm/persona";
-import type { AuthService, OwnerDirectory } from "../auth";
+import type { AuthService, CallerAccess, OwnerDirectory } from "../auth";
 import { type ActionPort, ChannelUnsupportedError } from "../channels/action-port";
 import type { Repos } from "../db/repo";
 import type { ScheduledJob } from "../db/repo/jobs";
@@ -27,7 +27,7 @@ import { redact, type Logger } from "../logger";
 import { type PlaybookRegistry, TemplateUnavailableError } from "../playbooks/types";
 import { listMsg, paramText } from "../playbooks/util";
 import type { PlaybookRunner } from "../playbooks/runner";
-import { ADMIN_ACTOR, type Capability, instanceIdOfScope, scopeFromKey } from "../scope";
+import { ADMIN_ACTOR, type Capability, instanceIdOfScope, type Scope, scopeFromKey } from "../scope";
 import type { ChatConfig } from "../db/repo/settings";
 import type { TaskRunDetail } from "../db/repo/task-states";
 import { ToolAuditRecorder } from "../tools/audit";
@@ -131,7 +131,7 @@ export interface JobRunnerDeps {
   repos: Repos;
   port: ActionPort;
   llm: LlmClient;
-  auth: Pick<AuthService, "capabilitiesFor">;
+  auth: Pick<AuthService, "accessFor"> | Pick<AuthService, "capabilitiesFor">;
   executor: Pick<ToolExecutor, "runner"> & Partial<Pick<ToolExecutor, "explain">>;
   services: ToolServices;
   digest: Pick<DigestService, "generate">;
@@ -145,6 +145,8 @@ export interface JobRunnerDeps {
   playbookRegistry?: Pick<PlaybookRegistry, "get">;
   /** Tool-calling round limit of `agent` jobs (the `chatMaxIterations` runtime setting), read on every run. */
   maxIterations?: () => number;
+  /** Live runtime snapshot injected into scheduled `agent` job runs (optional). */
+  snapshot?: (ctx: ToolContext) => string | null;
   /**
    * The lessons an autonomous run carries, as a complete prompt section: those of the conversation, of the
    * tools on offer and, when the run has an owner's authority, the global ones. Advice only; it grants nothing.
@@ -155,6 +157,54 @@ export interface JobRunnerDeps {
   /** Told once when an agent job that ran ended (its outcome is recorded and it may teach under its creator's authority; LN-1). Must not throw. */
   autonomous?: (run: AutonomousRun) => void;
   now?: () => number;
+}
+
+function parseSandboxExecResult(content: string): Record<string, unknown> | null {
+  const trimmed = content.trim();
+  let json: string | null;
+  if (trimmed.startsWith("{")) {
+    json = trimmed;
+  } else {
+    const nlIdx = trimmed.indexOf("\n{");
+    const braceIdx = nlIdx >= 0 ? nlIdx + 1 : trimmed.startsWith("<") ? trimmed.indexOf("{") : -1;
+    json = braceIdx >= 0 ? trimmed.slice(braceIdx) : null;
+  }
+  if (!json) return null;
+  const cleaned = json.replace(/\s*<\/[a-z_][a-z0-9_-]*>\s*$/i, "");
+  try {
+    const parsed: unknown = JSON.parse(cleaned);
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null;
+  } catch {
+    // Tool output above 6,000 chars is truncated, breaking JSON; `sandbox_exec` emits `exitCode` near the start.
+    const exitMatch = /["']exitCode["']\s*:\s*(-?\d+|null)/.exec(cleaned);
+    if (!exitMatch) return null;
+    const raw = exitMatch[1]!;
+    return { exitCode: raw === "null" ? null : Number(raw) };
+  }
+}
+
+function hasReportedSandboxChanges(parsed: Record<string, unknown> | null): boolean {
+  if (!parsed) return false;
+  const changes = parsed.changes;
+  if (Array.isArray(changes) && changes.length > 0) return true;
+  if (changes && typeof changes === "object" && !Array.isArray(changes)) {
+    const files = (changes as { files?: unknown }).files;
+    if (Array.isArray(files) && files.length > 0) return true;
+  }
+  for (const key of ["written", "modified", "created"] as const) {
+    const val = parsed[key];
+    if (Array.isArray(val) && val.length > 0) return true;
+  }
+  return false;
+}
+
+async function lookupAccess(
+  auth: JobRunnerDeps["auth"],
+  uid: string | null,
+  scope: Scope,
+): Promise<Pick<CallerAccess, "caps" | "tools">> {
+  if ("accessFor" in auth && typeof auth.accessFor === "function") return auth.accessFor(uid, scope);
+  return { caps: await (auth as Pick<AuthService, "capabilitiesFor">).capabilitiesFor(uid, scope), tools: {} };
 }
 
 const MAX_SEEN_IDS = 500;
@@ -239,15 +289,15 @@ export class JobRunner {
     return this.deps.owners.isOwner(job.channelInstanceId, job.createdBy);
   }
 
-  private async creatorCaps(job: ScheduledJob): Promise<Set<Capability>> {
-    return this.deps.auth.capabilitiesFor(job.createdBy, scopeFromKey(job.scopeKey));
+  private async creatorAccess(job: ScheduledJob): Promise<Pick<CallerAccess, "caps" | "tools">> {
+    return lookupAccess(this.deps.auth, job.createdBy, scopeFromKey(job.scopeKey));
   }
 
-  private async requireCaps(job: ScheduledJob, needed: Capability[]): Promise<Set<Capability>> {
-    const caps = await this.creatorCaps(job);
-    const missing = needed.filter((c) => !caps.has(c));
+  private async requireAccess(job: ScheduledJob, needed: Capability[]): Promise<Pick<CallerAccess, "caps" | "tools">> {
+    const access = await this.creatorAccess(job);
+    const missing = needed.filter((c) => !access.caps.has(c));
     if (missing.length) throw new JobPermanentError(msg("jobs.error.creatorLostCaps", { caps: listMsg("jobs.list.comma", missing) }));
-    return caps;
+    return access;
   }
 
   // ---- digest ---------------------------------------------------------------
@@ -257,7 +307,7 @@ export class JobRunner {
   }
 
   private async runDigest(job: ScheduledJob, signal?: AbortSignal): Promise<JobOutcome> {
-    await this.requireCaps(job, ["task"]);
+    await this.requireAccess(job, ["task"]);
     const source = str(job.params.sourceScopeKey, job.scopeKey);
     const hours = num(job.params.hours, 24);
     const r = await this.deps.digest.generate({
@@ -281,7 +331,7 @@ export class JobRunner {
   // ---- web push -------------------------------------------------------------
 
   private async runWebPush(job: ScheduledJob, signal?: AbortSignal): Promise<JobOutcome> {
-    await this.requireCaps(job, ["task"]);
+    await this.requireAccess(job, ["task"]);
     const urls = strArray(job.params.urls);
     if (!urls.length) throw new JobPermanentError(msg("jobs.error.noUrls"));
     const maxItems = Math.min(10, Math.max(1, num(job.params.maxItems, 5)));
@@ -412,7 +462,7 @@ export class JobRunner {
     // Unlocking is always allowed (a paused or orphaned curfew must never leave a group muted).
     if (effective === "lock") {
       if (!job.enabled) effective = "unlock";
-      else await this.requireCaps(job, ["task", "mod"]);
+      else await this.requireAccess(job, ["task", "mod"]);
     }
     const locked = state.locked === true;
     const scopeKey = job.scopeKey;
@@ -487,7 +537,7 @@ export class JobRunner {
     for (const other of jobs.list(job.scopeKey)) {
       if (!fits(other)) continue;
       try {
-        await this.requireCaps(other, ["task", "mod"]);
+        await this.requireAccess(other, ["task", "mod"]);
       } catch {
         continue;
       }
@@ -501,7 +551,7 @@ export class JobRunner {
   // ---- proactive topic ------------------------------------------------------
 
   private async runActiveChat(job: ScheduledJob, signal?: AbortSignal): Promise<JobOutcome> {
-    await this.requireCaps(job, ["task"]);
+    await this.requireAccess(job, ["task"]);
     const { repos, timeZone } = this.deps;
     const scopeKey = job.scopeKey;
     const now = this.now();
@@ -581,7 +631,9 @@ export class JobRunner {
   private async runAgent(job: ScheduledJob, signal: AbortSignal | undefined, initiator: RunInitiator): Promise<JobOutcome> {
     const { repos, timeZone } = this.deps;
     const isOwner = this.createdByOwner(job);
-    const caps = isOwner ? await this.creatorCaps(job) : await this.requireCaps(job, ["task"]);
+    const access = isOwner ? await this.creatorAccess(job) : await this.requireAccess(job, ["task"]);
+    const caps = access.caps;
+    const callerTools = Object.keys(access.tools).length ? access.tools : undefined;
     const scope = scopeFromKey(job.scopeKey);
     const cfg = repos.settings.getChat(job.scopeKey);
     // Where it runs, checked again like where it posts (DU-108): a conversation the bot still knows, and a private
@@ -603,7 +655,13 @@ export class JobRunner {
     const posts: RunPosts = { sure: new Set(), maybe: new Set(), texts: new Set() };
     const uncertainPost = new AbortController();
     const ctx: ToolContext = {
-      caller: { id: job.createdBy, displayName: creator?.displayName ?? "job creator", caps, isOwner },
+      caller: {
+        id: job.createdBy,
+        displayName: creator?.displayName ?? "job creator",
+        caps,
+        ...(callerTools ? { tools: callerTools } : {}),
+        isOwner,
+      },
       scope,
       chatTitle: cfg?.title ?? "",
       isOwnerDm: false,
@@ -655,6 +713,7 @@ export class JobRunner {
       });
     }
 
+    const snapshot = this.deps.snapshot?.(ctx);
     const lessons = this.deps.lessons?.(ctx, `${job.title} ${job.instructionPrompt}`);
     const env = [
       "## Runtime environment",
@@ -666,7 +725,7 @@ export class JobRunner {
     const rules = agentJobRules({ title: job.title, runsIn, postsTo, elsewhere: delivery.elsewhere, requires: job.requires.map(requirementLabel) });
     const messages: LlmMessage[] = [
       { role: "system", content: `${persona}\n\n${FORMAT_RULES}` },
-      { role: "system", content: [env, rules, SECURITY_RULES, lessons].filter(Boolean).join("\n\n") },
+      { role: "system", content: [env, rules, SECURITY_RULES, snapshot, lessons].filter(Boolean).join("\n\n") },
       { role: "user", content: `Job instruction: ${job.instructionPrompt}` },
     ];
     transcript.user(job.instructionPrompt);
@@ -674,6 +733,7 @@ export class JobRunner {
     const toolRuns: Array<{ name: string; isError: boolean }> = [];
     const calls: Array<{ name: string; argumentsJson: string; ok: boolean }> = [];
     const sideEffects = new Set<string>();
+    let sandboxHadNonZeroExit = false;
     const skillsRead = new Set<string>();
     const startedAt = this.now();
     const ended = (status: AutonomousRun["status"], summary: string) => {
@@ -713,7 +773,19 @@ export class JobRunner {
           if (outcome.refused) return;
           toolRuns.push({ name: call.name, isError: outcome.isError });
           calls.push({ name: call.name, argumentsJson: call.argumentsJson, ok: !outcome.isError });
-          if (!outcome.isError && !tools.readOnly?.(call.name)) sideEffects.add(call.name);
+          if (call.name === "sandbox_exec") {
+            if (!outcome.isError) {
+              const parsed = parseSandboxExecResult(outcome.content);
+              const exitCode = typeof parsed?.exitCode === "number" ? parsed.exitCode : null;
+              if (exitCode !== null && exitCode !== 0) {
+                sandboxHadNonZeroExit = true;
+              } else if (hasReportedSandboxChanges(parsed)) {
+                sideEffects.add(call.name);
+              }
+            }
+          } else if (!outcome.isError && !tools.readOnly?.(call.name)) {
+            sideEffects.add(call.name);
+          }
           if (call.name === "skill_read" && !outcome.isError) {
             const id = skillIdOfCall(call.argumentsJson);
             if (id) skillsRead.add(id);
@@ -727,6 +799,7 @@ export class JobRunner {
       // A used-up budget is not a run that failed.
       if (err instanceof BudgetExhaustedError) throw err;
       ended(signal?.aborted ? "timeout" : "failed", "");
+      if (sandboxHadNonZeroExit) sideEffects.delete("sandbox_exec");
       const more: TaskRunDetail = { toolCalls: calls.length, ...(sideEffects.size ? { sideEffects: [...sideEffects] } : {}), delivery: byToolsOf() };
       if (uncertainPost.signal.aborted) throw fail("delivery_uncertain", msg("jobs.fail.toolPostUncertain"), { ...more, delivery: "uncertain" });
       if (signal?.aborted) throw fail("timeout", msg("jobs.fail.timeout"), more, null, err);
@@ -734,12 +807,16 @@ export class JobRunner {
     }
     transcript.assistant(result.text);
     const text = result.text.trim();
+    // DU-110: the run is judged on what it did. A model's word that it failed is enough; its word that it did well never is.
+    const requirements = checkRequirements(job.requires, calls);
+    if (!sandboxHadNonZeroExit && requirements.some((req) => req.tool === "sandbox_exec" && req.met)) {
+      sideEffects.add("sandbox_exec");
+    }
+    if (sandboxHadNonZeroExit) sideEffects.delete("sandbox_exec");
     const runFacts: TaskRunDetail = {
       llmCalls: result.llmCalls, toolCalls: calls.length, toolErrors: calls.filter((call) => !call.ok).length,
       ...(sideEffects.size ? { sideEffects: [...sideEffects] } : {}),
     };
-    // DU-110: the run is judged on what it did. A model's word that it failed is enough; its word that it did well never is.
-    const requirements = checkRequirements(job.requires, calls);
     const reqFacts = requirements.length ? { requirements: requirements.map(({ tool, met, attempted }) => ({ tool, met, attempted })) } : {};
     const byTools = byToolsOf();
     const unmet = requirements.filter((req) => !req.met);
@@ -806,7 +883,7 @@ export class JobRunner {
     if (!runner) throw new JobPermanentError(msg("jobs.error.noPlaybookEngine"));
     const isOwner = this.createdByOwner(job);
     if (!isOwner) {
-      await this.requireCaps(job, ["task"]);
+      await this.requireAccess(job, ["task"]);
       // Only the owner may bind vault secrets; a non-owner job that references one never runs.
       const def = job.playbookId ? this.deps.playbookRegistry?.get(job.playbookId) : undefined;
       const bound = (def?.secretParams ?? ["secretName"]).filter((k) => job.params[k] !== undefined);

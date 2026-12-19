@@ -189,14 +189,19 @@ describe("job_manage", () => {
     expect(w.fetchedBy).toEqual([true, true]);
   });
 
-  test("agent jobs freeze the creator's tools minus management tools", async () => {
+  test("agent jobs freeze least-privilege tools by default and allow opting into mod tools explicitly", async () => {
     const w = world();
     const owner = w.ctxFor(OWNER_ID, CAPABILITIES, OWNER_DM);
     const r = await w.manage(owner, { action: "create", kind: "agent", cron: "0 9 * * *", instruction: "早安问候", target: GROUP_ID });
     const tools: string[] = r.data.allowedTools;
     expect(tools).toContain("web_fetch_clean");
-    expect(tools).toContain("mod_restrict");
+    expect(tools).not.toContain("mod_restrict");
+    expect(r.data.omittedHighPrivilegeTools).toContain("mod_restrict");
     expect(tools.some((t) => t.startsWith("acl_") || t.startsWith("sys_") || t === "job_manage")).toBe(false);
+    // Explicit tools still lets creators with mod opt in.
+    const explicit = await w.manage(owner, { action: "create", kind: "agent", cron: "0 10 * * *", instruction: "巡查", target: GROUP_ID, tools: ["mod_restrict"] });
+    expect(explicit.isError).toBe(false);
+    expect(explicit.data.allowedTools).toEqual(["mod_restrict"]);
   });
 
   test("list marks an ended one-time job and leaves out the archived ones (DU-95)", async () => {

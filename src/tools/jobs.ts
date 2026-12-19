@@ -28,6 +28,13 @@ export const MAX_JOBS_TOTAL = 100;
 const MAX_ONE_SHOT_AHEAD_MS = 366 * 86_400_000;
 
 
+/**
+ * High-risk / privileged tools omitted from an agent job's default tool freeze when `tools` is not explicitly passed
+ * on create (SEC-03). Creators who hold permission can still opt in via `tools` or `requires`.
+ */
+export const OPT_IN_JOB_TOOLS =
+  /^(?:mod_|tg_manage_|tg_ban_|tg_set_chat_permissions$|sandbox_exec$|sandbox_job_start$|skill_create$|skill_update$|kb_share$|memory_delete$|goal_manage$|schedule_followup$|spawn_background_task$)/;
+
 const SUMMARIZABLE = ["group", "channel"] as const;
 
 const NOT_OWNER_TARGET = "Only the owner can point a job at another group or channel.";
@@ -271,7 +278,7 @@ const Schema = z.object({
     .max(MAX_JOB_REQUIREMENTS)
     .optional()
     .describe("agent only: tools every run must call successfully, or the run fails and is not reported as done (e.g. the file a report is built from). Checked before each run; [] clears"),
-  tools: z.array(z.string().trim().min(1).max(64)).max(200).optional().describe("agent only: the exact tools the job may use (default on create: every tool you may use where it runs)"),
+  tools: z.array(z.string().trim().min(1).max(64)).max(200).optional().describe("agent only: the exact tools the job may use (default on create: least-privilege set of tools you may use where it runs, excluding high-privilege tools like moderation, shell execution, skill/goal creation, kb_share and memory_delete; pass tools explicitly if needed)"),
   failureTarget: z.string().trim().max(200).optional().describe(
     "Where failed runs are told: 'default' (the creator's private chat), 'off' (console only), or, owner only, a private chat or group of this channel",
   ),
@@ -392,12 +399,14 @@ interface ToolPlan {
   requires: JobRequirement[];
   added: string[];
   removed: string[];
+  omittedHighPrivilegeTools: string[];
 }
 
 /**
- * An agent job's tool list and requirements (DU-108, DU-109), checked against what its creator may use where it runs.
- * Nothing is widened on its own: `current` (null when creating) keeps only what is still allowed there; a tool is
- * added only when `tools` or `requires` names it, and only by the creator or an owner (`mayWiden`).
+ * An agent job's tool list and requirements (DU-108, DU-109, SEC-03), checked against what its creator may use where
+ * it runs. On create without explicit `tools`, high-privilege `OPT_IN_JOB_TOOLS` are omitted by default (unless named
+ * in `requires`). Nothing is widened on its own: `current` (null when creating) keeps only what is still allowed there;
+ * a tool is added only when `tools` or `requires` names it, and only by the creator or an owner (`mayWiden`).
  */
 function planTools(ctx: ToolContext, jobCtx: ToolContext, input: {
   current: string[] | null;
@@ -417,7 +426,9 @@ function planTools(ctx: ToolContext, jobCtx: ToolContext, input: {
     if (wider.length && !input.mayWiden) throw new ToolError(`Only the job's creator or an owner can add tools to it: ${wider.join(", ")}.`);
     allowed = unique;
   } else {
-    allowed = current === null ? [...frozen] : current.filter((name) => frozen.has(name));
+    allowed = current === null
+      ? [...frozen].filter((name) => !OPT_IN_JOB_TOOLS.test(name))
+      : current.filter((name) => frozen.has(name));
   }
   const requires = input.requires ?? input.existingRequires;
   const seen = new Set<string>();
@@ -430,8 +441,17 @@ function planTools(ctx: ToolContext, jobCtx: ToolContext, input: {
     if (current && !current.includes(req.tool) && !input.mayWiden) throw new ToolError(`Only the job's creator or an owner can add ${req.tool} to it.`);
     allowed.push(req.tool);
   }
+  const omittedHighPrivilegeTools = current === null && input.tools === undefined
+    ? [...frozen].filter((name) => OPT_IN_JOB_TOOLS.test(name) && !allowed.includes(name))
+    : [];
   const before = current ?? [];
-  return { allowed, requires, added: allowed.filter((name) => !before.includes(name)), removed: before.filter((name) => !allowed.includes(name)) };
+  return {
+    allowed,
+    requires,
+    added: allowed.filter((name) => !before.includes(name)),
+    removed: before.filter((name) => !allowed.includes(name)),
+    omittedHighPrivilegeTools,
+  };
 }
 
 /** Requirements the instruction's wording suggests and the job does not declare: hints, labelled as inferred. */
@@ -575,7 +595,10 @@ async function createJob(args: Args, ctx: ToolContext) {
     if (delivery.scope.instanceId !== targetScope.instanceId) throw new ToolError("A job posts only to a conversation of the channel it runs in.");
   }
   const isGroup = targetScope.type === "chat";
-  const caps = targetScope.key === ctx.scope.key ? ctx.caller.caps : await auth.capabilitiesFor(creatorId, targetScope);
+  const access = targetScope.key === ctx.scope.key
+    ? { caps: ctx.caller.caps, tools: ctx.caller.tools ?? {} }
+    : await auth.accessFor(creatorId, targetScope);
+  const caps = access.caps;
   if (!caps.has("task")) throw new ToolError("You do not have the task permission in the target conversation.");
   const failureScopeKey = await resolveFailureTarget(ctx, args.failureTarget, targetScope.instanceId, owner);
 
@@ -642,8 +665,9 @@ async function createJob(args: Args, ctx: ToolContext) {
   }
 
   const title = args.title ?? defaultTitle ?? td(KIND_LABELS[kind]);
+  const creatorTools = Object.keys(access.tools).length ? access.tools : undefined;
   const plan = kind === "agent"
-    ? planTools(ctx, creatorContext(ctx, { ...ctx.caller, caps }, targetScope, title), { current: null, tools: args.tools, requires: args.requires, existingRequires: [], mayWiden: true })
+    ? planTools(ctx, creatorContext(ctx, { ...ctx.caller, caps, tools: creatorTools }, targetScope, title), { current: null, tools: args.tools, requires: args.requires, existingRequires: [], mayWiden: true })
     : null;
   const allowedTools = plan?.allowed ?? [];
   // Checked again after everything awaited above (links fetched, chats resolved): another job may have been switched on
@@ -669,6 +693,12 @@ async function createJob(args: Args, ctx: ToolContext) {
     created: true,
     job: jobView(job, ctx),
     allowedTools: allowedTools.length ? allowedTools : undefined,
+    ...(plan?.omittedHighPrivilegeTools.length
+      ? {
+        omittedHighPrivilegeTools: plan.omittedHighPrivilegeTools,
+        defaultToolsNote: "High-privilege tools are excluded from agent jobs by default; pass tools explicitly if this job genuinely needs any of them.",
+      }
+      : {}),
     ...(elsewhere
       ? { note: `It runs in ${describeChat(target.cfg)} with the tools and memory there, and posts only its final result to ${describeChat(delivery.cfg)}.` }
       : {}),
@@ -713,15 +743,17 @@ async function updateJob(args: Args, ctx: ToolContext) {
   // ---- where it runs (agent jobs, DU-108) ---------------------------------------
   let delivery: string = job.deliveryScopeKey ?? job.scopeKey;
   let execution: Target = target;
-  let creatorCaps: ReadonlySet<Capability> | null = null;
+  let creatorAccess: { caps: ReadonlySet<Capability>; tools?: Partial<Record<Capability, ReadonlySet<string>>> } | null = null;
   if (agent && args.runIn !== undefined) {
     const next = await resolveRunIn(ctx, args.runIn, job.createdBy);
     if (next.scope.key !== job.scopeKey) {
       if (next.scope.instanceId !== job.channelInstanceId) throw new ToolError("A job runs only in a conversation of the channel it belongs to.");
-      const updaterCaps = next.scope.key === ctx.scope.key ? ctx.caller.caps : await auth.capabilitiesFor(updaterId, next.scope);
-      if (!updaterCaps.has("task")) throw new ToolError("You do not have the task permission in that conversation.");
-      creatorCaps = job.createdBy === updaterId ? updaterCaps : await auth.capabilitiesFor(job.createdBy, next.scope);
-      if (!creatorCaps.has("task") && !creatorIsOwner) throw new ToolError("The job's creator does not have the task permission in that conversation, so the job cannot run there.");
+      const updaterAccess = next.scope.key === ctx.scope.key
+        ? { caps: ctx.caller.caps, tools: ctx.caller.tools }
+        : await auth.accessFor(updaterId, next.scope);
+      if (!updaterAccess.caps.has("task")) throw new ToolError("You do not have the task permission in that conversation.");
+      creatorAccess = job.createdBy === updaterId ? updaterAccess : await auth.accessFor(job.createdBy, next.scope);
+      if (!creatorAccess.caps.has("task") && !creatorIsOwner) throw new ToolError("The job's creator does not have the task permission in that conversation, so the job cannot run there.");
       execution = next;
       patch.scopeKey = next.scope.key;
       changed.push(`now runs in ${describeChat(next.cfg)}`);
@@ -743,13 +775,15 @@ async function updateJob(args: Args, ctx: ToolContext) {
       if ((job.jobKind === "mod_curfew" || job.jobKind === "active_chat") && next.scope.type !== "chat") {
         throw new ToolError(`A ${KIND_NAMES[job.jobKind]} job can only be used in a group.`);
       }
-      const updaterCaps = next.scope.key === ctx.scope.key ? ctx.caller.caps : await auth.capabilitiesFor(updaterId, next.scope);
-      if (!updaterCaps.has("task")) throw new ToolError("You do not have the task permission in the target conversation.");
+      const updaterAccess = next.scope.key === ctx.scope.key
+        ? { caps: ctx.caller.caps, tools: ctx.caller.tools }
+        : await auth.accessFor(updaterId, next.scope);
+      if (!updaterAccess.caps.has("task")) throw new ToolError("You do not have the task permission in the target conversation.");
       // The job keeps running on its creator's authority, so the creator must hold it there too.
-      const nextCreatorCaps: ReadonlySet<Capability> =
-        job.createdBy === updaterId ? updaterCaps : await auth.capabilitiesFor(job.createdBy, next.scope);
-      if (!nextCreatorCaps.has("task")) throw new ToolError("The job's creator does not have the task permission in the target conversation, so the job cannot be moved there.");
-      if (job.jobKind === "mod_curfew" && !nextCreatorCaps.has("mod")) throw new ToolError("The curfew's creator does not have the mod permission in the target group.");
+      const nextCreatorAccess =
+        job.createdBy === updaterId ? updaterAccess : await auth.accessFor(job.createdBy, next.scope);
+      if (!nextCreatorAccess.caps.has("task")) throw new ToolError("The job's creator does not have the task permission in the target conversation, so the job cannot be moved there.");
+      if (job.jobKind === "mod_curfew" && !nextCreatorAccess.caps.has("mod")) throw new ToolError("The curfew's creator does not have the mod permission in the target group.");
       if ((job.jobKind === "mod_curfew" || job.jobKind === "active_chat") && hasActiveTwin(ctx, job.jobKind, next, job.id)) {
         throw new ToolError(`The target group already has an enabled ${KIND_NAMES[job.jobKind]} job.`);
       }
@@ -782,13 +816,20 @@ async function updateJob(args: Args, ctx: ToolContext) {
 
     // ---- tools and requirements (DU-109) -------------------------------------------
     if (patch.scopeKey !== undefined || args.tools !== undefined || args.requires !== undefined) {
-      creatorCaps ??= job.createdBy === updaterId && execution.scope.key === ctx.scope.key
-        ? ctx.caller.caps
-        : await auth.capabilitiesFor(job.createdBy, execution.scope);
+      creatorAccess ??= job.createdBy === updaterId && execution.scope.key === ctx.scope.key
+        ? { caps: ctx.caller.caps, tools: ctx.caller.tools }
+        : await auth.accessFor(job.createdBy, execution.scope);
+      const creatorTools = creatorAccess.tools && Object.keys(creatorAccess.tools).length ? creatorAccess.tools : undefined;
       const creator = repos.acl.getUser(platformOf(ctx, execution.scope.instanceId), job.createdBy);
       const jobCtx = creatorContext(
         ctx,
-        { id: job.createdBy, displayName: creator?.displayName ?? "job creator", caps: new Set(creatorCaps), isOwner: creatorIsOwner },
+        {
+          id: job.createdBy,
+          displayName: creator?.displayName ?? "job creator",
+          caps: new Set(creatorAccess.caps),
+          ...(creatorTools ? { tools: creatorTools } : {}),
+          isOwner: creatorIsOwner,
+        },
         execution.scope,
         args.title ?? job.title,
       );

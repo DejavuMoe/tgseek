@@ -568,7 +568,7 @@ export class JobScheduler implements JobControl {
       // Keep the start mark until the served time, durable result and disable can all commit together.
       const commit = (error: string | null, notice: TaskRunDetail) => {
         if (!once) {
-          if (outcome) repos.jobs.recordRun(id, started, null);
+          if (outcome) repos.jobs.recordRun(id, started, null, { preserveFailures: outcome.status === "skipped" });
           this.recordHistory(job, started, outcome, failure, notice);
           return;
         }

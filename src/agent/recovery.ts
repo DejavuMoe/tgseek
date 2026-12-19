@@ -21,9 +21,10 @@ import { mdText } from "../playbooks/util";
 import type { JobActor, SandboxJobManager } from "../sandbox/jobs";
 import { SandboxError } from "../sandbox/runner";
 import type { Capability, Scope } from "../scope";
-import type { AuthService, OwnerDirectory } from "../auth";
+import { EVENT_WITHHELD_CAPS } from "../goals/engine";
+import type { AuthService, CallerAccess, OwnerDirectory } from "../auth";
 import type { SettingsRepo } from "../db/repo/settings";
-import { ToolError, type ToolContext, type ToolServices } from "../tools/types";
+import { intersectAccess, ToolError, type Caller, type ToolContext, type ToolServices } from "../tools/types";
 import type { BackgroundTaskManager } from "./background";
 
 export const TASK_RERUN_ACTION = "task.rerun";
@@ -37,8 +38,6 @@ export const TASK_RERUN_TTL_MS = 7 * 86_400_000;
 const NOTICE_RETRY_MIN_MS = 60_000;
 const NOTICE_RETRY_MAX_MS = 30 * 60_000;
 const NOTICE_PAGE = 50;
-/** Capabilities an event-started run never carries (as in `GoalEngine`). */
-const EVENT_WITHHELD_CAPS: ReadonlySet<Capability> = new Set(["system", "acl", "code"]);
 
 export interface TaskRecoveryDeps {
   tasks: Pick<DurableTasksRepo, "markInterruptedRunning" | "pendingNotices" | "noticeSent" | "get" | "claimRerun" | "settleRerun" | "launchRerun" | "launchJob">;
@@ -47,7 +46,7 @@ export interface TaskRecoveryDeps {
   port: Pick<ActionPort, "sendRichMarkdown" | "sendHtml" | "localeOf"> & Partial<Pick<ActionPort, "isAvailable">>;
   actions: Pick<ActionTokenStore, "issue" | "registerKind">;
   owners: Pick<OwnerDirectory, "isOwner">;
-  auth: Pick<AuthService, "capabilitiesFor">;
+  auth: Pick<AuthService, "accessFor"> | Pick<AuthService, "capabilitiesFor">;
   background: Pick<BackgroundTaskManager, "spawn">;
   jobs?: Pick<SandboxJobManager, "start" | "refusal">;
   /** Runs a closed one-time scheduled job again; false when it is gone, enabled or running. */
@@ -55,6 +54,15 @@ export interface TaskRecoveryDeps {
   /** The tool services a task that runs again gets (resolved when pressed). */
   services: () => ToolServices;
   log: Logger;
+}
+
+async function lookupAccess(
+  auth: TaskRecoveryDeps["auth"],
+  uid: string | null,
+  scope: Scope,
+): Promise<Pick<CallerAccess, "caps" | "tools">> {
+  if ("accessFor" in auth && typeof auth.accessFor === "function") return auth.accessFor(uid, scope);
+  return { caps: await (auth as Pick<AuthService, "capabilitiesFor">).capabilitiesFor(uid, scope), tools: {} };
 }
 
 interface RerunPayload {
@@ -275,15 +283,24 @@ export class TaskRecovery {
   }
 
   /** The starter's authority now: null when it is gone. Never more than the task first had. */
-  private async authority(task: DurableTask, scope: Scope, fromId: string): Promise<{ isOwner: boolean; caps: Set<Capability> } | null> {
+  private async authority(
+    task: DurableTask,
+    scope: Scope,
+    fromId: string,
+  ): Promise<{ isOwner: boolean; caps: Set<Capability>; tools?: Partial<Record<Capability, ReadonlySet<string>>> } | null> {
     const liveOwner = this.deps.owners.isOwner(scope.instanceId, fromId);
     if (task.caller.isOwner && !liveOwner) return null;
-    const live = await this.deps.auth.capabilitiesFor(fromId, scope);
+    const live = await lookupAccess(this.deps.auth, fromId, scope);
     const isOwner = task.caller.isOwner && liveOwner && !task.caller.untrustedInput;
-    const first = new Set(task.caller.caps as Capability[]);
-    let caps = new Set([...live].filter((c) => first.has(c)));
+    const first: Pick<Caller, "caps" | "tools"> = {
+      caps: new Set(task.caller.caps as Capability[]),
+      ...(task.caller.tools?.mod?.length ? { tools: { mod: new Set(task.caller.tools.mod) } } : {}),
+    };
+    const intersected = intersectAccess(first, live);
+    let caps = intersected.caps;
     if (task.caller.untrustedInput) caps = new Set([...caps].filter((c) => !EVENT_WITHHELD_CAPS.has(c)));
-    return { isOwner, caps };
+    const modTools = !task.caller.untrustedInput && intersected.tools.mod?.size ? intersected.tools.mod : undefined;
+    return { isOwner, caps, ...(modTools ? { tools: { mod: modTools } } : {}) };
   }
 
   private async rerunBackground(task: DurableTask, scope: Scope, fromId: string, token: string, fromName?: string): Promise<string | null> {
@@ -295,7 +312,13 @@ export class TaskRecovery {
     if (!who.isOwner && !(who.caps.has("chat") && (who.caps.has("task") || who.caps.has("code")))) return null;
     const timeoutSec = typeof task.payload.timeoutSec === "number" ? task.payload.timeoutSec : undefined;
     const ctx: ToolContext = {
-      caller: { id: fromId, displayName: task.caller.name || fromName || fromId, caps: who.caps, isOwner: who.isOwner },
+      caller: {
+        id: fromId,
+        displayName: task.caller.name || fromName || fromId,
+        caps: who.caps,
+        ...(who.tools ? { tools: who.tools } : {}),
+        isOwner: who.isOwner,
+      },
       scope,
       chatTitle: this.deps.settings.getChat(scope.key)?.title ?? "",
       isOwnerDm: who.isOwner && scope.type === "dm" && scope.chatId === fromId,
@@ -322,8 +345,8 @@ export class TaskRecovery {
     const liveOwner = this.deps.owners.isOwner(scope.instanceId, fromId);
     if (task.caller.isOwner && !liveOwner) return null;
     if (!liveOwner) {
-      const live = await this.deps.auth.capabilitiesFor(fromId, scope);
-      if (!live.has("chat") || !live.has("task")) return null;
+      const live = await lookupAccess(this.deps.auth, fromId, scope);
+      if (!live.caps.has("chat") || !live.caps.has("task")) return null;
     }
     // Only while it is still the job of this conversation and of the person pressing.
     return this.deps.tasks.launchRerun(task.id, token, () =>

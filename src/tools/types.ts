@@ -137,9 +137,16 @@ export function holdsTool(caller: Pick<Caller, "caps" | "tools">, name: string, 
 export function intersectAccess(initial: Pick<Caller, "caps" | "tools">, live: Pick<Caller, "caps" | "tools">) {
   const caps = new Set([...initial.caps].filter((cap) => live.caps.has(cap)));
   const tools: NonNullable<Caller["tools"]> = {};
-  if (!caps.has("mod")) {
-    const names = initial.caps.has("mod") ? live.tools?.mod : initial.tools?.mod;
-    if (names) tools.mod = new Set([...names].filter((name) => holdsTool(live, name, ["mod"])));
+  const toolCaps = new Set<Capability>([
+    ...(Object.keys(initial.tools ?? {}) as Capability[]),
+    ...(Object.keys(live.tools ?? {}) as Capability[]),
+  ]);
+  for (const cap of toolCaps) {
+    if (caps.has(cap)) continue;
+    const names = initial.caps.has(cap) ? live.tools?.[cap] : initial.tools?.[cap];
+    if (!names) continue;
+    const kept = new Set([...names].filter((name) => holdsTool(live, name, [cap])));
+    if (kept.size) tools[cap] = kept;
   }
   return { caps, tools };
 }
