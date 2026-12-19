@@ -12,6 +12,7 @@ import { scopeFromKey, type Scope } from "../scope";
 import { formatOutboundChunks } from "./format";
 import { ChannelUnavailableError, type ChannelRegistry } from "./registry";
 import {
+  CHAT_ACTIONS,
   ChannelFormatError,
   OUTBOUND_MEDIA_KINDS,
   type ButtonRows,
@@ -522,6 +523,7 @@ export class ActionPort {
   }
 
   async sendChatAction(scopeKey: string, action: ChatAction, threadId?: string): Promise<void> {
+    if (!CHAT_ACTIONS.includes(action)) return;
     try {
       const { scope, port } = this.target(scopeKey);
       if (port.sendChatAction) await port.sendChatAction(scope.chatId, action, threadId);
