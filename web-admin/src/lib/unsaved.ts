@@ -229,6 +229,17 @@ export class HashGuard {
     this.#consoleTarget = hash;
   }
 
+  /**
+   * The screen shown now answers to `hash`: the same screen with another `?query` (the view of a page that has
+   * several). Its own entry is rewritten in place, so no entry is added, no hash change follows, nothing is asked,
+   * and Back still leaves the screen.
+   */
+  rewrite(hash: string): void {
+    if (hash === this.#shown) return;
+    this.#shown = hash;
+    this.history.replaceState(withIndex(this.history.state, this.#index), "", this.urlOf(hash));
+  }
+
   /** A hash change happened; `dirty`: unsaved edits are on screen. */
   change(next: string, dirty: boolean): HashStep {
     const reverting = this.#reverting;

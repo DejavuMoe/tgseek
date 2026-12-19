@@ -37,6 +37,7 @@
   let selfKick = $state(false);
   let selfDeleteMaxMin = $state(0);
   let selfRemind = $state(false);
+  let allowModRequests = $state(false);
   /** The model this conversation answers with: `provider/model` (the provider id never holds a slash), or FOLLOW_SLOT. */
   let modelChoice = $state<string>(FOLLOW_SLOT);
   let effort = $state<ReasoningEffort | "">("");
@@ -61,6 +62,7 @@
     selfKick = next.selfKick;
     selfDeleteMaxMin = next.selfDeleteMaxMin;
     selfRemind = next.selfRemind;
+    allowModRequests = next.allowModRequests === true;
     effort = next.reasoningEffort ?? "";
     modelChoice = next.modelOverride ? refValue(next.modelOverride) : FOLLOW_SLOT;
   }
@@ -83,7 +85,7 @@
   );
   /** Only what the operator changed; engagement fields only for a group. */
   const patch = $derived.by(() => {
-    const out: Partial<Pick<ConversationView, "engagement" | "followupWindowSec" | "locale" | "streaming" | "whileBusy" | "voiceReply" | "selfMuteMaxSec" | "selfKick" | "selfDeleteMaxMin" | "selfRemind" | "modelOverride" | "reasoningEffort">> = {};
+    const out: Partial<Pick<ConversationView, "engagement" | "followupWindowSec" | "locale" | "streaming" | "whileBusy" | "voiceReply" | "selfMuteMaxSec" | "selfKick" | "selfDeleteMaxMin" | "selfRemind" | "allowModRequests" | "modelOverride" | "reasoningEffort">> = {};
     if (!view) return out;
     if (isGroup && engagement !== view.engagement) out.engagement = engagement;
     if (isGroup && windowSec !== view.followupWindowSec && !windowError) out.followupWindowSec = windowSec!;
@@ -96,6 +98,7 @@
     if (isGroup && selfKick !== view.selfKick) out.selfKick = selfKick;
     if (isGroup && selfDeleteMaxMin !== view.selfDeleteMaxMin) out.selfDeleteMaxMin = selfDeleteMaxMin;
     if (isGroup && selfRemind !== view.selfRemind) out.selfRemind = selfRemind;
+    if (isGroup && allowModRequests !== (view.allowModRequests === true)) out.allowModRequests = allowModRequests;
     if (view.reasoningEffort !== undefined && (effort || null) !== view.reasoningEffort) out.reasoningEffort = effort || null;
     if (modelChoice !== (view.modelOverride ? refValue(view.modelOverride) : FOLLOW_SLOT)) out.modelOverride = refOf(modelChoice);
     return out;
@@ -209,7 +212,7 @@
         </Field>
       {/if}
       {#if isGroup}
-        <SelfServiceSettings {view} {busy} bind:selfMuteMaxSec bind:selfKick bind:selfDeleteMaxMin bind:selfRemind />
+        <SelfServiceSettings {view} {busy} bind:selfMuteMaxSec bind:selfKick bind:selfDeleteMaxMin bind:selfRemind bind:allowModRequests />
       {/if}
     {/if}
     {#if error}<p class="form-error" role="alert">{error}</p>{/if}

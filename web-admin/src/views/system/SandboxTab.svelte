@@ -18,7 +18,7 @@
   import { createPoller } from "../../lib/poller";
   import { latest } from "../../lib/request-guard";
   import type { RuntimeSettingsValues, SandboxEnvironment, SandboxJob, SandboxMode, ToolboxSnapshot } from "../../lib/types";
-  import { confirmAction, documentVisibility, markUnsaved, route, toast } from "../../lib/ui.svelte";
+  import { confirmAction, documentVisibility, markUnsaved, replaceQuery, route, toast } from "../../lib/ui.svelte";
   import SandboxActivityPanel from "./SandboxActivityPanel.svelte";
   import SandboxFilesPanel from "./SandboxFilesPanel.svelte";
   import SnapshotsPanel from "./SnapshotsPanel.svelte";
@@ -32,6 +32,8 @@
   type Part = "config" | "activity" | "files" | "toolbox" | "snapshots";
   const PARTS: Part[] = ["config", "activity", "files", "toolbox", "snapshots"];
   // `#/system/sandbox?part=activity` opens that view: when the page opens, and when a link is followed while it is open.
+  // A view picked by hand is written to the address too (`showPart`, in place: no history entry): the address always
+  // names the view on screen, so the same link followed again after switching away is a real change and opens it.
   function askedPart(query: string): Part | null {
     const asked = new URLSearchParams(query).get("part") ?? "";
     return (PARTS as string[]).includes(asked) ? (asked as Part) : null;
@@ -41,6 +43,10 @@
     const asked = askedPart(route.query);
     if (asked) untrack(() => { part = asked; });
   });
+  function showPart(next: Part) {
+    part = next;
+    replaceQuery("part=" + next);
+  }
 
   let toolboxRevision = $state(0);
   let workspaceRevision = $state(0);
@@ -337,7 +343,7 @@
 </Section>
 
 <div class="tab-subtabs sbw-parts">
-  <Tabs pills label={t("sbw.parts")} value={part} onchange={(next) => (part = next)} options={[
+  <Tabs pills label={t("sbw.parts")} value={part} onchange={showPart} options={[
     { value: "config", label: t("sbw.part.config"), title: touched ? t("sbw.unsaved") : undefined },
     { value: "activity", label: t("sbw.part.activity"), count: runningJobs.length > 0 ? runningJobs.length : undefined },
     { value: "files", label: t("sbw.part.files") },
@@ -458,7 +464,7 @@
   {:else if !toolboxOn}
     <div class="card">
       <Empty icon="terminal" title={t("sbw.offTitle")} hint={t("sbw.offHint")}>
-        {#snippet action()}<button class="btn" type="button" onclick={() => (part = "config")}>{t("sbw.openConfig")}</button>{/snippet}
+        {#snippet action()}<button class="btn" type="button" onclick={() => showPart("config")}>{t("sbw.openConfig")}</button>{/snippet}
       </Empty>
     </div>
   {:else if part === "toolbox"}

@@ -74,6 +74,14 @@
   const span = (sec: number) => (sec % 60 === 0 ? minutes(sec / 60) : t("eff.seconds", { n: sec }));
   const sourceTone = (source: PermissionSource) => (source.kind === "owner" ? "ok" : source.kind === "everyone" ? "neutral" : "accent");
   const sourceScope = (source: PermissionSource) => (source.scopeKey === "global" ? t("eff.scope.global") : t("eff.scope.here"));
+  /**
+   * The bound of one moderation tool. A limited grant that leaves the tool out answers no bound either: that person
+   * cannot use it at all, which is the opposite of "unlimited".
+   */
+  function boundText(view: EffectivePermissions, tool: string, bound: number | null, word: (value: number) => string): string {
+    if (view.modLimited && !view.modTools.includes(tool)) return t("eff.notGranted");
+    return bound === null ? t("eff.unbounded") : word(bound);
+  }
 </script>
 
 {#if !chat}
@@ -136,8 +144,8 @@
               {#each view.modTools as tool (tool)}<Badge mono>{tool}</Badge>{/each}
             </div>
             <div class="list-meta">
-              <span>{t("eff.mod.mute", { limit: view.modBounds.maxMuteSec === null ? t("eff.unbounded") : span(view.modBounds.maxMuteSec) })}</span>
-              <span>{t("eff.mod.delete", { limit: view.modBounds.deleteWindowMin === null ? t("eff.unbounded") : minutes(view.modBounds.deleteWindowMin) })}</span>
+              <span>{t("eff.mod.mute", { limit: boundText(view, "mod_restrict", view.modBounds.maxMuteSec, span) })}</span>
+              <span>{t("eff.mod.delete", { limit: boundText(view, "mod_delete_batch", view.modBounds.deleteWindowMin, minutes) })}</span>
             </div>
           </dd>
         {/if}

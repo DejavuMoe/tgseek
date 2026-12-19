@@ -461,6 +461,8 @@ export interface ConversationView {
   selfDeleteMaxMin: number;
   /** Members may ask for a reminder for themselves. */
   selfRemind: boolean;
+  /** Groups: members may ask the moderators for a moderation action, which runs only once a moderator approves it. */
+  allowModRequests: boolean;
   /** The model this conversation answers with; null uses the chat slot's. */
   modelOverride: ModelRef | null;
   reasoningEffort?: ReasoningEffort | null;
@@ -1124,8 +1126,12 @@ export interface McpToolView {
   enabled: boolean;
   /** Approved to be offered: a read-only tool by the operator (or a trusted server), any other by "allow write". */
   writeAllowed: boolean; destructiveAllowed: boolean;
+  /** Every call waits for an operator's Approve button (the tool is on the server's `askTools`). */
+  askRequired?: boolean;
   registered: boolean;
 }
+/** How a stdio server's child process is confined; `network`: `proxy`, `direct` or `offline` where the service says. */
+export interface McpConfinement { confined: boolean; network: string | null }
 export type McpServerStatus = "idle" | "connected" | "error" | "disabled";
 export type McpTransport = "streamable-http" | "sse" | "stdio";
 export type McpScope = "chat" | "channel" | "dm" | "global";
@@ -1141,6 +1147,10 @@ export interface McpServerView {
   /** Approved read-only tools; `null` on a server stored before approvals, until its first sync. */
   allowedReadTools: string[] | null;
   allowedWriteTools: string[]; allowedDestructiveTools: string[]; disabledTools: string[];
+  /** Tools that are offered, but whose every call waits for an operator's approval by button. */
+  askTools: string[];
+  /** stdio only, where the service reports it: whether the child process runs confined by the launcher (Landlock). */
+  confinement?: McpConfinement | null;
   /** Its resources may be read by the knowledge-base source "MCP resources". */
   resources: boolean;
   proxyMode: ProxyMode; timeoutMs: number;
@@ -1148,7 +1158,19 @@ export interface McpServerView {
   tools: McpToolView[];
 }
 /** Body of `POST /api/mcp/servers` and `PATCH /api/mcp/servers/:id`. */
-export type McpServerInput = Partial<Omit<McpServerView, "id" | "status" | "lastSyncAt" | "lastError" | "tools">> & { id?: string };
+export type McpServerInput = Partial<Omit<McpServerView, "id" | "status" | "lastSyncAt" | "lastError" | "tools" | "confinement">> & { id?: string };
+
+/** What waits for an Approve / Decline button in a chat: an MCP tool call, or a member's request to the moderators. */
+export type ApprovalKind = "mcp_tool" | "mod_action";
+export interface PendingApproval {
+  approvalId: string;
+  kind: ApprovalKind | string;
+  scopeKey: string;
+  requesterId: string; requesterName: string;
+  /** What is asked for, as plain text (already masked by the service). */
+  summary: string;
+  createdAt: number; expiresAt: number;
+}
 
 export interface PersonaLayers { identity: string; rules: string; ownerPrefs: string }
 export interface PersonaOverride { identity?: string; rules?: string; ownerPrefs?: string }
