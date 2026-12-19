@@ -85,7 +85,7 @@ export class DraftStreamer {
     const { threadId, markdown } = this.options;
     try {
       const shown = await this.port.sendDraft(this.scopeKey, this.draftId, html, { threadId, signal: this.signal, ...(markdown ? { markdown } : {}) });
-      if (shown === "stopped" && !this.final) {
+      if (shown === "stopped" && !this.final && !this.signal.aborted) {
         this.stoppedByReader = true;
         this.abort();
       }

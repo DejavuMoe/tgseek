@@ -96,19 +96,18 @@ isolated("key installation and repair failures preserve existing bytes", () => {
   const path = join(dir, KEY_FILE_NAME);
   const load = () => loadOrCreateMasterKey(dir, { hasEncryptedData: false });
   const fault = () => { throw Error("fixture failure"); };
-  const rename = mock(fs.renameSync).mockImplementationOnce(fault);
+  const link = mock(fs.linkSync).mockImplementationOnce(fault);
   const chmod = mock(fs.chmodSync);
   const read = mock(fs.readFileSync);
-  mock.module("node:fs", () => ({ ...fs, default: fs, renameSync: rename, chmodSync: chmod, readFileSync: read }));
-  expect(load).toThrow(/Could not create .*fixture failure/);
+  mock.module("node:fs", () => ({ ...fs, default: fs, linkSync: link, chmodSync: chmod, readFileSync: read }));
+  expect(() => { load(); }).toThrow(/Could not create .*fixture failure/);
   expect(fs.readdirSync(dir)).toEqual([]);
   const original = TEST_MASTER_HEX + "\n";
-  const exists = mock(fs.existsSync).mockImplementationOnce(() => {
-    fs.writeFileSync(path, original);
-    return true;
+  link.mockImplementationOnce((from, to) => {
+    fs.writeFileSync(path, original, { mode: 0o600 });
+    fs.linkSync(from, to);
   });
-  mock.module("node:fs", () => ({ ...fs, default: fs, existsSync: exists, chmodSync: chmod, readFileSync: read }));
-  expect(load).toThrow("refusing to overwrite");
+  expect(load()).toEqual({ created: false, keys: TEST_KEYS });
   expect(fs.readdirSync(dir)).toEqual([KEY_FILE_NAME]);
   expect(fs.readFileSync(path, "utf8")).toBe(original);
   if (process.platform !== "win32") {

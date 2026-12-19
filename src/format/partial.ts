@@ -5,6 +5,8 @@ const FENCE_OPEN = /^ {0,3}(\x60{3,}|~{3,})[ \t]*[\w+#.-]{0,32}[ \t]*$/;
 /** What the parser would open and close as two-character markers; one character of them at the very end is half a marker. */
 const HALF_MARKERS: Record<string, string> = { "**": "*", "~~": "~", "||": "|" };
 
+const PARTIAL_TAG = /(?:(?<![\p{L}\p{N}_\\])<|<\/)(?:b|i|s|u|br|strong|em|ins|del|strike|pre|code|a|span|blockquote|tg-spoiler|tg-time|tg-emoji)(?:[ \t]+[\w-]*(?:[ \t]*=[ \t]*[^<>`\n]*)?)?$/iu;
+
 /**
  * Makes a partial answer render the way the finished one will: an open code
  * fence, code span or emphasis is closed, and a construct that is only half
@@ -43,14 +45,15 @@ export function completeMarkdown(partial: string): string {
   let tail = lines.slice(start).join("\n");
   // A fence that is still being opened ("``") would show as stray backticks.
   tail = tail.replace(/(^|\n) {0,3}(\x60{1,2}|~{1,2})$/, "$1");
-  tail = tail
-    .replace(/\\$/, "")
-    // A tag without its end, a link without its address.
-    .replace(/<\/?[a-z][^<>]*$/i, "")
-    .replace(/\[([^\]\n]*)\]\([^)\n]*$/, "$1")
-    .replace(/\[([^\]\n]*)\]$/, "$1");
-
   let open = unclosedInline(tail);
+  if (open.code === undefined) {
+    tail = tail
+      .replace(/\\$/, "")
+      .replace(PARTIAL_TAG, "")
+      .replace(/\[([^\]\n]*)\]\([^)\n]*$/, "$1")
+      .replace(/\[([^\]\n]*)\]$/, "$1");
+    open = unclosedInline(tail);
+  }
   if (open.code !== undefined && tail.endsWith(open.code)) {
     // A code span that has only just opened.
     tail = tail.slice(0, -open.code.length);

@@ -76,6 +76,8 @@ export interface ActionTokenStoreOptions {
  */
 export class ActionTokenStore {
   private readonly tokens = new Map<string, ActionToken>();
+  private readonly persisted = new WeakSet<ActionToken>();
+  private uncached?: { id: string; ref: WeakRef<ActionToken> };
   private readonly kinds = new Map<string, ActionHandler>();
 
   constructor(private readonly options: ActionTokenStoreOptions = {}) {
@@ -96,12 +98,6 @@ export class ActionTokenStore {
 
   issue<T>(spec: ActionSpec<T>): string {
     const now = Date.now();
-    for (const [id, action] of this.tokens) {
-      if (action.expiresAt <= now) this.tokens.delete(id);
-    }
-    if (this.tokens.size >= (this.options.maxTokens ?? 1_000)) {
-      this.tokens.delete(this.tokens.keys().next().value!);
-    }
     const { kind, scopeKey, requiredCaps, allowedUserId, handler, payload } = spec;
     if (spec.ttlMs !== undefined && !(Number.isFinite(spec.ttlMs) && spec.ttlMs > 0 && spec.ttlMs <= MAX_TOKEN_TTL_MS)) {
       throw new RangeError("ttlMs must be positive and at most 30 days");
@@ -110,7 +106,7 @@ export class ActionTokenStore {
     const id = "act:" + randomBytes(16).toString("base64url");
     const expiresAt = now + (spec.ttlMs ?? this.options.ttlMs ?? 86_400_000);
     const caps = requiredCaps === "owner" ? "owner" : [...requiredCaps];
-    this.tokens.set(id, this.build(kind, scopeKey, caps, allowedUserId, payload, expiresAt, handler as ActionHandler | undefined));
+    const token = this.build(kind, scopeKey, caps, allowedUserId, payload, expiresAt, handler as ActionHandler | undefined);
     if (!handler && this.options.repo) {
       const envelope: PersistedEnvelope = { payload, requiredCaps: caps, allowedUserId };
       this.options.repo.save({
@@ -121,8 +117,27 @@ export class ActionTokenStore {
         createdBy: spec.createdBy ?? allowedUserId ?? null,
         expiresAt,
       });
+      this.persisted.add(token);
     }
+    this.cache(id, token, now);
     return id;
+  }
+
+  private cache(id: string, token: ActionToken, now: number): void {
+    let recoverable: string | undefined;
+    for (const [key, action] of this.tokens) {
+      if (action.expiresAt <= now) this.tokens.delete(key);
+      else if (this.persisted.has(action)) recoverable ??= key;
+    }
+    if (this.tokens.size >= (this.options.maxTokens ?? 1_000)) {
+      if (!recoverable && this.persisted.has(token)) {
+        // All slots hold irreplaceable handlers. Preserve identity for the callback's second check without retaining the token.
+        this.uncached = { id, ref: new WeakRef(token) };
+        return;
+      }
+      this.tokens.delete(recoverable ?? this.tokens.keys().next().value!);
+    }
+    this.tokens.set(id, token);
   }
 
   get(id: string): ActionToken | undefined {
@@ -141,18 +156,22 @@ export class ActionTokenStore {
     }
     const { payload, requiredCaps, allowedUserId } = stored.payload;
     // Cached so repeated lookups return the same object (the callback handler compares identities).
-    const restored = this.build(stored.actionKind, stored.scopeKey, requiredCaps, allowedUserId, payload, stored.expiresAt);
-    this.tokens.set(id, restored);
+    const previous = this.uncached?.id === id ? this.uncached.ref.deref() : undefined;
+    const restored = previous ?? this.build(stored.actionKind, stored.scopeKey, requiredCaps, allowedUserId, payload, stored.expiresAt);
+    this.persisted.add(restored);
+    this.cache(id, restored, now);
     return restored;
   }
 
   revoke(id: string): void {
+    if (this.uncached?.id === id) this.uncached = undefined;
     this.tokens.delete(id);
     this.options.repo?.delete(id);
   }
 
   /** Drops cached tokens after the chat purge transaction removes persisted tokens. */
   forgetScope(scopeKey: string): void {
+    if (this.uncached?.ref.deref()?.scopeKey === scopeKey) this.uncached = undefined;
     for (const [id, token] of this.tokens) {
       if (token.scopeKey === scopeKey) this.tokens.delete(id);
     }

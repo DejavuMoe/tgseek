@@ -1,6 +1,6 @@
 import { LocalizedError, msg, td } from "../i18n";
 import { type CoverageGap, GITHUB_API_BASE, GITHUB_API_VERSION, gapFromError } from "./github";
-import { httpError, type ReadOnlyHttpClient } from "./http-ro";
+import { httpError, type ReadOnlyHttpClient, waitForConnector } from "./http-ro";
 import type {
   AdvisoryLookupResult,
   AffectedPackage,
@@ -24,6 +24,7 @@ export const NVD_API_BASE = "https://services.nvd.nist.gov";
 export const CISA_KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json";
 export const KEV_CACHE_MS = 6 * 60 * 60 * 1000;
 const KEV_MAX_BYTES = 32 * 1024 * 1024;
+const MAX_NVD_REQUESTS = 5;
 
 export const GHSA_RE = /^GHSA(-[23456789cfghjmpqrvwx]{4}){3}$/i;
 export const CVE_RE = /^CVE-\d{4}-\d{4,}$/i;
@@ -226,13 +227,12 @@ export class AdvisoryLookupClient {
     return { ok: true, data: parseNvd(obj(first)) };
   }
 
-  async #kevCatalog(signal?: AbortSignal): Promise<Map<string, KevEntry>> {
+  async #kevCatalog(): Promise<Map<string, KevEntry>> {
     if (this.#kev && this.#now() - this.#kev.fetchedAt < KEV_CACHE_MS) return this.#kev.entries;
     if (!this.#kevInflight) {
       this.#kevInflight = (async () => {
         const res = await this.#http.requestJson<Obj>({
           url: this.#kevUrl,
-          ...(signal ? { signal } : {}),
           ...(this.#byOwner !== undefined ? { byOwner: this.#byOwner } : {}),
           maxBytes: KEV_MAX_BYTES,
         });
@@ -253,15 +253,27 @@ export class AdvisoryLookupClient {
     return this.#kevInflight;
   }
 
+  async #kevEntries(ids: string[], signal?: AbortSignal): Promise<SourceResult<KevEntry[]>> {
+    try {
+      const catalog = await (signal ? waitForConnector(signal, () => this.#kevCatalog()) : this.#kevCatalog());
+      const entries: KevEntry[] = [];
+      for (const id of ids) {
+        const entry = catalog.get(id);
+        if (entry) entries.push(entry);
+      }
+      return { ok: true, data: entries };
+    } catch (err) {
+      return { ok: false, gap: gapFromError("cisa-kev", err) };
+    }
+  }
+
   /** Whether the CVE is in CISA's Known Exploited Vulnerabilities catalog (cached 6 h). */
   async isInCisaKev(cveId: string, signal?: AbortSignal): Promise<KevLookup> {
     if (!CVE_RE.test(cveId)) return { inKev: false, gap: { area: "cisa-kev", reason: td("connectors.gap.invalidCve", { id: cveId }) } };
-    try {
-      const entry = (await this.#kevCatalog(signal)).get(cveId.toUpperCase());
-      return entry ? { inKev: true, entry } : { inKev: false };
-    } catch (err) {
-      return { inKev: false, gap: gapFromError("cisa-kev", err) };
-    }
+    const result = await this.#kevEntries([cveId.toUpperCase()], signal);
+    if (!result.ok) return { inKev: false, gap: result.gap };
+    const entry = result.data[0];
+    return entry ? { inKev: true, entry } : { inKev: false };
   }
 
   /**
@@ -278,8 +290,8 @@ export class AdvisoryLookupClient {
     const gaps: CoverageGap[] = [];
     const sources: AdvisoryLookupResult["sources"] = { ghsa: "skipped", osv: "skipped", nvd: "skipped", kev: "skipped" };
     const status = <T>(r: SourceResult<T>): SourceStatus => (r.ok ? "ok" : r.gap.status === 404 ? "not_found" : "error");
-    const note = <T>(r: SourceResult<T>) => {
-      if (!r.ok) gaps.push({ ...r.gap, reason: td("connectors.gap.withId", { id, reason: r.gap.reason }) });
+    const note = <T>(r: SourceResult<T>, sourceId = id) => {
+      if (!r.ok) gaps.push({ ...r.gap, reason: td("connectors.gap.withId", { id: sourceId, reason: r.gap.reason }) });
     };
 
     let ghsa: GhsaAdvisory | undefined;
@@ -299,41 +311,49 @@ export class AdvisoryLookupClient {
       if (o.ok) osv = o.data;
     }
 
-    const aliases = uniq([...(osv?.aliases ?? []), osv?.id, ghsa?.ghsaId, ghsa?.cveId].map((a) => a?.trim())).filter((a) => a.toLowerCase() !== id.toLowerCase());
-    const cveIds = uniq([isCve ? id : null, ghsa?.cveId?.toUpperCase(), ...aliases.filter((a) => CVE_RE.test(a)).map((a) => a.toUpperCase())]).slice(0, 5);
-    const ghsaAlias = !isGhsa ? aliases.find((a) => GHSA_RE.test(a)) : undefined;
-
-    const [nvdResults, kevResults, ghsaLate] = await Promise.all([
-      Promise.all(cveIds.map((c) => this.lookupNvd(c, signal))),
-      Promise.all(cveIds.map((c) => this.isInCisaKev(c, signal))),
-      ghsaAlias ? this.lookupGhsa(ghsaAlias, signal) : Promise.resolve(null),
-    ]);
-    if (ghsaLate) {
+    const osvIds = uniq([...(osv?.aliases ?? []), osv?.id].map((a) => a?.trim()));
+    const ghsaAlias = !isGhsa ? osvIds.find((a) => GHSA_RE.test(a)) : undefined;
+    if (ghsaAlias) {
+      const ghsaLate = await this.lookupGhsa(ghsaAlias, signal);
       sources.ghsa = status(ghsaLate);
-      note(ghsaLate);
+      note(ghsaLate, ghsaAlias);
       if (ghsaLate.ok) ghsa = ghsaLate.data;
     }
 
+    const aliases = uniq([...osvIds, ghsa?.ghsaId?.trim(), ghsa?.cveId?.trim()]
+      .map((a) => a && CVE_RE.test(a) ? a.toUpperCase() : a))
+      .filter((a) => a.toUpperCase() !== upper);
+    const cveIds = uniq([id, ghsa?.cveId?.trim().toUpperCase(), ...aliases]).filter((a) => CVE_RE.test(a));
     const nvd: NvdCve[] = [];
-    if (cveIds.length) {
-      const statuses = nvdResults.map(status);
-      sources.nvd = statuses.includes("ok") ? "ok" : statuses.includes("error") ? "error" : "not_found";
-      for (const r of nvdResults) {
-        note(r);
-        if (r.ok) nvd.push(r.data);
-      }
-    }
-
-    const kevEntries: KevEntry[] = [];
+    let kevEntries: KevEntry[] = [];
     let inKev: boolean | null = null;
     if (cveIds.length) {
-      const kevGap = kevResults.find((k) => k.gap)?.gap;
-      for (const k of kevResults) if (k.entry) kevEntries.push(k.entry);
-      if (kevEntries.length) inKev = true;
-      else if (kevGap) inKev = null;
-      else inKev = false;
-      sources.kev = kevGap ? "error" : "ok";
-      if (kevGap) gaps.push({ ...kevGap, reason: td("connectors.gap.withId", { id, reason: kevGap.reason }) });
+      const queried = cveIds.slice(0, MAX_NVD_REQUESTS);
+      const [nvdResults, kev] = await Promise.all([
+        Promise.all(queried.map((c) => this.lookupNvd(c, signal))),
+        this.#kevEntries(cveIds, signal),
+      ]);
+      const skipped = cveIds.slice(queried.length);
+      if (skipped.length) {
+        gaps.push({
+          area: "nvd",
+          reason: td("connectors.gap.withId", { id: skipped.join(", "), reason: `NVD request limit (${MAX_NVD_REQUESTS})` }),
+          coverage: [{ check: "nvd", checked: queried.length, requested: cveIds.length }],
+        });
+      }
+      const statuses = nvdResults.map(status);
+      const incomplete = skipped.length > 0 || statuses.includes("error");
+      sources.nvd = incomplete ? "error" : statuses.includes("ok") ? "ok" : "not_found";
+      for (const [index, r] of nvdResults.entries()) {
+        note(r, queried[index]);
+        if (r.ok) nvd.push(r.data);
+      }
+      sources.kev = kev.ok ? "ok" : "error";
+      note(kev);
+      if (kev.ok) {
+        kevEntries = kev.data;
+        inKev = kevEntries.length > 0;
+      }
     }
 
     const firstNvd = nvd[0];

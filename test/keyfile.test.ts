@@ -1,7 +1,8 @@
+import * as fs from "node:fs";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { loadMasterKeys, openStorage } from "../src/bootstrap";
 import { DB_FILE_NAME } from "../src/config";
 import { closeDatabase } from "../src/db/client";
@@ -61,6 +62,95 @@ describe("master key file", () => {
     // Two installations never share a key.
     const other = loadOrCreateMasterKey(tempDir(), { hasEncryptedData: false });
     expect(other.keys.check).not.toBe(first.keys.check);
+  });
+
+  test("falls back to O_EXCL when hard links are unsupported and handles a concurrent winner without overwriting", () => {
+    const errno = (code: string) => Object.assign(new Error(`${code}: operation not permitted`), { code });
+
+    // First boot succeeds via O_EXCL for every unsupported-hardlink errno.
+    for (const code of ["EPERM", "ENOTSUP", "ENOSYS", "EXDEV"]) {
+      const dir = tempDir();
+      const keyPath = join(dir, KEY_FILE_NAME);
+      const linkHook = spyOn(fs, "linkSync").mockImplementation(() => { throw errno(code); });
+      try {
+        const first = loadOrCreateMasterKey(dir, { hasEncryptedData: false });
+        expect(first.created).toBe(true);
+        const content = readFileSync(keyPath, "utf8");
+        expect(content).toMatch(/^[0-9a-f]{64}\n$/);
+        if (posix) expect(modeOf(keyPath)).toBe(0o600);
+        expect(readdirSync(dir)).toEqual([KEY_FILE_NAME]);
+        expect(loadOrCreateMasterKey(dir, { hasEncryptedData: true })).toEqual({ keys: first.keys, created: false });
+      } finally {
+        linkHook.mockRestore();
+      }
+    }
+
+    // Racing EEXIST on the O_EXCL fallback yields cleanly to the winner and never overwrites it.
+    for (const code of ["EPERM", "ENOTSUP"]) {
+      const dir = tempDir();
+      const keyPath = join(dir, KEY_FILE_NAME);
+      const init = () => loadOrCreateMasterKey(dir, { hasEncryptedData: false });
+      let peer: ReturnType<typeof init> | undefined;
+      let racing = false;
+      const realOpen = fs.openSync;
+      const linkHook = spyOn(fs, "linkSync").mockImplementation(() => { throw errno(code); });
+      const openHook = spyOn(fs, "openSync").mockImplementation((target, flags, mode) => {
+        if (!racing && target === keyPath && flags === "wx") {
+          racing = true;
+          peer = init();
+        }
+        return realOpen(target, flags, mode);
+      });
+      try {
+        const local = init();
+        expect(peer?.created).toBe(true);
+        expect(local.created).toBe(false);
+        expect(local.keys.check).toBe(peer!.keys.check);
+        expect(init().keys.check).toBe(peer!.keys.check);
+        expect(readdirSync(dir)).toEqual([KEY_FILE_NAME]);
+      } finally {
+        openHook.mockRestore();
+        linkHook.mockRestore();
+      }
+    }
+
+    // A racing loser that briefly observes an empty file before the O_EXCL winner finishes writing retries and succeeds.
+    {
+      const dir = tempDir();
+      const keyPath = join(dir, KEY_FILE_NAME);
+      const init = () => loadOrCreateMasterKey(dir, { hasEncryptedData: false });
+      let peer: ReturnType<typeof init> | undefined;
+      let racing = false;
+      let emptyReads = 0;
+      const realOpen = fs.openSync;
+      const realRead = fs.readFileSync;
+      const linkHook = spyOn(fs, "linkSync").mockImplementation(() => { throw errno("EPERM"); });
+      const openHook = spyOn(fs, "openSync").mockImplementation((target, flags, mode) => {
+        if (!racing && target === keyPath && flags === "wx") {
+          racing = true;
+          peer = init();
+        }
+        return realOpen(target, flags, mode);
+      });
+      const readHook = spyOn(fs, "readFileSync").mockImplementation(((...args: Parameters<typeof fs.readFileSync>) => {
+        if (args[0] === keyPath && emptyReads === 0) {
+          emptyReads++;
+          return "";
+        }
+        return realRead(...args);
+      }) as typeof fs.readFileSync);
+      try {
+        const local = init();
+        expect(emptyReads).toBe(1);
+        expect(peer?.created).toBe(true);
+        expect(local.created).toBe(false);
+        expect(local.keys.check).toBe(peer!.keys.check);
+      } finally {
+        readHook.mockRestore();
+        openHook.mockRestore();
+        linkHook.mockRestore();
+      }
+    }
   });
 
   test.skipIf(!posix)("the new key file is 0600 whatever the umask", () => {
