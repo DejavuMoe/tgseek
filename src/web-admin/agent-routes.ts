@@ -38,7 +38,7 @@ import { SANDBOX_RUN_KINDS, SANDBOX_RUN_ORIGINS, SANDBOX_RUN_STATUSES, type Sand
 import type { SandboxJobManager } from "../sandbox/jobs";
 
 export interface AgentApiDeps {
-  repos: Pick<Repos, "settings"> & Partial<Pick<Repos, "sessionEvents" | "kb" | "sandboxRuns" | "providers" | "acl" | "channels">>;
+  repos: Pick<Repos, "settings"> & Partial<Pick<Repos, "sessionEvents" | "kb" | "sandboxRuns" | "providers" | "acl" | "channels" | "durableTasks">>;
   channelManager?: ChannelManager;
   skills?: SkillManager;
   mcp?: McpManager;
@@ -60,8 +60,11 @@ export interface AgentApiDeps {
   /** Whether an installed skill is an official pack the marketplace no longer maintains. */
   retiredSkill?: (skill: { id: string; sourceUrl: string | null }) => RetirementNotice | null;
   background?: BackgroundTaskManager;
+  /** Live media-job cancellation, when the media manager version provides it. */
+  mediaJobs?: { hasLive(id: string): boolean; cancelById(id: string): boolean };
   /** Long-running sandbox jobs (SB-7): the console lists them and stops one. */
   sandboxJobs?: Pick<SandboxJobManager, "list" | "stop" | "get">;
+  sandbox?: { files?: Pick<import("../sandbox/files").SandboxFiles, "readSandboxAdminAudit"> };
   /** Persistent goals (heartbeat, follow-ups, event triggers). */
   goals?: GoalEngine;
   /** Daily deep reflection (on-demand runs and recent traces). */
@@ -165,12 +168,43 @@ async function dispatch(req: Request, url: URL, deps: AgentApiDeps): Promise<Res
         cooldowns: deps.llm?.cooldowns ? () => deps.llm!.cooldowns!() : undefined,
         maxChunks: deps.kbMaxChunks,
       });
+    case "tasks":
     case "background-tasks": {
-      if (rest.length === 0 && method === "GET") return json({ tasks: need(deps.background).list() });
+      if (rest.length === 0 && method === "GET") {
+        const title = (scopeKey: string) => deps.repos.settings.getChat(scopeKey)?.title ?? null;
+        const scrub = (value: string | null | undefined, max = 500) => value === null || value === undefined ? null : redact(value).slice(0, max);
+        const background = need(deps.background).list().map((task) => ({
+          id: task.id, kind: "background" as const, scopeKey: task.scopeKey, instanceId: task.instanceId, chatId: task.chatId,
+          scopeName: title(task.scopeKey), title: scrub(task.title, 120) ?? "", prompt: scrub(task.prompt, 4_000) ?? "",
+          status: task.status, steps: task.steps.map((step) => scrub(step, 160) ?? ""), startedAt: task.startedAt, finishedAt: task.finishedAt,
+          resultSummary: scrub(task.resultSummary, 2_000), error: scrub(task.error), summary: scrub(task.resultSummary ?? task.error),
+          cancellable: task.status === "queued" || task.status === "running",
+        }));
+        const cutoff = Date.now() - 7 * 86_400_000;
+        const media = deps.repos.durableTasks?.list({ kind: "media_job", limit: 50 })
+          .filter((task) => task.status === "queued" || task.status === "running" || Math.max(task.createdAt, task.updatedAt) >= cutoff)
+          .slice(0, 50)
+          .map((task) => ({
+            id: task.id, kind: "media_job" as const, scopeKey: task.scopeKey, instanceId: task.instanceId, chatId: task.chatId,
+            scopeName: title(task.scopeKey), title: scrub(task.title, 120) ?? "", prompt: "",
+            status: task.status === "queued" || task.status === "running" ? "running" : task.status === "timeout" ? "failed" : task.status,
+            steps: task.steps.map((step) => scrub(step, 160) ?? ""), startedAt: task.startedAt, finishedAt: task.finishedAt,
+            resultSummary: scrub(task.resultSummary, 2_000), error: scrub(task.error), summary: scrub(task.resultSummary ?? task.error),
+            createdAt: task.createdAt, updatedAt: task.updatedAt,
+            cancellable: task.status === "running" && Boolean(deps.mediaJobs?.hasLive(task.id)),
+          })) ?? [];
+        const taskTime = (task: typeof background[number] | typeof media[number]) => "updatedAt" in task ? task.updatedAt : task.finishedAt ?? task.startedAt ?? 0;
+        return json({ tasks: [...background, ...media].sort((a, b) => Number((b.status === "running")) - Number((a.status === "running")) || taskTime(b) - taskTime(a)).slice(0, 100) });
+      }
       if (rest.length === 2 && rest[0] && rest[1] === "cancel" && method === "POST") {
         const background = need(deps.background);
         const task = background.get(rest[0]);
-        if (!task) throw new RouteError(404, msg("api.background.notFound"));
+        if (!task) {
+          if (deps.mediaJobs?.cancelById(rest[0])) return json({ ok: true, cancelled: true });
+          const media = deps.repos.durableTasks?.get(rest[0]);
+          if (media?.kind === "media_job") throw new RouteError(409, msg("api.background.finished"));
+          throw new RouteError(404, msg("api.background.notFound"));
+        }
         if (!background.cancel(task.id)) throw new RouteError(409, msg("api.background.finished"));
         return json({ ok: true });
       }

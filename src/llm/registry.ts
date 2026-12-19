@@ -1114,7 +1114,7 @@ export class LlmRegistry implements LlmClient {
   async probe(
     providerId: string,
     modelId: string,
-    opts: { listModels?: boolean; timeoutMs?: number } = {},
+    opts: { listModels?: boolean; timeoutMs?: number; signal?: AbortSignal } = {},
   ): Promise<ProbeReport> {
     const provider = this.repos.providers.get(providerId);
     if (!provider) throw new LlmError(`provider "${providerId}" does not exist`);
@@ -1133,6 +1133,7 @@ export class LlmRegistry implements LlmClient {
     try {
       const r = await this.generateWith(target, {
         quiet: true,
+        abortSignal: opts.signal,
         purpose: "probe",
         sessionKey,
         messages: [
@@ -1166,7 +1167,7 @@ export class LlmRegistry implements LlmClient {
           { role: "system", content: "You are a connectivity probe. Use the provided tool when asked." },
           { role: "user", content: `Call the ping_probe tool with nonce "${nonce}", then reply with the word DONE.` },
         ];
-        const first = await this.generateWith(target, { quiet: true, purpose: "probe", sessionKey, messages, tools: [PROBE_TOOL] });
+        const first = await this.generateWith(target, { quiet: true, abortSignal: opts.signal, purpose: "probe", sessionKey, messages, tools: [PROBE_TOOL] });
         const call = first.toolCalls.find((c) => c.name === "ping_probe");
         if (!call) throw new LlmError(`model did not call ping_probe (reply: ${redact(first.text).slice(0, 80)})`);
         let echoed = "";
@@ -1185,7 +1186,7 @@ export class LlmRegistry implements LlmClient {
           toolName: call.name,
           content: JSON.stringify({ status: "pong", nonce }),
         });
-        const second = await this.generateWith(target, { quiet: true, purpose: "probe", sessionKey, messages, tools: [PROBE_TOOL] });
+        const second = await this.generateWith(target, { quiet: true, abortSignal: opts.signal, purpose: "probe", sessionKey, messages, tools: [PROBE_TOOL] });
         steps.push({
           name: "tool_calling",
           ok: true,
@@ -1210,7 +1211,7 @@ export class LlmRegistry implements LlmClient {
     const report: ProbeReport = { providerId, modelId, ok: steps.length === 2 && steps.every((s) => s.ok), steps };
     if (opts.listModels) {
       try {
-        report.models = await this.listModels(provider);
+        report.models = await this.listModels(provider, opts.signal);
       } catch (err) {
         report.modelsError = (err as Error).message;
       }

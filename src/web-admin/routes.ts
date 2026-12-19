@@ -124,7 +124,7 @@ export interface PendingApprovalView {
   expiresAt: number;
 }
 
-export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "kbIndex" | "kbImport" | "embeddingModel" | "kbMaxChunks" | "background" | "sandboxJobs" | "goals" | "reflection" | "proxyTest"> {
+export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "kbIndex" | "kbImport" | "embeddingModel" | "kbMaxChunks" | "background" | "mediaJobs" | "sandboxJobs" | "goals" | "reflection" | "proxyTest"> {
   fetchCatalogText?: (url: string) => Promise<string>;
   repos: Pick<Repos, "db" | "usage" | "settings" | "providers" | "acl" | "memories" | "jobs" | "taskStates" | "channels" | "owners"> & Partial<Pick<Repos, "episodes" | "learningEvents" | "lessons" | "outcomes" | "plugins" | "moderation" | "toolAudits">> & {
     summaries?: {
@@ -1067,7 +1067,7 @@ async function probeDecision(
   { llm, repos }: WebAdminDeps,
   saved: Provider,
   modelId: string,
-  opts: { timeoutMs: number; signal?: AbortSignal; locale: Locale },
+  opts: { timeoutMs: number; signal?: AbortSignal; locale: Locale; snapshot?: ProviderSnapshot },
 ): Promise<{ ok: boolean; latencyMs: number; detail?: string }> {
   const row = repos.providers.getModel(saved.id, modelId);
   const provider = llm.effectiveProvider?.(saved, modelId) ?? { ...saved, ...effectiveProvider(saved, row) };
@@ -1104,13 +1104,15 @@ async function probeDecision(
       signal: opts.signal,
     }, () => false);
     if (result.engine === "decisions_api") {
-      repos.providers.recordModelProbe(provider.id, modelId, true);
+      if (!opts.snapshot || providerSnapshotCurrent(repos, saved.id, opts.snapshot)) repos.providers.recordModelProbe(provider.id, modelId, true);
       return { ok: true, latencyMs: took() };
     }
   } catch (err) {
     if (!(err instanceof LlmError)) throw err;
   }
-  if (status !== undefined || unreachable) repos.providers.recordModelProbe(provider.id, modelId, false);
+  if ((status !== undefined || unreachable) && (!opts.snapshot || providerSnapshotCurrent(repos, saved.id, opts.snapshot))) {
+    repos.providers.recordModelProbe(provider.id, modelId, false);
+  }
   const detail = unreachable ? t(opts.locale, "api.providers.decisionUnreachable")
     : status !== undefined && (status < 200 || status >= 300) ? t(opts.locale, "api.providers.decisionStatus", { status })
     : t(opts.locale, "api.providers.decisionNoAnswer");
@@ -1150,6 +1152,13 @@ const modelIdsInput = (max: number) => z.strictObject({
   modelIds: z.array(z.string().trim().min(1).max(128)).min(1).max(max).refine(uniqueIds),
 });
 
+type ProviderSnapshot = Pick<Provider, "updatedAt" | "protocol" | "baseUrl">;
+
+function providerSnapshotCurrent(repos: WebAdminDeps["repos"], providerId: string, snapshot: ProviderSnapshot): boolean {
+  const current = repos.providers.get(providerId);
+  return current !== null && current.updatedAt === snapshot.updatedAt && current.protocol === snapshot.protocol && current.baseUrl === snapshot.baseUrl;
+}
+
 function modelProbe(repos: WebAdminDeps["repos"], provider: Provider, modelId: string) {
   const row = repos.providers.getModel(provider.id, modelId);
   const target = { ...provider, ...effectiveProvider(provider, row) };
@@ -1176,7 +1185,8 @@ interface BatchProbeResult {
   mode: "live" | "presence" | "unsupported";
   latencyMs: number;
   skippedExpensive?: true;
-  reason?: "provider_disabled" | "not_listed" | "listing_failed" | "unverified" | "no_live_probe" | "unsupported_kind" | "timeout";
+  reason?: "provider_disabled" | "not_listed" | "listing_failed" | "unverified" | "no_live_probe" | "unsupported_kind" | "timeout" | "provider_changed";
+  stale?: true;
   detail?: string;
 }
 
@@ -1597,6 +1607,11 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
 
   if (resource === "sandbox" && id === "files" && method === "GET") {
     const sandbox = available(deps.sandbox);
+    if (action === "audit") {
+      const limit = Math.min(200, Math.max(1, Math.floor(Number(query.get("limit") ?? 50) || 1)));
+      const entries = available(sandbox.files).readSandboxAdminAudit(limit);
+      return json({ entries, totalReturned: entries.length });
+    }
     const q = sandboxFileQuery.parse(Object.fromEntries(query));
     try {
       if (!action) return json(available(sandbox.browse).call(sandbox, q.area, q.path || "."));
@@ -1620,7 +1635,14 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
   }
 
   if (resource === "sandbox" && id === "reset" && !action && method === "POST") {
-    available(deps.sandbox).resetWorkspace();
+    try {
+      available(deps.sandbox).resetWorkspace();
+    } catch (err) {
+      if (err instanceof SandboxError && /workspace.*(?:busy|running)|running command|snapshot operation/i.test(err.message)) {
+        throw new ApiError(409, msg("api.sandbox.fileBusy"), "SANDBOX_BUSY");
+      }
+      throw err;
+    }
     return json({ ok: true });
   }
 
@@ -2061,6 +2083,11 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     }
     if (id && (modelTest || action === "test") && method === "POST") {
       const provider = found(repos.providers.get(id));
+      const providerSnapshot: ProviderSnapshot = {
+        updatedAt: provider.updatedAt, protocol: provider.protocol, baseUrl: provider.baseUrl,
+      };
+      const staleResult = <T extends Record<string, unknown>>(result: T): T | (T & { stale: true; reason: "provider_changed" }) =>
+        providerSnapshotCurrent(repos, id, providerSnapshot) ? result : { ...result, stale: true, reason: "provider_changed" };
       let modelId: string;
       if (modelTest) {
         try { modelId = validate(name, decodeURIComponent(extra!)); }
@@ -2073,33 +2100,33 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         const signal = AbortSignal.any([req.signal, AbortSignal.timeout(PROBE_LISTING_TIMEOUT_MS)]);
         const result = provider.enabled ? await probeListing(llm, target, signal, locale) : { ids: null, error: t(locale, "api.fallback.providerDisabled") };
         const ok = result.ids?.has(modelId) ?? false;
-        return json({ ok, kind, mode, steps: [{ name: "presence", ok, latencyMs: Math.round(performance.now() - started),
-          detail: ok ? undefined : result.error ?? t(locale, result.ids ? "api.providers.modelNotFound" : "api.providers.listUnsupported") }] });
+        return json(staleResult({ ok, kind, mode, steps: [{ name: "presence", ok, latencyMs: Math.round(performance.now() - started),
+          detail: ok ? undefined : result.error ?? t(locale, result.ids ? "api.providers.modelNotFound" : "api.providers.listUnsupported") }] }));
       }
       if (kind === "decision") {
         // A decision model is asked on the Decisions endpoint, with its own model: the live slot is not involved.
-        const answer = await probeDecision(deps, provider, modelId, { timeoutMs: DECISION_PROBE_TIMEOUT_MS, signal: req.signal, locale });
+        const answer = await probeDecision(deps, provider, modelId, { timeoutMs: DECISION_PROBE_TIMEOUT_MS, signal: req.signal, locale, snapshot: providerSnapshot });
         if (answer.ok) llm.clearCooldown(id);
-        return json({ ok: answer.ok, kind, steps: [{ name: kind, ok: answer.ok, latencyMs: answer.latencyMs, ...(answer.detail ? { detail: redact(answer.detail).slice(0, 300) } : {}) }] });
+        return json(staleResult({ ok: answer.ok, kind, steps: [{ name: kind, ok: answer.ok, latencyMs: answer.latencyMs, ...(answer.detail ? { detail: redact(answer.detail).slice(0, 300) } : {}) }] }));
       }
       if (kind !== "chat" && deps.multimodal) {
         const started = performance.now();
         try {
           const { latencyMs } = await deps.multimodal.probe(kind, req.signal, { providerId: id, modelId });
-          repos.providers.recordModelProbe(id, modelId, true);
+          if (providerSnapshotCurrent(repos, id, providerSnapshot)) repos.providers.recordModelProbe(id, modelId, true);
           llm.clearCooldown(id);
-          return json({ ok: true, kind, steps: [{ name: kind, ok: true, latencyMs }] });
+          return json(staleResult({ ok: true, kind, steps: [{ name: kind, ok: true, latencyMs }] }));
         } catch (err) {
           if (!(err instanceof ToolError) && !(err instanceof LlmError)) throw err;
-          if (MEDIA_PROBE_SLOTS.some((slot) => slot === kind) && !mediaProbeSkipped(err)) repos.providers.recordModelProbe(id, modelId, false);
-          return json({ ok: false, kind, steps: [{ name: kind, ok: false, latencyMs: Math.round(performance.now() - started), detail: redact(errorText(err, locale)).slice(0, 300) }] });
+          if (MEDIA_PROBE_SLOTS.some((slot) => slot === kind) && !mediaProbeSkipped(err) && providerSnapshotCurrent(repos, id, providerSnapshot)) repos.providers.recordModelProbe(id, modelId, false);
+          return json(staleResult({ ok: false, kind, steps: [{ name: kind, ok: false, latencyMs: Math.round(performance.now() - started), detail: redact(errorText(err, locale)).slice(0, 300) }] }));
         }
       }
       if (kind !== "chat") throw new ApiError(400, msg("llm.media.noProbe", { slot: kind }));
-      const report = await llm.probe(id, modelId);
-      repos.providers.recordModelProbe(id, modelId, report.ok);
+      const report = await llm.probe(id, modelId, { signal: req.signal });
+      if (providerSnapshotCurrent(repos, id, providerSnapshot)) repos.providers.recordModelProbe(id, modelId, report.ok);
       if (report.ok) llm.clearCooldown(id);
-      return json({
+      return json(staleResult({
         ok: report.ok,
         steps: report.steps.map(({ name: stepName, ok, latencyMs, detail }) => ({
           name: stepName,
@@ -2107,7 +2134,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
           latencyMs,
           detail: ok ? undefined : redact(detail).slice(0, 200),
         })),
-      });
+      }));
     }
     // V24-3: several models of one listing saved in one request. Read from the listing, so a value the row already
     // states is kept; the row says where its values came from (`metaSource`).
@@ -2188,6 +2215,9 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     // provider is on and lists it) unless the operator asked for the billed test too.
     if (id && action === "models" && extra === "probe-batch" && method === "POST") {
       const provider = found(repos.providers.get(id));
+      const providerSnapshot: ProviderSnapshot = {
+        updatedAt: provider.updatedAt, protocol: provider.protocol, baseUrl: provider.baseUrl,
+      };
       const { modelIds, includeExpensive } = await read(req, modelIdsInput(PROBE_BATCH_MAX).extend({ includeExpensive: z.boolean().optional() }));
       const masked = (err: unknown) => redact(errorText(err, locale)).slice(0, 300);
       const deadline = Date.now() + PROBE_BATCH_DEADLINE_MS;
@@ -2197,6 +2227,8 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       if (tests.some((test) => !test.saved)) throw new ApiError(400, msg("api.providers.modelNotFound"));
       const listings = new Map<string, ReturnType<typeof probeListing>>();
       const probeOne = async ({ modelId, kind, mode, target }: typeof tests[number]): Promise<BatchProbeResult> => {
+        const finish = (result: BatchProbeResult): BatchProbeResult => providerSnapshotCurrent(repos, id, providerSnapshot)
+          ? result : { ...result, stale: true, reason: "provider_changed" };
         if (mode === "none") return { modelId, kind, ok: false, mode: "unsupported", latencyMs: 0, reason: "unsupported_kind" };
         const started = performance.now();
         const took = () => Math.round(performance.now() - started);
@@ -2229,22 +2261,31 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         if (left <= 0) return { modelId, kind, ok: false, mode: billed || untested ? "presence" : "live", latencyMs: 0, reason: "timeout" };
         if (billed) return presence();
         if (untested) return presence("no_live_probe");
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const timeout = new Promise<"timeout">((resolve) => { timer = setTimeout(() => resolve("timeout"), left); });
+        const controller = new AbortController();
+        const timeoutSignal = AbortSignal.timeout(left);
+        const signal = AbortSignal.any([req.signal, deadlineSignal, timeoutSignal, controller.signal]);
+        const timeout = new Promise<"timeout">((resolve) => {
+          const finish = () => resolve("timeout");
+          if (timeoutSignal.aborted || deadlineSignal.aborted || req.signal.aborted) finish();
+          else {
+            timeoutSignal.addEventListener("abort", finish, { once: true });
+            deadlineSignal.addEventListener("abort", finish, { once: true });
+            req.signal.addEventListener("abort", finish, { once: true });
+          }
+        });
         const live = (async (): Promise<BatchProbeResult> => {
           if (media) {
-            const signal = AbortSignal.any([req.signal, AbortSignal.timeout(left)]);
             const { latencyMs } = await deps.multimodal!.probe(media, signal, { providerId: id, modelId });
             return { modelId, kind, ok: true, mode: "live", latencyMs };
           }
           if (decision) {
             // A decision model answers on its own endpoint: a chat request says nothing about it.
             const answer = await probeDecision(deps, provider, modelId, {
-              timeoutMs: Math.min(DECISION_PROBE_TIMEOUT_MS, left), signal: AbortSignal.any([req.signal, AbortSignal.timeout(left)]), locale,
+              timeoutMs: Math.min(DECISION_PROBE_TIMEOUT_MS, left), signal, locale, snapshot: providerSnapshot,
             });
             return { modelId, kind, ok: answer.ok, mode: "live", latencyMs: answer.latencyMs, ...(answer.detail ? { detail: redact(answer.detail).slice(0, 300) } : {}) };
           }
-          const report = await llm.probe(id, modelId, { timeoutMs: Math.min(20_000, left) });
+          const report = await llm.probe(id, modelId, { timeoutMs: Math.min(20_000, left), signal });
           const failed = report.steps.find((step) => !step.ok);
           return {
             modelId, kind, ok: report.ok, mode: "live", latencyMs: report.steps.reduce((sum, step) => sum + (step.latencyMs || 0), 0),
@@ -2253,13 +2294,17 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         })();
         try {
           const result = await Promise.race([live, timeout]);
-          if (!decision) repos.providers.recordModelProbe(id, modelId, result !== "timeout" && result.ok);
-          return result === "timeout" ? { modelId, kind, ok: false, mode: "live", latencyMs: took(), reason: "timeout" } : result;
+          if (result === "timeout") controller.abort();
+          if (!decision && result !== "timeout" && providerSnapshotCurrent(repos, id, providerSnapshot)) repos.providers.recordModelProbe(id, modelId, result.ok);
+          const final = result === "timeout" ? { modelId, kind, ok: false, mode: "live" as const, latencyMs: took(), reason: "timeout" as const } : result;
+          return finish(final);
         } catch (err) {
-          if (!decision && !mediaProbeSkipped(err)) repos.providers.recordModelProbe(id, modelId, false);
-          return { modelId, kind, ok: false, mode: "live", latencyMs: took(), detail: masked(err) };
+          controller.abort();
+          if (!decision && !mediaProbeSkipped(err) && providerSnapshotCurrent(repos, id, providerSnapshot)) repos.providers.recordModelProbe(id, modelId, false);
+          return finish({ modelId, kind, ok: false, mode: "live", latencyMs: took(), detail: masked(err) });
         } finally {
-          clearTimeout(timer);
+          controller.abort();
+          await live.catch(() => undefined);
         }
       };
       const results = new Array<BatchProbeResult>(modelIds.length);

@@ -9,6 +9,7 @@ import type { ListedEntry, SandboxViewArea, WriteDir } from "./runner";
 const MAX_ENTRIES = 5000;
 const MAX_MOVED = 2000;
 const MAX_AUDIT_BYTES = 512 * 1024;
+const MAX_AUDIT_READ_BYTES = 600 * 1024;
 const system = /^(?:\.inbox$|\.jobs$|\.layout-v2$|\.sandbox-meta|\.sandbox-admin-audit|\.sandbox-write-|\.tmp$|\.cache$|toolbox$|scopes$|snapshots$|skills$|@workspace$)/i;
 const metadata = z.strictObject({
   version: z.literal(1), tmpManaged: z.boolean(), tmpAdoptedAt: z.number().int().nonnegative(),
@@ -19,6 +20,10 @@ type Item = { rel: string; st: Stats };
 type Counts = { deletedCount: number; failedCount: number; freedBytes: number };
 type Failure = { path: string; reason: string };
 type Mode = "expired" | "all";
+export type TemporaryPruneResult =
+  | { status: "busy" }
+  | { status: "skipped" }
+  | { status: "pruned"; deletedFiles: number; freedBytes: number };
 
 export class FileOperationError extends Error {
   constructor(readonly code: "invalid" | "busy" | "conflict" | "audit" | "io") { super(code); }
@@ -293,6 +298,51 @@ export class SandboxFiles {
     }
   }
 
+  /** Returns only the safe, projected tail of the administrator file-operation audit. */
+  readSandboxAdminAudit(limit = 50) {
+    const wanted = Math.min(200, Math.max(1, Math.floor(limit)));
+    let remainingBytes = MAX_AUDIT_READ_BYTES;
+    const readTail = (file: string): string[] => {
+      let fd: number | undefined;
+      try {
+        fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+        const st = fs.fstatSync(fd);
+        if (!st.isFile() || st.nlink !== 1 || remainingBytes <= 0) return [];
+        const bytes = Math.min(st.size, remainingBytes);
+        const buffer = Buffer.alloc(bytes);
+        if (bytes && fs.readSync(fd, buffer, 0, bytes, Math.max(0, st.size - bytes)) !== bytes) return [];
+        remainingBytes -= bytes;
+        return buffer.toString("utf8").split(/\r?\n/).filter(Boolean).reverse();
+      } catch {
+        return [];
+      } finally {
+        if (fd !== undefined) fs.closeSync(fd);
+      }
+    };
+    const entries: Array<Record<string, unknown>> = [];
+    for (const file of [join(this.base, ".sandbox-admin-audit.jsonl"), join(this.base, ".sandbox-admin-audit.jsonl.1")]) {
+      for (const line of readTail(file)) {
+        try {
+          const raw = JSON.parse(line) as Record<string, unknown>;
+          if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+          const stringField = (name: string) => typeof raw[name] === "string" ? raw[name] : "";
+          const numberField = (name: string) => typeof raw[name] === "number" && Number.isFinite(raw[name]) ? Math.max(0, Math.floor(raw[name] as number)) : 0;
+          const pathHashes = Array.isArray(raw.pathHashes)
+            ? raw.pathHashes.filter((value): value is string => typeof value === "string" && /^[0-9a-f]{24}$/i.test(value)).slice(0, MAX_MOVED)
+            : [];
+          entries.push({
+            opId: stringField("opId"), ts: numberField("ts"), phase: stringField("phase"), actor: stringField("actor"),
+            action: stringField("action"), area: stringField("area"), count: numberField("count"), pathHashes,
+            outcome: stringField("outcome"), deletedCount: numberField("deletedCount"), failedCount: numberField("failedCount"),
+            freedBytes: numberField("freedBytes"),
+          });
+          if (entries.length >= wanted) return entries;
+        } catch { /* Corrupt or partially-written lines are ignored. */ }
+      }
+    }
+    return entries;
+  }
+
   private record<T>(action: string, paths: string[], fn: (counts: Counts) => T, actor: "admin" | "scheduler" = "admin") {
     const common = { opId: randomUUID(), actor, action, area: "owner", count: paths.length, pathHashes: paths.map(hash) };
     const counts = { deletedCount: 0, failedCount: 0, freedBytes: 0 };
@@ -482,9 +532,11 @@ export class SandboxFiles {
   }
 
   async pruneTemporary(now: number) {
-    if (!this.opts.days() || this.busy || this.opts.busy()) return null;
+    if (this.busy || this.opts.busy()) return { status: "busy" } as const;
+    if (!this.opts.days()) return { status: "skipped" } as const;
     const meta = this.read();
-    if (!meta) return null;
-    return this.change(() => this.cleanup(meta, "expired", false, now, "scheduler"));
+    if (!meta) return { status: "skipped" } as const;
+    const result = await this.change(() => this.cleanup(meta, "expired", false, now, "scheduler"));
+    return { status: "pruned", deletedFiles: result.deletedFiles, freedBytes: result.freedBytes } as const;
   }
 }

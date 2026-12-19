@@ -6,6 +6,71 @@
 
 ## [Unreleased]
 
+## [v0.6.30] - 2026-12-20
+
+**深度安全与可靠性加固（`v0.6.24`–`v0.6.29` 三域审计修复）**已经完成。数据库结构保持 `v16` 不变，`@tgseek/sdk` 和 `create-tgseek-plugin` 保持 `2.8.0`。
+
+### 修复
+
+- **媒体任务与 Decisions。** 将状态编辑和回退删除都放入 `MediaJobManager` 的 `finally` 块，避免通道清理失败遮盖成功交付或触发重复的付费重试。新增 `hasLive` 和 `cancelById`，接入 `POST /api/background-tasks/:id/cancel`，活动媒体任务返回 HTTP 200，已完成任务返回 HTTP 409。拒绝原生 OpenAI Decisions 响应中重复或不完整的答案名称。
+- **OpenAI 文件与插件媒体安全。** 使用唯一文件名（`tgseek-vid-<uuid>.mp4`），当上传确认丢失或格式错误时，通过有界的尽力孤儿恢复（`GET /files` → `DELETE`）清理。将超时的插件媒体操作标记为不可重试，并在结算前保持 in-flight 状态，避免叠加重复的付费请求。
+- **私聊话题隔离。** 让 `MessagesRepo.searchText`（`chat_history_search`）与 `contextThread` 保持一致，使私聊主话题搜索不会返回其他私聊话题的消息，同时保留群组主话题和显式话题搜索。
+- **服务商探测、沙箱重置与临时文件清理。** 将 `AbortSignal` 传入 `LlmRegistry.probe`，让超时或断开的批量探测中止上游请求。对 `recordModelProbe` 写入增加并发服务商编辑保护。将繁忙时的 `POST /api/sandbox/reset` 拒绝从 500 正确映射为 HTTP 409。区分 `pruneTemporary` 的繁忙跳过，让调度器在空闲后只重试临时清理，不重复运行每日维护。
+
+### 配置变更
+
+- `compose.yaml` 无变更。
+- `.env.example` 固定到新的镜像版本。
+
+```diff
+-TGSEEK_VERSION=v0.6.29
++TGSEEK_VERSION=v0.6.30
+```
+
+## [v0.6.29] - 2026-12-20
+
+原生 Gemini TTS、OpenAI 图像编辑、Lyria 3.5 图像输入、任务与沙箱审计 API，以及经验排序已经完成。数据库结构保持 `v16` 不变，`@tgseek/sdk` 和 `create-tgseek-plugin` 保持 `2.8.0`。
+
+### 新增
+
+- **原生 Gemini TTS。** `MultimodalClient` 通过 `generateContent` 和 `responseModalities: ["AUDIO"]` 支持 Google Gemini TTS，加入预置音色映射、纯 TypeScript 的 `audio/L16` PCM RIFF/WAVE 头封装、容器化音频魔数校验，以及按字符计量用量。
+- **OpenAI 图像编辑。** 为 `gpt-image-1` 或 `gpt-image-2` 提供参考图时，原生 OpenAI 请求使用 `/v1/images/edits` multipart；纯文字生成图像继续使用 `/v1/images/generations`。所有原生 OpenAI 和 Gemini 媒体路径统一脱敏外发的提示词、歌词和语音凭据。
+- **Lyria 3.5 图像输入。** `media_generate_music` 可以选择使用附加的参考图，支持 `lyria-3.5` 和 `lyria-3-*`。模型为 `lyria-4` 或没有附加图像时，会在获取图像前干净地拒绝。
+- **任务 API 投影。** `GET /api/tasks` 和 `GET /api/background-tasks` 现在提供窄化且脱敏的任务投影，包括 `kind: "background"`，以及来自 `durable_tasks` 的活动或近期 `media_job` 行，且 `steps: []`。
+- **沙箱管理员审计 API。** 经过认证的只读 `GET /api/sandbox/files/audit` 从 `.sandbox-admin-audit.jsonl` 返回有界、受 `O_NOFOLLOW` 保护的允许列表条目，不暴露原始路径或文件内容。
+- **经验排序。** 当经验的净反馈为负，即 `correctedCount > praisedCount` 时，`LessonStore` 会对其排序应用有界惩罚。
+- **官方插件。** 在 `4d43f25` 中，`channel-slack 2.2.4` 增加 `assistant.threads.setStatus`，支持实例级和线程级退避，在回复或编辑后清除状态，并补充 `assistant:write` 权限说明。`channel-feishu 2.2.3` 统一中文音频和视频措辞。
+
+### 配置变更
+
+- `compose.yaml` 无变更。
+- `.env.example` 固定到新的镜像版本。
+
+```diff
+-TGSEEK_VERSION=v0.6.28
++TGSEEK_VERSION=v0.6.29
+```
+## [v0.6.28] - 2026-12-20
+
+沙盒文件管理器改造已完成。数据库结构沿用 `v16`，`@tgseek/sdk` 和 `create-tgseek-plugin` 仍为 `2.8.0`。
+
+### 新增
+
+- **受管理的临时文件。** 所有者工作区中的 `tmp/` 现在与持久工作区分开。旧版已有的 `owner/tmp/` 文件在明确采用之前仍保持未管理状态。管理条目计算保留期限时使用 `ctimeMs`，因此解包或移动后的文件会获得完整的新保留期。恢复快照和重置工作区都会安全地使管理状态失效。
+- **临时文件保留。** 新设置 `sandboxTmpRetentionDays` 的范围是 `0..365`，默认值为 `7`，设为 `0` 时关闭自动清理。每日 housekeeping 会分块处理，即使条目超过 5,000 个也保持有界，并为仅所有者可用的助手提示提供说明。
+- **受保护的文件管理 API。** 仅所有者可用的 `POST /api/sandbox/files/{delete,move,clean-temp,adopt-tmp}` 会执行路径 containment、`O_NOFOLLOW` 符号链接安全检查、Linux `renameat2(RENAME_NOREPLACE)` 防覆盖移动、ETag 乐观并发控制、前台/后台/快照锁排他，以及写在命令可写工作区之外的轮换式 `0600` 管理员审计 JSONL。
+- **沙盒文件控制台。** Web 管理控制台新增 `tmp/` 状态栏，提供启用、采用、打开、清理过期文件和 dry-run 预览，显示文件与文件夹数量。Temp、Saved 和 System 徽章显示过期倒计时。多选支持受保护的批量移动和需确认的批量删除，过期清理后保留仍存在的文件预览。点文件控制改为一个交互式 `aria-pressed` 开关并显示准确计数，设置中也可调整 `sandboxTmpRetentionDays`。
+
+### 配置变更
+
+- `compose.yaml` 无变更。
+- `.env.example` 固定到新镜像。固定版本部署请先更新 `.env` 里的 `TGSEEK_VERSION`，再拉取镜像并重建容器。
+
+```diff
+-TGSEEK_VERSION=v0.6.27
++TGSEEK_VERSION=v0.6.28
+```
+
 ## [v0.6.27] - 2026-12-20
 
 实时多模态修复、控制台细节和核心整治已完成。数据库结构沿用 `v16`，`@tgseek/sdk` 和 `create-tgseek-plugin` 仍为 `2.8.0`，官方 `plugins/` 指针更新到 `3a1e548`，并用 `feed-watch` 替代已退役的 `release-watch` 和 `rss-watch`。

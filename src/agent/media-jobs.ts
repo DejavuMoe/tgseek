@@ -36,7 +36,10 @@ export function mediaJobsFor(repos: Repos, options?: MediaJobOptions): MediaJobM
 }
 
 export class MediaJobManager {
-  private readonly active = new Map<string, { id: string; controller: AbortController; ctx: ToolContext; delivering: boolean }>();
+  private readonly active = new Map<string, {
+    id: string; controller: AbortController; ctx: ToolContext; delivering: boolean; cancelled: boolean;
+    actions?: ActionTokenStore; token?: string;
+  }>();
   private actions?: ActionTokenStore;
 
   constructor(private readonly options: MediaJobOptions = {}) {}
@@ -50,13 +53,32 @@ export class MediaJobManager {
         await port.sendHtml(scope.key, t(port.localeOf(scope.key), "chat.action.denied"), { record: false, threadId: job.ctx.turn?.threadId });
         return;
       }
-      job.controller.abort();
+      this.abort(job);
     });
     this.actions = actions;
     return () => {
       unregister();
       this.actions = undefined;
     };
+  }
+
+  hasLive(id: string): boolean {
+    return [...this.active.values()].some((job) => job.id === id && !job.delivering && !job.cancelled);
+  }
+
+  cancelById(id: string): boolean {
+    const job = [...this.active.values()].find((entry) => entry.id === id);
+    return job ? this.abort(job) : false;
+  }
+
+  private abort(job: { controller: AbortController; delivering: boolean; cancelled: boolean; actions?: ActionTokenStore; token?: string }): boolean {
+    if (job.delivering || job.cancelled) return false;
+    job.cancelled = true;
+    job.controller.abort();
+    if (job.token) {
+      try { job.actions?.revoke(job.token); } catch { /* cleanup is best effort */ }
+    }
+    return true;
   }
 
   async run<T, R>(
@@ -101,7 +123,7 @@ export class MediaJobManager {
       title: t(locale, "chat.task.kind.media"), threadId: ctx.turn?.threadId, payload, steps,
       caller: { id: caller.id, name: "", isOwner: caller.isOwner, caps: [] },
     });
-    const job = { id, controller, ctx, delivering: false };
+    const job = { id, controller, ctx, delivering: false, cancelled: false, actions: undefined as ActionTokenStore | undefined, token: undefined as string | undefined };
     this.active.set(key, job);
     let refresh: ReturnType<typeof setInterval> | undefined;
     let card: string | undefined;
@@ -112,6 +134,8 @@ export class MediaJobManager {
         kind: MEDIA_CANCEL_ACTION, scopeKey: scope.key, requiredCaps: [], payload: { id },
         createdBy: caller.id ?? ANONYMOUS_ADMIN_ACTOR,
       });
+      job.actions = actions;
+      job.token = token;
       [card] = await port.sendHtml(scope.key, t(locale, kind === "image" ? "media.job.running" : `media.job.${kind}`), {
         record: false, threadId: ctx.turn?.threadId,
         buttons: token ? [[{ text: t(locale, "media.job.cancel"), data: token }]] : undefined,
@@ -157,8 +181,15 @@ export class MediaJobManager {
       }
       if (card) {
         const messageId = card;
-        await port.editHtml(scope.key, messageId, t(locale, `media.job.${outcome}`), { buttons: [] })
-          .catch(() => port.deleteMessage(scope.key, messageId));
+        try {
+          try {
+            await port.editHtml(scope.key, messageId, t(locale, `media.job.${outcome}`), { buttons: [] });
+          } catch {
+            await port.deleteMessage(scope.key, messageId);
+          }
+        } catch {
+          ctx.log.warn("could not clean up media status", { id, outcome });
+        }
       }
     }
   }

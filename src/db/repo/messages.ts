@@ -316,8 +316,8 @@ export class MessagesRepo {
     const { phrases, likes } = searchTermsOf(q.text);
     const where = ["m.scope_key = $scope_key"];
     const params: Record<string, string | number> = { scope_key: q.scopeKey, limit: q.limit };
-    const thread = normalizeThreadId(q.threadId);
-    if (thread !== MAIN_THREAD) {
+    const thread = contextThread(q.scopeKey, q.threadId);
+    if (thread !== null) {
       where.push("m.thread_id = $thread_id");
       params.thread_id = thread;
     }

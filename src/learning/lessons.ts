@@ -975,7 +975,8 @@ export class LessonStore {
         const named = lesson.kind === "tool" && queryTerms.has(lesson.subject.toLowerCase()) ? 0.5 : 0;
         const matched = rel > 0 || named > 0;
         const operator = operatorWrote(lesson);
-        return { lesson, kind, matched, operator, score: rel * 2 + lesson.confidence * 0.5 + KIND_WEIGHT[kind] + named };
+        const correctionPenalty = Math.max(0, lesson.correctedCount - lesson.praisedCount) * 0.25;
+        return { lesson, kind, matched, operator, score: rel * 2 + lesson.confidence * 0.5 + KIND_WEIGHT[kind] + named - correctionPenalty };
       })
       .filter((entry) => entry.matched || entry.operator)
       .sort((a, b) => Number(b.matched) - Number(a.matched) || b.score - a.score || b.lesson.id - a.lesson.id);

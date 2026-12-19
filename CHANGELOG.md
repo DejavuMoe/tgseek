@@ -6,6 +6,71 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.6.30] - 2026-12-20
+
+Deep Security & Reliability Hardening (`v0.6.24`–`v0.6.29` 3-Domain Audit Fixes) is complete. Schema `v16` stays unchanged, and `@tgseek/sdk` and `create-tgseek-plugin` stay at `2.8.0`.
+
+### Fixed
+
+- **Media Jobs & Decisions.** Wrapped both the status edit and fallback delete in `MediaJobManager`'s `finally` block so channel cleanup failures never mask a successful delivery or provoke duplicate paid retries. Added `hasLive` and `cancelById`, wired to `POST /api/background-tasks/:id/cancel`, which returns HTTP 200 for live media jobs and HTTP 409 for already-finished ones. Rejected duplicate or incomplete answer names in native OpenAI Decisions responses.
+- **OpenAI Files & Plugin Media Safety.** Assigned unique filenames (`tgseek-vid-<uuid>.mp4`) with bounded best-effort orphan recovery (`GET /files` → `DELETE`) when an upload acknowledgment is lost or malformed. Marked timed-out plugin media operations non-retryable and tracked them in-flight until settled to prevent stacked duplicate paid requests.
+- **DM Topic Isolation.** Aligned `MessagesRepo.searchText` (`chat_history_search`) with `contextThread` so main-DM searches never return messages from separate DM topics while preserving group main-thread and explicit-topic searches.
+- **Provider Probes, Sandbox Reset & Temp Pruning.** Propagated `AbortSignal` into `LlmRegistry.probe` so timed-out or disconnected batch probes abort upstream requests. Fenced `recordModelProbe` writes against concurrent provider edits. Mapped busy `POST /api/sandbox/reset` refusals cleanly to HTTP 409 instead of 500. Distinguished busy `pruneTemporary` skips so the scheduler retries only temporary cleanup once idle without re-running daily housekeeping.
+
+### Configuration Changes
+
+- `compose.yaml` has no changes.
+- `.env.example` pins the new image.
+
+```diff
+-TGSEEK_VERSION=v0.6.29
++TGSEEK_VERSION=v0.6.30
+```
+
+## [v0.6.29] - 2026-12-20
+
+Native Gemini TTS, OpenAI image editing, Lyria 3.5 image inputs, task and sandbox audit APIs, and lesson ranking are complete. Schema `v16` stays unchanged, and `@tgseek/sdk` and `create-tgseek-plugin` stay at `2.8.0`.
+
+### Added
+
+- **Native Gemini TTS.** `MultimodalClient` now supports Google Gemini TTS through `generateContent` with `responseModalities: ["AUDIO"]`, prebuilt voice mapping, pure-TypeScript RIFF/WAVE header wrapping for `audio/L16` PCM, containerized audio magic-byte validation, and character-based usage metering.
+- **OpenAI image editing.** Native OpenAI `/v1/images/edits` multipart requests are used when reference images are supplied to `gpt-image-1` or `gpt-image-2`, while pure text-to-image requests continue to use `/v1/images/generations`. Outbound prompt, lyrics and speech credentials are consistently redacted across all native OpenAI and Gemini media paths.
+- **Lyria 3.5 image inputs.** `media_generate_music` can opt in to attached reference images for `lyria-3.5` and `lyria-3-*`. It refuses cleanly before fetching when the model is `lyria-4` or when no images are attached.
+- **Tasks API projections.** `GET /api/tasks` and `GET /api/background-tasks` now expose narrow redacted task projections, including `kind: "background"` and active or recent `media_job` rows from `durable_tasks` with `steps: []`.
+- **Sandbox administrator audit API.** Authenticated read-only `GET /api/sandbox/files/audit` returns bounded, `O_NOFOLLOW`-guarded allowlisted entries from `.sandbox-admin-audit.jsonl` without exposing raw paths or file contents.
+- **Lesson ranking.** `LessonStore` applies a bounded ranking penalty to lessons whose net feedback is negative, when `correctedCount > praisedCount`.
+- **Official plugins.** At `4d43f25`, `channel-slack 2.2.4` adds `assistant.threads.setStatus` instance and per-thread backoff, clears status after reply or edit, and documents the `assistant:write` scope. `channel-feishu 2.2.3` aligns Chinese audio and video wording.
+
+### Configuration Changes
+
+- `compose.yaml` has no changes.
+- `.env.example` pins the new image.
+
+```diff
+-TGSEEK_VERSION=v0.6.28
++TGSEEK_VERSION=v0.6.29
+```
+## [v0.6.28] - 2026-12-20
+
+The sandbox file manager overhaul is complete. Schema `v16` stays unchanged, and `@tgseek/sdk` and `create-tgseek-plugin` stay at `2.8.0`.
+
+### Added
+
+- **Managed temporary files.** The owner's `tmp/` folder is now distinct from the persistent workspace. Existing files in a legacy `owner/tmp/` remain unmanaged until explicitly adopted. Managed entries use `ctimeMs` when applying the retention window, so unpacked or moved files receive a full fresh window. Snapshot restore and workspace reset safely invalidate managed state.
+- **Temporary-file retention.** The new `sandboxTmpRetentionDays` setting accepts `0..365`, defaults to `7`, and disables automatic pruning at `0`. Daily housekeeping prunes in bounded chunks even above 5,000 entries, and owner-only assistant guidance explains the distinction.
+- **Guarded file management APIs.** Owner-only `POST /api/sandbox/files/{delete,move,clean-temp,adopt-tmp}` endpoints enforce path containment, `O_NOFOLLOW` symlink safety, Linux `renameat2(RENAME_NOREPLACE)` no-clobber moves, ETag optimistic concurrency, foreground/background/snapshot lock exclusion, and rotated mode-`0600` administrator audit JSONL outside the command-writable workspace.
+- **Sandbox Files console.** The Web Admin Console now has a `tmp/` status bar with enable, adopt, open, clean-expired and dry-run preview actions with file and folder counts. Temp, Saved and System badges show expiry countdowns. Multi-select supports guarded batch move and confirmation-protected batch delete while preserving surviving previews after expired cleanup. The dotfiles control is one interactive `aria-pressed` toggle with accurate counts, and `sandboxTmpRetentionDays` is available in settings.
+
+### Configuration Changes
+
+- `compose.yaml` has no changes.
+- `.env.example` pins the new image. For pinned deployments, update `TGSEEK_VERSION` in `.env` before pulling the image and recreating the container.
+
+```diff
+-TGSEEK_VERSION=v0.6.27
++TGSEEK_VERSION=v0.6.28
+```
+
 ## [v0.6.27] - 2026-12-20
 
 The live multimodal fixes, console polish and core hygiene pass are complete. Schema `v16` stays unchanged, `@tgseek/sdk` and `create-tgseek-plugin` stay at `2.8.0`, and the official `plugins/` pointer moves to `3a1e548` with `feed-watch` replacing the retired `release-watch` and `rss-watch` entries.

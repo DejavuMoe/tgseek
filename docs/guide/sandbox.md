@@ -34,6 +34,12 @@ On Linux the sandbox needs the launcher program that ships in the official image
 
 You can empty the owner's workspace with **Clear owner workspace** on the same card. Members' workspaces are not touched.
 
+### Temporary files and persistent files
+
+The owner's workspace has two kinds of files. Files under `tmp/` are managed temporary files and are eligible for daily cleanup. Everything else is persistent workspace content. Set **Temporary file retention (days)** (`sandboxTmpRetentionDays`) under **Settings & limits** to a value from `0` to `365`. It defaults to `7`; `0` disables automatic pruning. Cleanup is bounded and can continue across large directories.
+
+An upgrade never assumes that an existing `owner/tmp/` is temporary. Those legacy files stay unmanaged until you explicitly adopt them in **Workspace files**. Once managed, unpacking or moving an entry starts a fresh retention window based on its change time. Snapshot restore and **Clear owner workspace** safely invalidate managed temporary-file state. Use the guarded file actions in **Workspace files** for batch move, deletion, adoption and a dry-run cleanup preview. The runtime's internal `.tmp/` directories are separate and are never adopted or pruned by this setting.
+
 ### Optional `/workspace` mount
 
 If you want the bot to work on files that live on your host (a project folder, say), mount a directory at `/workspace` in `compose.yaml` (the line is commented out there), then switch on **Mount the external workspace** under **Settings & limits**. Owners reach it with `@workspace/…` paths. Members never can. A mount that overlaps the data directory is refused.
@@ -161,6 +167,7 @@ All under **System & Security → Sandbox → Settings & limits**, and **System 
 | **Allow member commands to use the network** (`sandboxCodeAllowNetwork`) | Off |
 | **Hosts member commands may reach** (`sandboxCodeAllowedHosts`) | None |
 | **Toolbox size cap (GiB)** (`sandboxToolboxMaxGiB`) | 10 |
+| **Temporary file retention (days)** (`sandboxTmpRetentionDays`) | 7 (`0` disables pruning) |
 | **Sandbox environment variables** (`sandboxEnv`) | None |
 | **Mount the external workspace** (`sandboxMountEnabled`) | Off |
 | **Assistant sandbox route** (`proxyRouting.sandbox`) | `inherit` |
