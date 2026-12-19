@@ -594,7 +594,7 @@ export type SubmitResult = "accepted" | "shutdown";
 /**
  * Serial lane of a conversation turn for `TurnScheduler.submit`.
  *
- * - DMs keep one lane per chat, so a private conversation stays strictly ordered.
+ * - DMs keep one lane per topic, with the chat key for the main conversation.
  * - Groups get one lane per (topic, caller): different members summoning the
  *   bot run concurrently (bounded by `MAX_CONCURRENT_TURNS`), while one
  *   member's rapid messages stay serialized and a member flooding their own
@@ -602,21 +602,22 @@ export type SubmitResult = "accepted" | "shutdown";
  *   admins (`callerId` null) share one lane per topic.
  */
 export function turnQueueKey(scope: Scope, callerId: string | null, threadId?: string): string {
-  if (scope.type === "dm") return scope.key;
+  if (scope.type === "dm") return threadId ? `${scope.key}:t:${threadId}` : scope.key;
   return `${scope.key}:t:${threadId ?? ""}:u:${callerId ?? "anon"}`;
 }
 
 /**
  * Upstream session key (`x-opencode-session` / prompt-cache affinity) of a turn.
- * DMs keep the chat's base session unchanged. Group turns append a short
- * opaque hash of (topic, caller), so concurrent callers in one group never
+ * Only the main DM keeps the chat's base session unchanged. Other turns append
+ * a short opaque hash of the topic (and caller in groups), so callers in one group never
  * share an upstream session, one caller's repeated turns keep cache affinity,
  * and raw platform user ids are never sent upstream. The suffix is hex, so it
  * survives `sessionHeaderValue` (alphanumerics only) unchanged.
  */
 export function turnSessionKey(baseSessionUuid: string, scope: Scope, callerId: string | null, threadId?: string): string {
-  if (scope.type === "dm") return baseSessionUuid;
-  const digest = createHash("sha256").update(`${baseSessionUuid}:${threadId ?? ""}:${callerId ?? "anon"}`).digest("hex");
+  if (scope.type === "dm" && !threadId) return baseSessionUuid;
+  const lane = scope.type === "dm" ? threadId : `${threadId ?? ""}:${callerId ?? "anon"}`;
+  const digest = createHash("sha256").update(`${baseSessionUuid}:${lane}`).digest("hex");
   return `${baseSessionUuid}-${digest.slice(0, 12)}`;
 }
 

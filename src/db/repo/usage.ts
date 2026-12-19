@@ -62,6 +62,8 @@ export interface JobSpend {
 
 interface UsageTotals {
   calls: number;
+  /** Successful calls without a price, including media that report no token counts. */
+  unpricedCalls: number;
   failures: number;
   fallbackCalls: number;
   inputTokens: number;
@@ -97,6 +99,7 @@ export interface UsageSpend {
 
 const TOTALS = `
   COUNT(*) AS calls,
+  COUNT(*) FILTER (WHERE cost_micro_usd IS NULL AND ok = 1) AS unpricedCalls,
   COALESCE(SUM(1 - ok), 0) AS failures,
   COALESCE(SUM(is_fallback), 0) AS fallbackCalls,
   COALESCE(SUM(input_tokens), 0) AS inputTokens,
