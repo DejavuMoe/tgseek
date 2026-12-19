@@ -24,6 +24,7 @@ import { isSkipMarker, UNTRUSTED_DATA_RULE } from "../llm/prompts";
 import { generateStructured } from "../llm/structured";
 import type { LlmClient } from "../llm/types";
 import type { Logger } from "../logger";
+import { parseFailMarker } from "../scheduler/completion";
 import type { EpisodeMode } from "../settings";
 
 const MINUTE_MS = 60_000;
@@ -119,10 +120,14 @@ function actionsLine(tools: readonly EpisodeTool[]): string {
     .join(", ");
 }
 
-/** How a stretch ended: no reply to the last turn is a failure; a failed tool or an unanswered turn makes it partial. */
+/** How a stretch ended: no reply or a `[FAIL]` reply to the last turn is a failure; a failed tool or an earlier unanswered turn makes it partial. */
 function outcomeOf(turns: readonly SessionTurn[], tools: readonly EpisodeTool[]): EpisodeOutcome {
   const answered = turns.map((turn) => turn.events.some((e) => e.kind === "assistant"));
   if (!answered[answered.length - 1]) return "failed";
+  const lastTurn = turns[turns.length - 1]!;
+  const lastReplies = lastTurn.events.filter((e) => e.kind === "assistant").map((e) => e.content.trim()).filter(Boolean);
+  const lastReply = lastReplies[lastReplies.length - 1] ?? "";
+  if (parseFailMarker(lastReply) !== null) return "failed";
   return answered.includes(false) || tools.some((tool) => tool.errors > 0) ? "partial" : "done";
 }
 
@@ -162,14 +167,69 @@ export function scheduledLane(laneKey: string): boolean {
 
 const sameText = (a: string, b: string) => a.replace(/\s+/g, " ").trim() === b.replace(/\s+/g, " ").trim();
 
+const VOLATILE_ISO_DATE = /\b\d{4}[-/]\d{2}[-/]\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)?\b/gi;
+const VOLATILE_TIME = /\b\d{1,2}:\d{2}(?::\d{2})?\b/g;
+const VOLATILE_NUMBER = /\b\d+(?:[.,]\d+)?\b/g;
+const MIN_NORMALIZED_SKELETON_CHARS = 12;
+
 /**
- * Whether a stretch of a scheduled job's lane is a record worth keeping: a run that failed in part or in full is,
- * a run that had nothing to say is not, and a run that said what the last recorded run of the job said is not.
+ * Normalizes volatile timestamps, dates and bare numbers in a scheduled job's reply so recurring identical outputs
+ * or failures collapse together; returns empty string when too little fixed text remains (< 12 chars) so blank or
+ * numeric-only results are never falsely conflated.
  */
-export function scheduledRunWorthRecord(outline: Pick<NewEpisode, "outcome" | "result">, previous: { result: string } | undefined): boolean {
-  if (outline.outcome !== "done") return true;
-  if (isSkipMarker(outline.result)) return false;
-  return !previous || !sameText(previous.result, outline.result);
+export function normalizedJobResult(text: string): string {
+  const normalized = text
+    .toLowerCase()
+    .replace(VOLATILE_ISO_DATE, "<date>")
+    .replace(VOLATILE_TIME, "<time>")
+    .replace(VOLATILE_NUMBER, "<num>")
+    .replace(/\s+/g, " ")
+    .trim();
+  const skeleton = normalized.replace(/<(?:date|time|num)>/g, "").replace(/\s+/g, " ").trim();
+  return [...skeleton].length >= MIN_NORMALIZED_SKELETON_CHARS ? normalized : "";
+}
+
+/**
+ * Whether a stretch of a scheduled job's lane is a record worth keeping: a run that had nothing to say is not,
+ * a status transition (done <-> failed/partial) always is, and a repeated output or failure with the same
+ * normalized text under the same outcome is not.
+ */
+export function scheduledRunWorthRecord(
+  outline: Pick<NewEpisode, "outcome" | "result">,
+  previous: { result: string; outcome?: EpisodeOutcome } | undefined,
+): boolean {
+  if (outline.outcome === "done" && isSkipMarker(outline.result)) return false;
+  if (!previous) return true;
+  const prevOutcome = previous.outcome ?? "done";
+  if (prevOutcome !== outline.outcome) return true;
+  if ((outline.outcome === "done" || outline.result.trim()) && sameText(previous.result, outline.result)) return false;
+  const normPrev = normalizedJobResult(previous.result);
+  const normCurr = normalizedJobResult(outline.result);
+  if (normPrev && normPrev === normCurr) return false;
+  return true;
+}
+
+const AUTONOMOUS_LANE = /^(?:job|goal|bg):/;
+const CJK_RE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+// i18n-exempt-begin: matches trivial greetings, thanks and reactions in English and Chinese
+const TRIVIAL_CHAT =
+  /^(?:[\s\p{P}\p{S}\d]|hi(?:\s+there)?|hello(?:\s+there)?|hey(?:\s+there)?|yo|sup|thanks?(?:\s+(?:a\s+lot|so\s+much))?|thank\s+you(?:\s+(?:so|very)\s+much)?|thx|ty|ok(?:ay)?|kk?|sure|yep|yup|nope|yes|no|lol+|lmao|ha+h+a*|he+h+e*|nice(?:\s+one)?|cool|wow|great|awesome|got\s+it|sounds\s+good|makes\s+sense|all\s+good|fair\s+enough|no\s+problem|np|you'?re\s+welcome|good\s+(?:morning|afternoon|evening|night)|gm|gn|good\s*bye|bye|see\s+you(?:\s+(?:later|soon))?|你好|您好|嗨|哈+|嘿+|嗯+|哦+|噢+|啊+|好的?|好吧|行吧?|可以的?|谢谢|多谢|感谢|收到|明白|知道了?|了解|早上好|早安|午安|晚上好|晚安|在吗|是的|对的?|没错|没事|没问题|不客气|拜拜|再见|切呗|牛逼?|厉害|不错|确实)+$/iu;
+// i18n-exempt-end
+
+/**
+ * Whether a non-scheduled stretch is worth storing as an episode. Autonomous lanes, multi-turn work, tool-using work,
+ * failed/partial outcomes and detailed replies are always kept; trivial zero-tool single-turn chitchat is skipped.
+ */
+export function worthRecording(outline: Pick<NewEpisode, "laneKey" | "tools" | "turnCount" | "outcome" | "request" | "result">): boolean {
+  if (AUTONOMOUS_LANE.test(outline.laneKey)) return true;
+  if (outline.tools.length > 0 || outline.turnCount > 1 || outline.outcome !== "done") return true;
+  const req = outline.request.trim();
+  const res = outline.result.trim();
+  if ([...res].length >= 80) return true;
+  if (!req || TRIVIAL_CHAT.test(req)) return false;
+  if (!/\s/.test(req) && [...req].length < 8) return false;
+  if (CJK_RE.test(req) && [...req].length < 24) return false;
+  return true;
 }
 
 /** A stretch that did real work is worth a model call; small talk keeps its outline. */
@@ -328,6 +388,11 @@ export class EpisodeWriter {
         const scheduled = scheduledLane(outline.laneKey);
         if (scheduled && !scheduledRunWorthRecord(outline, episodes.forLanes([outline.laneKey], { from: 0, limit: 1 })[0])) {
           // A repeat of the job's last recorded run, or a run with nothing to say: the lane moves on, no record (DU-94).
+          episodes.advance(outline.laneKey, outline.scopeKey, outline.lastEventId, now);
+          continue;
+        }
+        if (!scheduled && !worthRecording(outline)) {
+          // Trivial zero-tool single-turn chitchat: the lane moves on without creating an episode row.
           episodes.advance(outline.laneKey, outline.scopeKey, outline.lastEventId, now);
           continue;
         }

@@ -26,6 +26,7 @@ import { z } from "zod";
 import type { Repos } from "../db/repo";
 import type { Episode, NewEpisode } from "../db/repo/episodes";
 import type { LearningEvent, LearningEvidence, LearningEventSource } from "../db/repo/learning-events";
+import type { TurnOutcome } from "../db/repo/outcomes";
 import type { SessionTurn } from "../db/repo/session-events";
 import type { SkillDraft } from "../db/repo/skill-evolution";
 import type { Skill } from "../db/repo/skills";
@@ -96,7 +97,8 @@ type Excerpts = { untrusted?: readonly string[]; trusted?: readonly string[] };
 
 export interface SkillLifecycleDeps {
   enabledFor?: (scopeKey: string) => boolean;
-  repos: Pick<Repos, "skills" | "skillRevisions" | "episodes" | "outcomes" | "learningEvents">;
+  repos: Pick<Repos, "skills" | "skillRevisions" | "episodes" | "outcomes" | "learningEvents">
+    & Partial<Pick<Repos, "owners" | "sessionEvents">>;
   skills: Pick<SkillManager, "version" | "get" | "list" | "update" | "rollback" | "proposeOrApply" | "approveDraft" | "rejectDraft">;
   ledger: LearningLedger;
   llm: LlmClient;
@@ -330,6 +332,443 @@ export function executedPaths(command: string, depth = 0, single = false): Set<s
   return out;
 }
 
+/** Extensions recognised as script or code files when written inside a `sandbox_exec` command. */
+const SCRIPT_EXTENSIONS = new Set([
+  ".sh", ".bash", ".zsh", ".dash", ".ksh",
+  ".py", ".js", ".mjs", ".cjs", ".ts", ".mts", ".cts",
+  ".rb", ".pl", ".php", ".lua", ".awk", ".jq", ".r",
+]);
+/** Shell commands whose stdout redirection (`>` / `>>`) writes script text rather than command logs. */
+const WRITE_REDIRECT_PROGRAMS = new Set(["cat", "printf", "echo", "sed", "base64", "tr", "awk", "head", "tail"]);
+
+function isPlausibleScriptPath(rel: string): boolean {
+  if (!skillPathOf(rel)) return false;
+  const base = rel.split("/").at(-1) ?? "";
+  const dot = base.lastIndexOf(".");
+  // Script extension, or an extensionless executable name (which still must be executed to be returned).
+  if (dot < 0) return true;
+  if (dot === 0) return false;
+  return SCRIPT_EXTENSIONS.has(base.slice(dot).toLowerCase());
+}
+
+/** Strips heredoc bodies from a shell command so body contents are not mistaken for commands or redirections. */
+function stripHeredocs(command: string): string {
+  const lines = command.split("\n");
+  const kept: string[] = [];
+  const pending: Array<{ delim: string; stripTabs: boolean }> = [];
+  for (const rawLine of lines) {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    if (pending.length > 0) {
+      const current = pending[0]!;
+      const candidate = current.stripTabs ? line.replace(/^\t+/, "") : line;
+      if (candidate === current.delim) pending.shift();
+      continue;
+    }
+    kept.push(line);
+    for (let i = 0; i < line.length; i++) {
+      const c = line[i]!;
+      if (c === "'") {
+        const close = line.indexOf("'", i + 1);
+        if (close < 0) break;
+        i = close;
+      } else if (c === "\"") {
+        let j = i + 1;
+        for (; j < line.length && line[j] !== "\""; j++) if (line[j] === "\\" && j + 1 < line.length) j++;
+        if (j >= line.length) break;
+        i = j;
+      } else if (c === "\\" && i + 1 < line.length) {
+        i++;
+      } else if (c === "#" && (i === 0 || /\s/.test(line[i - 1]!))) {
+        break;
+      } else if (c === "<" && line[i + 1] === "<" && line[i + 2] !== "<") {
+        let j = i + 2;
+        const stripTabs = line[j] === "-";
+        if (stripTabs) j++;
+        while (j < line.length && (line[j] === " " || line[j] === "\t")) j++;
+        let delim = "";
+        while (j < line.length && !/[\s;&|<>()]/.test(line[j]!)) {
+          const ch = line[j]!;
+          if (ch === "'" || ch === "\"") {
+            const close = line.indexOf(ch, j + 1);
+            if (close < 0) { delim = ""; break; }
+            delim += line.slice(j + 1, close);
+            j = close + 1;
+          } else if (ch === "\\" && j + 1 < line.length) {
+            delim += line[j + 1]!;
+            j += 2;
+          } else {
+            delim += ch;
+            j++;
+          }
+        }
+        if (delim) pending.push({ delim, stripTabs });
+        i = j - 1;
+      }
+    }
+  }
+  return kept.join("\n");
+}
+
+interface ParsedWriteCommand {
+  words: (string | null)[];
+  outRedirects: (string | null)[];
+}
+
+/** Splits a heredoc-stripped shell string into simple commands with stdout redirections separated cleanly. */
+function tokenizeForWrites(command: string): ParsedWriteCommand[] {
+  const out: ParsedWriteCommand[] = [];
+  let words: (string | null)[] = [];
+  let outRedirects: (string | null)[] = [];
+  let pendingRedirect: "out" | "other" | null = null;
+  let word = "";
+  let inWord = false;
+  let plain = true;
+  const endWord = () => {
+    if (!inWord) return;
+    const value = plain ? word : null;
+    if (pendingRedirect === "out") outRedirects.push(value);
+    else if (pendingRedirect === null) words.push(value);
+    pendingRedirect = null;
+    word = "";
+    inWord = false;
+    plain = true;
+  };
+  const endCommand = () => {
+    endWord();
+    pendingRedirect = null;
+    if (words.length || outRedirects.length) out.push({ words, outRedirects });
+    words = [];
+    outRedirects = [];
+  };
+  for (let i = 0; i < command.length; i++) {
+    const c = command[i]!;
+    if (c === "'") {
+      const close = command.indexOf("'", i + 1);
+      if (close < 0) break;
+      word += command.slice(i + 1, close);
+      inWord = true;
+      i = close;
+    } else if (c === "\"") {
+      let j = i + 1;
+      for (; j < command.length && command[j] !== "\""; j++) {
+        if (command[j] === "\\" && j + 1 < command.length) j++;
+        if (command[j] === "$" || command[j] === "`") plain = false;
+      }
+      if (j >= command.length) break;
+      word += command.slice(i + 1, j).replace(/\\(.)/g, "$1");
+      inWord = true;
+      i = j;
+    } else if (c === "\\" && i + 1 < command.length) {
+      if (command[i + 1] !== "\n") {
+        word += command[i + 1];
+        inWord = true;
+      }
+      i++;
+    } else if (c === "#" && !inWord) {
+      const nl = command.indexOf("\n", i + 1);
+      if (nl < 0) break;
+      i = nl - 1;
+    } else if (c === ">" || c === "<") {
+      let fd = "";
+      if (inWord && plain && /^(?:\d+|&)$/.test(word)) {
+        fd = word;
+        word = "";
+        inWord = false;
+        plain = true;
+      } else {
+        endWord();
+      }
+      if (c === ">") {
+        if (command[i + 1] === "&") {
+          i++;
+          pendingRedirect = "other";
+        } else {
+          if (command[i + 1] === ">") i++;
+          pendingRedirect = fd === "" || fd === "1" || fd === "&" ? "out" : "other";
+        }
+      } else {
+        if (command[i + 1] === "<") {
+          i++;
+          if (command[i + 1] === "<" || command[i + 1] === "-") i++;
+        } else if (command[i + 1] === "&") {
+          i++;
+        }
+        pendingRedirect = "other";
+      }
+    } else if (c === "&" && command[i + 1] === ">") {
+      endWord();
+      word = "&";
+      inWord = true;
+      plain = true;
+    } else if (c === "$" && command[i + 1] === "(") {
+      endCommand();
+      i++;
+    } else if (";&|()`\n".includes(c)) {
+      endCommand();
+    } else if (c === " " || c === "\t") {
+      endWord();
+    } else {
+      if (c === "$" || c === "*" || c === "?" || c === "~" || c === "[") plain = false;
+      word += c;
+      inWord = true;
+    }
+  }
+  endCommand();
+  return out;
+}
+
+/** Splits a heredoc-stripped command on top-level `\n`, `;`, `&&`; null when any unsafe operator (`||`, subshell, backtick, `$(`, background `&`) appears. */
+function splitTopLevelSteps(stripped: string): string[] | null {
+  const steps: string[] = [];
+  let start = 0;
+  let inWord = false;
+  const push = (end: number) => {
+    const piece = stripped.slice(start, end).trim();
+    if (piece) steps.push(piece);
+  };
+  for (let i = 0; i < stripped.length; i++) {
+    const c = stripped[i]!;
+    if (c === "'") {
+      const close = stripped.indexOf("'", i + 1);
+      if (close < 0) return null;
+      inWord = true;
+      i = close;
+    } else if (c === "\"") {
+      let j = i + 1;
+      for (; j < stripped.length && stripped[j] !== "\""; j++) {
+        if (stripped[j] === "\\" && j + 1 < stripped.length) j++;
+        else if (stripped[j] === "`" || (stripped[j] === "$" && stripped[j + 1] === "(")) return null;
+      }
+      if (j >= stripped.length) return null;
+      inWord = true;
+      i = j;
+    } else if (c === "\\" && i + 1 < stripped.length) {
+      inWord = true;
+      i++;
+    } else if (c === "#" && !inWord) {
+      const nl = stripped.indexOf("\n", i + 1);
+      if (nl < 0) {
+        push(i);
+        return steps;
+      }
+      push(i);
+      start = nl + 1;
+      i = nl;
+    } else if (c === "(" || c === ")" || c === "`" || (c === "$" && stripped[i + 1] === "(")) {
+      return null;
+    } else if (c === "|" && stripped[i + 1] === "|") {
+      return null;
+    } else if (c === "&") {
+      const prev = stripped[i - 1] ?? "";
+      const next = stripped[i + 1] ?? "";
+      if (next === "&") {
+        push(i);
+        i++;
+        start = i + 1;
+        inWord = false;
+      } else if (prev === ">" || prev === "<" || next === ">") {
+        inWord = true;
+      } else {
+        return null;
+      }
+    } else if (c === ";" || c === "\n") {
+      push(i);
+      start = i + 1;
+      inWord = false;
+    } else if (c === " " || c === "\t") {
+      inWord = false;
+    } else {
+      inWord = true;
+    }
+  }
+  push(stripped.length);
+  return steps;
+}
+
+function inspectWriteCommand(
+  cmd: ParsedWriteCommand,
+  cwd: string | null,
+): { written: string[]; invalidated: string[]; nextCwd: string | null; isSetup: boolean; isPipeSource: boolean } {
+  const { words, outRedirects } = cmd;
+  let i = 0;
+  for (;;) {
+    const w = words[i];
+    if (w === undefined || w === null) break;
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(w) || PREFIXES.has(w) || (w.startsWith("-") && i > 0 && PREFIXES.has(words[i - 1] ?? ""))) i++;
+    else if ((w === "timeout" || w === "nice") && words[i + 1] !== undefined) {
+      i++;
+      while (words[i]?.startsWith("-")) i += words[i] === "-n" ? 2 : 1;
+      if (w === "timeout") i++;
+    } else break;
+  }
+  const program = words[i];
+  const name = typeof program === "string" ? program.split("/").at(-1)! : null;
+  const resolve = (raw: string | null | undefined) => (typeof raw === "string" && cwd !== null ? workspaceRelative(cwd, raw) : null);
+  const written: string[] = [];
+  const invalidated: string[] = [];
+
+  if (program === "cd") {
+    const nextCwd = resolve(words[i + 1]);
+    return { written, invalidated, nextCwd, isSetup: nextCwd !== null, isPipeSource: false };
+  }
+
+  for (const target of outRedirects) {
+    const rel = resolve(target);
+    if (!rel) continue;
+    if (name === null || WRITE_REDIRECT_PROGRAMS.has(name)) written.push(rel);
+    else invalidated.push(rel);
+  }
+
+  if (name === "mkdir" || name === "chmod") {
+    return { written, invalidated, nextCwd: cwd, isSetup: outRedirects.length === 0, isPipeSource: false };
+  }
+
+  const operands = (optionValues: ReadonlySet<string> = new Set()): (string | null)[] => {
+    const list: (string | null)[] = [];
+    let afterDash = false;
+    for (let j = i + 1; j < words.length; j++) {
+      const arg = words[j] ?? null;
+      if (!afterDash && arg === "--") { afterDash = true; continue; }
+      if (!afterDash && arg !== null && optionValues.has(arg)) { j++; continue; }
+      if (!afterDash && arg !== null && arg.startsWith("-") && arg !== "-") continue;
+      list.push(arg);
+    }
+    return list;
+  };
+
+  if (name === "tee") {
+    for (const arg of operands()) {
+      if (arg === "-") continue;
+      const rel = resolve(arg);
+      if (rel) written.push(rel);
+    }
+  } else if (name === "cp" || name === "mv") {
+    const args = operands(new Set(["-t", "--target-directory", "-S", "--suffix"]));
+    if (args.length >= 2) {
+      const dst = resolve(args[args.length - 1]);
+      if (dst) written.push(dst);
+      if (name === "mv") {
+        for (const src of args.slice(0, -1)) {
+          const rel = resolve(src);
+          if (rel) invalidated.push(rel);
+        }
+      }
+    }
+  } else if (name === "sed") {
+    let inPlace = false;
+    let hasExprFlag = false;
+    const args: (string | null)[] = [];
+    let afterDash = false;
+    for (let j = i + 1; j < words.length; j++) {
+      const arg = words[j] ?? null;
+      if (!afterDash && arg === "--") { afterDash = true; continue; }
+      if (!afterDash && arg !== null && (arg === "-e" || arg === "-f" || arg === "--expression" || arg === "--file")) {
+        hasExprFlag = true;
+        j++;
+        continue;
+      }
+      if (!afterDash && arg !== null && (arg === "-i" || arg.startsWith("-i") || arg === "--in-place" || arg.startsWith("--in-place="))) {
+        inPlace = true;
+        continue;
+      }
+      if (!afterDash && arg !== null && arg.startsWith("-")) continue;
+      args.push(arg);
+    }
+    if (inPlace) {
+      const targets = hasExprFlag ? args : args.slice(1);
+      for (const target of targets) {
+        const rel = resolve(target);
+        if (rel) written.push(rel);
+      }
+    }
+  } else if (name === "rm") {
+    for (const arg of operands()) {
+      const rel = resolve(arg);
+      if (rel) invalidated.push(rel);
+    }
+  }
+
+  return {
+    written,
+    invalidated,
+    nextCwd: cwd,
+    isSetup: false,
+    isPipeSource: name !== null && WRITE_REDIRECT_PROGRAMS.has(name) && outRedirects.length === 0,
+  };
+}
+
+function analyzeExecCommand(command: string, clean: boolean): { written: Set<string>; invalidated: Set<string>; ran: Set<string> } {
+  const stripped = stripHeredocs(command);
+  const written = new Set<string>();
+  const invalidated = new Set<string>();
+  const ran = new Set<string>();
+
+  let scanCwd: string | null = "";
+  for (const cmd of tokenizeForWrites(stripped)) {
+    const info = inspectWriteCommand(cmd, scanCwd);
+    scanCwd = info.nextCwd;
+    for (const p of info.written) written.add(p);
+    for (const p of info.invalidated) invalidated.add(p);
+  }
+  if (!clean) return { written, invalidated, ran };
+
+  // Single direct invocation: its exit code 0 attests directly to the executed path.
+  const direct = executedPaths(stripped, 0, true);
+  if (direct.size > 0) {
+    for (const p of direct) if (!written.has(p) && !invalidated.has(p)) ran.add(p);
+    return { written, invalidated, ran };
+  }
+
+  // Safe write-and-run sequence (`cat > fetch.sh <<'EOF' ... EOF\nsh fetch.sh`): every step before the final one is
+  // strictly a script write or setup (`mkdir`, `chmod`, `cd`), and the final step is one direct execution whose exit
+  // code 0 is the shell's own exit code. Unsafe compounds (`||`, `|`, subshells, `; true`) stay rejected (AL-26).
+  const steps = splitTopLevelSteps(stripped);
+  if (!steps || steps.length < 2) return { written, invalidated, ran };
+  let cwd: string | null = "";
+  const preWritten = new Set<string>();
+  for (const step of steps.slice(0, -1)) {
+    const cmds = tokenizeForWrites(step);
+    if (cmds.length === 0 || cwd === null) return { written, invalidated, ran };
+    let stepWroteScript = false;
+    let stepAllSetup = true;
+    let stepAllowed = true;
+    for (const cmd of cmds) {
+      const info = inspectWriteCommand(cmd, cwd);
+      cwd = info.nextCwd;
+      const plausible = info.written.filter(isPlausibleScriptPath);
+      if (plausible.length > 0) {
+        stepWroteScript = true;
+        stepAllSetup = false;
+        for (const p of plausible) preWritten.add(p);
+      } else if (info.isSetup) {
+        // allowed setup (`mkdir`, `chmod`, `cd <rel>`)
+      } else if (cmds.length > 1 && info.isPipeSource) {
+        // source stage of a write pipeline such as `printf '...' | tee fetch.sh`
+        stepAllSetup = false;
+      } else {
+        stepAllowed = false;
+        break;
+      }
+    }
+    if (!stepAllowed || cwd === null || (!stepWroteScript && !stepAllSetup)) return { written, invalidated, ran };
+  }
+  if (preWritten.size === 0 || cwd === null) return { written, invalidated, ran };
+
+  const finalStep = steps[steps.length - 1]!;
+  const finalExecuted = executedPaths(finalStep, 0, true);
+  if (finalExecuted.size === 0) return { written, invalidated, ran };
+  const finalWrites = new Set<string>();
+  for (const cmd of tokenizeForWrites(finalStep)) {
+    const info = inspectWriteCommand(cmd, cwd);
+    for (const p of [...info.written, ...info.invalidated]) finalWrites.add(p);
+  }
+  for (const p of finalExecuted) {
+    const rel = workspaceRelative(cwd, p);
+    if (rel && !finalWrites.has(rel)) ran.add(rel);
+  }
+  return { written, invalidated, ran };
+}
+
 /** A script the turn wrote and then ran successfully, and when that run ended. */
 export interface TestedScript {
   path: string;
@@ -337,8 +776,9 @@ export interface TestedScript {
 }
 
 /**
- * The workspace files one turn wrote with `sandbox_write_file` / `sandbox_edit_file` and afterwards executed with a
- * `sandbox_exec` that exited with status 0 (SK-3), in the order they were first written. A file counts only as the
+ * The workspace files one turn wrote (with `sandbox_write_file` / `sandbox_edit_file` or a script-writing
+ * `sandbox_exec` command such as a heredoc, `tee`, `printf >`, `echo >`, `cp`, `sed >`) and afterwards executed with
+ * a `sandbox_exec` that exited with status 0 (SK-3), in the order they were first written. A file counts only as the
  * version that ran: writing or editing it again after its last successful run, without another one, leaves it out.
  * Executed means run as a program or script (`executedPaths`), with exactly the written path. Paths of the external
  * mount are not workspace files and are left out.
@@ -364,14 +804,36 @@ export function scriptsWrittenAndRun(turn: SessionTurn): TestedScript[] {
       const entry = state.get(rel);
       if (entry) entry.ranAt = null;
       else if (event.meta.isError !== true) state.set(rel, { ranAt: null });
-    } else if (name === "sandbox_exec" && event.meta.isError !== true && exitedCleanly(event.content)) {
+    } else if (name === "sandbox_exec") {
       const command = argOf(args, "command")?.trim() ?? "";
-      // The exit code only attests to a single invocation.
-      const ran = executedPaths(command, 0, true);
-      for (const [path, entry] of state) if (ran.has(path)) entry.ranAt = event.createdAt;
+      if (!command) continue;
+      const clean = event.meta.isError !== true && exitedCleanly(event.content);
+      const analysis = analyzeExecCommand(command, clean);
+      // Any script modified or removed by a shell command invalidates a prior run even when the command fails.
+      for (const rel of [...analysis.written, ...analysis.invalidated]) {
+        const entry = state.get(rel);
+        if (entry) entry.ranAt = null;
+      }
+      if (!clean) continue;
+      for (const rel of analysis.written) {
+        if (!state.has(rel) && isPlausibleScriptPath(rel)) state.set(rel, { ranAt: null });
+      }
+      for (const [path, entry] of state) if (analysis.ran.has(path)) entry.ranAt = event.createdAt;
     }
   }
   return [...state].flatMap(([path, { ranAt }]) => (ranAt === null ? [] : [{ path, ranAt }]));
+}
+
+/** Whether a lane belongs to autonomous work (scheduled job, goal wakeup or background task). */
+function isAutonomousLane(laneKey: string): boolean {
+  return laneKey.startsWith("job:") || laneKey.startsWith("goal:") || laneKey.startsWith("bg:");
+}
+
+/** Whether a turn outcome proves an autonomous run was created by this owner (never event-triggered or non-owner). */
+function isOwnerAutonomousOutcome(o: TurnOutcome, callerId: string): boolean {
+  if (o.origin === "untrusted" || o.origin === "member" || o.origin === "moderator") return false;
+  if (o.origin === "owner") return (o.creatorUserId ?? o.callerId) === callerId;
+  return o.origin === "autonomous" && o.runKind !== "live" && o.creatorOrigin === "owner" && o.creatorUserId === callerId;
 }
 
 /** Slack for file systems whose modification times are coarser than the clock. */
@@ -671,27 +1133,51 @@ export class SkillLifecycle {
   ): Promise<{ skipped: string } | { proposal: SkillProposalResult }> {
     if (!this.mode() || this.deps.enabledFor?.(episode.scopeKey) === false) return { skipped: "off" };
     const authority = episode.authority as { owner?: boolean };
-    if (authority.owner !== true || !episode.callerId) return { skipped: "not-owner" };
+    const isAutonomous = isAutonomousLane(episode.laneKey);
+    if (!episode.callerId || authority.owner === false) return { skipped: "not-owner" };
+    if (!isAutonomous && authority.owner !== true) return { skipped: "not-owner" };
     const instanceId = parseScopeKey(episode.scopeKey)?.instanceId;
     if (!instanceId) return { skipped: "no-instance" };
-    const { outcomes, episodes, learningEvents } = this.deps.repos;
-    const qualifying = outcomes
-      .byTurns(turns.map((turn) => turn.turnId))
-      .filter((o) => o.origin === "owner" && o.status === "ok" && o.toolCalls >= SKILL_MIN_TOOL_CALLS && o.toolErrors === 0 && o.feedback >= 0 && !o.retried);
+    const { outcomes, episodes, learningEvents, owners, sessionEvents } = this.deps.repos;
+    if (isAutonomous && owners && !owners.isOwner(instanceId, episode.callerId)) return { skipped: "not-owner" };
+    const turnOutcomes = outcomes.byTurns(turns.map((turn) => turn.turnId));
+    if (isAutonomous && authority.owner !== true) {
+      if (turns.length === 0 || turnOutcomes.length !== turns.length || !turnOutcomes.every((o) => isOwnerAutonomousOutcome(o, episode.callerId!))) {
+        return { skipped: "not-owner" };
+      }
+    }
+    const qualifying = turnOutcomes.filter((o) =>
+      (isAutonomous ? isOwnerAutonomousOutcome(o, episode.callerId!) : o.origin === "owner")
+      && o.status === "ok" && o.toolCalls >= SKILL_MIN_TOOL_CALLS && o.toolErrors === 0 && o.feedback >= 0 && !o.retried);
     if (qualifying.length === 0) return { skipped: "no-qualifying-turn" };
+    const isOwnerEarlier = (other: Episode): boolean => {
+      const otherAuth = other.authority as { owner?: unknown };
+      if (otherAuth.owner === true) return true;
+      if (otherAuth.owner === false) return false;
+      if (!isAutonomousLane(other.laneKey)) return false;
+      if (sessionEvents && other.firstEventId > 0 && other.lastEventId >= other.firstEventId) {
+        const otherTurns = sessionEvents.laneRange(other.laneKey, other.firstEventId - 1, other.lastEventId);
+        if (otherTurns.length > 0) {
+          const otherOutcomes = outcomes.byTurns(otherTurns.map((t) => t.turnId));
+          return otherOutcomes.length === otherTurns.length && otherOutcomes.every((o) => isOwnerAutonomousOutcome(o, episode.callerId!));
+        }
+      }
+      return isAutonomous && other.laneKey === episode.laneKey;
+    };
     const earlier = episodes
       .recentOfCaller(instanceId, episode.callerId)
-      .filter((other) => other.id !== episode.id && this.deps.enabledFor?.(other.scopeKey) !== false && (other.authority as { owner?: boolean }).owner === true && other.outcome !== "failed");
+      .filter((other) => other.id !== episode.id && this.deps.enabledFor?.(other.scopeKey) !== false && isOwnerEarlier(other) && other.outcome !== "failed");
     const similar = similarEpisodes(episode, earlier);
     if (similar.length === 0) return { skipped: "first-time" };
     const cluster = new Set([episode.id, ...similar.map((e) => e.id)]);
     const blocked = () => {
       if ([episode, ...similar].some(e => this.deps.enabledFor?.(e.scopeKey) === false)) return "off";
+      if (isAutonomous && owners && !owners.isOwner(instanceId, episode.callerId!)) return "not-owner";
       const now = this.now();
       let today = 0;
       for (const event of learningEvents.all({ kind: "skill", since: now - 30 * DAY_MS })) {
         if (event.evidence.episodes?.some(id => cluster.has(id))) return "already-proposed";
-        if (event.source === "skill-lifecycle" && event.action === "create" && now - event.createdAt < DAY_MS) today++;
+        if ((event.source === "skill-lifecycle" || event.source === "autonomous") && event.action === "create" && now - event.createdAt < DAY_MS) today++;
       }
       return today >= AUTO_SKILLS_PER_DAY ? "daily-cap" : null;
     };
@@ -757,9 +1243,10 @@ export class SkillLifecycle {
       if (stop) return { skipped: stop };
       const proposal = this.propose({
         content: plan.content, reason: plan.reason || `repeated task: ${episode.title}`, expect: "create", ownerId: episode.callerId,
+        ...(isAutonomous ? { autonomous: true } : {}),
         ...(Object.keys(scripts).length ? { files: scripts } : {}),
         evidence: { episodes: [...cluster], turns: qualifying.map((o) => o.turnId) },
-      }, "learning", { untrusted, trusted });
+      }, "learning", { confirmOnly: isAutonomous, untrusted, trusted });
       if (!proposal) return { skipped: "refused" };
       this.deps.log?.info("skill drafted from repeated work", { episode: episode.id, similar: similar.map((e) => e.id), applied: proposal.applied });
       return { proposal };
