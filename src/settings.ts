@@ -69,6 +69,18 @@ export const searchSettingsSchema = z.strictObject({
   access: z.enum(["all", "owner"]).default("all"),
 });
 export type SearchSettings = z.output<typeof searchSettingsSchema>;
+
+/** A plugin chosen for a media slot: its id, or none. */
+const mediaPluginChoice = z.string().regex(/^[a-z][a-z0-9-]{1,31}$/).nullable().default(null);
+/**
+ * The plugin that serves the `tts`, `stt` or `image` slot instead of a model (DU-31): it must have registered a
+ * provider of that kind (`api.ttsProvider`, …). While the chosen plugin is not running the slot's model, if any, serves.
+ */
+export const mediaPluginsSchema = z.strictObject({
+  tts: mediaPluginChoice,
+  stt: mediaPluginChoice,
+  image: mediaPluginChoice,
+});
 /**
  * Whether one model provider's own web search may be used (DU-36): `auto` follows the model's capabilities
  * and what a real search found, `on` trusts the provider like `native` mode does, `off` never asks it to search,
@@ -263,6 +275,8 @@ export const runtimeSettingsSchema = z.strictObject({
    * `search` rather than inside it, so a client that saves the whole search object does not drop it.
    */
   nativeSearchProviders: nativeSearchProvidersSchema.default({}),
+  /** Plugins chosen to serve the speech, transcription and image slots (`plugin id` or `null`); see `mediaPluginsSchema`. */
+  mediaPlugins: mediaPluginsSchema.default(() => mediaPluginsSchema.parse({})),
   /**
    * Plugin development mode: another build of an installed plugin may be
    * uploaded with the development token, without a new approval, while it asks

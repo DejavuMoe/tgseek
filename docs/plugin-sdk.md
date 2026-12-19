@@ -2,7 +2,7 @@
 
 English | [简体中文](zh-CN/plugin-sdk.md)
 
-> **Status**: SDK `2.5.1` (`@tgseek/sdk` on npm, API v2), plugin manifest `schemaVersion: 2`, database schema `v14` (the plugin tables `installed_plugins`, `channel_instances` and `plugin_kv` exist since `v1`; `plugin_scopes` and `kb_sources` since `v9`). The default minimum core is `0.6.4`. Localized `names` or `descriptions` require `0.6.9`. Drivers using the new channel APIs must set `tgseek.minCoreVersion` in `package.json` to `0.6.13`. A plugin that imports `PluginHttpError`, `BUTTONS_PER_ROW` or `STORAGE_KEY_CHARS` (new in `2.5.0`) must set it to `0.6.14`.
+> **Status**: SDK `2.6.0` (`@tgseek/sdk` on npm, API v2), plugin manifest `schemaVersion: 2`, database schema `v14` (the plugin tables `installed_plugins`, `channel_instances` and `plugin_kv` exist since `v1`; `plugin_scopes` and `kb_sources` since `v9`). The default minimum core is `0.6.4`. Localized `names` or `descriptions` require `0.6.9`. Drivers using the new channel APIs must set `tgseek.minCoreVersion` in `package.json` to `0.6.13`. A plugin that imports `PluginHttpError`, `BUTTONS_PER_ROW` or `STORAGE_KEY_CHARS` (new in `2.5.0`) must set it to `0.6.14`. A plugin that uses something new in `2.6.0` (`PluginLlmError`, `RESERVED_TOOL_PREFIXES`, `isValidPluginToolName`, a speech, transcription or image provider, `OutboundOptions.draftId`) must set it to `0.6.21`.
 > **Scope**: feature plugins and channel driver plugins, installed at runtime as ES module bundles. Remote plugins over MCP are on the [roadmap](roadmap.md) and not implemented.
 > **Reference**: [permission entries, limits and error codes](reference/plugin-permissions.md) and [every declaration of the SDK](reference/plugin-api.md) are generated from the code. This page explains how the pieces fit.
 
@@ -27,6 +27,7 @@ The SDK gives plugin authors a small surface instead of the core's internals, so
 | Read and save memory | `api.memory.search` / `save` | `storage`: `memory` | Facts of a conversation the plugin is switched on in. A save goes through the core's write path, is tagged `plugin:<id>` and can be undone in the learning ledger. Profiles and owner rules are out of reach. |
 | Ship a skill | `api.skill(spec)` | `automation`: `skills` | `SKILL.md` text offered where the plugin is switched on, gone when it stops. Prompt text only. |
 | Offer web search | `api.provide("search", provider)` | `automation`: `provider:search` | One more backend the operator can pick for `web_search`. |
+| Offer speech, transcription or images | `api.ttsProvider`, `api.sttProvider`, `api.imageProvider` | `automation`: `provider:tts`, `provider:stt`, `provider:image` | A backend the operator can choose for the `tts`, `stt` or `image` slot. Read-only HTTP and no tools, like a search backend; the core masks what goes in, checks what comes back and records every call. |
 | Feed the knowledge base | `api.provide("kb-importer", importer)` | `automation`: `provider:kb-import` | The plugin only fetches documents; the core checks, converts, indexes and removes them on the operator's schedule. |
 | Add task templates (playbooks) | `api.playbook(def)` | `automation`: `playbook:<id>` | Same runner as the core's: read-only collection, optional model analysis, atomic state commit. |
 | Run background work | `api.every(ms, fn)` | `automation`: `interval` | At least 60 s apart, never overlapping, stopped when the plugin stops. |
@@ -177,18 +178,18 @@ Every manifest lists all six domains; `[]` asks for nothing. The host refuses wh
 | Domain | Entries | What it allows |
 | --- | --- | --- |
 | `channel` | Platform ids (`telegram`) | `api.channel()` for that platform. |
-| `tools` | Tool names (`notes_add`); no wildcard, no `sys_` prefix | `api.tool()` with that name, and a channel instance's native tools. |
+| `tools` | Tool names (`notes_add`); no wildcard, no prefix of a core tool family (`RESERVED_TOOL_PREFIXES`) | `api.tool()` with that name, and a channel instance's native tools. |
 | `storage` | `plugin`, `chat`, `chat-history`, `memory` | `api.storage` and channel instance storage (`plugin`); `ctx.storage` (`chat`); `api.history` (`chat-history`); `api.memory` (`memory`). |
 | `network` | Host names (`api.github.com`), `*.example.com`, or `*` | Requests to those hosts. `*.example.com` covers subdomains, not `example.com` itself. |
 | `secrets` | Vault secret kinds (`github_pat`), or `*` | Using secrets of that kind, once the operator also released the secret to `plugin:<id>` (or, for a channel instance, `channel:<instanceId>`). |
-| `automation` | `interval`, `webhook`, `notify`, `observe:message`, `event:member`, `event:reaction`, `llm`, `provider:search`, `provider:kb-import`, `skills`, `learning-signal`, `playbook:<id>`, `command:<name>` | The matching member of `PluginApi` (§5.2). |
+| `automation` | `interval`, `webhook`, `notify`, `observe:message`, `event:member`, `event:reaction`, `llm`, `provider:search`, `provider:kb-import`, `provider:tts`, `provider:stt`, `provider:image`, `skills`, `learning-signal`, `playbook:<id>`, `command:<name>` | The matching member of `PluginApi` (§5.2). |
 
 ### 3.2 Risk tiers
 
 | Tier | Meaning |
 | --- | --- |
 | `safe` | Tools, its own storage, timers and playbooks. Nothing leaves the service and the plugin reads nothing it was not handed. |
-| `standard` | Talks to the network, accepts inbound webhooks, sends messages on its own, answers commands, calls a model, reads history or memory, reacts to member changes or reactions, ships skills or provides search or knowledge-base documents. |
+| `standard` | Talks to the network, accepts inbound webhooks, sends messages on its own, answers commands, calls a model, reads history or memory, reacts to member changes or reactions, ships skills or provides search, knowledge-base documents, speech, transcripts or images. |
 | `elevated` | Uses vault secrets, connects a chat platform, or reads every message of the conversations it is switched on in (`observe:message`). |
 
 A manifest may declare a higher tier than its permissions need, never a lower one: the host shows and compares the higher of the declared tier and the tier its permissions imply.
@@ -281,7 +282,8 @@ The manifest adds `kind` (`plugin`; the schema also lists `template` and `skill`
 | `command(spec)` | Registers a slash command (§5.6). |
 | `on(event, handler)` | Subscribes to `message`, `member`, `reaction` or `action` (§5.7). |
 | `skill(spec)` | Ships a skill with the plugin (§5.10). |
-| `provide(kind, provider)` | Registers a `search` backend or a `kb-importer` (§5.11). |
+| `provide(kind, provider)` | Registers a `search` backend, a `kb-importer`, or a `tts` / `stt` / `image` backend (§5.11). |
+| `ttsProvider(p)`, `sttProvider(p)`, `imageProvider(p)` | Register a speech, transcription or image backend (§5.11). Since SDK 2.6.0. |
 | `playbook(def)` | Registers a playbook; ids follow `^[a-z][a-z0-9-]{1,63}$`. |
 | `channel(driver)` | Registers a channel driver (§6). |
 | `every(ms, fn, { immediate? })` | Background loop; `ms ≥ 60_000`. `fn(signal)` gets an `AbortSignal` that fires when the plugin stops. Errors are logged and the loop continues. |
@@ -302,7 +304,7 @@ The manifest adds `kind` (`plugin`; the schema also lists `template` and `skill`
 
 | Field | Notes |
 | --- | --- |
-| `name` | `^[a-z][a-z0-9_]{2,47}$`; must not start with `sys_`; unique across the core and all plugins; listed in `permissions.tools`. |
+| `name` | `^[a-z][a-z0-9_]{2,47}$`; must not start with a prefix of a core tool family (`RESERVED_TOOL_PREFIXES`: `sys_`, `mod_`, `acl_`, `sandbox_`, `self_`, `memory_`, `kb_`, `skill_`, `job_`, `goal_`, `session_`, `chat_`, `context_`, `media_`; since SDK 2.6.0, `sys_` from the start, and `isValidPluginToolName(name)` checks a name); unique across the core and all plugins; listed in `permissions.tools`. The manifest check, the runtime and the mock host all refuse a reserved prefix, for `api.tool` and a channel driver's native tools alike, so a plugin can never pass for a core tool. |
 | `description`, `schema` | What the model sees. `schema` is a zod object; unknown keys are stripped. |
 | `anyOf` | **Required**, non-empty: the caller needs at least one of these capabilities (`chat`, `mod`, `acl`, `task`, `code`, `system`). Tools requiring `system` are always owner-DM-only. |
 | `scopes` | Default `["chat", "dm"]`. Also `channel`, `global`. |
@@ -433,7 +435,17 @@ const { text } = await api.llm.generate({
 
 `api.llm.generate` runs the service's `fast` model (or its stand-in) with no tools and no access to the conversation: the model sees exactly what the plugin sends. A call carries at most 40 messages and 48 000 characters. Registered secrets are masked in what is sent and in what comes back.
 
-Every call is recorded as usage with the purpose `plugin:<id>` and counts against the plugin's daily token budget: 200 000 tokens unless the operator sets another number under **Runtime → Model budget** (`0` allows no calls). Once the budget is used up, `generate` throws `PluginBudgetError` until midnight in the service's time zone; `api.llm.budget()` returns `limit`, `used` and `remaining`. Catch the error and tell the caller in plain words. What is left must cover what the call sends (about four characters a token), calls of one plugin run one after another, and a call the provider reports no usage for is charged by that estimate. A provider's failure reaches the plugin as a `PluginToolError` that says only that the call failed, with the HTTP status when there is one; the details are in the service's log.
+Every call is recorded as usage with the purpose `plugin:<id>` and counts against the plugin's daily token budget: 200 000 tokens unless the operator sets another number under **Runtime → Model budget** (`0` allows no calls). Once the budget is used up, `generate` throws `PluginBudgetError` until midnight in the service's time zone; `api.llm.budget()` returns `limit`, `used` and `remaining`. Catch the error and tell the caller in plain words. What is left must cover what the call sends (about four characters a token), calls of one plugin run one after another, and a call the provider reports no usage for is charged by that estimate. A provider's failure reaches the plugin as a `PluginLlmError` (a `PluginToolError`, since SDK 2.6.0) with a typed `errorClass` (`rate-limit`, `timeout`, `server`, `auth`, `bad-request`, `budget`, `unavailable` or `other`), `retryable` (true for `rate-limit`, `timeout` and `server`) and `status` when the provider answered with one. Its message is built from those alone and never holds what the provider said; the details are in the service's log. `budget` here is the service's own daily budget; the plugin's own budget stays `PluginBudgetError`.
+
+```ts
+try {
+  return (await api.llm.generate(request)).text;
+} catch (err) {
+  if (err instanceof PluginBudgetError) throw new PluginToolError("The daily summary budget is used up.");
+  if (err instanceof PluginLlmError && err.retryable) throw new PluginToolError("The model is busy; try again in a minute.");
+  throw err;
+}
+```
 
 A call made for a conversation (`scopeKey`) needs the plugin switched on there.
 
@@ -468,9 +480,16 @@ A bundled skill is listed in the skill catalog as `<pluginId>-<id>` wherever the
 
 `api.learning.signal({ scopeKey, outcome, turnId? | messageId?, note? })` reports how the work of a turn ended (`ctx.turn.id` of a tool call names the turn). The report is stored with the turn's traces as evidence from untrusted content. The operator can read it there; the learning pass never does, so a plugin cannot teach the agent a lesson. It returns `false` when the turn is unknown, belongs to another conversation or the plugin is switched off there.
 
-### 5.11 Providers: search and knowledge-base importers
+### 5.11 Providers: search, knowledge-base importers and media
 
 **Search.** `api.provide("search", { name, search(query, ctx) })` adds a backend the operator can choose under **System & Security → Web search** (**A plugin**). `search` receives `{ query, count, freshness?, site? }` and a read-only `ctx.http`, and returns up to `count` results of `{ title, url, snippet?, publishedAt? }` within 20 seconds. The core scrubs the query before the plugin sees it and treats the results as untrusted data, exactly as with its own backends. One plugin provides one search backend.
+
+**Speech, transcription and images** (SDK 2.6.0, core ≥ `0.6.21`). `api.ttsProvider({ id?, name, voices?, synthesize(request, ctx) })`, `api.sttProvider({ id?, name, transcribe(request, ctx) })` and `api.imageProvider({ id?, name, generate(request, ctx) })` (also `api.provide("tts" | "stt" | "image", provider)`) add a backend the operator can choose for the `tts`, `stt` or `image` slot (the runtime setting `mediaPlugins`, `{ tts, stt, image }`, each a plugin id or `null`). Each needs its own permission (`provider:tts`, `provider:stt`, `provider:image`, tier `standard`), and one plugin provides at most one backend of each kind.
+
+- Like a search backend, the provider gets a read-only `ctx.http` (`GET`, `HEAD`, GraphQL queries to the hosts in `permissions.network`) and `ctx.signal`, and no tools. A service that only takes `POST` requests cannot be reached from a feature plugin.
+- `synthesize` receives `{ text, voice?, format?, speed? }` (the voice is one it lists in `voices`, or the operator's when it lists that one) and returns `{ bytes, mime, format }` with `format` `mp3`, `opus` or `wav`. `transcribe` receives `{ bytes, mime, filename?, language? }` (at most 10 MiB) and returns `{ text, language? }`. `generate` receives `{ prompt, size?, aspectRatio? }` and returns `{ bytes, mime, revisedPrompt? }`.
+- The core masks registered secrets in the text and the prompt before the plugin sees them, and checks every answer: at most 16 MiB, audio whose first bytes are of the `format` it names with a matching MIME type, a GIF, JPEG, PNG or WebP image whose MIME type matches its bytes; a transcript and a rewritten prompt are masked like any untrusted text. A call has 60 seconds. What a plugin throws never reaches the caller: the caller reads the slot's own fixed error.
+- Every call is recorded as usage with the provider `plugin:<id>`, the model `id` (default `default`) and the purpose `media`, and counts against the service's daily budgets (speech by the text it reads). A conversation that switched the plugin off sends it nothing. When the chosen plugin is not running, the slot's model, if any, serves.
 
 **Knowledge-base importers.** A plugin fetches documents; the core does everything else.
 
@@ -585,6 +604,8 @@ The core uses the field only when `mentionsSelf` is `true`, the message is not a
 **Inbound attachments.** Besides `images`, a normalized `InboundMessage` (and its `replyTo`) may carry `attachments: InboundAttachment[]` for voice notes, audio, video, animations, documents and stickers. An `InboundAttachment` has `kind`, optional `mime`, `filename`, `size` and `durationSec`, and a lazy `load(signal?)` that downloads the bytes into memory; enforce your own size cap in `load` and report `size` when the platform does. The core never writes the bytes to disk by itself: documents are read for a turn (text excerpts, and a copy in the caller's sandbox workspace `.inbox/` when the caller may use the sandbox), and only the metadata is stored in history.
 
 **Streaming drafts and stopping** (core ≥ `0.6.3`). `port.sendDraft(chatId, draftId, message, opts?)` is optional and shows or updates an ephemeral preview of the answer while it is written (the core calls it at most every 250 ms in a direct chat). It returns `Promise<boolean | "stopped">`: `true` when the preview is shown, `false` when this conversation cannot show previews (the core then shows the typing indicator), and `"stopped"` when the reader stopped this draft on the platform, for example with Telegram's stop button. On `"stopped"` the core ends generation and sends what was written so far as the reply, with no error notice. The contract works both ways: a core older than `0.6.3` reads `"stopped"` as shown, and a plugin that still returns `true` or `false` keeps working, it just cannot report a stop. In a group the core does not call `sendDraft`; it edits its "thinking" message through `edit`, so declare `supportsEdit` honestly.
+
+**Finalizing the exact draft** (SDK 2.6.0, core ≥ `0.6.21`). When the final answer of a streamed reply is sent, the first `send` carries `opts.draftId`: the id of the draft it finalizes. A driver that turns its preview into the final message adopts exactly that draft instead of guessing the latest one; later chunks of a long answer never carry it, and an older core never sets it. `ChannelCapabilities` also takes three optional, informative flags: `supportsStreamingDrafts`, `supportsReactions` and `supportsPolls`. The core still decides by the methods the port has (`sendDraft`, `react`, `sendPoll`).
 
 **Links on plain-text platforms** (core ≥ `0.6.3`). For a driver that declares `richFormat: "plain"`, the core appends the address of every web link to its text as `title (https://…)`. A plain-text driver needs to do nothing for it, and must not rewrite links itself.
 
@@ -726,7 +747,7 @@ test("a note is saved for the conversation of the call", async () => {
 | Switches the plugin on or off somewhere | `enabledIn` option, `host.enable(scopeKey)`, `host.disable(scopeKey)` |
 | Answers the plugin's HTTP and model calls | `http` and `llm` options; `host.llmCalls`, `host.llmUsed`, `llmBudget` |
 | Prepares history and memory | `host.seedHistory(…)`, `host.seedMemory(…)`, `host.memories(scopeKey)`, `memoryMode` |
-| Runs a provider | `host.search(query)`, `host.fetchKb(importerId, source, previous?)` |
+| Runs a provider | `host.search(query)`, `host.fetchKb(importerId, source, previous?)`, `host.synthesize(text)`, `host.transcribe(request)`, `host.generateImage(prompt)` |
 | Sends a webhook, runs the timers | `host.webhook(request)`, `host.tick()` |
 | Runs a channel driver instance | `host.channel({ config, secrets, http })`: its `adapter`, the dispatched `events`, the outbound `requests` |
 

@@ -17,11 +17,13 @@ interface Call {
 
 function fakePort(over: { draft?: (text: string, n: number) => boolean | "stopped" | Promise<boolean | "stopped">; edit?: (text: string, n: number) => void | Promise<void> } = {}) {
   const calls: Call[] = [];
+  const draftIds = new Set<number>();
   let drafts = 0;
   let edits = 0;
   let nextId = 100;
   const port: ReplyStreamOptions["port"] = {
-    sendDraft: async (_scope, _id, html, opts) => {
+    sendDraft: async (_scope, draftId, html, opts) => {
+      draftIds.add(draftId);
       calls.push({ op: "draft", text: html, opts: { ...opts, signal: undefined } });
       return over.draft ? over.draft(html, drafts++) : true;
     },
@@ -46,7 +48,7 @@ function fakePort(over: { draft?: (text: string, n: number) => boolean | "stoppe
       return true;
     },
   };
-  return { port, calls, of: (op: Call["op"]) => calls.filter((call) => call.op === op) };
+  return { port, calls, draftIds, of: (op: Call["op"]) => calls.filter((call) => call.op === op) };
 }
 
 const ACTIVITIES: Record<string, ToolActivity> = { web_search: "search", web_fetch_clean: "read", kb_search: "kb" };
@@ -92,7 +94,9 @@ describe("draft previews (direct chat)", () => {
 
     const ids = await s.finish("Here is **bold** and `code` done.");
     expect(ids).toEqual(["100"]);
-    expect(f.of("send")).toEqual([{ op: "send", id: "100", text: "Here is **bold** and `code` done.", opts: { replyTo: "7", threadId: "t1" } }]);
+    // The final message names the draft it finalizes (OP-49): the one id every preview frame was shown under.
+    expect([...f.draftIds]).toHaveLength(1);
+    expect(f.of("send")).toEqual([{ op: "send", id: "100", text: "Here is **bold** and `code` done.", opts: { replyTo: "7", threadId: "t1", draftId: [...f.draftIds][0] } }]);
     // Nothing follows the reply.
     const count = f.calls.length;
     s.sink!.text("late");

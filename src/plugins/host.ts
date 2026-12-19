@@ -18,14 +18,16 @@ import type { ActionTokenStore } from "../format/action-tokens";
 import type { KbSyncService } from "../kb/sync";
 import type { LearningPipeline } from "../learning/pipeline";
 import { startOfLocalDay } from "../learning/safety";
-import { usageErrorClass } from "../llm/error-class";
+import { usageErrorClass, type UsageErrorClass } from "../llm/error-class";
+import type { PluginMediaProviders } from "../llm/plugin-media";
 import { estimateTokens } from "../llm/tokens";
-import type { LlmClient, LlmMessage } from "../llm/types";
+import { LlmError, type LlmClient, type LlmMessage } from "../llm/types";
 import { redact } from "../logger";
 import { isStalePastEvent, type AutoExtractService } from "../memory/auto-extract";
 import type { RecallHit, RecallOptions } from "../memory/search";
 import { GLOBAL_SCOPE_KEY, isProfileScopeKey, parseScopeKey } from "../scope";
-import { PluginBudgetError, PluginToolError } from "../sdk/errors";
+import { PluginBudgetError, PluginLlmError, PluginToolError } from "../sdk/errors";
+import type { PluginLlmErrorClass } from "../sdk/contract/errors";
 import type {
   PluginLearningSignal,
   PluginLlmBudget,
@@ -64,6 +66,8 @@ export interface PluginHost {
   skills?: Pick<SkillManager, "registerPluginSkill">;
   search?: Pick<SearchService, "registerProvider">;
   kbImporters?: Pick<KbSyncService, "registerImporter">;
+  /** Speech, transcription and image backends (`provider:tts` / `provider:stt` / `provider:image`, SDK 2.6.0). */
+  media?: Pick<PluginMediaProviders, "register">;
 }
 
 // ---------------------------------------------------------------- model
@@ -170,12 +174,7 @@ export class PluginLlmGateway {
       // What a provider answered may quote the request it got, credentials included: the plugin learns
       // only the HTTP status and/or sanitized error class. The details are in the service's own log.
       if (abortSignal.aborted) throw new PluginToolError("The model call was stopped.");
-      const status = (err as { status?: unknown } | null)?.status;
-      const cls = usageErrorClass(err);
-      const detail = typeof status === "number"
-        ? (cls !== "other" ? `HTTP ${status}, ${cls}` : `HTTP ${status}`)
-        : (cls !== "other" ? cls : "");
-      throw new PluginToolError(detail ? `The model call failed (${detail}).` : "The model call failed.");
+      throw pluginLlmError(err);
     }
     // A call the usage log holds nothing for is charged by estimate, so it cannot be free.
     const day = this.day();
@@ -189,6 +188,37 @@ export class PluginLlmGateway {
       usage: { inputTokens: result.usage?.promptTokens ?? result.usage?.inputTokens ?? 0, outputTokens: result.usage?.outputTokens ?? 0 },
       budget: this.budget(pluginId),
     };
+  }
+}
+
+/**
+ * A failed model call as a plugin may see it (SDK 2.6.0): a typed class, a retry hint, the HTTP status and the
+ * usage class as a fixed label. Built from those alone, so nothing a provider answered reaches plugin code.
+ */
+export function pluginLlmError(err: unknown): PluginLlmError {
+  const raw = (err as { status?: unknown } | null)?.status;
+  const status = typeof raw === "number" && Number.isInteger(raw) ? raw : undefined;
+  const usage = usageErrorClass(err);
+  // A failure that is not the provider's own (`LlmError`) is classified by the status it carries, when it has one.
+  const byStatus = usage === "other" && status !== undefined ? usageErrorClass(new LlmError("model call failed", status)) : usage;
+  return new PluginLlmError(pluginLlmErrorClass(byStatus, err), {
+    ...(status === undefined ? {} : { status }),
+    ...(usage === "other" ? {} : { reason: usage }),
+  });
+}
+
+function pluginLlmErrorClass(usage: UsageErrorClass, err: unknown): PluginLlmErrorClass {
+  switch (usage) {
+    case "rate-limit": return "rate-limit";
+    case "timeout": return "timeout";
+    case "auth": return "auth";
+    case "bad-request": case "too-long": case "refusal": return "bad-request";
+    case "server": case "network": return "server";
+    case "budget": return "budget";
+    case "not-found": case "unsuitable": return "unavailable";
+    default:
+      // The registry's own refusal when no model is set up for the slot (and none stands in for it).
+      return err instanceof LlmError && err.status === undefined && /\bis not configured\b/.test(err.message) ? "unavailable" : "other";
   }
 }
 

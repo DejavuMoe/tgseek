@@ -23,6 +23,7 @@ import {
   normalizePermissions,
   permits,
   COMMAND_NAME_RE,
+  isValidPluginToolName,
   RESERVED_COMMANDS,
   type PermissionDomain,
   type PluginPermissions,
@@ -49,6 +50,9 @@ import type {
   PluginEventContext,
   PluginHttp,
   PluginHttpAuth,
+  PluginImageProvider,
+  PluginImageRequest,
+  PluginImageResult,
   PluginKbFetchResult,
   PluginLearningSignal,
   PluginLlmBudget,
@@ -67,8 +71,14 @@ import type {
   PluginSendOptions,
   PluginSkillSpec,
   PluginStorage,
+  PluginSttProvider,
+  PluginSttRequest,
+  PluginSttResult,
   PluginToolContext,
   PluginToolSpec,
+  PluginTtsProvider,
+  PluginTtsRequest,
+  PluginTtsResult,
   PluginUser,
   PluginWebhookHandler,
 } from "../contract/plugin";
@@ -198,6 +208,10 @@ export interface TestHost {
   readonly drivers: readonly AnyChannelDriver[];
   readonly importers: ReadonlyMap<string, AnyKbImporter>;
   readonly searchProvider: PluginSearchProvider | null;
+  /** The speech, transcription and image backends the plugin registered (SDK 2.6.0). */
+  readonly ttsProvider: PluginTtsProvider | null;
+  readonly sttProvider: PluginSttProvider | null;
+  readonly imageProvider: PluginImageProvider | null;
   /** Every message the plugin posted, oldest first. */
   readonly sent: SentMessage[];
   readonly logs: LogEntry[];
@@ -240,6 +254,12 @@ export interface TestHost {
   press(message: SentMessage, button: PluginButton | string, options?: { user?: PluginUser }): Promise<SentMessage[]>;
   /** Runs the plugin's search provider. */
   search(query: string | PluginSearchQuery): Promise<PluginSearchResult[]>;
+  /** Runs the plugin's speech backend (a text, or a whole request). */
+  synthesize(request: string | PluginTtsRequest): Promise<PluginTtsResult>;
+  /** Runs the plugin's transcription backend. */
+  transcribe(request: PluginSttRequest): Promise<PluginSttResult>;
+  /** Runs the plugin's image backend (a prompt, or a whole request). */
+  generateImage(request: string | PluginImageRequest): Promise<PluginImageResult>;
   /** Runs a knowledge-base importer once; `source` is parsed by its `sourceSchema`. */
   fetchKb(importerId: string, source: unknown, previous?: ReadonlyMap<string, string>): Promise<PluginKbFetchResult>;
   /** Calls the plugin's inbound webhook. */
@@ -532,6 +552,22 @@ export async function createTestHost(plugin: AnyPlugin, options: TestHostOptions
   const drivers: AnyChannelDriver[] = [];
   const importers = new Map<string, AnyKbImporter>();
   let searchProvider: PluginSearchProvider | null = null;
+  const media: { tts: PluginTtsProvider | null; stt: PluginSttProvider | null; image: PluginImageProvider | null } = { tts: null, stt: null, image: null };
+  /** As the host does: the permission, a name, the backend's function, and one backend of a kind per plugin. */
+  const registerMedia = (kind: "tts" | "stt" | "image", provider: unknown) => {
+    requireActive();
+    allow("automation", `provider:${kind}`);
+    const method = kind === "tts" ? "synthesize" : kind === "stt" ? "transcribe" : "generate";
+    const backend = provider as { id?: unknown; name?: unknown } & Record<string, unknown>;
+    if (typeof backend?.name !== "string" || !backend.name.trim() || typeof backend[method] !== "function") {
+      throw new Error(`plugin ${pluginId}: a ${kind} provider needs a name and a ${method} function`);
+    }
+    if (backend.id !== undefined && (typeof backend.id !== "string" || !/^[a-z][a-z0-9-]{0,31}$/.test(backend.id))) {
+      throw new Error(`plugin ${pluginId}: invalid ${kind} provider id ${String(backend.id)}`);
+    }
+    if (media[kind]) throw new Error(`plugin ${pluginId}: a ${kind} provider is already registered`);
+    (media as Record<string, unknown>)[kind] = provider;
+  };
   let webhook: PluginWebhookHandler | null = null;
   const timers: Array<(signal: AbortSignal) => unknown> = [];
   const disposers: Array<() => unknown> = [];
@@ -657,6 +693,7 @@ export async function createTestHost(plugin: AnyPlugin, options: TestHostOptions
     tool(spec) {
       requireActive();
       if (typeof spec?.name !== "string") throw new Error(`plugin ${pluginId}: a tool needs a name`);
+      if (!isValidPluginToolName(spec.name)) throw new Error(`plugin ${pluginId}: tool ${spec.name}: invalid name or a prefix reserved for core tools`);
       allow("tools", spec.name);
       if (tools.has(spec.name)) throw new Error(`plugin ${pluginId}: tool ${spec.name} is registered twice`);
       tools.set(spec.name, spec as unknown as PluginToolSpec);
@@ -718,9 +755,20 @@ export async function createTestHost(plugin: AnyPlugin, options: TestHostOptions
         }
         if (importers.has(importer.id)) throw new Error(`plugin ${pluginId}: knowledge-base importer ${importer.id} is registered twice`);
         importers.set(importer.id, importer);
+      } else if (kind === "tts" || kind === "stt" || kind === "image") {
+        registerMedia(kind, provider);
       } else {
         throw new Error(`plugin ${pluginId}: unknown provider kind ${String(kind)}`);
       }
+    },
+    ttsProvider(provider) {
+      registerMedia("tts", provider);
+    },
+    sttProvider(provider) {
+      registerMedia("stt", provider);
+    },
+    imageProvider(provider) {
+      registerMedia("image", provider);
     },
     every(ms, fn) {
       requireActive();
@@ -780,6 +828,15 @@ export async function createTestHost(plugin: AnyPlugin, options: TestHostOptions
     importers,
     get searchProvider() {
       return searchProvider;
+    },
+    get ttsProvider() {
+      return media.tts;
+    },
+    get sttProvider() {
+      return media.stt;
+    },
+    get imageProvider() {
+      return media.image;
     },
     sent,
     logs,
@@ -942,6 +999,21 @@ export async function createTestHost(plugin: AnyPlugin, options: TestHostOptions
       requireActive();
       if (!searchProvider) throw new Error("createTestHost: the plugin registered no search provider");
       return searchProvider.search(typeof query === "string" ? { query, count: 5 } : query, { http, signal: lifetime.signal });
+    },
+    async synthesize(request) {
+      requireActive();
+      if (!media.tts) throw new Error("createTestHost: the plugin registered no tts provider");
+      return media.tts.synthesize(typeof request === "string" ? { text: request, format: "mp3" } : request, { http, signal: lifetime.signal });
+    },
+    async transcribe(request) {
+      requireActive();
+      if (!media.stt) throw new Error("createTestHost: the plugin registered no stt provider");
+      return media.stt.transcribe(request, { http, signal: lifetime.signal });
+    },
+    async generateImage(request) {
+      requireActive();
+      if (!media.image) throw new Error("createTestHost: the plugin registered no image provider");
+      return media.image.generate(typeof request === "string" ? { prompt: request } : request, { http, signal: lifetime.signal });
     },
     async fetchKb(importerId, source, previous = new Map()) {
       requireActive();
