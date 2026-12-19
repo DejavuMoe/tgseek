@@ -343,16 +343,16 @@ test("provider probe failure retains models and cooldown, explicit clears and de
   const id = "media";
   providers.upsert({ id, protocol: "openai", baseUrl: "https://example.test/v1", apiKey: "", extraHeaders: {}, enabled: true });
   const modelId = "voice";
-  providers.upsertModel({ providerId: id, modelId, kind: "tts", displayName: "Voice", protocol: null, baseUrl: null, supportsVision: null, enabled: true });
-  const saved = providers.listModels(id);
+  const saved = providers.upsertModel({ providerId: id, modelId, kind: "tts", displayName: "Voice", protocol: null, baseUrl: null, supportsVision: null, enabled: true });
   expect(await api("providers/media/models")).toMatchObject({ upstreamError: t("zh-CN", "api.providers.listUnsupported"), saved: [{ modelId }] });
   deps.multimodal = { probe: async () => { throw new LlmError("voice offline"); } };
   const probe = () => api("providers/media/test", 200, "POST", { modelId });
   expect(await probe()).toMatchObject({ ok: false, kind: "tts", steps: [{ ok: false, detail: "voice offline" }] });
   expect(clear).not.toHaveBeenCalled();
-  expect(providers.listModels(id)).toEqual(saved);
+  expect(providers.listModels(id)).toEqual([{ ...saved, lastProbeOk: false, lastProbedAt: expect.any(Number) }]);
   deps.multimodal = { probe: async () => ({ ok: true, latencyMs: 12 }) };
   expect(await probe()).toMatchObject({ ok: true, kind: "tts", steps: [{ ok: true, latencyMs: 12 }] });
+  expect(providers.listModels(id)).toEqual([{ ...saved, lastProbeOk: true, lastProbedAt: expect.any(Number) }]);
   for (const input of [{ providerId: id }, undefined]) {
     expect(await api("llm/cooldowns/clear", 200, "POST", input)).toEqual({ cleared: 1, cooldowns: [] });
   }

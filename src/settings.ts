@@ -292,6 +292,11 @@ export const runtimeSettingsSchema = z.strictObject({
   openaiVideoReadMode: z.enum(["auto", "server", "client", "off"]).default("auto"),
   /** Plugins chosen to serve the speech, transcription and image slots (`plugin id` or `null`); see `mediaPluginsSchema`. */
   mediaPlugins: mediaPluginsSchema.default(() => mediaPluginsSchema.parse({})),
+  mediaConcurrency: z.number().int().min(1).max(8).default(2),
+  /** Per person and local day, across conversations on the same instance. Zero disables the limit. */
+  mediaDailyLimitImage: z.number().int().min(0).max(1000).default(20),
+  mediaDailyLimitMusic: z.number().int().min(0).max(100).default(2),
+  mediaDailyLimitVideo: z.number().int().min(0).max(100).default(2),
   /**
    * Plugin development mode: another build of an installed plugin may be
    * uploaded with the development token, without a new approval, while it asks

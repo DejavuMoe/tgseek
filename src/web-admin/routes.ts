@@ -27,6 +27,8 @@ import { chatBudget, CONTEXT_BUDGET_PRESETS, DEFAULT_CONTEXT_BUDGET } from "../a
 import { SPAM_REVIEW_MODES, ENGAGEMENT_MODES, FOLLOWUP_WINDOW_MAX_SEC, FOLLOWUP_WINDOW_MIN_SEC, SELF_DELETE_LIMIT_MIN, BUSY_MODES, SELF_MUTE_LIMIT_SEC, STREAMING_MODES, VOICE_REPLY_MODES, type ChatConfig } from "../db/repo/settings";
 import type { BudgetService } from "../llm/budget";
 import { DecisionClient } from "../llm/decisions";
+import { effectiveEndpointCaps, probeProviderEndpoints } from "../llm/endpoint-caps";
+import { endpointSchema, extendedSchema } from "../db/repo/providers";
 import { catalogStatus, kindMismatch, mediaKindOf, modelCapabilities, modelSnapshotInfo, refreshModelCatalog, resetCatalogOverlay, slotKind } from "../llm/model-catalog";
 import type { ActionTokenStore } from "../format/action-tokens";
 import { ChannelDriverError, type ChannelDriverRegistry } from "../channels/drivers";
@@ -166,7 +168,7 @@ export interface WebAdminDeps extends Pick<AgentApiDeps, "kb" | "kbIndex" | "kbI
   consolidation?: import("../memory/consolidator").ConsolidationCoordinator;
   /** Console "record now": writes the episodes of every lane at rest. */
   recordEpisodes?: () => Promise<{ lanes: number; written: number; summarized: number }>;
-  llm: Pick<LlmRegistry, "probe" | "clearCooldown" | "cooldowns"> & Partial<Pick<LlmRegistry, "listModels" | "listModelInfo" | "servingSlot" | "keyCooldowns">>;
+  llm: Pick<LlmRegistry, "probe" | "clearCooldown" | "cooldowns"> & Partial<Pick<LlmRegistry, "effectiveProvider" | "listModels" | "listModelInfo" | "servingSlot" | "keyCooldowns">>;
   /** Daily model budgets, for the dashboard; absent: none are kept. */
   budget?: Pick<BudgetService, "limits" | "spent" | "dayStart"> & Partial<Pick<BudgetService, "check">>;
   /** The tool registry: what each capability includes, and what a limited rule may name. */
@@ -397,6 +399,7 @@ const chatPurgeInput = z.strictObject({
   removeChat: z.boolean().optional(),
 });
 const providerInput = z.object({
+  endpointCaps: endpointSchema.strict().optional(),
   id: z.string().regex(/^[a-z0-9][a-z0-9-]{0,31}$/),
   protocol: z.enum(PROTOCOLS),
   baseUrl: z.url({ protocol: /^https?$/ }).max(2048).refine((value) => {
@@ -419,6 +422,7 @@ const optionalCleanUrl = z
   });
 const modelPrice = z.number().min(0).max(100_000);
 const providerModelInput = z.object({
+  capabilities: extendedSchema.strict().optional(),
   modelId: name,
   displayName: z.string().trim().max(128).optional(),
   protocol: z.enum(PROTOCOLS).nullable().optional(),
@@ -476,6 +480,7 @@ function maskProvider({ apiKey, apiKeys, extraHeaders, ...provider }: Provider) 
   return {
     ...provider,
     baseUrl,
+    effectiveEndpointCaps: effectiveEndpointCaps(provider),
     apiKey: maskKey(apiKey),
     apiKeys: apiKeys.map(maskKey),
     apiKeyRefs: apiKeys.map((key) => keyRef(provider.id, key)),
@@ -1048,10 +1053,14 @@ function listedKind(
  * The provider's own answer is never passed on, only its status.
  */
 async function probeDecision(
-  provider: Provider,
+  { llm, repos }: WebAdminDeps,
+  saved: Provider,
   modelId: string,
-  opts: { timeoutMs: number; signal?: AbortSignal; locale: Locale; price?: { priceIn: number | null; priceCached: number | null }; record?: Repos["usage"]["record"] },
+  opts: { timeoutMs: number; signal?: AbortSignal; locale: Locale },
 ): Promise<{ ok: boolean; latencyMs: number; detail?: string }> {
+  const row = repos.providers.getModel(saved.id, modelId);
+  const provider = llm.effectiveProvider?.(saved, modelId) ?? { ...saved, ...effectiveProvider(saved, row) };
+  const { priceIn, priceCached } = modelCapabilities(provider, modelId, row);
   const started = performance.now();
   const took = () => Math.round(performance.now() - started);
   if (provider.protocol !== "openai" && provider.protocol !== "openai-responses") {
@@ -1063,7 +1072,7 @@ async function probeDecision(
     // A probe has no stand-in: the structured fallback is refused below and never reaches a chat model.
     llm: { generate: async () => { throw new LlmError("Decision probe has no fallback"); } },
     // Like the test of a chat model, this asks a provider that is switched off too.
-    resolveTarget: () => ({ provider: { ...provider, enabled: true }, modelId, timeoutMs: opts.timeoutMs, ...opts.price }),
+    resolveTarget: () => ({ provider: { ...provider, enabled: true }, modelId, timeoutMs: opts.timeoutMs, priceIn, priceCached }),
     fetch: async (url, init) => {
       try {
         const response = await fetch(url, init);
@@ -1074,7 +1083,7 @@ async function probeDecision(
         throw err;
       }
     },
-    recordUsage: opts.record,
+    recordUsage: (event) => repos.usage.record(event),
   });
   try {
     const result = await client.decide({
@@ -1083,14 +1092,22 @@ async function probeDecision(
       purpose: "probe",
       signal: opts.signal,
     }, () => false);
-    if (result.engine === "decisions_api") return { ok: true, latencyMs: took() };
+    if (result.engine === "decisions_api") {
+      repos.providers.recordModelProbe(provider.id, modelId, true);
+      return { ok: true, latencyMs: took() };
+    }
   } catch (err) {
     if (!(err instanceof LlmError)) throw err;
   }
+  if (status !== undefined || unreachable) repos.providers.recordModelProbe(provider.id, modelId, false);
   const detail = unreachable ? t(opts.locale, "api.providers.decisionUnreachable")
     : status !== undefined && (status < 200 || status >= 300) ? t(opts.locale, "api.providers.decisionStatus", { status })
     : t(opts.locale, "api.providers.decisionNoAnswer");
   return { ok: false, latencyMs: took(), detail };
+}
+
+function mediaProbeSkipped(err: unknown) {
+  return err instanceof ToolError && ["llm.media.providerUnavailable", "llm.media.protocolUnsupported", "llm.media.wrongKind"].includes(err.msg?.key ?? "");
 }
 
 const uniqueIds = (ids: readonly string[]) => new Set(ids).size === ids.length;
@@ -1908,9 +1925,13 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
   }
 
   if (resource === "providers") {
-    if (!id && method === "POST") {
-      const input = await read(req, providerInput);
-      const existing = repos.providers.get(input.id);
+    if ((!id && method === "POST") || (!action && method === "PUT")) {
+      const body = await read(req, providerInput.partial());
+      if (id && body.id && body.id !== id) throw new ApiError(400, msg("api.common.badId"));
+      const providerId = validate(providerInput.shape.id, id ?? body.id);
+      const existing = repos.providers.get(providerId);
+      const defaults = method === "PUT" ? found(existing) : undefined;
+      const input = validate(providerInput, { protocol: defaults?.protocol, baseUrl: defaults?.baseUrl, ...body, id: providerId });
       // The console only ever saw the address with the key masked out: sending that back unchanged keeps the stored one.
       if (existing && input.baseUrl !== existing.baseUrl && input.baseUrl === maskProvider(existing).baseUrl) input.baseUrl = existing.baseUrl;
       const apiKey = existing && input.apiKey === maskKey(existing.apiKey) ? existing.apiKey : input.apiKey ?? existing?.apiKey;
@@ -1953,8 +1974,22 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       llm.clearCooldown(id);
       return json({ deleted: true });
     }
+    if (id && action === "probe-endpoints" && method === "POST") {
+      const provider = found(repos.providers.get(id));
+      const signal = AbortSignal.any([req.signal, AbortSignal.timeout(15_000)]);
+      const report = await probeProviderEndpoints(provider, fetch, signal).catch(() => {
+        throw new ApiError(502, msg("api.providers.probeFailed"), "ENDPOINT_PROBE_FAILED");
+      });
+      const current = found(repos.providers.get(id));
+      if (current.baseUrl !== provider.baseUrl || current.protocol !== provider.protocol) {
+        throw new ApiError(409, msg("api.common.invalidInput"), "PROVIDER_CHANGED");
+      }
+      repos.providers.updateEndpointCaps(id, report.caps);
+      const updated = found(repos.providers.get(id));
+      return json({ caps: updated.endpointCaps, effective: effectiveEndpointCaps(updated), errors: report.errors });
+    }
     if (id && action === "test" && method === "POST") {
-      found(repos.providers.get(id));
+      const provider = found(repos.providers.get(id));
       const { modelId } = await read(req, z.object({ modelId: name }));
       // A speech, transcription, image or embedding model is tested on its own endpoint: a chat request says nothing
       // about it. What it is for comes from the slot that uses it, else from its name.
@@ -1968,12 +2003,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       const kind = uses("decision") ? "decision" : MULTIMODAL_SLOTS.find(uses) ?? (TEXT_MODEL_SLOTS.some(uses) ? null : named);
       if (kind === "decision") {
         // A decision model is asked on the Decisions endpoint, with its own model: the live slot is not involved.
-        const provider = found(repos.providers.get(id));
-        const caps = modelCapabilities(provider, modelId, repos.providers.getModel(id, modelId));
-        const answer = await probeDecision(provider, modelId, {
-          timeoutMs: DECISION_PROBE_TIMEOUT_MS, signal: req.signal, locale,
-          price: { priceIn: caps.priceIn, priceCached: caps.priceCached }, record: (event) => repos.usage.record(event),
-        });
+        const answer = await probeDecision(deps, provider, modelId, { timeoutMs: DECISION_PROBE_TIMEOUT_MS, signal: req.signal, locale });
         if (answer.ok) llm.clearCooldown(id);
         return json({ ok: answer.ok, kind, steps: [{ name: kind, ok: answer.ok, latencyMs: answer.latencyMs, ...(answer.detail ? { detail: redact(answer.detail).slice(0, 300) } : {}) }] });
       }
@@ -1981,14 +2011,17 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         const started = performance.now();
         try {
           const { latencyMs } = await deps.multimodal.probe(kind, req.signal, { providerId: id, modelId });
+          repos.providers.recordModelProbe(id, modelId, true);
           llm.clearCooldown(id);
           return json({ ok: true, kind, steps: [{ name: kind, ok: true, latencyMs }] });
         } catch (err) {
           if (!(err instanceof ToolError) && !(err instanceof LlmError)) throw err;
+          if (MULTIMODAL_SLOTS.some((slot) => slot === kind) && !mediaProbeSkipped(err)) repos.providers.recordModelProbe(id, modelId, false);
           return json({ ok: false, kind, steps: [{ name: kind, ok: false, latencyMs: Math.round(performance.now() - started), detail: redact(errorText(err, locale)).slice(0, 300) }] });
         }
       }
       const report = await llm.probe(id, modelId);
+      repos.providers.recordModelProbe(id, modelId, report.ok);
       if (report.ok) llm.clearCooldown(id);
       return json({
         ok: report.ok,
@@ -2134,10 +2167,8 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
           }
           if (decision) {
             // A decision model answers on its own endpoint: a chat request says nothing about it.
-            const caps = modelCapabilities(provider, modelId, row);
-            const answer = await probeDecision(provider, modelId, {
+            const answer = await probeDecision(deps, provider, modelId, {
               timeoutMs: Math.min(DECISION_PROBE_TIMEOUT_MS, left), signal: AbortSignal.any([req.signal, AbortSignal.timeout(left)]), locale,
-              price: { priceIn: caps.priceIn, priceCached: caps.priceCached }, record: (event) => repos.usage.record(event),
             });
             return { modelId, kind, ok: answer.ok, mode: "live", latencyMs: answer.latencyMs, ...(answer.detail ? { detail: redact(answer.detail).slice(0, 300) } : {}) };
           }
@@ -2147,10 +2178,14 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
             modelId, kind, ok: report.ok, mode: "live", latencyMs: report.steps.reduce((sum, step) => sum + (step.latencyMs || 0), 0),
             ...(!report.ok && failed?.detail ? { detail: redact(failed.detail).slice(0, 300) } : {}),
           };
-        })().catch((err): BatchProbeResult => ({ modelId, kind, ok: false, mode: "live", latencyMs: took(), detail: masked(err) }));
+        })();
         try {
           const result = await Promise.race([live, timeout]);
+          if (!decision) repos.providers.recordModelProbe(id, modelId, result !== "timeout" && result.ok);
           return result === "timeout" ? { modelId, kind, ok: false, mode: "live", latencyMs: took(), reason: "timeout" } : result;
+        } catch (err) {
+          if (!decision && !mediaProbeSkipped(err)) repos.providers.recordModelProbe(id, modelId, false);
+          return { modelId, kind, ok: false, mode: "live", latencyMs: took(), detail: masked(err) };
         } finally {
           clearTimeout(timer);
         }
@@ -2235,13 +2270,14 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
           ...(upstreamError ? { upstreamError } : {}),
         });
       }
-      if (method === "POST") {
+      if (method === "POST" || method === "PUT") {
         const input = await read(req, providerModelInput);
         const existing = repos.providers.getModel(id, input.modelId);
         if (existing?.baseUrl && input.baseUrl === maskedUrl(provider, existing.baseUrl)) input.baseUrl = existing.baseUrl;
         const saved = repos.providers.upsertModel({
           providerId: id,
           modelId: input.modelId,
+          capabilities: input.capabilities,
           displayName: input.displayName ?? existing?.displayName ?? "",
           protocol: input.protocol !== undefined ? input.protocol : (existing?.protocol ?? null),
           baseUrl: input.baseUrl !== undefined ? input.baseUrl : (existing?.baseUrl ?? null),
