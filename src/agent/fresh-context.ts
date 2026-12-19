@@ -34,7 +34,7 @@ export function startFreshContext(
   now = Date.now(),
 ): FreshContextResult {
   const laneKey = turnQueueKey(scope, callerId, threadId);
-  const lastId = repos.sessionEvents.lastId(laneKey);
+  const lastId = repos.sessionEvents.lastId(laneKey, threadId ?? "");
   const lane = lastId > 0;
   // A direct chat is always marked, also with nothing recorded: a turn being prepared notices the cut by this event.
   if (lane || scope.type === "dm") {
@@ -46,10 +46,11 @@ export function startFreshContext(
   }
   let conversation = false;
   if (scope.type === "dm") {
-    const newest = repos.messages.recent(scope.key, 1, threadId).at(-1);
+    const newest = repos.messages.recentForContext(scope.key, 1, threadId).at(-1);
     const prev = repos.summaries.get(scope.key, threadId);
-    if (newest && (prev?.lastMsgId !== newest.messageId || prev.summary.trim())) {
-      repos.summaries.upsert({ scopeKey: scope.key, threadId, summary: "", lastMsgId: newest.messageId, msgCount: prev?.msgCount ?? 0, updatedAt: now });
+    const lastMsgId = newest?.messageId ?? prev?.lastMsgId;
+    if (lastMsgId !== undefined && (prev?.lastMsgId !== lastMsgId || prev.summary.trim())) {
+      repos.summaries.upsert({ scopeKey: scope.key, threadId, summary: "", lastMsgId, msgCount: prev?.msgCount ?? 0, updatedAt: now });
       conversation = true;
     }
   }

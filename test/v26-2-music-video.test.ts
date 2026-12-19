@@ -228,6 +228,15 @@ test("instrumental input rejects invalid magic, mismatches, excess size and out-
   expect(seen).toHaveLength(1);
 });
 
+test("older Lyria models reject reference audio before contacting the provider", async () => {
+  const { repos, multimodal, seen } = fixture();
+  for (const modelId of ["lyria-3.5", "lyria-3-clip-preview", "lyria-3-pro-preview"]) {
+    repos.providers.assignSlot({ slot: "music", modelId, providerId: "google", ...SLOT_DEFAULTS.music });
+    await expect(multimodal.generateMusic("test", { referenceAudio: wav })).rejects.toThrow("Lyria 4");
+  }
+  expect(seen).toHaveLength(0);
+});
+
 function wavFile(seconds: number, format = 1, bits = 8, extensible = false) {
   const blockAlign = bits / 8;
   const size = seconds * 8000 * blockAlign;
@@ -428,7 +437,7 @@ test("native Omni uses response_format and video never falls back to generateCon
   await requestInteraction(repos, target, {
     input: [{ type: "text", text: "drive" }], response_modalities: ["video"], videoConfig: { duration: "4s", resolution: "4K" },
   }, async (_, body) => {
-    expect(body).toMatchObject({ response_format: { type: "video", duration: "4s", resolution: "4K" } });
+    expect(body).toMatchObject({ response_format: { type: "video", duration: "4s", resolution: "4k" } });
     return { outputs: [{ data: mp4 }] };
   });
   await expect(multimodal.generateVideo("test")).rejects.toThrow(ToolError);

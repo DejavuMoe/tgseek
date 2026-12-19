@@ -619,7 +619,7 @@ class SteerBox {
   private closed = false;
   constructor(
     readonly callerId: string | null,
-    /** The topic the turn answers in: a direct chat is one lane whatever the topic. */
+    /** The topic the turn answers in. */
     readonly threadId: string,
     private readonly onTaken: (entry: SteerEntry) => void,
   ) {}
@@ -706,7 +706,7 @@ function commandForAnotherBot(text: string, own: string | undefined): boolean {
 }
 
 /**
- * Turns are serialized per lane (`turnQueueKey`: per DM, or per caller and
+ * Turns are serialized per lane (`turnQueueKey`: per DM topic, or per caller and
  * thread in groups) and globally bounded, so one member's long turn never
  * blocks other members of the same group. Every turn owns its lifecycle: its
  * own placeholder or draft, reply target (its trigger message), upstream
@@ -1087,7 +1087,7 @@ export class InboundPipeline {
     // caller wrote and addressed to the bot: anything that needs a turn's own preparation or framing (a command, a
     // picture, a file, a voice message, a quoted message of someone else, a forward, which is someone else's text)
     // waits for its turn, as does everything in a conversation that queues. The lane is the caller's own, so no one
-    // adds to an answer meant for someone else; in a direct chat, which is one lane, the topic must be the same.
+    // adds to an answer meant for someone else.
     // Order is kept: only while nothing else waits in the lane, and the first message that does wait sends what the
     // turn has not taken yet back to the queue ahead of it.
     const box = this.steering.get(lane);
@@ -1846,7 +1846,7 @@ export class InboundPipeline {
       const after = cut?.meta.fresh === true && typeof cut.meta.throughId === "number" ? cut.meta.throughId : 0;
       const [turn] = sessionEvents.laneTurns(lane, 1, after, normalizeThreadId(threadId));
       const asked = turn?.events.find((e) => e.kind === "user");
-      // A direct chat is one lane across its topics: a request is done again only in the topic it was made in.
+      // Older direct chats stored all topics under the same lane key.
       if (!asked || asked.callerId !== callerId || asked.threadId !== normalizeThreadId(threadId)) return null;
       // Only the words were kept. A picture, a file, a voice message or the message it replied to (who a moderator
       // meant, say) cannot be brought back, and the model must not guess them: the sender sends it again.
@@ -1920,7 +1920,7 @@ export class InboundPipeline {
     // Compaction may have taken a while: a `/new` that arrived meanwhile must not be undone by a note folded from
     // what was read before it.
     if (this.refreshLane(lane, input.laneKey, threadId)) digests = laneDigests(lane.turns, input.fullDigests);
-    const recent = repos.messages.recent(scope.key, HISTORY_FETCH_LIMIT, threadId);
+    const recent = repos.messages.recentForContext(scope.key, HISTORY_FETCH_LIMIT, threadId);
     const stored = this.compactor ? repos.summaries.get(scope.key, threadId) : null;
     const summary = stored?.summary.trim() || null;
     const summaryTokens = summary ? estimateTokens(summary, budget.ratio) : 0;

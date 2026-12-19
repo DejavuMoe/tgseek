@@ -14,7 +14,7 @@ export interface InteractionRequest {
   response_modalities: ("text" | "image" | "audio" | "video")[];
   generation_config?: Record<string, unknown>;
   previous_interaction_id?: string;
-  videoConfig?: { duration?: string; resolution?: string; aspect_ratio?: string };
+  videoConfig?: { duration?: string; resolution?: "360p" | "720p" | "1080p" | "4K" | "4k"; aspect_ratio?: "16:9" | "9:16" };
   imageConfig?: { image_size?: "1K" | "2K" | "4K"; aspect_ratio?: string };
 }
 
@@ -84,32 +84,35 @@ export async function requestInteraction(
   replay?: { media?: InteractionInput; thoughtSignature?: string },
 ) {
   const model = modelId.replace(/^models\//, "");
-  const { imageConfig, videoConfig, input, response_modalities, generation_config, previous_interaction_id } = request;
+  const { imageConfig, input, response_modalities, generation_config, previous_interaction_id } = request;
+  const videoConfig = request.videoConfig && { ...request.videoConfig, resolution: request.videoConfig.resolution?.toLowerCase() };
   const video = response_modalities.includes("video");
   const music = response_modalities.includes("audio");
   const savedModel = repos.providers.getModel(provider.id, modelId);
   if ((!replay || previous_interaction_id) && savedModel?.capabilities.interactions !== false
     && effectiveEndpointCaps(provider).interactions !== false) {
-    // Native Gemini uses response_format. Compatible gateways still use modalities.
-    const format = native(provider) ? {
-      response_format: video ? { type: "video", ...videoConfig }
-        : music ? { type: "audio", mime_type: "audio/mpeg" }
-        : response_modalities.map((type) => type === "image" ? { type, ...imageConfig } : { type }),
-      generation_config,
-    } : {
+    // Lyria defaults to MP3. audio/mpeg describes content, not a Google output format.
+    const format = !native(provider) ? {
       response_modalities,
       generation_config: videoConfig ? { ...generation_config, video_config: videoConfig }
         : imageConfig ? { ...generation_config, image_config: imageConfig } : generation_config,
+    } : music ? {} : {
+      response_format: video ? { type: "video", ...videoConfig }
+        : response_modalities.map((type) => type === "image" ? { type, ...imageConfig } : { type }),
+      generation_config,
     };
     try {
       const raw = await post("interactions", { model, input, ...format, previous_interaction_id });
       const parts = raw.steps?.flatMap((step) => step.type === "model_output" ? step.content ?? [] : []) ?? raw.outputs ?? [];
       return { transport: "interactions", usage: raw.usage, ...extract(parts, raw.interaction_id ?? raw.id) } as const;
     } catch (err) {
-      if (video || !(err instanceof ToolError) || err.msg?.key !== "llm.media.httpFailed"
-        || ![404, 405, 501].includes(Number(err.msg.params?.status))) throw err;
+      if (video || (previous_interaction_id && !replay?.media)
+        || !(err instanceof ToolError) || err.msg?.key !== "llm.media.httpFailed") throw err;
+      const status = Number(err.msg.params?.status);
+      const missing = [404, 405, 501].includes(status);
+      if (!missing && !(status === 400 && err.msg.params?.incompatible === 1)) throw err;
       // A music model can be missing on Interactions while the same provider still serves Omni.
-      if (!music) noteEndpointUnsupported(repos, provider.id, "interactions");
+      if (!music && missing) noteEndpointUnsupported(repos, provider.id, "interactions", provider);
     }
   }
   if (video) throw new ToolError("Video generation requires a provider with Interactions support.");
