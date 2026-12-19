@@ -18,6 +18,7 @@ import {
 } from "../scope";
 
 export const ADMIN_CACHE_TTL_MS = 5 * 60_000;
+export const ADMIN_CACHE_MAX_STALE_MS = 15 * 60_000;
 
 /**
  * Who owns this installation on each channel instance (`owner_identities`).
@@ -64,8 +65,13 @@ export interface AdminEntry {
   fetchedAt: number;
   /** The platform listed the administrators; false when it cannot or the listing failed with nothing cached. */
   listed: boolean;
-  /** True when listing administrators failed (threw) with no valid cache entry to serve. */
+  /** True when the latest administrator listing failed, including when bounded stale data was served. */
   fetchFailed: boolean;
+}
+
+export interface AdminCacheOptions {
+  ttlMs?: number;
+  maxStaleMs?: number;
 }
 
 /**
@@ -80,8 +86,14 @@ export class AdminCache {
   constructor(
     private readonly channels: Pick<ChannelRegistry, "findPort">,
     private readonly log: Pick<Logger, "warn">,
-    private readonly ttlMs = ADMIN_CACHE_TTL_MS,
-  ) {}
+    options: number | AdminCacheOptions = {},
+  ) {
+    this.ttlMs = typeof options === "number" ? options : options.ttlMs ?? ADMIN_CACHE_TTL_MS;
+    this.maxStaleMs = typeof options === "number" ? ADMIN_CACHE_MAX_STALE_MS : options.maxStaleMs ?? ADMIN_CACHE_MAX_STALE_MS;
+  }
+
+  private readonly ttlMs: number;
+  private readonly maxStaleMs: number;
 
   private key(chat: ChatRef): string {
     return `${chat.instanceId}\n${chat.chatId}`;
@@ -137,8 +149,17 @@ export class AdminCache {
       return entry;
     } catch (err) {
       this.log.warn("listing chat administrators failed", { ...chat, err });
-      // Serve valid stale data on failure; fail closed (no admins, fetchFailed=true) when there is none.
-      return stale?.listed ? stale : { ids: new Set(), creatorId: null, fetchedAt: 0, listed: false, fetchFailed: true };
+      if (stale?.listed && Date.now() - stale.fetchedAt <= this.maxStaleMs) {
+        const entry = { ...stale, fetchFailed: true };
+        this.cache.set(key, entry);
+        return entry;
+      }
+      // Stale administrator data must expire during a prolonged platform outage.
+      const entry = stale
+        ? { ids: new Set<string>(), creatorId: null, fetchedAt: stale.fetchedAt, listed: false, fetchFailed: true }
+        : { ids: new Set<string>(), creatorId: null, fetchedAt: 0, listed: false, fetchFailed: true };
+      this.cache.set(key, entry);
+      return entry;
     }
   }
 }

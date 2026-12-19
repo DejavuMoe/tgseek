@@ -422,9 +422,15 @@ export class KbSyncService {
       for (const [path, created] of createdDocs) {
         try {
           this.deps.files.remove(source.scopeKey, path);
-          if (created.putDoc) kbSources.removeDoc(id, created.rawPath);
         } catch (rollbackError) {
           this.deps.log.warn("rolling back a stale knowledge-base document failed", { source: id, path, err: rollbackError });
+        }
+        if (created.putDoc) {
+          try {
+            kbSources.removeDoc(id, created.rawPath);
+          } catch (rollbackError) {
+            this.deps.log.warn("rolling back a stale knowledge-base document record failed", { source: id, path: created.rawPath, err: rollbackError });
+          }
         }
       }
       createdDocs.clear();
