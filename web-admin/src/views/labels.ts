@@ -4,7 +4,7 @@ import { i18n, t, type Lang } from "../lib/i18n.svelte";
 import type {
   ChannelState, Deprecation, GoalRunStatus, GoalRunTrigger, GoalStatus, JobStatus, KbEmbeddingStatus, LearningStatus, MultimodalSlotName, Retirement, SlotName,
 } from "../lib/types";
-import type { ChannelInstance, EffectiveCapabilities } from "../lib/types";
+import type { ChannelInstance, EffectiveCapabilities, ModelKind } from "../lib/types";
 
 export type DotTone = "ok" | "warn" | "danger" | "off";
 
@@ -66,21 +66,69 @@ export const MULTIMODAL_SLOT_ORDER = ["stt", "tts", "image", "embedding"] as con
 export function isMultimodalSlot(slot: SlotName): slot is MultimodalSlotName {
   return MULTIMODAL_SLOT_ORDER.some((name) => name === slot);
 }
+/** Every slot, in the order the console lists them: the text slots, the decision slot, then speech, images and search. */
+export const SLOT_ROWS: readonly SlotName[] = [...SLOT_ORDER, "decision", ...MULTIMODAL_SLOT_ORDER];
+/**
+ * A slot whose model answers on an endpoint of its own, not on a chat endpoint: it may stay empty, and takes no
+ * reasoning effort and (speech-to-text aside) no sampling settings.
+ */
+export function isEndpointSlot(slot: SlotName): boolean {
+  return slot === "decision" || isMultimodalSlot(slot);
+}
+/** The Decisions endpoint exists only on the OpenAI protocols (`DecisionClient` in src/llm/decisions.ts). */
+export function servesDecisions(protocol: string): boolean {
+  return protocol === "openai" || protocol === "openai-responses";
+}
 export function slotLabel(slot: SlotName): string {
   return t(`slot.${slot}`);
 }
 export function slotHint(slot: SlotName): string {
   return t(`slot.${slot}.hint`);
 }
+/** The name of a slot the service named; one this console does not know shows as it is. */
+export function slotNameLabel(slot: string): string {
+  return SLOT_ROWS.some((name) => name === slot) ? slotLabel(slot as SlotName) : slot;
+}
 export const PROTOCOL_OPTIONS = ["openai", "openai-responses", "anthropic", "gemini"] as const;
 
-export const MODEL_KINDS = ["chat", "embedding", "stt", "tts", "image"] as const;
+/** Every kind the console labels, in the order filters and menus show them. */
+export const MODEL_KINDS = ["chat", "decision", "embedding", "stt", "tts", "image", "music", "video", "realtime", "moderation"] as const satisfies readonly ModelKind[];
+/** The kinds every service stores; a service that stores more says so (`modelKinds` of `GET /api/providers`). */
+export const BASE_MODEL_KINDS: readonly ModelKind[] = ["chat", "embedding", "stt", "tts", "image"];
+/** Kinds no slot takes: such a model is kept in the catalog and never offered to a chat slot. */
+export const ISOLATED_MODEL_KINDS: readonly string[] = ["realtime", "moderation"];
 export function modelKindLabel(kind: string): string {
-  return t(kind === "embedding" ? "kind.embedding" : kind === "stt" ? "kind.stt" : kind === "tts" ? "kind.tts" : kind === "image" ? "kind.image" : "kind.chat");
+  switch (kind) {
+    case "decision": return t("kind.decision");
+    case "embedding": return t("kind.embedding");
+    case "stt": return t("kind.stt");
+    case "tts": return t("kind.tts");
+    case "image": return t("kind.image");
+    case "music": return t("kind.music");
+    case "video": return t("kind.video");
+    case "realtime": return t("kind.realtime");
+    case "moderation": return t("kind.moderation");
+    default: return t("kind.chat");
+  }
+}
+/** The short name of a kind, for a badge on a row or a filter. */
+export function modelKindBadge(kind: string): string {
+  switch (kind) {
+    case "decision": return t("kind.short.decision");
+    case "embedding": return t("kind.short.embedding");
+    case "stt": return t("kind.short.stt");
+    case "tts": return t("kind.short.tts");
+    case "image": return t("kind.short.image");
+    case "music": return t("kind.short.music");
+    case "video": return t("kind.short.video");
+    case "realtime": return t("kind.short.realtime");
+    case "moderation": return t("kind.short.moderation");
+    default: return t("kind.short.chat");
+  }
 }
 /** The kind of model a slot takes (same rule as `slotKind` in src/llm/model-catalog.ts). */
-export function slotModelKind(slot: string): (typeof MODEL_KINDS)[number] {
-  return slot === "stt" || slot === "tts" || slot === "image" || slot === "embedding" ? slot : "chat";
+export function slotModelKind(slot: string): ModelKind {
+  return slot === "stt" || slot === "tts" || slot === "image" || slot === "embedding" || slot === "decision" ? slot : "chat";
 }
 /**
  * Whether a model may go on a slot (the service's `kindServes`): its kind is the slot's, nobody knows its kind, or it is
@@ -98,8 +146,8 @@ export function kindUncertain(model: { effective: Pick<EffectiveCapabilities, "k
   return slotModelKind(slot) !== "chat" && !model.effective.kindKnown;
 }
 /**
- * Readable name of a model API protocol; an unknown id shows as it is. `media`: for a speech, image or embedding
- * model, which an OpenAI-style provider serves from endpoints of their own, not from Chat Completions.
+ * Readable name of a model API protocol; an unknown id shows as it is. `media`: for a speech, image, embedding or
+ * decision model, which an OpenAI-style provider serves from endpoints of their own, not from Chat Completions.
  */
 export function protocolLabel(protocol: string, media = false): string {
   if (media && (protocol === "openai" || protocol === "openai-responses")) return t("proto.openaiMedia");

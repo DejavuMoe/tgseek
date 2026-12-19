@@ -28,6 +28,13 @@ function strict<T extends Record<string, string>>(language: string, table: T): T
 }
 const zh = strict("zh", ZH);
 const en = strict("en", EN);
+/** A text with its values, as the console words it: an English text with two forms takes the one for `n`. */
+function say(table: Record<string, string>, key: string, values: Record<string, string | number> = {}): string {
+  const text = table[key]!;
+  const [one, other = one] = text.split("|") as [string, string?];
+  const form = values.n === undefined ? text : Number(values.n) === 1 ? one : other;
+  return form.replace(/\{(\w+)\}/g, (_, name: string) => String(values[name] ?? ""));
+}
 
 async function startApp(dataDir: string) {
   const hostEnv = Object.fromEntries(["PATH", "Path", "SystemRoot", "TEMP", "TMP", "HOME", "USERPROFILE"]
@@ -295,7 +302,7 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   const [slots, usage, ...catalogs] = await main.locator("table").all();
   assert.ok(slots && usage, "Models must show slot and usage tables");
   assert.equal(catalogs.length, 2, "Provider catalog count");
-  assert.equal(await slots.locator("tbody tr").count(), 10, "Core, optional and multimodal slot rows");
+  assert.equal(await slots.locator("tbody tr").count(), 11, "Core, optional, decision and multimodal slot rows");
   assert.equal(await slots.getByRole("button", { name: zh["slots.change"], exact: true }).count(), 8, "Assigned slots can be changed");
   // `fast` and `agent` are empty: each names the slot that answers for it now.
   await slots.getByText(zh["slots.servedBy"].replace("{slot}", zh["slot.digest"]), { exact: true }).waitFor();
@@ -363,10 +370,269 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await modelDrawer.getByRole("combobox", { name: zh["mdrawer.kind"], exact: true }).getByText(zh["kind.tts"], { exact: true }).waitFor();
   assert.equal(await modelDrawer.getByLabel(zh["mdrawer.price.chars"]).inputValue(), "15", "Price per million characters");
   await modelDrawer.locator(".field-note").getByText(zh["pdrawer.tailFound"].replace("{tail}", "/audio/speech"), { exact: true }).waitFor();
+  // v0.6.24 V24-3: every kind and capability says who decides it: the kind was stated here, the rest is left to the service.
+  await modelDrawer.locator(".field").filter({ hasText: zh["mdrawer.kind"] }).locator(".origin[data-origin='manual']").getByText(zh["mdrawer.tag.manual"], { exact: true }).waitFor();
+  await modelDrawer.locator(".field").filter({ hasText: zh["mdrawer.cap.tools"] }).locator(".origin[data-origin='auto']").getByText(zh["mdrawer.tag.auto"], { exact: true }).waitFor();
+  assert.equal(await modelDrawer.locator(".origin").count(), 8, "Kind, vision and six capabilities each name their origin");
   await modelDrawer.locator(".field-note").scrollIntoViewIfNeeded();
   await check("Model drawer (speech)", 4);
   await modelDrawer.locator(".drawer-header").getByRole("button", { name: zh["common.close"], exact: true }).click();
   await modelDrawer.waitFor({ state: "detached" });
+
+  // v0.6.24 V24-3: the upstream picker, the tools above a long catalog and the batch health check. The fixture's
+  // provider has no /models endpoint, so its listing is put into the service's own answer here; adding, removing
+  // and the health check's request are the service's own. Every width ends with the catalog it started with.
+  const E2E = "e2e-";
+  const listedModel = (id: string, kind: string, extra: Record<string, unknown> = {}) => {
+    const dated = /^(.+)-(\d{4}-\d{2}-\d{2})$/.exec(id);
+    return {
+      id, kind, kindKnown: true, supportsVision: false, visionStated: false, contextWindow: null, maxOutputTokens: null,
+      baseId: dated ? dated[1]! : id, snapshotTag: dated ? dated[2]! : null, ...extra,
+    };
+  };
+  // As long as a model id may be (128 characters).
+  const LONG_LISTED = (E2E + "long-" + "multilingual-reasoning-".repeat(5) + "preview").slice(0, 128);
+  const LISTED = [
+    listedModel(MODEL_IDS[3], "chat"),
+    listedModel(UNBROKEN_MODEL, "chat"),
+    listedModel(E2E + "chat-a", "chat", { contextWindow: 128_000, supportsVision: true, visionStated: true, meta: { supportsTools: true } }),
+    listedModel(E2E + "chat-b", "chat", { kindKnown: false }),
+    listedModel(E2E + "gpt-9", "chat", { contextWindow: 400_000 }),
+    listedModel(E2E + "gpt-9-2025-11-13", "chat"),
+    listedModel(E2E + "gpt-9-2026-03-01", "chat"),
+    listedModel(E2E + "text-embedding-4", "embedding", { contextWindow: 8_191 }),
+    listedModel(E2E + "whisper-2", "stt"),
+    listedModel(E2E + "tts-2", "tts"),
+    listedModel(E2E + "image-3", "image"),
+    listedModel(E2E + "realtime-1", "realtime"),
+    listedModel(E2E + "moderation-1", "moderation"),
+    listedModel(LONG_LISTED, "chat"),
+  ];
+  const NEW_IDS = LISTED.map((m) => m.id).filter((id) => id.startsWith(E2E));
+  const withoutListing = await rewrite<Record<string, unknown>>("/api/providers/deepseek/models", (body) => {
+    const rest = { ...body };
+    delete rest.upstreamError;
+    const saved = (body.saved as Array<{ modelId: string }>).map((m) => m.modelId);
+    return { ...rest, upstream: LISTED, totalCount: LISTED.length, truncated: false, removedSaved: saved.filter((id) => !LISTED.some((m) => m.id === id)) };
+  });
+  const modelsCall = (method: string, tail: string) =>
+    page.waitForResponse((r) => new URL(r.url()).pathname === "/api/providers/deepseek/models/" + tail && r.request().method() === method);
+  const squeezed = (texts: string[]) => texts.map((text) => text.replace(/\s+/g, ""));
+  const deepseekCard = main.locator(".card").filter({ has: page.locator(".card-header .card-title").filter({ hasText: /^deepseek$/ }) });
+  const deepseekRows = deepseekCard.locator("table tbody tr");
+  assert.equal(await deepseekRows.count(), 3, "The fixture's provider starts with three saved models");
+  assert.equal(await main.getByRole("searchbox", { name: zh["catalog.search"], exact: true }).count(), 0, "A short catalog has no search of its own");
+
+  await deepseekCard.getByRole("button", { name: zh["catalog.fetch"], exact: true }).click();
+  const picker = page.getByRole("dialog", { name: zh["upstream.title"], exact: true });
+  const pickerRows = picker.locator(".up-list > li");
+  const pickerIds = () => picker.locator(".up-list > li .up-id").allTextContents();
+  await pickerRows.first().waitFor();
+  // Dated snapshots fold under their model from the start, and the count says so.
+  assert.equal(await pickerRows.count(), LISTED.length - 2, "Two snapshots are folded");
+  await picker.getByText(say(zh, "upstream.showing", { shown: LISTED.length, total: LISTED.length })).waitFor();
+  assert.equal(await picker.locator(".up-folded").textContent(), say(zh, "upstream.folded", { n: 2 }));
+  assert.equal(await picker.locator(".notice.danger").count(), 0, "A listing that arrived shows no error");
+  assert.equal(await picker.locator(".notice.warn").count(), 1, "A whole listing shows no cut-off warning beside the unlisted models");
+  // Every row names its kind; the vision mark is only where the listing said so.
+  assert.ok(await pickerRows.evaluateAll((rows) => rows.every((row) => row.querySelector(".up-badges .badge"))), "Every listed model has a kind badge");
+  assert.equal(await picker.locator(".up-list").getByText(zh["slots.vision"], { exact: true }).count(), 1, "Vision is marked only where it was stated");
+  assert.equal(await picker.locator(".up-list").getByText(zh["upstream.added"], { exact: true }).count(), 2, "Two listed models are in the catalog already");
+  // A saved model the provider no longer lists is reported, with its name on request.
+  await picker.getByText(say(zh, "upstream.unlisted", { n: 1, id: "deepseek" }), { exact: true }).waitFor();
+  await check("Upstream picker", 4);
+
+  // Kind filter: only kinds with a model are offered, each with its count.
+  const pickerKinds = picker.getByRole("tablist", { name: zh["upstream.kindFilter"], exact: true });
+  const kindTab = (scope: ReturnType<Page["locator"]>, label: string) => scope.getByRole("tab", { name: new RegExp("^\\s*" + label + "\\s*\\d+\\s*$") });
+  assert.deepEqual(squeezed(await pickerKinds.getByRole("tab").allTextContents()), [
+    zh["upstream.kindAll"] + "14", zh["kind.short.chat"] + "8", zh["kind.short.embedding"] + "1", zh["kind.short.stt"] + "1", zh["kind.short.tts"] + "1",
+    zh["kind.short.image"] + "1", zh["kind.short.realtime"] + "1", zh["kind.short.moderation"] + "1",
+  ], "Kinds without a model are not offered");
+  await kindTab(pickerKinds, zh["kind.short.embedding"]).click();
+  assert.deepEqual(await pickerIds(), [E2E + "text-embedding-4"], "The kind filter narrows the list");
+  await picker.getByText(say(zh, "upstream.showing", { shown: 1, total: LISTED.length })).waitFor();
+  await kindTab(pickerKinds, zh["upstream.kindAll"]).click();
+  // Hide already added.
+  const hideAdded = picker.getByRole("switch", { name: zh["upstream.hideAdded"], exact: true });
+  await hideAdded.click();
+  assert.equal(await pickerRows.count(), LISTED.length - 4, "Hiding added models leaves the new ones");
+  assert.equal(await picker.locator(".up-list").getByText(zh["upstream.added"], { exact: true }).count(), 0);
+  await hideAdded.click();
+  // Snapshots: the chip opens one model's snapshots, newest first; the switch unfolds them all.
+  const chip = picker.getByRole("button", { name: say(zh, "upstream.snapshotsOf", { n: 2, id: E2E + "gpt-9" }), exact: true });
+  assert.equal(await chip.getAttribute("aria-expanded"), "false");
+  assert.equal((await chip.textContent())!.trim(), say(zh, "upstream.snapshots", { n: 2 }));
+  await chip.click();
+  assert.equal(await chip.getAttribute("aria-expanded"), "true");
+  assert.deepEqual(await picker.locator(".up-row.child .up-id").allTextContents(), [E2E + "gpt-9-2026-03-01", E2E + "gpt-9-2025-11-13"], "Snapshots open newest first");
+  await chip.scrollIntoViewIfNeeded();
+  await check("Upstream picker, snapshots open", 4);
+  await chip.click();
+  assert.equal(await pickerRows.count(), LISTED.length - 2, "The chip folds them again");
+  const collapse = picker.getByRole("switch", { name: zh["upstream.collapse"], exact: true });
+  assert.equal(await collapse.getAttribute("aria-checked"), "true", "Snapshots are collapsed by default");
+  await collapse.click();
+  assert.equal(await pickerRows.count(), LISTED.length, "Without collapsing every listed model is a row");
+  assert.equal(await picker.locator(".up-more").count(), 0);
+  await collapse.click();
+  // The search reads the name a snapshot belongs to as well.
+  const pickerSearch = picker.getByRole("searchbox", { name: zh["upstream.search"], exact: true });
+  await pickerSearch.fill("GPT-9");
+  await picker.getByText(say(zh, "upstream.showing", { shown: 3, total: LISTED.length })).waitFor();
+  assert.deepEqual(await pickerIds(), [E2E + "gpt-9"]);
+  // Select everything the filter leaves that is not added yet, then add it in one request.
+  await pickerSearch.fill(E2E);
+  await picker.getByText(say(zh, "upstream.showing", { shown: NEW_IDS.length, total: LISTED.length })).waitFor();
+  await chip.click();
+  await picker.getByRole("button", { name: zh["upstream.selectAll"], exact: true }).click();
+  await picker.getByText(say(zh, "upstream.selected", { n: NEW_IDS.length }), { exact: true }).waitFor();
+  // A realtime or moderation model is among them: the picker says no slot will offer it.
+  await picker.getByText(zh["upstream.isolatedNote"], { exact: true }).waitFor();
+  await check("Upstream picker, selection", 4);
+  const [added] = await Promise.all([
+    modelsCall("POST", "batch"),
+    picker.getByRole("button", { name: say(zh, "upstream.addSelected", { n: NEW_IDS.length }), exact: true }).click(),
+  ]);
+  assert.equal(added.status(), 200, "Batch add failed: " + await added.text());
+  const addedBody = await added.json() as { added: string[]; saved: Array<{ modelId: string; metaSource: string; supportsVision: boolean | null; supportsTools: boolean | null }> };
+  assert.deepEqual([...addedBody.added].sort(), [...NEW_IDS].sort(), "Every chosen model was added");
+  assert.ok(addedBody.saved.every((m) => m.metaSource === "provider"), "A batch import is marked as the provider's listing");
+  assert.deepEqual(addedBody.saved.filter((m) => m.modelId === E2E + "chat-a").map((m) => [m.supportsVision, m.supportsTools]), [[true, true]], "What the listing said is kept");
+  await page.locator(".toasts").getByText(say(zh, "upstream.addedMany", { n: NEW_IDS.length }), { exact: true }).waitFor();
+  await closeToasts();
+  await picker.getByText(say(zh, "upstream.selected", { n: NEW_IDS.length }), { exact: true }).waitFor({ state: "detached" });
+  assert.equal(await picker.locator(".up-list").getByText(zh["upstream.added"], { exact: true }).count(), NEW_IDS.length, "Every row shows it was added");
+  // One model taken back and added again: what was added here needs no confirmation.
+  const [undone] = await Promise.all([
+    modelsCall("DELETE", "batch"),
+    picker.getByRole("button", { name: say(zh, "upstream.removeNamed", { id: E2E + "chat-b" }), exact: true }).click(),
+  ]);
+  assert.deepEqual(await undone.json(), { deleted: [E2E + "chat-b"], skippedInUse: [] });
+  await closeToasts();
+  const [again] = await Promise.all([
+    modelsCall("POST", "batch"),
+    picker.getByRole("button", { name: say(zh, "upstream.addNamed", { id: E2E + "chat-b" }), exact: true }).click(),
+  ]);
+  assert.deepEqual((await again.json() as { added: string[] }).added, [E2E + "chat-b"]);
+  await closeToasts();
+  // Removing what the provider no longer lists keeps a model a slot still uses, and says which slot.
+  await pickerSearch.fill("");
+  await picker.locator(".up-unlisted summary").click();
+  await picker.locator(".up-unlisted li").getByText(MODEL_IDS[4], { exact: true }).waitFor();
+  await picker.getByRole("button", { name: zh["upstream.unlistedRemove"], exact: true }).click();
+  const confirmUnlisted = page.getByRole("alertdialog");
+  await confirmUnlisted.getByText(say(zh, "catalog.removeTitle", { id: MODEL_IDS[4] }), { exact: true }).waitFor();
+  const [kept] = await Promise.all([
+    modelsCall("DELETE", "batch"),
+    confirmUnlisted.getByRole("button", { name: zh["catalog.removeConfirm"], exact: true }).click(),
+  ]);
+  assert.deepEqual(await kept.json(), { deleted: [], skippedInUse: [{ modelId: MODEL_IDS[4], slots: ["embedding"] }] }, "A model a slot uses is never removed");
+  assert.equal(await picker.locator(".up-kept").textContent(), say(zh, "upstream.unlistedKept", { slots: zh["slot.embedding"] }));
+  await closeToasts();
+  await picker.locator(".up-unlisted").scrollIntoViewIfNeeded();
+  await check("Upstream picker, unlisted model kept", 4);
+  await picker.getByRole("button", { name: zh["common.done"], exact: true }).click();
+  await picker.waitFor({ state: "detached" });
+
+  // The catalog is long now: it gets a search, a kind filter and a selection; the short one beside it does not.
+  await deepseekRows.nth(3 + NEW_IDS.length - 1).waitFor();
+  assert.equal(await deepseekRows.count(), 3 + NEW_IDS.length);
+  assert.equal(await main.locator("table").count(), 4, "The tools add no table");
+  const savedSearch = main.getByRole("searchbox", { name: zh["catalog.search"], exact: true });
+  assert.equal(await savedSearch.count(), 1, "Only the long catalog has a search");
+  const savedKinds = deepseekCard.getByRole("tablist", { name: zh["upstream.kindFilter"], exact: true });
+  await kindTab(savedKinds, zh["kind.short.image"]).click();
+  assert.deepEqual(squeezed(await deepseekRows.locator(".cell-title").allTextContents()), [E2E + "image-3"], "The kind filter narrows the saved models");
+  await kindTab(savedKinds, zh["upstream.kindAll"]).click();
+  await savedSearch.fill(E2E);
+  await deepseekRows.nth(NEW_IDS.length).waitFor({ state: "detached" });
+  assert.equal(await deepseekRows.count(), NEW_IDS.length, "The search narrows the saved models");
+  await checkTabs("Saved-model kinds");
+  await check("Models with a long catalog", 4);
+
+  // Batch health check (decision 2A): the box for billed media tests starts unticked, so a media model is only
+  // checked for presence and a realtime model is not tested at all. This request is the service's own.
+  const healthButton = deepseekCard.getByRole("button", { name: zh["mhealth.check"], exact: true });
+  await healthButton.click();
+  const expensive = deepseekCard.getByRole("checkbox", { name: zh["mhealth.expensive"] });
+  assert.equal(await expensive.getAttribute("aria-checked"), "false", "Billed media tests are off until asked for");
+  const QUIET = [E2E + "image-3", E2E + "whisper-2", E2E + "realtime-1"];
+  for (const id of QUIET) await deepseekCard.getByRole("checkbox", { name: say(zh, "upstream.selectNamed", { id }), exact: true }).click();
+  const [probed] = await Promise.all([
+    modelsCall("POST", "probe-batch"),
+    deepseekCard.getByRole("button", { name: say(zh, "mhealth.run", { n: QUIET.length }), exact: true }).click(),
+  ]);
+  assert.equal(probed.status(), 200, "Batch health check failed: " + await probed.text());
+  assert.deepEqual(probed.request().postDataJSON(), { modelIds: QUIET, includeExpensive: false });
+  const probedBody = await probed.json() as { results: Array<{ modelId: string; mode: string; skippedExpensive?: boolean }> };
+  assert.deepEqual(probedBody.results.map((r) => [r.modelId, r.mode, r.skippedExpensive === true]),
+    [[QUIET[0], "presence", true], [QUIET[1], "presence", true], [QUIET[2], "unsupported", false]], "No billed media test runs unasked");
+  await deepseekCard.locator(".health-result").nth(QUIET.length - 1).waitFor();
+  await deepseekCard.getByText(zh["mhealth.unsupported"], { exact: true }).waitFor();
+  await check("Models batch health check", 4);
+  // Every kind of answer at once, and the ticked box in the request. The answers are made up here, so nothing is billed.
+  await deepseekCard.getByRole("button", { name: zh["upstream.clearSelection"], exact: true }).click();
+  const madeUp = (id: string, index: number) =>
+    /image|whisper|tts/.test(id) ? { modelId: id, kind: "image", ok: true, mode: "presence", latencyMs: 3, skippedExpensive: true }
+      : /realtime|moderation/.test(id) ? { modelId: id, kind: "realtime", ok: false, mode: "unsupported", latencyMs: 0, reason: "unsupported_kind" }
+        : id === LONG_LISTED ? { modelId: id, kind: "chat", ok: false, mode: "live", latencyMs: 812, detail: "upstream HTTP 429: " + "rate limit reached for this organization ".repeat(4).trim() }
+          : id.endsWith("chat-b") ? { modelId: id, kind: "chat", ok: false, mode: "live", latencyMs: 20_000, reason: "timeout" }
+            : { modelId: id, kind: "chat", ok: true, mode: "live", latencyMs: 412 + index };
+  const asked: Array<{ modelIds: string[]; includeExpensive: boolean }> = [];
+  const probeRoute = (url: URL) => url.pathname === "/api/providers/deepseek/models/probe-batch";
+  const answerProbe = async (route: Route) => {
+    const body = route.request().postDataJSON() as { modelIds: string[]; includeExpensive: boolean };
+    asked.push(body);
+    await route.fulfill({ json: { results: body.modelIds.map(madeUp) } });
+  };
+  await page.route(probeRoute, answerProbe);
+  await expensive.click();
+  await deepseekCard.getByRole("button", { name: say(zh, "mhealth.run", { n: NEW_IDS.length }), exact: true }).click();
+  await deepseekCard.getByText(say(zh, "mhealth.summary", { ok: 5, presence: 3, failed: 2 }), { exact: true }).waitFor();
+  assert.deepEqual(asked.map((body) => [body.modelIds.length, body.includeExpensive]), [[NEW_IDS.length, true]], "The ticked box asks for the billed tests, and nothing else does");
+  assert.equal(await deepseekCard.locator(".health-result").count(), NEW_IDS.length, "Every tested model shows its answer");
+  await deepseekCard.getByText(zh["mhealth.reason.timeout"], { exact: true }).waitFor();
+  assert.equal(await deepseekCard.getByText(zh["mhealth.presence"], { exact: true }).count(), 3);
+  await expensive.click();
+  await page.unroute(probeRoute, answerProbe);
+  await healthButton.scrollIntoViewIfNeeded();
+  await check("Models batch health check, every answer", 4);
+  await setLanguage("en");
+  await deepseekCard.getByText(say(en, "mhealth.summary", { ok: 5, presence: 3, failed: 2 }), { exact: true }).waitFor();
+  await deepseekCard.getByText(en["mhealth.expensive"], { exact: true }).waitFor();
+  await checkTabs("Saved-model kinds (en)");
+  await check("Models batch health check (en)", 4);
+  await deepseekCard.getByRole("button", { name: en["catalog.fetch"], exact: true }).click();
+  const pickerEn = page.getByRole("dialog", { name: en["upstream.title"], exact: true });
+  await pickerEn.getByText(say(en, "upstream.showing", { shown: LISTED.length, total: LISTED.length })).waitFor();
+  assert.equal(await pickerEn.locator(".up-folded").textContent(), say(en, "upstream.folded", { n: 2 }));
+  await pickerEn.getByText(say(en, "upstream.unlisted", { n: 1, id: "deepseek" }), { exact: true }).waitFor();
+  await pickerEn.getByRole("button", { name: say(en, "upstream.snapshotsOf", { n: 2, id: E2E + "gpt-9" }), exact: true }).click();
+  await pickerEn.getByRole("button", { name: en["upstream.selectAll"], exact: true }).waitFor();
+  await check("Upstream picker (en)", 4);
+  await pickerEn.getByRole("button", { name: en["common.done"], exact: true }).click();
+  await pickerEn.waitFor({ state: "detached" });
+  await setLanguage("zh-CN");
+
+  // Batch removal from the catalog: everything the search shows, in one confirmed request. The catalog is short again.
+  await deepseekCard.getByRole("checkbox", { name: zh["catalog.selectShown"], exact: true }).click();
+  await deepseekCard.getByText(say(zh, "upstream.selected", { n: NEW_IDS.length }), { exact: true }).waitFor();
+  await deepseekCard.getByRole("button", { name: say(zh, "upstream.removeSelected", { n: NEW_IDS.length }), exact: true }).click();
+  const confirmRemoval = page.getByRole("alertdialog");
+  await confirmRemoval.getByText(say(zh, "upstream.removeManyTitle", { n: NEW_IDS.length }), { exact: true }).waitFor();
+  const [removed] = await Promise.all([
+    modelsCall("DELETE", "batch"),
+    confirmRemoval.getByRole("button", { name: zh["catalog.removeConfirm"], exact: true }).click(),
+  ]);
+  const removedBody = await removed.json() as { deleted: string[]; skippedInUse: unknown[] };
+  assert.deepEqual([[...removedBody.deleted].sort(), removedBody.skippedInUse], [[...NEW_IDS].sort(), []], "Batch removal took every chosen model");
+  await savedSearch.waitFor({ state: "detached" });
+  await closeToasts();
+  await healthButton.click();
+  await deepseekCard.getByText(zh["mhealth.expensive"], { exact: true }).waitFor({ state: "detached" });
+  assert.equal(await deepseekRows.count(), 3, "The fixture's catalog is as it was");
+  await withoutListing();
   // DU-101: the usage table runs the full width below the fallback card, so model names are not cut beside it.
   await heading(zh["usage.title"]).scrollIntoViewIfNeeded();
   await check("Models usage below the fallback card", 4);
@@ -382,6 +648,57 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await check("Optional slot drawer", 4);
   await fastDrawer.locator(".drawer-header").getByRole("button", { name: zh["common.close"], exact: true }).click();
   await fastDrawer.waitFor({ state: "detached" });
+
+  // v0.6.24: the decision slot sits between the text slots and the media slots. Empty, its row says who decides
+  // instead; its drawer offers one model and a timeout. It is assigned, tested and cleared again in every viewport.
+  const slotChanges = slots.getByRole("button", { name: zh["slots.change"], exact: true });
+  const decisionCall = (method: string) => page.waitForResponse((response) =>
+    response.request().method() === method && new URL(response.url()).pathname === "/api/llm/slots/decision");
+  const decisionRow = slots.getByRole("row").filter({ hasText: zh["slot.decision.hint"] });
+  await decisionRow.locator(".cell-title").filter({ hasText: zh["slot.decision"] }).getByText(zh["common.optional"], { exact: true }).waitFor();
+  await decisionRow.getByText(zh["slots.decisionStandIn"], { exact: true }).waitFor();
+  await decisionRow.getByRole("button", { name: zh["slots.assign"], exact: true }).click();
+  const decisionDrawer = page.getByRole("dialog", { name: say(zh, "sdrawer.title", { slot: zh["slot.decision"] }), exact: true });
+  await decisionDrawer.getByText(zh["sdrawer.decisionSub"], { exact: true }).waitFor();
+  await decisionDrawer.getByText(zh["sdrawer.timeout"], { exact: true }).waitFor();
+  for (const key of ["sdrawer.temp", "sdrawer.maxTokens", "sdrawer.effort", "sdrawer.backups"] as const) {
+    assert.equal(await decisionDrawer.getByText(zh[key], { exact: true }).count(), 0, key + " is not offered for the decision slot");
+  }
+  await check("Decision slot drawer", 4);
+  const [assigned] = await Promise.all([decisionCall("PUT"), decisionDrawer.getByRole("button", { name: zh["common.save"], exact: true }).click()]);
+  assert.equal(assigned.status(), 200, "The decision slot takes a model without generation settings");
+  assert.deepEqual(Object.keys(assigned.request().postDataJSON() as object).sort(), ["fallbacks", "modelId", "providerId", "timeoutMs"], "Only a model and a timeout are sent");
+  await decisionDrawer.waitFor({ state: "detached" });
+  await closeToasts();
+  assert.equal(await slotChanges.count(), 9, "The decision slot is assigned");
+  assert.equal(await decisionRow.locator("td").nth(2).locator(".tnum").count(), 1, "A decision slot shows its timeout only");
+  // Its test asks the Decisions endpoint, which the model fixture does not have. The answer is the service's own for
+  // that case, given here: a real failed request would be counted on the dashboard of the next viewport.
+  const DECISION_REFUSED = "Decisions 接口返回了 HTTP 404。";
+  const decisionTest = "**/api/providers/*/test";
+  await page.route(decisionTest, (route) => route.fulfill({ json: { ok: false, kind: "decision", steps: [{ name: "decision", ok: false, latencyMs: 12, detail: DECISION_REFUSED }] } }));
+  await decisionRow.getByRole("button", { name: say(zh, "probe.testNamed", { name: zh["slot.decision"] }), exact: true }).click();
+  await decisionRow.getByText(DECISION_REFUSED, { exact: true }).waitFor();
+  await page.unroute(decisionTest);
+  await decisionRow.scrollIntoViewIfNeeded();
+  await check("Decision slot assigned and tested", 4);
+  await setLanguage("en");
+  const decisionRowEn = slots.getByRole("row").filter({ hasText: en["slot.decision.hint"] });
+  await decisionRowEn.locator(".cell-title").filter({ hasText: en["slot.decision"] }).waitFor();
+  await decisionRowEn.getByRole("button", { name: en["slots.change"], exact: true }).click();
+  const decisionDrawerEn = page.getByRole("dialog", { name: say(en, "sdrawer.title", { slot: en["slot.decision"] }), exact: true });
+  await decisionDrawerEn.getByText(en["sdrawer.decisionSub"], { exact: true }).waitFor();
+  await check("Decision slot drawer (en)", 4);
+  await decisionDrawerEn.getByRole("button", { name: en["slots.clear"], exact: true }).click();
+  const confirmClear = page.getByRole("alertdialog");
+  await confirmClear.getByText(en["sdrawer.clearBodyDecision"], { exact: true }).waitFor();
+  const [cleared] = await Promise.all([decisionCall("DELETE"), confirmClear.getByRole("button", { name: en["slots.clear"], exact: true }).click()]);
+  assert.deepEqual(await cleared.json(), { cleared: true }, "The decision slot is empty again");
+  await decisionDrawerEn.waitFor({ state: "detached" });
+  await decisionRowEn.getByText(en["slots.decisionStandIn"], { exact: true }).waitFor();
+  await setLanguage("zh-CN");
+  await closeToasts();
+  assert.equal(await slotChanges.count(), 8, "The slots are as the fixture left them");
 
   // The fallback card lists the manual chain in order; the drawer reorders it.
   const chainIds = (scope: ReturnType<Page["locator"]>) => scope.locator("li .model-id").allTextContents();

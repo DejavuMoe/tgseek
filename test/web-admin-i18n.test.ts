@@ -50,7 +50,7 @@ function keysIn(text: string): string[] {
 }
 
 /** Enumerate actual results of computed lookups. A prefix alone would also allow e.g. slot.unused. */
-const slots = "chat guard digest planner fast agent stt tts image embedding";
+const slots = "chat guard digest planner fast agent decision stt tts image embedding";
 const DYNAMIC = [
   ["`accent.${id}`", "accent.", "blue emerald violet amber rose slate"],
   ['"budget." + preset', "budget.", "compact balanced generous"],
