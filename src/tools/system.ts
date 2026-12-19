@@ -124,6 +124,12 @@ export const sysStatus = defineTool({
       hints: collectHealthHints({
         repos,
         search: ctx.services.search,
+        ...(ctx.services.runtimeSettings && ctx.services.sandbox ? {
+          sandbox: {
+            enabled: ctx.services.runtimeSettings.values.sandboxMode !== "off",
+            tmpState: () => ctx.services.sandbox!.files.tmpState(),
+          },
+        } : {}),
         cooldowns: () => cooldownEntries(ctx.services.llm.cooldowns?.() ?? []),
         // A reconnecting status counts only while this process has the channel registered.
         ...(runtimeInfo ? { channelRunning: (id: string) => runtimeInfo.channels().channels.some((c) => c.instanceId === id) } : {}),

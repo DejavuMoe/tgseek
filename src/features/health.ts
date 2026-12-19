@@ -14,7 +14,7 @@ import { SELF_SERVICE_KINDS, WITHHELD_LABELS, type SelfServiceKind } from "../to
 import { parseScopeKey } from "../scope";
 import { chatAccess, closedChats } from "../auth/chat-access";
 import type { Repos } from "../db/repo";
-import { MULTIMODAL_SLOTS, type ModelKind, type MultimodalSlotName } from "../db/repo/providers";
+import { MULTIMODAL_SLOTS, type ModelKind, type ModelSlotName, type MultimodalSlotName } from "../db/repo/providers";
 import { redact } from "../logger";
 import { SEARCH_PROBLEMS, type SearchProblem, type SearchStatus } from "../web/search";
 import { reportsPromptCache } from "../llm/cache-reporting";
@@ -67,6 +67,12 @@ export type HealthHint =
   | { code: "stale_override"; scopeKey: string; title: string; providerId: string; modelId: string }
   /** A multimodal slot is bound to a model whose known kind does not fit that slot. */
   | { code: "slot_kind_mismatch"; slot: MultimodalSlotName; providerId: string; modelId: string; kind: ModelKind }
+  /** The owner sandbox has an existing tmp directory with no adoption metadata. */
+  | { code: "sandbox_tmp_unmanaged" }
+  /** One or more configured slots point at a disabled or missing provider. */
+  | { code: "slot_provider_disabled"; slots: ModelSlotName[] }
+  /** Configured media slots have only recent failures of a known configuration/auth class. */
+  | { code: "media_slot_failing"; slots: Array<{ slot: MultimodalSlotName; providerId: string; modelId: string }> }
   /** A running plugin's event hooks are dropping, timing out, or repeatedly failing. */
   | { code: "plugin_hooks_degraded"; pluginId: string; dropped: number; timedOut: number; failed: number }
   /** Secrets in the vault still list consumers that are missing or refuse that secret's kind. */
@@ -83,6 +89,7 @@ export interface HealthDeps {
   /** Whether this process runs the instance's driver; a status left over from an earlier run says nothing then. */
   channelRunning?: (instanceId: string) => boolean;
   now?: () => number;
+  sandbox?: { enabled: boolean; tmpState: () => string };
 }
 
 export const RULES_FAILING_WINDOW_MS = 24 * 3_600_000;
@@ -97,6 +104,8 @@ export const PAUSED_JOB_MIN_FAILURES = 3;
 /** A driver that has only just reported `reconnecting` is doing what a driver does after a blip: not a problem yet. */
 export const RECONNECT_GRACE_MS = 10_000;
 const MULTIMODAL_SLOT_SET: ReadonlySet<string> = new Set(MULTIMODAL_SLOTS);
+const MEDIA_FAILURE_CLASSES = new Set(["bad-request", "auth", "not-found"]);
+const MEDIA_FAILURE_MIN_CALLS = 2;
 
 /** The low prompt-cache hint (DU-35): the slots it watches, and what counts as busy and as near zero. */
 export const PROMPT_CACHE_SLOTS = ["chat", "agent"] as const;
@@ -134,6 +143,9 @@ export function healthHints(deps: HealthDeps): HealthHint[] {
   const { repos } = deps;
   const now = (deps.now ?? Date.now)();
   const hints: HealthHint[] = [];
+  if (deps.sandbox?.enabled && deps.sandbox.tmpState() === "unmanaged_existing") {
+    hints.push({ code: "sandbox_tmp_unmanaged" });
+  }
   const groups = repos.settings.listChats(["group"]).filter((chat) => chat.isMember);
   // Groups an owner chose to keep closed are a decision, not something to look at.
   const closed = closedChats(repos.settings);
@@ -155,6 +167,8 @@ export function healthHints(deps: HealthDeps): HealthHint[] {
   const slotRows = repos.providers.listSlots();
   const slots = new Set(slotRows.map((slot) => slot.slot));
   if (slots.has("chat") && !slots.has("digest")) hints.push({ code: "digest_unset" });
+  const disabledSlots = slotRows.filter((slot) => !repos.providers.get(slot.providerId)?.enabled).map((slot) => slot.slot as ModelSlotName);
+  if (disabledSlots.length) hints.push({ code: "slot_provider_disabled", slots: disabledSlots });
   const search = deps.search?.status();
   if (search && search.provider === null) hints.push({ code: "search_off", ...(search.problem ? { problem: search.problem } : {}) });
   for (const instance of repos.channels.list()) {
@@ -237,6 +251,15 @@ export function healthHints(deps: HealthDeps): HealthHint[] {
     const badKind = kindMismatch(provider, row.modelId, model, row.slot);
     if (badKind) hints.push({ code: "slot_kind_mismatch", slot: row.slot as MultimodalSlotName, providerId: row.providerId, modelId: row.modelId, kind: badKind });
   }
+  if (repos.usage) {
+    const mediaRows = repos.usage.failures(now - 24 * 3_600_000, 200)
+      .filter((row) => row.purpose === "media" && row.failures >= MEDIA_FAILURE_MIN_CALLS && row.failures === row.calls && MEDIA_FAILURE_CLASSES.has(row.lastClass));
+    const failed = slotRows
+      .filter((slot) => MULTIMODAL_SLOT_SET.has(slot.slot) && ["image", "music", "video", "tts", "stt"].includes(slot.slot))
+      .filter((slot) => mediaRows.some((row) => row.providerId === slot.providerId && row.modelId === slot.modelId))
+      .map((slot) => ({ slot: slot.slot as MultimodalSlotName, providerId: slot.providerId, modelId: slot.modelId }));
+    if (failed.length) hints.push({ code: "media_slot_failing", slots: failed });
+  }
   if (deps.hookStats) {
     for (const { pluginId, stats } of deps.hookStats()) {
       if (stats.dropped > 0 || stats.timedOut >= HOOK_DEGRADED_MIN_TIMED_OUT || stats.failed >= HOOK_DEGRADED_MIN_FAILED) {
@@ -313,6 +336,9 @@ const HINT_ID_SHAPES: Readonly<Record<HealthHintCode, RegExp>> = {
   low_prompt_cache: /^low_prompt_cache:(.+)$/,
   model_cooling: /^model_cooling:(.+)$/,
   slot_kind_mismatch: new RegExp(`^slot_kind_mismatch:(?:${MULTIMODAL_SLOTS.join("|")}):(.+)$`),
+  sandbox_tmp_unmanaged: /^sandbox_tmp_unmanaged$/,
+  slot_provider_disabled: /^slot_provider_disabled$/,
+  media_slot_failing: /^media_slot_failing$/,
   rules_failing: /^rules_failing:(.+)$/,
   stale_override: /^stale_override:(.+)$/,
 };
@@ -375,6 +401,10 @@ export function hintId(hint: HealthHint): string {
       return `model_cooling:${modelPart(hint.providerId, hint.modelId)}`;
     case "slot_kind_mismatch":
       return `slot_kind_mismatch:${hint.slot}:${modelPart(hint.providerId, hint.modelId)}`;
+    case "sandbox_tmp_unmanaged":
+    case "slot_provider_disabled":
+    case "media_slot_failing":
+      return hint.code;
   }
 }
 
@@ -493,6 +523,12 @@ export function describeHint(hint: HealthHint): string {
       return `Conversation ${hint.scopeKey} (${hint.title}) has a stale model override (${hint.providerId}/${hint.modelId}): the provider is missing/disabled or the model is disabled. Update or clear it under Chats in the console.`;
     case "slot_kind_mismatch":
       return `Slot "${hint.slot}" is bound to ${hint.providerId}/${hint.modelId} (kind: ${hint.kind}), which does not fit that slot. Reassign it under Models in the console.`;
+    case "sandbox_tmp_unmanaged":
+      return "The owner sandbox has an existing owner/tmp directory without cleanup metadata. Review it under System → Sandbox and adopt tmp/ if it should be managed for automatic cleanup.";
+    case "slot_provider_disabled":
+      return `Configured model slot(s) ${hint.slots.join(", ")} point to a missing or disabled provider. Check Models in the console.`;
+    case "media_slot_failing":
+      return `Configured media slot(s) ${hint.slots.map((item) => `${item.slot} (${item.providerId}/${item.modelId})`).join(", ")} have had only recent bad-request, authentication, or not-found failures. Check Models in the console.`;
     case "plugin_hooks_degraded":
       return `Plugin ${hint.pluginId} event hooks are degraded (dropped=${hint.dropped}, timedOut=${hint.timedOut}, failed=${hint.failed}). Inspect the plugin under Extensions in the console.`;
     case "vault_consumers_issue":
