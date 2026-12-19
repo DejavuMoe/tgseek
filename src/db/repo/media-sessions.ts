@@ -84,10 +84,11 @@ export class MediaSessionsRepo {
   }
 
   listByScope(scopeKey: string, limit = 20): MediaSession[] {
+    const size = Number.isFinite(limit) ? Math.min(200, Math.max(1, Math.floor(limit))) : 20;
     return this.db.query<Row, [string, number, number]>(
       `SELECT ${COLUMNS} FROM media_sessions WHERE scope_key = ? AND expires_at > ?
        ORDER BY created_at DESC, rowid DESC LIMIT ?`,
-    ).all(scopeKey, Date.now(), Math.max(0, Math.floor(limit))).map(toSession);
+    ).all(scopeKey, Date.now(), size).map(toSession);
   }
 
   pruneExpired(now = Date.now()): number {

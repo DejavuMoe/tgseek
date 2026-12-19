@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { rerunnable, TaskRecovery } from "../src/agent/recovery";
 import type { Provider } from "../src/db/repo/providers";
 import { ActionTokenStore } from "../src/format/action-tokens";
@@ -6,6 +6,7 @@ import { setLlmEgress } from "../src/llm/adapters/http";
 import { defaultEndpointCaps, effectiveEndpointCaps, noteEndpointUnsupported, probeProviderEndpoints } from "../src/llm/endpoint-caps";
 import { PROVIDER_PRESETS } from "../src/llm/presets";
 import { Runner } from "../src/scheduler/runner";
+import * as ssrf from "../src/web/ssrf";
 import { freshRepos, GROUP_SCOPE, OWNER_DM, silentLog } from "./helpers";
 
 // Public literal to exercise destination validation without DNS. Every request uses a stub transport.
@@ -78,6 +79,15 @@ test("scoped media lookups, uniqueness, ordering, expiry and safe metadata", () 
   expect(sessions.getByMessage(GROUP_SCOPE, "42")).toEqual(first);
 });
 
+test("media session page sizes default to 20 for non-finite values and stay within 1..200", () => {
+  const { db, mediaSessions } = freshRepos();
+  using _db = db;
+  for (let i = 0; i < 201; i++) mediaSessions.create({ ...session, messageId: String(i) });
+  for (const limit of [NaN, Infinity, -Infinity]) expect(mediaSessions.listByScope(GROUP_SCOPE, limit)).toHaveLength(20);
+  expect(mediaSessions.listByScope(GROUP_SCOPE, 0)).toHaveLength(1);
+  expect(mediaSessions.listByScope(GROUP_SCOPE, 201)).toHaveLength(200);
+});
+
 test("daily housekeeping removes media references at the expiry boundary", () => {
   const repos = freshRepos();
   using db = repos.db;
@@ -122,6 +132,35 @@ test("route probes use provider egress, at most three bodyless requests, and cla
     ]));
     expect(result).toEqual({ caps: { models: true, responses: true, decisions: false, files: false, interactions: false }, errors: {} });
   } finally {
+    setLlmEgress(null);
+  }
+});
+
+test("proxy routing and refusal both precede any local destination lookup", async () => {
+  const relay = { ...provider, baseUrl: "https://relay.example/v1" };
+  const pin = spyOn(ssrf, "pinPublicDestination").mockRejectedValue(new Error("unexpected local DNS"));
+  const requests: string[] = [];
+  const send = async (url: string, init: BunFetchRequestInit) => {
+    requests.push(url);
+    expect(init.proxy).toBe("http://proxy.example");
+    expect(init.tls).toBeUndefined();
+    expect(new Headers(init.headers).has("host")).toBe(false);
+    return new Response();
+  };
+  try {
+    setLlmEgress(() => ({ proxy: "http://proxy.example" }));
+    expect((await probeProviderEndpoints(relay, send)).errors).toEqual({});
+    expect(requests).toEqual(["models", "responses", "decisions", "files", "interactions"].map((key) => relay.baseUrl + "/" + key));
+    requests.length = 0;
+    for (const baseUrl of ["file:///tmp", "https://user@relay.example", "https://relay.example?q", "https://relay.example/#x"]) {
+      await expect(probeProviderEndpoints({ ...relay, baseUrl }, send)).rejects.toThrow("Invalid provider address");
+    }
+    setLlmEgress(() => { throw new Error(provider.apiKey); });
+    await expect(probeProviderEndpoints(relay, send)).rejects.toThrow(/blocked/);
+    expect(requests).toHaveLength(0);
+    expect(pin).not.toHaveBeenCalled();
+  } finally {
+    pin.mockRestore();
     setLlmEgress(null);
   }
 });
