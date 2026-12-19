@@ -81,7 +81,7 @@ function isPayload(value: unknown): value is RerunPayload {
 export function rerunnable(task: Pick<DurableTask, "kind" | "payload">): boolean {
   if (task.kind === "sandbox_job") return typeof task.payload.rerunCommand === "string" && task.payload.rerunCommand.trim() !== "";
   if (task.kind === "scheduled_job") return typeof task.payload.jobId === "string" && task.payload.jobId !== "";
-  return typeof task.payload.prompt === "string" && task.payload.prompt.trim() !== "";
+  return task.kind === "background" && typeof task.payload.prompt === "string" && task.payload.prompt.trim() !== "";
 }
 
 export class TaskRecovery {
@@ -209,7 +209,12 @@ export class TaskRecovery {
       return;
     }
     const locale = this.deps.port.localeOf(task.scopeKey);
-    const kind = t(locale, task.kind === "sandbox_job" ? "chat.task.kind.job" : task.kind === "scheduled_job" ? "chat.task.kind.scheduled" : "chat.task.kind.background");
+    const kind = t(locale, ({
+      sandbox_job: "chat.task.kind.job",
+      scheduled_job: "chat.task.kind.scheduled",
+      media_job: "chat.task.kind.media",
+      background: "chat.task.kind.background",
+    } as const)[task.kind]);
     const lines = [`**${t(locale, "chat.task.interrupted.heading")}** \`${task.id}\` · ${mdText(task.title)}`, t(locale, "chat.task.interrupted.body", { kind })];
     let buttons: Array<Array<{ text: string; data: string }>> | undefined;
     // Keep the original run's details in its own chat. A moved job cannot be rerun from there.
@@ -217,8 +222,8 @@ export class TaskRecovery {
       ? this.deps.services().repos.jobs.get(task.payload.jobId) : null;
     if (task.caller.id && task.kind === "scheduled_job" && (job?.scopeKey !== task.scopeKey || job.createdBy !== task.caller.id)) {
       lines.push(t(locale, "chat.task.interrupted.noRerun"));
-    } else if (task.caller.id && !rerunnable(task)) {
-      lines.push(t(locale, "chat.task.interrupted.protectedCommand"));
+    } else if (!rerunnable(task)) {
+      if (task.caller.id && task.kind !== "media_job") lines.push(t(locale, "chat.task.interrupted.protectedCommand"));
     } else if (task.caller.id) {
       const data = this.deps.actions.issue<RerunPayload>({
         kind: TASK_RERUN_ACTION,

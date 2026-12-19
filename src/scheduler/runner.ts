@@ -109,6 +109,7 @@ export class Runner {
       const purgedTaskRuns = repos.taskStates.pruneRuns(now - TASK_RUN_RETENTION_MS);
       const purgedActionTokens = repos.actionTokens.purgeExpired(now);
       const purgedSessions = repos.adminSessions.purgeExpired(now);
+      const purgedMediaSessions = repos.mediaSessions.pruneExpired(now);
       const purgedTraces = repos.traces.pruneOlderThan(now - TRACE_RETENTION_MS);
       // D14: sandbox records are kept 30 days; finished background tasks and jobs as long (DT-1).
       const purgedSandboxRuns = repos.sandboxRuns.pruneOlderThan(now - SANDBOX_RUN_RETENTION_MS);
@@ -140,6 +141,7 @@ export class Runner {
         purgedTaskRuns,
         purgedActionTokens,
         purgedSessions,
+        purgedMediaSessions,
         purgedTraces,
         purgedSandboxRuns,
         purgedTasks,
