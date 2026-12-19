@@ -6,6 +6,27 @@
 
 ## [Unreleased]
 
+## [v0.6.30] - 2026-12-20
+
+**深度安全与可靠性加固（`v0.6.24`–`v0.6.29` 三域审计修复）**已经完成。数据库结构保持 `v16` 不变，`@tgseek/sdk` 和 `create-tgseek-plugin` 保持 `2.8.0`。
+
+### 修复
+
+- **媒体任务与 Decisions。** 将状态编辑和回退删除都放入 `MediaJobManager` 的 `finally` 块，避免通道清理失败遮盖成功交付或触发重复的付费重试。新增 `hasLive` 和 `cancelById`，接入 `POST /api/background-tasks/:id/cancel`，活动媒体任务返回 HTTP 200，已完成任务返回 HTTP 409。拒绝原生 OpenAI Decisions 响应中重复或不完整的答案名称。
+- **OpenAI 文件与插件媒体安全。** 使用唯一文件名（`tgseek-vid-<uuid>.mp4`），当上传确认丢失或格式错误时，通过有界的尽力孤儿恢复（`GET /files` → `DELETE`）清理。将超时的插件媒体操作标记为不可重试，并在结算前保持 in-flight 状态，避免叠加重复的付费请求。
+- **私聊话题隔离。** 让 `MessagesRepo.searchText`（`chat_history_search`）与 `contextThread` 保持一致，使私聊主话题搜索不会返回其他私聊话题的消息，同时保留群组主话题和显式话题搜索。
+- **服务商探测、沙箱重置与临时文件清理。** 将 `AbortSignal` 传入 `LlmRegistry.probe`，让超时或断开的批量探测中止上游请求。对 `recordModelProbe` 写入增加并发服务商编辑保护。将繁忙时的 `POST /api/sandbox/reset` 拒绝从 500 正确映射为 HTTP 409。区分 `pruneTemporary` 的繁忙跳过，让调度器在空闲后只重试临时清理，不重复运行每日维护。
+
+### 配置变更
+
+- `compose.yaml` 无变更。
+- `.env.example` 固定到新的镜像版本。
+
+```diff
+-TGSEEK_VERSION=v0.6.29
++TGSEEK_VERSION=v0.6.30
+```
+
 ## [v0.6.29] - 2026-12-20
 
 原生 Gemini TTS、OpenAI 图像编辑、Lyria 3.5 图像输入、任务与沙箱审计 API，以及经验排序已经完成。数据库结构保持 `v16` 不变，`@tgseek/sdk` 和 `create-tgseek-plugin` 保持 `2.8.0`。

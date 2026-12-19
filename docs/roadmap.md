@@ -2,7 +2,7 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `v0.6.29` released on `master`, schema `v16` (`tgseek.sqlite`, provider and model capabilities, probe history and media sessions). `@tgseek/sdk` and `create-tgseek-plugin` are at `2.8.0` (§4.1). The official plugins live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins); its `marketplace.json` lists their versions.
+> **Current baseline**: `v0.6.30` released on `master`, schema `v16` (`tgseek.sqlite`, provider and model capabilities, probe history and media sessions). `@tgseek/sdk` and `create-tgseek-plugin` are at `2.8.0` (§4.1). The official plugins live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins); its `marketplace.json` lists their versions.
 >
 > **Checks every release passes**: `pnpm run build:ui` · `pnpm run typecheck` · `pnpm test` · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run release:check` · in `plugins/`: `bun test` and `build-plugins.ts --check`.
 >
@@ -490,12 +490,20 @@ Released on 2026-12-20 against `v0.6.28`. Schema `v16` stays unchanged.
 - [x] Add redacted task projections, the read-only sandbox administrator audit API, and a bounded negative-feedback penalty to lesson ranking.
 - [x] Update official `channel-slack` to `2.2.4` and `channel-feishu` to `2.2.3`, and move the `plugins` pointer to `4d43f25`.
 
-### 2.9 `v0.6.30` — Unified Console Icon System & Motion Polish
+### 2.9 `v0.6.30` — Deep Security & Reliability Hardening
+
+Released on 2026-12-20 against `v0.6.29`. Schema `v16` stays unchanged.
+
+- [x] Harden media job cleanup and admin cancellation, and reject duplicate or incomplete native OpenAI Decisions answer names.
+- [x] Make OpenAI video uploads recover bounded orphan files, prevent stacked duplicate plugin media requests after timeouts, and preserve DM topic isolation in history search.
+- [x] Abort disconnected or timed-out provider probes, fence probe writes against concurrent provider edits, map busy sandbox resets to HTTP 409, and retry temporary-file pruning only after the workspace is idle.
+
+### 2.10 `v0.6.31` — Unified Console Icon System & Motion Polish
 
 - [ ] Self-host the MIT-licensed `kubai-icons-static` icons. Render the layered SVGs as Svelte templates under the existing strict CSP, without `{@html}`.
 - [ ] Apply consistent, subtle hover animations across all console routes. Respect `prefers-reduced-motion` and keep keyboard focus visible without motion.
 
-### 2.10 `v0.7.0+` — Durable Turns, Proactive Feed, Routines & Guarded Write Connectors
+### 2.11 `v0.7.0+` — Durable Turns, Proactive Feed, Routines & Guarded Write Connectors
 
 The direction in §2.1 remains open. Resume suspended work after a restart or approval, let people set the urgency of proactive updates, and bring scheduled and event-driven work together as routines. Write connectors depend on explicit approval and a fresh permission check. Plugin HTTP access stays read-only until that work lands.
 
