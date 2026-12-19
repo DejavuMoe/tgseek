@@ -3,6 +3,7 @@ import type { UsageRepo } from "../db/repo/usage";
 import { redact } from "../logger";
 import { baseHeaders, joinUrl, llmFetchOptions } from "./adapters/http";
 import { BudgetExhaustedError, type BudgetService, type BudgetSubject } from "./budget";
+import { effectiveEndpointCaps, endpointKey } from "./endpoint-caps";
 import { usageErrorClass } from "./error-class";
 import { usageCostMicroUsd } from "./model-catalog";
 import { authHeaders } from "./registry";
@@ -164,8 +165,9 @@ export class DecisionClient {
     this.pruneUnsupported(Date.now());
     const target = this.opts.resolveTarget?.();
     if (!target?.provider.enabled || !target.modelId) return null;
-    const { id, protocol } = target.provider;
-    if ((protocol !== "openai" && protocol !== "openai-responses") || this.unsupportedUntil.has(id)) return null;
+    const { provider } = target;
+    if (effectiveEndpointCaps(provider).decisions === false) return null;
+    if (provider.endpointCaps?.decisions !== true && this.unsupportedUntil.has(endpointKey(provider, "decisions"))) return null;
     return target;
   }
 
@@ -226,8 +228,9 @@ export class DecisionClient {
           const now = Date.now();
           this.pruneUnsupported(now);
           const cache = this.unsupportedUntil;
-          cache.delete(provider.id);
-          cache.set(provider.id, now + 30 * 60_000);
+          const key = endpointKey(provider, "decisions");
+          cache.delete(key);
+          cache.set(key, now + 30 * 60_000);
           if (cache.size > MAX_UNSUPPORTED_PROVIDERS) cache.delete(cache.keys().next().value!);
         }
         await response.body?.cancel();

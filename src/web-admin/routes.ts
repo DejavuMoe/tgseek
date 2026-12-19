@@ -27,9 +27,9 @@ import { chatBudget, CONTEXT_BUDGET_PRESETS, DEFAULT_CONTEXT_BUDGET } from "../a
 import { SPAM_REVIEW_MODES, ENGAGEMENT_MODES, FOLLOWUP_WINDOW_MAX_SEC, FOLLOWUP_WINDOW_MIN_SEC, SELF_DELETE_LIMIT_MIN, BUSY_MODES, SELF_MUTE_LIMIT_SEC, STREAMING_MODES, VOICE_REPLY_MODES, type ChatConfig } from "../db/repo/settings";
 import type { BudgetService } from "../llm/budget";
 import { DecisionClient } from "../llm/decisions";
-import { effectiveEndpointCaps, probeProviderEndpoints } from "../llm/endpoint-caps";
+import { applicableEndpointCaps, detectedEndpointCaps, effectiveEndpointCaps, endpointKey, probeableEndpointCaps, probeProviderEndpoints } from "../llm/endpoint-caps";
 import { endpointSchema, extendedSchema } from "../db/repo/providers";
-import { catalogStatus, kindMismatch, mediaKindOf, modelCapabilities, modelSnapshotInfo, refreshModelCatalog, resetCatalogOverlay, slotKind } from "../llm/model-catalog";
+import { catalogStatus, kindMismatch, modelTestMode, modelCapabilities, modelSnapshotInfo, refreshModelCatalog, resetCatalogOverlay, slotKind } from "../llm/model-catalog";
 import type { ActionTokenStore } from "../format/action-tokens";
 import { ChannelDriverError, type ChannelDriverRegistry } from "../channels/drivers";
 import { type ChannelManager, withLiveChannelStates } from "../channels/manager";
@@ -477,12 +477,22 @@ function keyRef(id: string, key: string): string {
   return createHmac("sha256", maskSalt).update(JSON.stringify([id, key])).digest("hex").slice(0, 32);
 }
 
+function endpointView(provider: Pick<Provider, "id" | "protocol" | "baseUrl" | "endpointCaps">) {
+  return {
+    endpointCaps: provider.endpointCaps ?? {},
+    detectedEndpointCaps: detectedEndpointCaps(provider),
+    applicableEndpointCaps: applicableEndpointCaps(provider.protocol),
+    probeableEndpointCaps: probeableEndpointCaps(provider.protocol),
+    effectiveEndpointCaps: effectiveEndpointCaps(provider),
+  };
+}
+
 function maskProvider({ apiKey, apiKeys, extraHeaders, ...provider }: Provider) {
   const baseUrl = maskedUrl({ apiKey, apiKeys }, provider.baseUrl);
   return {
     ...provider,
     baseUrl,
-    effectiveEndpointCaps: effectiveEndpointCaps(provider),
+    ...endpointView(provider),
     apiKey: maskKey(apiKey),
     apiKeys: apiKeys.map(maskKey),
     apiKeyRefs: apiKeys.map((key) => keyRef(provider.id, key)),
@@ -1007,8 +1017,6 @@ const MIN_STORED_WINDOW = 1_000;
 const isModelKind = (value: string): value is ModelKind => (MODEL_KINDS as readonly string[]).includes(value);
 /** Kinds whose live test produces or reads media and is billed for it: tested live only when the operator asks. */
 const EXPENSIVE_KINDS: readonly ModelKind[] = ["image", "music", "video", "tts", "stt"];
-/** Kinds no slot serves and no test here reaches. */
-const UNTESTED_KINDS: readonly ModelKind[] = ["realtime", "moderation"];
 /** What some listings call a kind (`type`), beside the kind names themselves. */
 const TYPE_KINDS: Readonly<Record<string, ModelKind>> = {
   embeddings: "embedding", transcribe: "stt", transcription: "stt", "speech-to-text": "stt", "text-to-speech": "tts",
@@ -1139,16 +1147,34 @@ const modelIdsInput = (max: number) => z.strictObject({
   modelIds: z.array(z.string().trim().min(1).max(128)).min(1).max(max).refine(uniqueIds),
 });
 
+function modelProbe(repos: WebAdminDeps["repos"], provider: Provider, modelId: string) {
+  const row = repos.providers.getModel(provider.id, modelId);
+  const target = { ...provider, ...effectiveProvider(provider, row) };
+  const { kind } = listedKind(target, modelId, row);
+  const mode = modelTestMode(kind, target.protocol);
+  if (mode === "none") throw new ApiError(400, msg("llm.media.noProbe", { slot: kind }));
+  return { modelId, kind, mode, target };
+}
+
+async function probeListing(llm: WebAdminDeps["llm"], provider: Provider, signal: AbortSignal, locale: Locale) {
+  try {
+    const ids = llm.listModelInfo ? (await llm.listModelInfo(provider, signal)).map((m) => m.id) : await llm.listModels?.(provider, signal);
+    return { ids: ids?.length ? new Set(ids) : null };
+  } catch (err) {
+    return { ids: null, error: redact(errorText(err, locale)).slice(0, 300) };
+  }
+}
+
 /** One model of the batch health check. `reason` is a code the console words; `detail` is the provider's own answer, masked. */
 interface BatchProbeResult {
   modelId: string;
   kind: ModelKind;
   ok: boolean;
-  /** `live`: a real request; `presence`: no request that is billed; `unsupported`: nothing here tests this kind. */
-  mode: "live" | "presence" | "unsupported";
+  /** `live` sends a real request. `presence` only checks the listing. */
+  mode: "live" | "presence";
   latencyMs: number;
   skippedExpensive?: true;
-  reason?: "provider_disabled" | "not_listed" | "listing_failed" | "unverified" | "no_live_probe" | "unsupported_kind" | "timeout";
+  reason?: "provider_disabled" | "not_listed" | "listing_failed" | "unverified" | "no_live_probe" | "timeout";
   detail?: string;
 }
 
@@ -1204,8 +1230,9 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
   const llmSlots = section === "llm" && first === "slots";
   const [resource, rawId, action, extra] = llmSlots ? ["slots", second, third, rest[0]] : [section, first, second, third];
   const restoreSnapshot = resource === "sandbox" && rawId === "snapshots" && extra === "restore" && !rest.length && req.method === "POST";
+  const modelTest = resource === "providers" && action === "models" && !!extra && rest.length === 1 && rest[0] === "test" && req.method === "POST";
   const modelBatch = resource === "providers" && action === "models" && (extra === "batch" || extra === "probe-batch") && !rest.length;
-  if ((extra !== undefined && !restoreSnapshot && !modelBatch) || rawId === "" || action === "") throw new ApiError(404, msg("api.common.pageNotFound"));
+  if ((extra !== undefined && !restoreSnapshot && !modelBatch && !modelTest) || rawId === "" || action === "") throw new ApiError(404, msg("api.common.pageNotFound"));
   let id: string | undefined;
   try {
     id = rawId === undefined ? undefined : decodeURIComponent(rawId);
@@ -1263,21 +1290,22 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         }
         return json({
           providers: repos.providers.list().map((p) => {
-            const models = (byProvider.get(p.id) ?? []).map((m) => ({
-              ...maskedModel(p, m),
-              effectiveProtocol: effectiveProvider(p, m).protocol,
-              effectiveBaseUrl: maskedUrl(p, effectiveProvider(p, m).baseUrl),
-              effectiveVision: modelSupportsVision(
-                Object.hasOwn(PROVIDER_PRESETS, p.id) ? p.id : (m.protocol ?? p.protocol),
-                m.modelId,
-                m.supportsVision ?? undefined,
-              ),
-              // What applies after the row, the bundled catalog and the name of the model were asked, in that order.
-              defaults: modelCapabilities({ id: p.id, protocol: m.protocol ?? p.protocol }, m.modelId),
-              effective: modelCapabilities({ id: p.id, protocol: m.protocol ?? p.protocol }, m.modelId, m),
-              usage7d: modelUsageView(usage7d.get(`${p.id}/${m.modelId}`)),
-              cooldown: cooldownView(`${p.id}/${m.modelId}`),
-            }));
+            const models = (byProvider.get(p.id) ?? []).map((m) => {
+              const { protocol, baseUrl } = effectiveProvider(p, m);
+              const target = { id: p.id, protocol };
+              const effective = modelCapabilities(target, m.modelId, m);
+              return {
+                ...maskedModel(p, m),
+                effectiveProtocol: protocol,
+                effectiveBaseUrl: maskedUrl(p, baseUrl),
+                effectiveVision: effective.vision,
+                defaults: modelCapabilities(target, m.modelId),
+                effective,
+                testMode: modelTestMode(listedKind(target, m.modelId, m).kind, protocol),
+                usage7d: modelUsageView(usage7d.get(`${p.id}/${m.modelId}`)),
+                cooldown: cooldownView(`${p.id}/${m.modelId}`),
+              };
+            });
             return { ...maskProvider(p), models };
           }),
           slots: repos.providers.listSlots().map((slot) => {
@@ -1860,12 +1888,19 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       count: z.number().int().min(1).max(50),
       language: z.enum(LOCALES).optional(),
     }));
-    if (!pool.status()[0]?.modelReady) throw new ApiError(409, msg("api.verifyPool.noModel"));
+    const before = pool.status();
+    if (!before[0]?.modelReady) throw new ApiError(409, msg("api.verifyPool.noModel"));
     const locale = input.language ?? defaultLocale();
     // Asked from the console: written on the installation's account, like the library's own top-ups.
-    if (input.action === "generate") pool.generate(locale, input.count);
-    else pool.rotate(locale, input.count);
-    return json({ libraries: pool.status() });
+    const library = before.find((item) => item.locale === locale);
+    const base = Math.max(library?.target ?? 0, library?.size ?? 0);
+    const result = input.action === "generate" ? pool.generate(locale, input.count) : pool.rotate(locale, input.count);
+    return json({
+      ok: true, action: input.action, language: locale, requested: input.count,
+      addedTarget: input.action === "generate" ? Math.min(input.count, Math.max(0, result.target - base)) : 0,
+      removed: "removed" in result ? result.removed : 0,
+      size: result.size, target: result.target, pausedUntil: result.pausedUntil, libraries: pool.status(),
+    });
   }
 
   // Join verification of one conversation (the console is the only place to change it).
@@ -1988,30 +2023,32 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       if (current.baseUrl !== provider.baseUrl || current.protocol !== provider.protocol) {
         throw new ApiError(409, msg("api.common.invalidInput"), "PROVIDER_CHANGED");
       }
-      repos.providers.updateEndpointCaps(id, report.caps);
-      const updated = found(repos.providers.get(id));
-      return json({ caps: updated.endpointCaps, effective: effectiveEndpointCaps(updated), errors: report.errors });
+      const view = endpointView(current);
+      return json({ ...view, probed: report.caps, errors: report.errors, caps: view.endpointCaps, effective: view.effectiveEndpointCaps });
     }
-    if (id && action === "test" && method === "POST") {
+    if (id && (modelTest || action === "test") && method === "POST") {
       const provider = found(repos.providers.get(id));
-      const { modelId } = await read(req, z.object({ modelId: name }));
-      // A speech, transcription, image or embedding model is tested on its own endpoint: a chat request says nothing
-      // about it. What it is for comes from the slot that uses it, else from its name.
-      const uses = (slot: (typeof MODEL_SLOTS)[number]) => {
-        const row = repos.providers.getSlot(slot);
-        return !!row && [{ providerId: row.providerId, modelId: row.modelId }, ...row.fallbacks].some((ref) => ref.providerId === id && ref.modelId === modelId);
-      };
-      // A kind the operator stated wins over the name (DU-98).
-      const stated = repos.providers.getModel(id, modelId)?.kind ?? null;
-      const named = stated ? (stated === "chat" ? null : stated) : mediaKindOf(modelId);
-      const kind = uses("decision") ? "decision" : MULTIMODAL_SLOTS.find(uses) ?? (TEXT_MODEL_SLOTS.some(uses) ? null : named);
+      let modelId: string;
+      if (modelTest) {
+        try { modelId = validate(name, decodeURIComponent(extra!)); }
+        catch { throw new ApiError(400, msg("api.common.badId")); }
+      } else modelId = (await read(req, z.object({ modelId: name }))).modelId;
+      const { kind, mode, target } = modelProbe(repos, provider, modelId);
+      if (mode === "presence") {
+        const started = performance.now();
+        const signal = AbortSignal.any([req.signal, AbortSignal.timeout(PROBE_LISTING_TIMEOUT_MS)]);
+        const result = provider.enabled ? await probeListing(llm, target, signal, locale) : { ids: null, error: t(locale, "api.fallback.providerDisabled") };
+        const ok = result.ids?.has(modelId) ?? false;
+        return json({ ok, kind, mode, steps: [{ name: "presence", ok, latencyMs: Math.round(performance.now() - started),
+          detail: ok ? undefined : result.error ?? t(locale, result.ids ? "api.providers.modelNotFound" : "api.providers.listUnsupported") }] });
+      }
       if (kind === "decision") {
         // A decision model is asked on the Decisions endpoint, with its own model: the live slot is not involved.
         const answer = await probeDecision(deps, provider, modelId, { timeoutMs: DECISION_PROBE_TIMEOUT_MS, signal: req.signal, locale });
         if (answer.ok) llm.clearCooldown(id);
         return json({ ok: answer.ok, kind, steps: [{ name: kind, ok: answer.ok, latencyMs: answer.latencyMs, ...(answer.detail ? { detail: redact(answer.detail).slice(0, 300) } : {}) }] });
       }
-      if (kind && deps.multimodal) {
+      if (kind !== "chat" && deps.multimodal) {
         const started = performance.now();
         try {
           const { latencyMs } = await deps.multimodal.probe(kind, req.signal, { providerId: id, modelId });
@@ -2024,6 +2061,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
           return json({ ok: false, kind, steps: [{ name: kind, ok: false, latencyMs: Math.round(performance.now() - started), detail: redact(errorText(err, locale)).slice(0, 300) }] });
         }
       }
+      if (kind !== "chat") throw new ApiError(400, msg("llm.media.noProbe", { slot: kind }));
       const report = await llm.probe(id, modelId);
       repos.providers.recordModelProbe(id, modelId, report.ok);
       if (report.ok) llm.clearCooldown(id);
@@ -2120,25 +2158,12 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       const masked = (err: unknown) => redact(errorText(err, locale)).slice(0, 300);
       const deadline = Date.now() + PROBE_BATCH_DEADLINE_MS;
       const deadlineSignal = AbortSignal.timeout(PROBE_BATCH_DEADLINE_MS);
-      /** The provider's listing, asked once for the whole batch and only when a presence check needs it. */
-      let listing: Promise<{ ids: Set<string> | null; error?: string }> | undefined;
-      const listed = () => (listing ??= (async () => {
-        try {
-          // Never past the batch's own end, however late the first presence check asks for it.
-          const signal = AbortSignal.any([req.signal, deadlineSignal, AbortSignal.timeout(PROBE_LISTING_TIMEOUT_MS)]);
-          const ids = llm.listModelInfo ? (await llm.listModelInfo(provider, signal)).map((m) => m.id) : llm.listModels ? await llm.listModels(provider, signal) : null;
-          // An empty listing proves nothing about one model.
-          return { ids: ids?.length ? new Set(ids) : null };
-        } catch (err) {
-          return { ids: null, error: masked(err) };
-        }
-      })());
-      const probeOne = async (modelId: string): Promise<BatchProbeResult> => {
-        const row = repos.providers.getModel(id, modelId);
-        const { kind } = listedKind(provider, modelId, row);
+      // Validate the whole batch before starting any billed calls. Share a listing only for the same effective route.
+      const tests = modelIds.map((modelId) => modelProbe(repos, provider, modelId));
+      const listings = new Map<string, ReturnType<typeof probeListing>>();
+      const probeOne = async ({ modelId, kind, mode, target }: typeof tests[number]): Promise<BatchProbeResult> => {
         const started = performance.now();
         const took = () => Math.round(performance.now() - started);
-        if (UNTESTED_KINDS.includes(kind)) return { modelId, kind, ok: false, mode: "unsupported", latencyMs: 0, reason: "unsupported_kind" };
         /** A test of this kind is billed for media, and the operator did not ask for it. */
         const billed = EXPENSIVE_KINDS.includes(kind) && !includeExpensive;
         /** No billed request: the provider is on and lists the model. */
@@ -2148,15 +2173,22 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
             ...(billed ? { skippedExpensive: true as const } : {}), ...(reason ? { reason } : {}), ...(detail ? { detail } : {}),
           });
           if (!provider.enabled) return answer(false, "provider_disabled");
-          const { ids, error } = await listed();
+          const key = endpointKey(target, "models");
+          let listing = listings.get(key);
+          if (!listing) {
+            const signal = AbortSignal.any([req.signal, deadlineSignal, AbortSignal.timeout(PROBE_LISTING_TIMEOUT_MS)]);
+            listing = probeListing(llm, target, signal, locale);
+            listings.set(key, listing);
+          }
+          const { ids, error } = await listing;
           if (error) return answer(false, "listing_failed", error);
-          if (!ids) return answer(true, "unverified");
+          if (!ids) return answer(mode !== "presence", "unverified");
           return ids.has(modelId) ? answer(true, note) : answer(false, "not_listed");
         };
         const media = deps.multimodal ? MEDIA_PROBE_SLOTS.find((slot) => slot === kind) : undefined;
         const decision = kind === "decision";
         // No test of this kind exists here (music, video): its presence is what can be said.
-        const untested = !media && !decision && kind !== "chat";
+        const untested = mode === "presence" || (!media && !decision && kind !== "chat");
         const left = Math.min(PROBE_BATCH_TIMEOUT_MS, deadline - Date.now());
         if (left <= 0) return { modelId, kind, ok: false, mode: billed || untested ? "presence" : "live", latencyMs: 0, reason: "timeout" };
         if (billed) return presence();
@@ -2197,7 +2229,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       const results = new Array<BatchProbeResult>(modelIds.length);
       let next = 0;
       await Promise.all(Array.from({ length: Math.min(PROBE_BATCH_CONCURRENCY, modelIds.length) }, async () => {
-        for (let index = next++; index < modelIds.length; index = next++) results[index] = await probeOne(modelIds[index]!);
+        for (let index = next++; index < modelIds.length; index = next++) results[index] = await probeOne(tests[index]!);
       }));
       if (results.some((result) => result.ok && result.mode === "live")) llm.clearCooldown(id);
       return json({ results });

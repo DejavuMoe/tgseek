@@ -23,7 +23,8 @@ test("endpoint overrides survive edits, invalid flags, and runtime observations 
   providers.updateEndpointCaps("p", { models: false });
   noteEndpointUnsupported(repos, "p", "responses");
   noteEndpointUnsupported(repos, "p", "files");
-  expect(providers.upsert(provider).endpointCaps).toEqual({ responses: true, files: false, models: false });
+  expect(providers.upsert(provider).endpointCaps).toEqual({ responses: true, models: false });
+  expect(effectiveEndpointCaps(providers.get("p")!)).toMatchObject({ files: false, responses: true });
   db.run(`UPDATE providers SET endpoint_caps_json = '{"images":true,"models":0,"unexpected":true}'`);
   expect(providers.get("p")?.endpointCaps).toEqual({ images: true });
   db.run("UPDATE providers SET endpoint_caps_json = 'broken'");
@@ -110,12 +111,12 @@ test("preset hosts use protocol-specific defaults and only explicit non-null ove
     chatCompletions: true, models: true, responses: null, decisions: null, files: null,
   });
   expect(effectiveEndpointCaps({ ...PROVIDER_PRESETS.openai, endpointCaps: { files: false, responses: null, interactions: true } }))
-    .toMatchObject({ responses: true, files: false, interactions: true });
+    .toMatchObject({ responses: true, files: false, interactions: false });
 });
 
 test("route probes use provider egress, at most three bodyless requests, and classify only conclusive statuses", async () => {
   const seen: Array<[string, string | undefined, unknown, unknown, unknown]> = [];
-  const status: Record<string, number> = { models: 400, responses: 422, decisions: 404, files: 405, interactions: 501 };
+  const status: Record<string, number> = { models: 400, responses: 422, decisions: 404, files: 405 };
   let active = 0, peak = 0;
   setLlmEgress((id) => ({ proxy: `http://proxy.example/${id}` }));
   try {
@@ -125,13 +126,14 @@ test("route probes use provider egress, at most three bodyless requests, and cla
       peak = Math.max(peak, ++active);
       await Promise.resolve();
       active--;
+      if (path.endsWith("/responses")) return Response.json({ error: { param: "input" } }, { status: 422 });
       return new Response(null, { status: status[path.slice(4)] });
     });
     expect(peak).toBeLessThanOrEqual(3);
     expect(seen).toEqual(Object.keys(status).map((key) => [
       "/v1/" + key, key === "models" || key === "files" ? "GET" : "POST", undefined, "error", "http://proxy.example/p",
     ]));
-    expect(result).toEqual({ caps: { models: true, responses: true, decisions: false, files: false, interactions: false }, errors: {} });
+    expect(result).toEqual({ caps: { responses: true, decisions: false, files: false }, errors: { models: "HTTP 400" } });
   } finally {
     setLlmEgress(null);
   }
@@ -146,12 +148,12 @@ test("proxy routing and refusal both precede any local destination lookup", asyn
     expect(init.proxy).toBe("http://proxy.example");
     expect(init.tls).toBeUndefined();
     expect(new Headers(init.headers).has("host")).toBe(false);
-    return new Response();
+    return Response.json({ data: [], id: "ok" });
   };
   try {
     setLlmEgress(() => ({ proxy: "http://proxy.example" }));
     expect((await probeProviderEndpoints(relay, send)).errors).toEqual({});
-    expect(requests).toEqual(["models", "responses", "decisions", "files", "interactions"].map((key) => relay.baseUrl + "/" + key));
+    expect(requests).toEqual(["models", "responses", "decisions", "files"].map((key) => relay.baseUrl + "/" + key));
     requests.length = 0;
     for (const baseUrl of ["file:///tmp", "https://user@relay.example", "https://:pass@relay.example", "https://relay.example?q", "https://relay.example/#x"]) {
       await expect(probeProviderEndpoints({ ...relay, baseUrl }, send)).rejects.toThrow("Invalid provider address");
@@ -172,12 +174,12 @@ test("direct probes reach an operator's loopback gateway and stop at redirects",
     const path = new URL(req.url).pathname;
     paths.push(path);
     if (path === "/v1/files") return Response.redirect(new URL("/redirected", req.url));
-    return new Response();
+    return Response.json({ data: [], id: "ok" });
   } });
   try {
     const result = await probeProviderEndpoints({ ...provider, baseUrl: server.url + "v1" });
-    expect(paths.sort()).toEqual(["/v1/decisions", "/v1/files", "/v1/interactions", "/v1/models", "/v1/responses"]);
-    expect(result.caps).toEqual({ models: true, decisions: true, interactions: true, responses: true });
+    expect(paths.sort()).toEqual(["/v1/decisions", "/v1/files", "/v1/models", "/v1/responses"]);
+    expect(result.caps).toEqual({ models: true, decisions: true, responses: true });
     expect(result.errors.files).toBeDefined();
   } finally {
     server.stop(true);
@@ -190,10 +192,11 @@ test("auth, transport and temporary errors leave support unknown and never expos
     const status = url.endsWith("/responses") ? 401 : url.endsWith("/decisions") ? 403 : url.endsWith("/models") ? 200 : 429;
     return new Response(provider.apiKey, { status });
   });
-  expect(result.caps).toEqual({ models: true });
+  expect(result.caps).toEqual({});
   expect(result.errors.responses).toMatch(/auth.*401/i);
   expect(result.errors.decisions).toMatch(/auth.*403/i);
-  expect(result.errors.interactions).toContain("429");
+  expect(result.errors.models).toContain("200");
+  expect(result.errors.interactions).toBeUndefined();
   expect(result.errors.files).toBeDefined();
   expect(JSON.stringify(result)).not.toContain(provider.apiKey);
   let requests = 0;

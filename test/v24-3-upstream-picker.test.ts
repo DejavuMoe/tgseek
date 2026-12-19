@@ -457,9 +457,13 @@ describe("POST /api/providers/<id>/models/probe-batch (decision 2A)", () => {
   test("by default sends no billed media request: text and embedding models are tested, media models only checked for presence", async () => {
     const h = probes();
     await h.login();
-    const results = await h.run({ modelIds: ALL });
+    const supported = ALL.filter((id) => !/realtime|moderation/.test(id));
+    for (const id of ALL.filter((id) => !supported.includes(id))) {
+      expect((await h.call(models + "/probe-batch", "POST", { modelIds: ["chat-0", id] })).status).toBe(400);
+    }
+    const results = await h.run({ modelIds: supported });
     // One answer per model, in the order asked.
-    expect(results.map((r) => r.modelId)).toEqual(ALL);
+    expect(results.map((r) => r.modelId)).toEqual(supported);
     const of = (id: string) => results.find((r) => r.modelId === id)!;
 
     for (const id of CHAT) expect(of(id)).toEqual({ modelId: id, kind: "chat", ok: true, mode: "live", latencyMs: 100 });
@@ -468,8 +472,6 @@ describe("POST /api/providers/<id>/models/probe-batch (decision 2A)", () => {
     expect(of("whisper-1")).toMatchObject({ kind: "stt", ok: true, mode: "presence", skippedExpensive: true });
     expect(of("gpt-4o-mini-tts")).toMatchObject({ kind: "tts", ok: true, mode: "presence", skippedExpensive: true });
     expect(of("sora-2")).toMatchObject({ kind: "video", ok: true, mode: "presence", skippedExpensive: true });
-    expect(of("gpt-4o-realtime-preview")).toEqual({ modelId: "gpt-4o-realtime-preview", kind: "realtime", ok: false, mode: "unsupported", latencyMs: 0, reason: "unsupported_kind" });
-    expect(of("omni-moderation-latest")).toMatchObject({ kind: "moderation", ok: false, mode: "unsupported", reason: "unsupported_kind" });
 
     expect(h.text.sort()).toEqual(CHAT);
     expect(h.media).toEqual([["embedding", "text-embedding-3-small"]]);
@@ -544,9 +546,7 @@ describe("POST /api/providers/<id>/models/probe-batch (decision 2A)", () => {
 
     // A provider of another protocol has no such endpoint: said without a request.
     h.repos.providers.upsert({ id: GATEWAY, protocol: "anthropic", baseUrl: upstream.baseUrl, apiKey: "k", extraHeaders: {}, enabled: true });
-    const [other] = await h.run({ modelIds: ["acme-judge-1"] });
-    expect(other).toMatchObject({ kind: "decision", ok: false, mode: "live", latencyMs: 0 });
-    expect(other!.detail).toContain("OpenAI");
+    expect((await h.call(models + "/probe-batch", "POST", { modelIds: ["acme-judge-1"] })).status).toBe(400);
     expect(upstream.requests).toHaveLength(1);
     expect(h.text).toEqual([]);
   });
@@ -563,7 +563,7 @@ describe("POST /api/providers/<id>/models/probe-batch (decision 2A)", () => {
   test("`includeExpensive: true` runs the live media tests", async () => {
     const h = probes();
     await h.login();
-    const results = await h.run({ modelIds: [...MEDIA, "sora-2", "gpt-4o-realtime-preview"], includeExpensive: true });
+    const results = await h.run({ modelIds: [...MEDIA, "sora-2"], includeExpensive: true });
     const of = (id: string) => results.find((r) => r.modelId === id)!;
     for (const id of MEDIA) {
       expect(of(id)).toMatchObject({ ok: true, mode: "live", latencyMs: 25 });
@@ -574,7 +574,7 @@ describe("POST /api/providers/<id>/models/probe-batch (decision 2A)", () => {
     expect(of("sora-2")).toMatchObject({ kind: "video", ok: true, mode: "presence", reason: "no_live_probe" });
     expect(of("sora-2").skippedExpensive).toBeUndefined();
     // Nothing here tests a realtime model, whatever was asked.
-    expect(of("gpt-4o-realtime-preview")).toMatchObject({ ok: false, mode: "unsupported" });
+    expect((await h.call(models + "/probe-batch", "POST", { modelIds: ["gpt-4o-realtime-preview"], includeExpensive: true })).status).toBe(400);
   });
 
   test("asks at most three models at a time", async () => {

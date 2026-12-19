@@ -150,12 +150,12 @@ describe("console Phase 2: sub-endpoints", () => {
       if (key === "interactions") throw new Error("socket closed: " + KEY);
       return new Response(KEY, { status: statuses[key] ?? 400 });
     });
-    expect(Object.keys(report.errors).sort()).toEqual(["decisions", "files", "interactions", "models", "responses"]);
+    expect(Object.keys(report.errors).sort()).toEqual(["decisions", "files", "models", "responses"]);
     expect(endpointProbeProblem(report.errors.models!)).toEqual({ kind: "auth", status: "401" });
     expect(endpointProbeProblem(report.errors.responses!)).toEqual({ kind: "auth", status: "403" });
     expect(endpointProbeProblem(report.errors.decisions!)).toEqual({ kind: "http", status: "500" });
     expect(endpointProbeProblem(report.errors.files!)).toEqual({ kind: "http", status: "429" });
-    expect(endpointProbeProblem(report.errors.interactions!)).toEqual({ kind: "network" });
+    expect(report.errors.interactions).toBeUndefined();
     expect(JSON.stringify(report)).not.toContain(KEY);
     const aborted = new AbortController();
     const late = probeProviderEndpoints(provider, async () => { aborted.abort(); throw new Error("aborted"); }, aborted.signal);
@@ -169,7 +169,7 @@ describe("console Phase 2: sub-endpoints", () => {
   test("a probe needs the session and the token; its answer names what was found, why the rest is open, and no key", async () => {
     const { repos, asked, call, login, providerView } = await fixture((path) => {
       if (path.endsWith("/models")) return Response.json({ data: [] });
-      if (path.endsWith("/responses")) return new Response(KEY, { status: 400 });
+      if (path.endsWith("/responses")) return Response.json({ error: { param: "model", message: KEY } }, { status: 400 });
       if (path.endsWith("/decisions")) return new Response(KEY, { status: 404 });
       if (path.endsWith("/files")) return new Response(KEY, { status: 401 });
       return new Response(KEY, { status: 500 });
@@ -183,25 +183,30 @@ describe("console Phase 2: sub-endpoints", () => {
     const before = await providerView();
     expect(before.endpointCaps).toEqual({});
     expect(Object.keys(before.effectiveEndpointCaps!).sort()).toEqual([...PROVIDER_ENDPOINTS.map((item) => item.key), "chatCompletions"].sort());
-    expect(PROVIDER_ENDPOINTS.map((item) => endpointState(before.effectiveEndpointCaps, item.key))).toEqual(["auto", "auto", "auto", "auto", "auto", "auto", "auto", "auto", "on"]);
+    expect(PROVIDER_ENDPOINTS.map((item) => endpointState(before.effectiveEndpointCaps, item.key))).toEqual(["auto", "auto", "off", "auto", "auto", "auto", "auto", "auto", "on"]);
 
     const response = await call(probe, "POST");
     expect(response.status).toBe(200);
     const text = await response.text();
     expect(text).not.toContain(KEY);
     const report = JSON.parse(text) as EndpointProbeReport;
-    // Found and missing routes are stored; a refused key and a server error decide nothing.
-    expect(report.caps).toEqual({ models: true, responses: true, decisions: false });
-    expect(PROVIDER_ENDPOINTS.map((item) => endpointState(report.effective, item.key))).toEqual(["on", "off", "auto", "auto", "auto", "auto", "auto", "auto", "on"]);
+    const probed = { models: true, responses: true, decisions: false };
+    expect(report).toMatchObject({
+      endpointCaps: {}, probed, detectedEndpointCaps: probed,
+      applicableEndpointCaps: ["models", "chatCompletions", "responses", "decisions", "files", "audioSpeech", "audioTranscriptions", "images", "embeddings"],
+      probeableEndpointCaps: ["models", "responses", "decisions", "files"], effectiveEndpointCaps: report.effective,
+    });
+    expect(report.caps).toEqual({});
+    expect(PROVIDER_ENDPOINTS.map((item) => endpointState(report.effective, item.key))).toEqual(["on", "off", "off", "auto", "auto", "auto", "auto", "auto", "on"]);
     expect(endpointProbeProblem(report.errors.files!)).toEqual({ kind: "auth", status: "401" });
-    expect(endpointProbeProblem(report.errors.interactions!)).toEqual({ kind: "http", status: "500" });
-    expect(Object.keys(report.errors).sort()).toEqual(["files", "interactions"]);
-    // The probe asks five routes once each, with no model and no upload.
-    expect([...asked].sort()).toEqual(["GET /v1/files", "GET /v1/models", "POST /v1/decisions", "POST /v1/interactions", "POST /v1/responses"]);
+    expect(Object.keys(report.errors)).toEqual(["files"]);
+    // The probe asks four routes once each, with no model and no upload.
+    expect([...asked].sort()).toEqual(["GET /v1/files", "GET /v1/models", "POST /v1/decisions", "POST /v1/responses"]);
 
     // The next page load shows the same answers, and the provider is otherwise as it was.
     const after = await providerView();
-    expect(after.endpointCaps).toEqual(report.caps);
+    expect(after.endpointCaps).toEqual({});
+    expect(after).toMatchObject({ detectedEndpointCaps: probed });
     expect(after.effectiveEndpointCaps).toEqual(report.effective);
     expect(JSON.stringify(after)).not.toContain(KEY);
     expect(repos.providers.get("p")).toMatchObject({ apiKey: KEY, baseUrl: "http://provider.invalid/v1", extraHeaders: { "x-team": "blue" }, enabled: true });
@@ -231,11 +236,12 @@ describe("console Phase 2: sub-endpoints", () => {
     const text = await probed.text();
     expect(text).not.toContain(KEY);
     const report = JSON.parse(text) as EndpointProbeReport;
-    expect(report.caps).toEqual({ models: true, responses: true, decisions: true, files: false, interactions: true });
-    expect(report.errors).toEqual({});
-    expect(PROVIDER_ENDPOINTS.map((item) => endpointState(report.effective, item.key))).toEqual(["on", "on", "on", "off", "auto", "auto", "auto", "auto", "on"]);
-    expect([...asked].sort()).toEqual(["GET /v1/files", "GET /v1/models", "POST /v1/decisions", "POST /v1/interactions", "POST /v1/responses"]);
-    expect(repos.providers.get("local")!.endpointCaps).toEqual(report.caps);
+    expect(report.caps).toEqual({});
+    expect(report).toMatchObject({ probed: { models: true, files: false } });
+    expect(report.errors).toEqual({ responses: "HTTP 400", decisions: "HTTP 400" });
+    expect(PROVIDER_ENDPOINTS.map((item) => endpointState(report.effective, item.key))).toEqual(["auto", "auto", "off", "off", "auto", "auto", "auto", "auto", "on"]);
+    expect([...asked].sort()).toEqual(["GET /v1/files", "GET /v1/models", "POST /v1/decisions", "POST /v1/responses"]);
+    expect(repos.providers.get("local")!.endpointCaps).toEqual({});
 
     // Not http(s), credentials in the address, a query or a fragment: refused before any request, in the service's
     // own words, and nothing is stored.
@@ -259,7 +265,7 @@ describe("console Phase 2: sub-endpoints", () => {
     expect(moved.status).toBe(200);
     const movedReport = await moved.json() as EndpointProbeReport;
     expect(movedReport.caps).toEqual({});
-    expect(Object.keys(movedReport.errors).sort()).toEqual(["decisions", "files", "interactions", "models", "responses"]);
+    expect(Object.keys(movedReport.errors).sort()).toEqual(["decisions", "files", "models", "responses"]);
     for (const reason of Object.values(movedReport.errors)) expect(endpointProbeProblem(reason!)).toEqual({ kind: "network" });
     expect(asked.filter((line) => !line.includes(" /moved/"))).toEqual([]);
     expect(repos.providers.get("moved")!.endpointCaps).toEqual({});
@@ -278,7 +284,7 @@ describe("console Phase 2: sub-endpoints", () => {
     expect((await providerView()).endpointCaps).toEqual({ decisions: true, files: false });
     // "Auto" clears one answer and no other.
     const cleared = await (await call("providers/p", "PUT", { endpointCaps: { decisions: endpointPinValue("auto") } })).json() as ProviderView;
-    expect(cleared.endpointCaps).toEqual({ decisions: null, files: false });
+    expect(cleared.endpointCaps).toEqual({ files: false });
     expect([endpointPin(cleared.endpointCaps, "decisions"), endpointState(cleared.effectiveEndpointCaps, "decisions"), endpointState(cleared.effectiveEndpointCaps, "files")])
       .toEqual(["auto", "auto", "off"]);
     expect(repos.providers.get("p")).toMatchObject({ apiKey: KEY, baseUrl: "http://provider.invalid/v1", extraHeaders: { "x-team": "blue" }, enabled: true, protocol: "openai" });
@@ -286,11 +292,29 @@ describe("console Phase 2: sub-endpoints", () => {
     for (const endpointCaps of [{ files: "on" }, { files: 1 }, { nothing: true }]) {
       expect((await call("providers/p", "PUT", { endpointCaps })).status, JSON.stringify(endpointCaps)).toBe(400);
     }
-    expect(repos.providers.get("p")!.endpointCaps).toEqual({ decisions: null, files: false });
+    expect(repos.providers.get("p")!.endpointCaps).toEqual({ files: false });
   });
 });
 
 describe("console Phase 2: a model's last test and its multimodal abilities", () => {
+  test("model tests follow effective protocol and kind, and presence never generates media", async () => {
+    const { call, login, providerView, asked } = await fixture(() => Response.json({ data: [{ id: "lyria-4" }] }));
+    await login();
+    const path = "providers/p/models";
+    for (const model of [{ modelId: "lyria-4" }, { modelId: "speech", kind: "tts", protocol: "gemini" },
+      { modelId: "gpt-6.2-sol", kind: "tts" }]) expect((await call(path, "POST", model)).status).toBe(200);
+    expect((await providerView()).models).toEqual(expect.arrayContaining([
+      expect.objectContaining({ modelId: "lyria-4", testMode: "presence" }),
+      expect.objectContaining({ modelId: "speech", testMode: "none" }),
+      expect.objectContaining({ modelId: "gpt-6.2-sol", effectiveVision: false, testMode: "live" }),
+    ]));
+    expect((await call(path + "/speech/test", "POST")).status).toBe(400);
+    expect((await call("providers/p/test", "POST", { modelId: "speech" })).status).toBe(400);
+    expect((await call(path + "/probe-batch", "POST", { modelIds: ["speech"], includeExpensive: true })).status).toBe(400);
+    expect(await (await call(path + "/lyria-4/test", "POST")).json()).toMatchObject({ ok: true, mode: "presence" });
+    expect(asked).toEqual(["GET /v1/models"]);
+  });
+
   test("the mark needs both a time and an outcome", () => {
     expect(lastProbe({ lastProbedAt: 1_700_000_000_000, lastProbeOk: true })).toEqual({ ok: true, at: 1_700_000_000_000 });
     expect(lastProbe({ lastProbedAt: 1_700_000_000_000, lastProbeOk: false })).toEqual({ ok: false, at: 1_700_000_000_000 });

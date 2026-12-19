@@ -21,13 +21,15 @@ test("specialized models never inherit chat tools, PDF input or a provider's vis
     ["decision", true, ["gpt-5.6-luna", "gpt-6-luna", "openai/gpt-6-luna-2026-11-11", "gpt-6-luna@20250101"]],
     ["decision", true, ["gpt-6-luna@20250101:free", "gpt-6-luna-2025-11-13:free", "gpt-6-luna:free"]],
     ["decision", false, ["vendor/reranker-v2"]],
-    ["music", false, ["lyria-4", "lyria-3.5", "lyria-3-clip-preview", "lyria@20250101", "lyria-4@20260101:free"]],
+    ["music", true, ["lyria-3.5", "lyria-3-clip-preview"]],
+    ["music", false, ["lyria-4", "lyria@20250101", "lyria-4@20260101:free"]],
     ["video", true, ["gemini-omni-1.2-flash"]],
     ["video", false, ["veo-3", "sora-2", "veo@20250101"]],
     ["image", true, ["gemini-nano-banana-3", "gpt-image-1"]],
     ["image", true, ["gemini-2.5-flash-image", "gemini-3-pro-image", "gemini-3.1-flash-image"]],
     ["image", false, ["imagen-4"]],
-    ["moderation", false, ["omni-moderation-latest", "text-moderation-stable"]],
+    ["moderation", true, ["omni-moderation-latest"]],
+    ["moderation", false, ["text-moderation-stable"]],
   ] as const) {
     for (const id of ids) {
       const caps = modelCapabilities(openai, id);
