@@ -43,6 +43,7 @@ import { collectInboundDocuments, collectInboundImages, MAX_DOCS_PER_TURN } from
 import { MAX_TRANSCRIPTION_BYTES } from "../llm/multimodal";
 import type { SandboxActor, SandboxRunner } from "../sandbox/runner";
 import { BudgetExhaustedError, callerKeyOf, type BudgetSubject, type BudgetGate } from "../llm/budget";
+import type { DecisionPort } from "../llm/decisions";
 import { modelSupportsVision, PROVIDER_PRESETS } from "../llm/presets";
 import { personaFor } from "../llm/persona";
 import type { LlmClient, LlmDocumentPart, LlmImagePart } from "../llm/types";
@@ -442,6 +443,7 @@ export interface InboundDeps {
   repos: Repos;
   port: ActionPort;
   llm: LlmClient;
+  decisions?: DecisionPort;
   auth: AuthService;
   admins: Pick<AdminCache, "isAdmin" | "invalidate">;
   executor: ToolExecutor;

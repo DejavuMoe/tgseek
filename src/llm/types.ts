@@ -118,6 +118,8 @@ export type UsagePurpose = (typeof USAGE_PURPOSES)[number] | `plugin:${string}`;
 
 export interface LlmGenerateParams {
   slot: ModelSlotName;
+  /** Per-call temperature override (e.g. 0 for classification), ignored by fixedSampling models. */
+  temperature?: number;
   /** Stable conversation key, sent as `x-opencode-session` for prompt-cache affinity. */
   sessionKey: string;
   messages: LlmMessage[];
