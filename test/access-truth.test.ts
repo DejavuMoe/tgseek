@@ -37,10 +37,12 @@ function setup() {
 describe("ToolExecutor.withheld", () => {
   test("a member is offered no moderation, automation or administration, and no self-service action that is off", () => {
     const { repos, executor, ctxFor } = setup();
-    expect(executor.withheld(ctxFor(MEMBER))).toEqual(["moderation", "self_mute", "self_kick", "self_delete", "self_remind", "automation", "admin"]);
-    // A switch that is on is no longer withheld; nothing else changes.
+    expect(executor.withheld(ctxFor(MEMBER))).toEqual(["moderation", "automation", "admin"]);
+    expect(executor.unavailableKinds(ctxFor(MEMBER))).toEqual(["self_mute", "self_kick", "self_delete", "self_remind", "web_search"]);
+    // A switch that is on is no longer unavailable; permission denials stay unchanged.
     repos.settings.updateChatConfig(GROUP_SCOPE, { selfMuteMaxSec: 600, selfRemind: true });
-    expect(executor.withheld(ctxFor(MEMBER))).toEqual(["moderation", "self_kick", "self_delete", "automation", "admin"]);
+    expect(executor.withheld(ctxFor(MEMBER))).toEqual(["moderation", "automation", "admin"]);
+    expect(executor.unavailableKinds(ctxFor(MEMBER))).toEqual(["self_kick", "self_delete", "web_search"]);
   });
 
   test("what a caller holds, even in part, is not named; an owner misses nothing", () => {

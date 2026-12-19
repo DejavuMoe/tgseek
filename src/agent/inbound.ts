@@ -15,6 +15,7 @@ import type { ActionPort } from "../channels/action-port";
 import {
   MAX_REACTION_CHARS,
   MAX_REACTIONS_PER_EVENT,
+  type ChannelCapabilities,
   type ChannelIdentity,
   type InboundAction,
   type InboundAttachment,
@@ -28,6 +29,7 @@ import {
 } from "../channels/types";
 import { normalizeThreadId } from "../db/repo/messages";
 import type { Repos } from "../db/repo";
+import type { ModelRef } from "../db/repo/providers";
 import type { StoredAttachment, StoredMessage } from "../db/repo/messages";
 import type { ChatConfig } from "../db/repo/settings";
 import { spokenText } from "../format/spoken";
@@ -59,7 +61,7 @@ import { chunkLabel } from "../kb/index";
 import { ContextCompactor, type CompactionBudget } from "../memory/compaction";
 import type { SessionEvent, SessionTurn } from "../db/repo/session-events";
 import { estimateTokens, isContextOverflowError, nextTokenRatio } from "../llm/tokens";
-import { looksLikeMemberActionClaim, looksLikeOwnActionClaim, looksLikeUnperformedActionClaim } from "../llm/guards";
+import { extractSelfNames, looksLikeMemberActionClaim, looksLikeOwnActionClaim, looksLikeUnperformedActionClaim } from "../llm/guards";
 import { afterWatermark, chatBudget, fitHistory, HISTORY_FETCH_LIMIT, MIN_CONTEXT_BUDGET, type ContextBudgetPreset } from "./context";
 import {
   MAX_STORED_TEXT_CHARS,
@@ -95,6 +97,7 @@ import {
   TURN_TIMEOUT_MS,
   TurnTimeoutError,
   type PromptInput,
+  type PromptPlatform,
   type PromptRuntime,
   type WakeReason,
 } from "./conversation";
@@ -465,8 +468,8 @@ export interface InboundDeps {
   rules?: Pick<GroupRuleEngine, "rules" | "inspect" | "enforce" | "onService" | "noteJoin" | "raidUntil" | "raidMute" | "welcome" | "removeNoticeLater" | "forgetRoles"> | null;
   /** Owner pairing codes redeemed in a direct message. */
   pairing?: Pick<OwnerPairing, "redeem">;
-  /** Version, current chat-slot model and capability flags for the self-description line. */
-  runtime?: () => PromptRuntime;
+  /** Version, current chat-slot model (honouring per-chat `modelOverride`) and capability flags for the self-description line. */
+  runtime?: (opts?: { modelOverride?: ModelRef | null }) => PromptRuntime;
   /** Live authoritative runtime snapshot (sandbox, budgets, active goals/tasks, KB index). */
   runtimeSnapshot?: (ctx: {
     scope: Scope;
@@ -936,7 +939,7 @@ export class InboundPipeline {
         const isAdmin = scope.type === "chat" && uid !== null ? await this.deps.admins.isAdmin(scope, uid) : uid === null;
         const commands = this.deps.commands!;
         // `/me` says what a limited rule gives and how it bounds moderation.
-        const limitedTools = [...(commandAccess.tools.mod ?? [])];
+        const limitedTools = Object.values(commandAccess.tools).flatMap((set) => (set ? [...set] : []));
         const bounds = "bounds" in commandAccess ? commandAccess.bounds : undefined;
         this.background(() => commands.run(command, {
           scope,
@@ -1257,7 +1260,9 @@ export class InboundPipeline {
     const notes = deps.notes?.memoryNote(scope.key) ?? null;
     const ownerNote = t.caller.isOwner ? deps.notes?.userNote() ?? null : null;
     const skills = deps.skills?.catalogFor(scope.key, { query: recallQuery.query }) ?? null;
-    const runtime = deps.runtime?.();
+    const runtime = deps.runtime?.({ modelOverride: cfg.modelOverride });
+    const platform = this.platformInfo(scope, msg.platform || cfg.platform);
+    const selfNames = extractSelfNames(persona, t.me.name);
     const runtimeSnapshot =
       deps.runtimeSnapshot?.({ scope, caller: { id: t.caller.id, isOwner: t.caller.isOwner, caps: t.caps }, isOwnerDm }) ?? null;
     const promptFor = (c: TurnContext) => buildChatPrompt({
@@ -1284,6 +1289,7 @@ export class InboundPipeline {
       annotations: [...replyAnnotations(repos, msg, scope, t.caps.has("mod") || (t.tools?.mod?.size ?? 0) > 0, c.history, now), ...annotations],
       skills,
       runtime,
+      platform,
       runtimeSnapshot,
       images,
       documents: pdfParts.length ? [...pdfParts] : undefined,
@@ -1292,6 +1298,7 @@ export class InboundPipeline {
       omitted: c.omitted,
       canSpawnBackground,
       withheld,
+      unavailable,
       ownerDmOnlyTools,
     });
     // Concurrent turns in one group interleave in the log; tag each with its caller and trigger.
@@ -1320,6 +1327,7 @@ export class InboundPipeline {
     const canSpawnBackground = visibleTools.includes("spawn_background_task");
     // What the speaker is offered nothing of, so a refusal can say so; and whether a claimed mute or deletion could be true at all.
     const withheld = deps.executor.withheld(toolCtx, visible);
+    const unavailable = t.wake === "random" ? [] : deps.executor.unavailableKinds(toolCtx, visible);
     // An owner outside their direct chat is told which of their tools wait there, so the model does not work around the scope.
     const ownerDmOnlyTools = t.wake !== "random" && t.caller.isOwner && !isOwnerDm;
     const noMemberActions = t.wake === "random" || !deps.executor.offersMemberActions(toolCtx, visible);
@@ -1444,6 +1452,7 @@ export class InboundPipeline {
           timeoutMs,
           maxIterations: deps.chatMaxIterations?.(),
           noMemberActions,
+          selfNames,
           ...(steer ? { additions: () => steer.take() } : {}),
           onModelCall: (ms, ok) => { steps.push({ kind: "model", ms, ok }); },
           request: msg.text,
@@ -1548,7 +1557,7 @@ export class InboundPipeline {
       // The check for a claimed action runs on a finished answer; a stopped one that claims what no tool did is not kept.
       const unsafe = (noMemberActions && looksLikeMemberActionClaim(written))
         // The same question a finished answer is asked: after tools that only read, a claim of the assistant's own.
-        || (!acted && (toolCalls > 0 ? looksLikeOwnActionClaim(written) : looksLikeUnperformedActionClaim(written)));
+        || (!acted && (toolCalls > 0 ? looksLikeOwnActionClaim(written, selfNames) : looksLikeUnperformedActionClaim(written)));
       // The marks a kept answer carries name their documents, as in a finished one.
       const partialSources = unsafe || !written ? null : citations.footer(written);
       const partial = unsafe ? "" : partialSources ? `${written}\n\n${partialSources}` : written;
@@ -2034,6 +2043,27 @@ export class InboundPipeline {
     }
   }
 
+  /** Platform name and rendering capabilities for `## Environment` (best effort when a channel is offline). */
+  private platformInfo(scope: Scope, fallbackPlatform?: string): PromptPlatform | undefined {
+    const name = this.deps.port.identity(scope.instanceId)?.platform || fallbackPlatform;
+    let caps: ChannelCapabilities | undefined;
+    try {
+      caps = this.deps.port.capabilities(scope.key);
+    } catch {
+      // channel offline or mock port without capabilities
+    }
+    if (!name && !caps) return undefined;
+    return {
+      name: name || "unknown",
+      ...(caps ? {
+        richFormat: caps.richFormat,
+        supportsEdit: caps.supportsEdit,
+        supportsButtons: caps.supportsButtons,
+        maxMessageLength: caps.maxMessageLength,
+      } : {}),
+    };
+  }
+
   // -------------------------------------------------------------------------
   // Membership
 
@@ -2249,10 +2279,15 @@ export class InboundPipeline {
     }
     try {
       const required = token.requiredCaps;
+      const requiredTool = (token as { requiredTool?: string }).requiredTool;
       const authorized =
         required === "owner"
           ? auth.isOwner(action.instanceId, fromId)
-          : await auth.capabilitiesFor(fromId, scope).then((caps) => required.every((cap) => caps.has(cap)));
+          : await auth.accessFor(fromId, scope).then((access) =>
+            requiredTool
+              ? required.every((cap) => access.caps.has(cap) || access.tools[cap]?.has(requiredTool) === true)
+              : required.every((cap) => access.caps.has(cap)),
+          );
       if (!authorized) {
         await deny();
         return;

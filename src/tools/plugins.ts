@@ -9,6 +9,7 @@
  */
 import { z } from "zod";
 import type { PluginScopes } from "../plugins/scopes";
+import { resolveChat } from "./resolve";
 import { ANONYMOUS_ADMIN_ACTOR, defineTool, ToolError, type ToolSpec } from "./types";
 
 export interface SwitchablePlugin {
@@ -37,6 +38,13 @@ export function createPluginScopeTool(options: PluginScopeToolOptions): ToolSpec
     schema: z.object({
       action: z.enum(["list", "enable", "disable", "default"]).describe("list: show the plugins and their state here; enable / disable: switch one here; default: return it to the plugin's default"),
       plugin: pluginArg.optional().describe("The plugin id (from list); required for enable, disable and default"),
+      target: z
+        .string()
+        .trim()
+        .min(1)
+        .max(128)
+        .optional()
+        .describe("Owner only (in direct chat): target group scope_key, @username, title or chat_id to inspect or switch plugins for"),
     }),
     anyOf: ["mod"],
     scopes: ["chat", "dm"],
@@ -44,7 +52,12 @@ export function createPluginScopeTool(options: PluginScopeToolOptions): ToolSpec
     // Autonomous work never changes where a plugin acts, and a private chat is the owner's to decide.
     visible: (ctx) => !ctx.job && !ctx.goalId && !ctx.backgroundTaskId && (ctx.scope.type !== "dm" || ctx.isOwnerDm) && options.running().length > 0,
     async execute(args, ctx) {
-      const scopeKey = ctx.scope.key;
+      let scopeKey = ctx.scope.key;
+      if (args.target) {
+        if (!ctx.caller.isOwner) throw new ToolError("Only the owner can manage plugins for another conversation.");
+        const target = await resolveChat(ctx, args.target, { types: ["group", "private"] });
+        scopeKey = target.scopeKey;
+      }
       const view = (plugin: SwitchablePlugin) => {
         const state = options.scopes.state(plugin.id, scopeKey);
         return {
@@ -58,7 +71,7 @@ export function createPluginScopeTool(options: PluginScopeToolOptions): ToolSpec
         };
       };
       const plugins = options.running();
-      if (args.action === "list") return { plugins: plugins.map(view) };
+      if (args.action === "list") return { ...(args.target ? { scopeKey } : {}), plugins: plugins.map(view) };
       if (!args.plugin) throw new ToolError(`${args.action} needs plugin (an id from list).`);
       const wanted = args.plugin.toLowerCase();
       const plugin = plugins.find((p) => p.id === wanted) ?? plugins.find((p) => p.name.toLowerCase() === wanted);
@@ -66,7 +79,7 @@ export function createPluginScopeTool(options: PluginScopeToolOptions): ToolSpec
       const by = ctx.caller.id ?? ANONYMOUS_ADMIN_ACTOR;
       options.scopes.set(plugin.id, scopeKey, args.action === "default" ? null : args.action === "enable", by);
       ctx.log.info("plugin switched in a conversation", { plugin: plugin.id, scopeKey, action: args.action, by });
-      return { ok: true, plugin: view(plugin) };
+      return { ok: true, ...(args.target ? { scopeKey } : {}), plugin: view(plugin) };
     },
   });
 }

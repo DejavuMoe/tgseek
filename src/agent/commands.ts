@@ -137,6 +137,11 @@ export class CommandRouter {
     });
   }
 
+  /**
+   * Plugin commands require a full capability from `anyOf`. Limited `mod` tool grants
+   * (`caller.tools`, from `acl_rules.limits_json`) authorize only those named tools and never
+   * escalate to arbitrary plugin `mod` commands or list them in `/help`.
+   */
   private mayUse(entry: PluginCommandEntry, call: CommandCall): boolean {
     if (entry.ownerDmOnly && !(call.caller.isOwner && call.scope.type === "dm")) return false;
     return entry.anyOf.some((cap) => call.caller.caps.has(cap));
