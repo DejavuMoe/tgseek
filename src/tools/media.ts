@@ -129,6 +129,7 @@ export const mediaGenerateMusic = defineTool({
     duration_sec: z.number().int().min(30).max(300).optional(),
     session_id: idArg("session_id").optional(),
     use_reference_audio: z.boolean().optional(),
+    use_attached_images: z.boolean().optional(),
   }),
   anyOf: ["chat"],
   scopes: ["chat", "dm"],
@@ -139,11 +140,15 @@ export const mediaGenerateMusic = defineTool({
     if (!multimodal || !canGenerate(ctx, "music")) throw new ToolError("Music generation is unavailable to you here.");
     const referenceAudio = args.use_reference_audio ? ctx.turn?.audio?.[0] : undefined;
     if (args.use_reference_audio && !referenceAudio) throw new ToolError("Attach an instrumental MP3 or WAV reference first.");
+    const useAttachedImages = args.use_attached_images === true;
+    const referenceImages = useAttachedImages ? ctx.turn?.images : undefined;
+    if (useAttachedImages && !referenceImages?.length) throw new ToolError("Attach at least one image to use it as music inspiration.");
     const scopeKey = ctx.scope.key;
     const threadId = ctx.turn?.threadId;
     return mediaJobsFor(repos).run(ctx, "music", (signal) => multimodal.generateMusic(privacy.forModel(args.prompt, false), {
       signal, subject: toolBudget(ctx), scopeKey, callerId: ctx.caller.id, sessionId: args.session_id,
       referenceAudio, durationSec: args.duration_sec, instrumental: args.instrumental,
+      referenceImages, useAttachedImages,
       lyrics: args.lyrics && privacy.forModel(args.lyrics, false),
     }), async (media) => {
       const { bytes, mime, lyrics } = media;
