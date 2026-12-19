@@ -63,7 +63,21 @@ const TOOL_DIGEST_CHARS = 1_500;
 export const WRITE_NEIGHBOURS = 5;
 /** An `event` always expires; this is the default when the model names no date. */
 export const EVENT_DEFAULT_DAYS = 30;
+/** Short-term expiry for immediate/same-day Chinese `event` memories when the model leaves `expiresInDays` null. */
+export const EVENT_SHORT_DAYS = 2;
 const DAY_MS = 86_400_000;
+
+// i18n-exempt-begin: Chinese relative time markers for short-term event expiry
+const SHORT_EVENT_ZH = /今天|今日|今晚|今早|明早|凌晨|刚才|待会|稍后|这会儿/u;
+const LATER_FUTURE_ZH = /下周|下星期|下个月|下月|明年|后年|(?:\d+|[一二两三四五六七八九十]+)\s*(?:天|周|星期|个月)后/u;
+// i18n-exempt-end
+
+/** Default expiry in days for an `event` memory when the model leaves `expiresInDays` unset. */
+export function defaultEventExpiryDays(fact: string, category: MemoryCategory): number | null {
+  if (category !== "event") return null;
+  const normalized = fact.normalize("NFKC");
+  return SHORT_EVENT_ZH.test(normalized) && !LATER_FUTURE_ZH.test(normalized) ? EVENT_SHORT_DAYS : EVENT_DEFAULT_DAYS;
+}
 /** Extraction runs on the `fast` slot, which answers with `digest`, `guard` or `chat` while it has no model of its own. */
 const SLOT: ModelSlotName = "fast";
 
@@ -209,6 +223,8 @@ interface WriteCandidate {
   expiresInDays?: number | null;
   /** Set for a fact a plugin asked to keep: the memory names that plugin as its source. */
   pluginId?: string;
+  /** Forces the candidate through ledger confirmation even when `factLearningMode` is `auto`. */
+  forceConfirm?: boolean;
 }
 
 export interface AutoExtractResult {
@@ -416,14 +432,23 @@ export class AutoExtractService {
         // A rule binds everyone it applies to, so it is taken only from someone who may set it.
         if (!canManage) continue;
         const toGlobal = turn.isOwnerDm && turn.callerIsOwner;
-        out.push({ ...base, scopeKey: toGlobal ? GLOBAL_SCOPE_KEY : turn.scopeKey, targetUserId: null });
+        // Group rules are exempt from automatic consolidation (DU-77), so auto-extracted group
+        // rules wait in the ledger for confirmation instead of silently accumulating.
+        const forceConfirm = !toGlobal && conversation !== null && conversation.type !== "dm";
+        out.push({
+          ...base,
+          scopeKey: toGlobal ? GLOBAL_SCOPE_KEY : turn.scopeKey,
+          targetUserId: null,
+          ...(forceConfirm ? { forceConfirm: true } : {}),
+        });
         continue;
       }
       const about = item.aboutCaller && turn.callerId ? turn.callerId : null;
       const interaction = item.category === "preference" && item.interaction === true;
       // The profile takes only what the person said about themselves: everything in their own
-      // direct chat, and from a group only how to address or answer them.
-      if (about && item.selfStated && conversation && (ownDirectChat || interaction)) {
+      // direct chat, and from a group only how to address or answer them. Temporary `event`
+      // memories never enter permanent profiles; they stay in the conversation scope to expire.
+      if (item.category !== "event" && about && item.selfStated && conversation && (ownDirectChat || interaction)) {
         out.push({ ...base, scopeKey: profileScopeKey(conversation.instanceId, about), targetUserId: about, interaction });
         continue;
       }
@@ -570,9 +595,10 @@ export class AutoExtractService {
         result.duplicates++;
         continue;
       }
-      // In `confirm` mode nothing is written: the fact waits in the ledger, and is compared again when it is approved.
-      if (ledger && this.deps.mode?.() === "confirm") {
-        ledger.record({ ...entry(candidate), action: "add", status: "pending", summary: candidate.fact, after: { candidate: { ...candidate } } });
+      // In `confirm` mode (or for auto-extracted group rules) nothing is written: the fact waits in the ledger, and is compared again when it is approved.
+      if (ledger && (this.deps.mode?.() === "confirm" || candidate.forceConfirm)) {
+        const { forceConfirm: _forceConfirm, ...stored } = candidate;
+        ledger.record({ ...entry(candidate), action: "add", status: "pending", summary: candidate.fact, after: { candidate: stored } });
         result.pending++;
         continue;
       }
@@ -722,7 +748,7 @@ export class AutoExtractService {
       const victim = memories.evictionCandidate(candidate.scopeKey, now, candidate.pluginId ? `plugin:${candidate.pluginId}` : undefined);
       if (!victim || !memories.retire(candidate.scopeKey, victim.id, "evicted", { at: now })) return null;
     }
-    const days = candidate.expiresInDays ?? (candidate.category === "event" ? EVENT_DEFAULT_DAYS : null);
+    const days = candidate.expiresInDays ?? defaultEventExpiryDays(candidate.fact, candidate.category);
     return memories.save({
       scopeKey: candidate.scopeKey,
       targetUserId: candidate.targetUserId,

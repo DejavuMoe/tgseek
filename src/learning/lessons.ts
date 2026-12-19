@@ -35,11 +35,15 @@ import { normalizeFact } from "../db/repo/memories";
 import type { LearningOrigin } from "../db/repo/outcomes";
 import type { Logger } from "../logger";
 import { KnowledgeBaseError, type KnowledgeBase } from "../memory/kb";
+import { personaRepeat } from "../memory/rule-merge";
 import { GLOBAL_SCOPE_KEY } from "../scope";
 import type { LearnMode } from "../settings";
 import { LedgerError, type LearningLedger } from "./ledger";
 import { loadPersona, PERSONA_LAYERS } from "../llm/persona";
-import { mayReach, reachFor, screenLearnedText, teachesSourceReading, type LessonAbout, type LessonAuthor, type ScreenRefusal } from "./safety";
+import {
+  mayReach, mentionsInternalDetails, reachFor, screenLearnedText, teachesSourceReading,
+  type LessonAbout, type LessonAuthor, type ScreenRefusal,
+} from "./safety";
 import { contradicted, jaccard, negations, overlap, relevance, sentences, termsOf } from "./text";
 
 export const LESSONS_FILE = "LESSONS.md";
@@ -65,6 +69,9 @@ export const NEAR_LESSON_SIMILARITY = 0.88;
 const NEAR_SAME_WORDS = 0.5;
 /** Nightly care: a lesson not carried by any turn for this long is retired. */
 export const LESSON_UNUSED_MS = 30 * 86_400_000;
+/** Cooldown after a lesson is removed or retired for corrections: the same idea is not re-learned within this window. */
+export const RETIRED_COOLDOWN_MS = 7 * 86_400_000;
+const RETIRED_SIMILARITY = 0.7;
 /** Nightly care: corrected at least this often, and more than twice as often as praised, it is retired. */
 export const LESSON_CORRECTED_LIMIT = 3;
 /** Nightly care: the live global lessons are kept near this many, the least used retired first. */
@@ -119,7 +126,10 @@ export type ProposeResult =
   /** `folded`: the same proposal was already waiting; `event` is that entry and nothing new was recorded or announced. */
   | { status: "added" | "updated" | "pending"; lesson?: Lesson; event: LearningEvent; folded?: true }
   | { status: "reinforced"; lesson: Lesson }
-  | { status: "refused"; reason: ScreenRefusal | "off" | "no-reach" | "unknown-subject" | "capacity" | "duplicate" | "source-reading" | "contradicts" };
+  | {
+    status: "refused";
+    reason: ScreenRefusal | "off" | "no-reach" | "unknown-subject" | "capacity" | "duplicate" | "source-reading" | "contradicts" | "recently-retired" | "duplicates-persona";
+  };
 
 export interface TurnLessonQuery {
   scopeKey: string;
@@ -302,6 +312,15 @@ export class LessonStore {
     const now = ctx.now ?? this.now();
     const { lessons } = this.deps.repos;
     const text = screened.text;
+    const automated = ctx.source !== "admin" && ctx.source !== "file";
+    if (automated) {
+      if ((reach.kind === "global" || reach.kind === "chat") && this.duplicatesStanding(text, now)) {
+        return { status: "refused", reason: "duplicates-persona" };
+      }
+      if (this.recentlyRetired(reach, text, now)) {
+        return { status: "refused", reason: "recently-retired" };
+      }
+    }
     const confidence = LESSON_CONFIDENCE[candidate.basis];
     const base = {
       kind: "lesson" as const, scopeKey: reach.scopeKey, origin: ctx.author.origin, originUserId: ctx.author.userId,
@@ -407,6 +426,38 @@ export class LessonStore {
     return [...rules, ...PERSONA_LAYERS.map((layer) => persona[layer]), ...operator].flatMap(sentences);
   }
 
+  /** Whether a candidate duplicates an existing persona layer or pinned global rule (same polarity, no new number). */
+  private duplicatesStanding(text: string, now: number): boolean {
+    if (personaRepeat(loadPersona(this.deps.repos.settings), text) !== null) return true;
+    const pinned = this.deps.repos.memories?.listPinned(GLOBAL_SCOPE_KEY, 20, now) ?? [];
+    if (pinned.length === 0) return false;
+    const wanted = normalizeFact(text);
+    if (wanted && pinned.some((m) => normalizeFact(m.fact) === wanted)) return true;
+    return personaRepeat({ identity: "", rules: pinned.map((m) => m.fact).join("\n"), ownerPrefs: "" }, text) !== null;
+  }
+
+  /** Whether a lexically matching lesson in the same reach was removed or retired for corrections within the cooldown. */
+  private recentlyRetired(reach: LessonReach, text: string, now: number): boolean {
+    const retired = this.deps.repos.lessons.list({
+      scopeKey: reach.scopeKey, kind: reach.kind, subject: reach.subject ?? "", retired: true, limit: 500,
+    });
+    if (retired.length === 0) return false;
+    const wanted = normalizeFact(text);
+    const terms = termsOf(text);
+    const negated = negations(text) > 0;
+    for (const lesson of retired) {
+      if (lesson.retiredAt === null || (lesson.retiredReason !== "removed" && lesson.retiredReason !== "corrected")) continue;
+      const age = now - lesson.retiredAt;
+      if (age < 0 || age >= RETIRED_COOLDOWN_MS) continue;
+      if (wanted && normalizeFact(lesson.text) === wanted) return true;
+      if ((negations(lesson.text) > 0) !== negated) continue;
+      const other = termsOf(lesson.text);
+      if (jaccard(terms, other) >= RETIRED_SIMILARITY) return true;
+      if (Math.min(terms.size, other.size) >= 3 && overlap(terms, other) >= RETIRED_SIMILARITY) return true;
+    }
+    return false;
+  }
+
   /**
    * The live lesson of the same reach that means nearly the same as a candidate, by the embedding index (DU-97 a),
    * for `propose`'s `nearId`: a reworded lesson then reinforces or rewrites it instead of being added beside it.
@@ -497,7 +548,7 @@ export class LessonStore {
       }
       // Learned before these checks existed, or before the rule or persona it now contradicts.
       if (!restored.has(String(lesson.id))) {
-        if (teachesSourceReading(lesson.text)) {
+        if (teachesSourceReading(lesson.text) || mentionsInternalDetails(lesson.text)) {
           retire(lesson, "source-reading");
           continue;
         }
@@ -752,7 +803,7 @@ export class LessonStore {
 
   adminRetire(id: number): boolean {
     const lesson = this.deps.repos.lessons.get(id);
-    if (!lesson || !this.deps.repos.lessons.retire(id, "removed")) return false;
+    if (!lesson || !this.deps.repos.lessons.retire(id, "removed", { at: this.now() })) return false;
     this.changed(lesson);
     return true;
   }
@@ -889,7 +940,7 @@ export class LessonStore {
     const live = this.globalLessons();
     const have = new Set(live.map(key));
     for (const lesson of live) {
-      if (!wanted.has(key(lesson)) && lessons.retire(lesson.id, "removed")) result.retired++;
+      if (!wanted.has(key(lesson)) && lessons.retire(lesson.id, "removed", { at: this.now() })) result.retired++;
     }
     for (const [k, l] of wanted) {
       if (have.has(k)) continue;
