@@ -632,7 +632,7 @@ export class MultimodalClient {
 
   async generateImage(prompt: string, opts: {
     subject?: BudgetSubject; size?: string; quality?: string; aspectRatio?: string; signal?: AbortSignal; target?: ResolvedTarget;
-    sessionId?: string; scopeKey?: string; resolution?: "1K" | "2K" | "4K";
+    sessionId?: string; scopeKey?: string; callerId?: string | null; resolution?: "1K" | "2K" | "4K";
     referenceImages?: readonly { mimeType: string; base64: string }[];
     /** A plugin's image backend to use instead of the slot (its plugin id). */
     plugin?: string;
@@ -645,7 +645,8 @@ export class MultimodalClient {
     const session = opts.sessionId && scopeKey ? this.repos.mediaSessions.getById(opts.sessionId, scopeKey) : null;
     let pinned = opts.target;
     if (opts.sessionId !== undefined) {
-      if (!session || session.mediaKind !== "image" || (opts.scopeKey && opts.scopeKey !== scopeKey)) {
+      if (!session || !opts.callerId || session.ownerUserId !== opts.callerId
+        || session.mediaKind !== "image" || (opts.scopeKey && opts.scopeKey !== scopeKey)) {
         throw new ToolError("This image session is missing or expired in this conversation. Generate a fresh image.");
       }
       const original = this.resolveRef("image", session);

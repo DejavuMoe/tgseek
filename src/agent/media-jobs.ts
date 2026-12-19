@@ -13,10 +13,13 @@ interface MediaJobOptions {
   ownersExempt?: boolean;
 }
 
-export function mediaSessionReplyAnnotation(repos: Pick<Repos, "mediaSessions">, scopeKey: string, replyToMessageId?: string | null) {
-  if (!replyToMessageId) return;
+export function mediaSessionReplyAnnotation(
+  repos: Pick<Repos, "mediaSessions">, scopeKey: string, replyToMessageId: string | null | undefined, callerId: string | null,
+) {
+  if (!replyToMessageId || !callerId) return null;
   const session = repos.mediaSessions.getByMessage(scopeKey, replyToMessageId);
-  if (!session || session.mediaKind !== "image" || !["generateContent", "interactions"].includes(session.transport)) return;
+  if (!session || session.ownerUserId !== callerId || session.mediaKind !== "image"
+    || !["generateContent", "interactions"].includes(session.transport)) return null;
   return `[Reply to a generated image. For an edit, call media_generate_image with session_id=${session.id}.]`;
 }
 

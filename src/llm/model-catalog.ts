@@ -139,7 +139,7 @@ export function mediaKindOf(modelId: string): Exclude<ModelKind, "chat"> | null 
   const id = classificationId(modelId);
   if (/(?:^|[^a-z])(?:realtime|live)(?:[^a-z]|$)/.test(id)) return "realtime";
   if (/moderation/.test(id)) return "moderation";
-  if (/(?:^|[-_/:])(?:gpt-6-luna|luna|rerank(?:er)?)(?:$|[-_.:])/.test(id)) return "decision";
+  if (/(?:^|[-_/:])(?:luna|rerank(?:er)?)(?:$|[-_.:])/.test(id)) return "decision";
   if (/(?:^|[-_/:])lyria(?:$|[-_.:])/.test(id)) return "music";
   if (/(?:^|[-_/:])(?:gemini-omni|veo|sora)(?:$|[-_.:])/.test(id)) return "video";
   // Speech recognition first: a recognition model's name may say "speech" too (TeleSpeechASR, granite-speech).
@@ -272,12 +272,12 @@ export function modelCapabilities(
   const kind = row?.kind ?? mediaKindOf(modelId) ?? "chat";
   const exact = catalogRow(modelId);
   const family = exact ?? (kind === "chat" ? familyRow(modelId) : undefined);
+  const id = classificationId(modelId);
   const vision = row?.supportsVision ?? listedVision ?? (
     kind === "chat" ? has(family, "v") ?? nameSaysVision(visionHint(provider), modelId)
-    : kind === "decision" ? /(?:^|[-_/:])gpt-6-luna(?:$|[-_.:])/.test(classificationId(modelId))
-    : (kind === "image" || kind === "video") && /nano-?banana|gemini-omni|gpt-image/.test(classificationId(modelId))
+    : kind === "decision" ? /(?:^|[-_/:])gpt-[5-9](?:\.\d+)?-luna(?:$|[-_.:])/.test(id)
+    : (kind === "image" || kind === "video") && /nano-?banana|gemini-omni|gpt-image|gemini-\d+(?:\.\d+)?-[a-z0-9.-]*-image/.test(id)
   );
-  const id = classificationId(modelId);
   const nativeAv = kind === "chat" && (
     (provider.protocol === "gemini" && /(?:^|\/)gemini-(?:(?:1\.5|[23](?:\.\d+)?)-(?:flash|pro)|4-(?:carbon|hydrogen|neon))(?:-|$)/.test(id))
     || (provider.protocol === "openai-responses" && /(?:^|\/)gpt-6\.3-astra(?:-|$)/.test(id))
