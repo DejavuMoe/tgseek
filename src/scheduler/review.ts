@@ -1,6 +1,6 @@
 import type { AuthService, OwnerDirectory } from "../auth";
 import type { Repos } from "../db/repo";
-import type { JobRequirement, JobState, ScheduledJob } from "../db/repo/jobs";
+import { MAX_JOB_REQUIREMENTS, type JobRequirement, type JobState, type ScheduledJob } from "../db/repo/jobs";
 import type { TaskRunStatus } from "../db/repo/task-states";
 import type { Logger } from "../logger";
 import { ADMIN_ACTOR, type Capability, instanceIdOfScope, makeScope, scopeFromKey } from "../scope";
@@ -75,6 +75,7 @@ export type RepairUpdate = (id: string, patch: Partial<JobShape> & { state?: Job
 
 /** What `state.lastRepair` keeps, so that a repair can be undone while nothing else changed the job. */
 export interface StoredRepair {
+  fingerprint: string;
   at: number;
   before: JobShape;
   after: JobShape;
@@ -111,7 +112,7 @@ function shapeOf(job: Pick<ScheduledJob, "scopeKey" | "deliveryScopeKey" | "allo
 
 /** The mark of a one-time job's run (`runStartedAt`), alone: what a moved job keeps of its state. */
 function runMark(state: JobState): JobState {
-  return state.runStartedAt !== undefined ? { runStartedAt: state.runStartedAt } : {};
+  return state.runStartedAt !== undefined ? { runStartedAt: state.runStartedAt, runStartedFor: state.runStartedFor } : {};
 }
 
 export function shapeFingerprint(shape: JobShape): string {
@@ -256,16 +257,14 @@ export class JobReviewer {
   private async propose(job: ScheduledJob, ctx: ToolContext, availability: ToolAvailability, needed: JobRequirement[], owner: boolean): Promise<RepairProposal | null> {
     if (!needed.length) return null;
     const before = shapeOf(job);
-    const withRequires = (requires: JobRequirement[]) => {
-      const merged = [...job.requires];
-      for (const req of requires) if (!merged.some((r) => sameReq(r, req))) merged.push(req);
-      return merged;
-    };
+    const requires = [...job.requires];
+    for (const req of needed) if (!requires.some((r) => sameReq(r, req))) requires.push(req);
+    if (requires.length > MAX_JOB_REQUIREMENTS) return null;
     // The creator may use them here: only the job's list and requirements change.
     const here = new Set(this.freezable(ctx));
     if (needed.every((req) => here.has(req.tool))) {
       const added = [...new Set(needed.map((r) => r.tool))].filter((name) => !job.allowedTools.includes(name));
-      const after: JobShape = { ...before, allowedTools: [...job.allowedTools, ...added], requires: withRequires(needed) };
+      const after: JobShape = { ...before, allowedTools: [...job.allowedTools, ...added], requires };
       if (sameShape(before, after)) return null;
       return { reason: "add_tools", before, after, addedTools: added, removedTools: [], fingerprint: proposalFingerprint(before, after, job.instructionPrompt) };
     }
@@ -289,7 +288,7 @@ export class JobReviewer {
       scopeKey: dm,
       deliveryScopeKey: job.deliveryScopeKey ?? job.scopeKey,
       allowedTools: [...kept, ...added],
-      requires: withRequires(needed),
+      requires,
     };
     return {
       reason: "move_execution", before, after, addedTools: added, removedTools: job.allowedTools.filter((name) => !kept.includes(name)),
@@ -312,7 +311,7 @@ export class JobReviewer {
     const current = this.deps.repos.jobs.get(jobId);
     if (!current) throw new JobRepairError("not_found");
     if (!sameShape(shapeOf(current), proposal.before) || current.instructionPrompt !== job.instructionPrompt) throw new JobRepairError("stale");
-    const stored: StoredRepair = { at: this.now(), before: proposal.before, after: shapeOf(proposal.after) };
+    const stored: StoredRepair = { fingerprint: proposal.fingerprint, at: this.now(), before: proposal.before, after: shapeOf(proposal.after) };
     // A job that moves starts over in its new conversation, as any move does: it keeps the record of this repair and
     // the mark of a run an unclean stop cut, so that switching it on closes that run instead of repeating it (§3).
     const kept = proposal.after.scopeKey === current.scopeKey ? current.state : runMark(current.state);
@@ -327,7 +326,10 @@ export class JobReviewer {
     if (!job) throw new JobRepairError("not_found");
     const stored = job.state.lastRepair as StoredRepair | undefined;
     if (!stored?.before || !stored.after) throw new JobRepairError("no_repair");
-    if (!sameShape(shapeOf(job), stored.after)) throw new JobRepairError("changed");
+    if (!sameShape(shapeOf(job), stored.after) ||
+        stored.fingerprint !== proposalFingerprint(stored.before, stored.after, job.instructionPrompt)) {
+      throw new JobRepairError("changed");
+    }
     const { lastRepair: _gone, ...rest } = job.state;
     const updated = await update(job.id, { ...stored.before, state: stored.before.scopeKey === job.scopeKey ? rest : runMark(rest) });
     if (!updated) throw new JobRepairError("not_found");

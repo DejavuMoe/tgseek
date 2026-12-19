@@ -185,9 +185,9 @@ export class MessagesRepo {
         `INSERT INTO messages (scope_key, message_id, thread_id, sender_id, sender_name, reply_to_id, kind, content, attachments_json, sent_at, created_at)
          VALUES ($scope_key, $message_id, $thread_id, $sender_id, $sender_name, $reply_to_id, $kind, $content, $attachments_json, $created_at,
            MAX($created_at, COALESCE((
-             SELECT MAX(w.created_at) + 1 FROM chat_summaries s
-             JOIN messages w ON w.scope_key = s.scope_key AND w.message_id = s.last_msg_id
-             WHERE s.scope_key = $scope_key AND s.thread_id IN ('', $thread_id)
+             SELECT MAX(COALESCE(w.created_at, s.updated_at)) + 1 FROM chat_summaries s
+             LEFT JOIN messages w ON w.scope_key = s.scope_key AND w.message_id = s.last_msg_id
+             WHERE s.scope_key = $scope_key AND s.last_msg_id <> '' AND s.thread_id IN ('', $thread_id)
            ), 0)))
          ON CONFLICT(scope_key, message_id) DO UPDATE SET content = excluded.content, attachments_json = excluded.attachments_json`,
       )

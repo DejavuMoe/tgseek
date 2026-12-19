@@ -271,15 +271,12 @@ export class KbRepo {
     if (readable.scopeKey === KB_GLOBAL_SCOPE || readable.globalPaths === "all") {
       return readable.scopeKey === KB_GLOBAL_SCOPE ? "c.scope_key = $kb_scope" : `c.scope_key IN ($kb_scope, '${KB_GLOBAL_SCOPE}')`;
     }
-    const bound = readable.globalPaths.slice(0, 200).map((path, i) => {
-      if (path.endsWith("/")) {
-        params[`kb_b${i}`] = `${escapeLike(path)}%`;
-        return `d.path LIKE $kb_b${i} ESCAPE '\\'`;
-      }
-      params[`kb_b${i}`] = path;
-      return `d.path = $kb_b${i}`;
-    });
-    return bound.length > 0 ? `(c.scope_key = $kb_scope OR (c.scope_key = '${KB_GLOBAL_SCOPE}' AND (${bound.join(" OR ")})))` : "c.scope_key = $kb_scope";
+    if (!readable.globalPaths.length) return "c.scope_key = $kb_scope";
+    params.kb_paths = JSON.stringify(readable.globalPaths);
+    return `(c.scope_key = $kb_scope OR (c.scope_key = '${KB_GLOBAL_SCOPE}' AND EXISTS (
+      SELECT 1 FROM json_each($kb_paths) AS binding
+      WHERE d.path = binding.value OR (substr(binding.value, -1) = '/' AND instr(d.path, binding.value) = 1)
+    )))`;
   }
 
   /** Whether `readable` covers one global path (a binding names it or a folder above it). */

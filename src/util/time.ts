@@ -61,7 +61,7 @@ export function localDate(ms: number, timeZone: string): string {
 
 export const HHMM_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 
-function toMinutes(hhmm: string): number {
+export function toMinutes(hhmm: string): number {
   const [h, m] = hhmm.split(":").map(Number);
   return (h ?? 0) * 60 + (m ?? 0);
 }

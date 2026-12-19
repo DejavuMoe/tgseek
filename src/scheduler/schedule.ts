@@ -1,6 +1,6 @@
 import { Cron } from "croner";
 import { errorParam, LocalizedError, msg } from "../i18n";
-import { HHMM_RE, inQuietHours, localDate, localParts } from "../util/time";
+import { HHMM_RE, inQuietHours, localDate, localParts, toMinutes } from "../util/time";
 
 /** A schedule a person wrote that cannot be used; worded for whoever reads it. */
 export class ScheduleError extends LocalizedError {
@@ -52,8 +52,23 @@ export function inDailyWindow(ms: number, start: string, end: string, timeZone: 
   return inQuietHours({ enabled: true, start, end }, ms, timeZone);
 }
 
-/** The next moment after `ms` at which the local clock reads `hhmm`. */
-export function nextDailyTime(ms: number, hhmm: string, timeZone: string): number {
+/** Next local occurrence, or the first real minute inside a window when its opening is skipped. */
+export function nextDailyTime(ms: number, hhmm: string, timeZone: string, end?: string): number {
+  // A wall time may occur twice or not at all. Only scan real minutes near an offset change.
+  const minute = Math.floor(ms / 60_000) * 60_000;
+  const day = 86_400_000;
+  const offset = (at: number) => localAsUtc(at, timeZone) - at;
+  if (offset(minute - day) !== offset(minute + 2 * day)) {
+    for (let at = minute + 60_000; at <= minute + 2 * day; at += 60_000) {
+      if (end !== undefined) {
+        if (inDailyWindow(at, hhmm, end, timeZone)) return at;
+      } else {
+        const p = localParts(at, timeZone);
+        if (p.hour * 60 + p.minute === toMinutes(hhmm)) return at;
+      }
+    }
+  }
+
   // Calendar days, not 24-hour steps: a day with a clock change is shorter or longer than that.
   const [y, m, d] = localDate(ms, timeZone).split("-").map(Number) as [number, number, number];
   for (let k = 0; k < 3; k++) {
@@ -74,12 +89,12 @@ function localAsUtc(ms: number, timeZone: string): number {
 }
 
 /**
- * Parses `YYYY-MM-DD HH:MM` (local to `timeZone`) or any ISO 8601 string with
+ * Parses `YYYY-MM-DD HH:MM[:SS]` (local to `timeZone`) or any ISO 8601 string with
  * an explicit offset into epoch milliseconds.
  */
 export function parseLocalDateTime(text: string, timeZone: string): number {
   const t = text.trim();
-  const m = /^(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{2})(?::\d{2})?$/.exec(t);
+  const m = /^(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{2})(?::([0-5]\d))?$/.exec(t);
   if (!m) {
     const parsed = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(t) ? Date.parse(t) : Number.NaN;
     if (Number.isNaN(parsed)) throw new ScheduleError(msg("jobs.schedule.badDateTime", { value: text }));
@@ -96,7 +111,7 @@ export function parseLocalDateTime(text: string, timeZone: string): number {
   let guess = asUtc - (localAsUtc(asUtc, timeZone) - asUtc);
   guess = asUtc - (localAsUtc(guess, timeZone) - guess);
   if (localAsUtc(guess, timeZone) !== asUtc) throw new ScheduleError(msg("jobs.schedule.skippedByDst", { value: text, timeZone }));
-  return guess;
+  return guess + Number(m[6] ?? 0) * 1000;
 }
 
 /**
