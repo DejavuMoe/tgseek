@@ -13,6 +13,9 @@ export interface QuietHours {
   end: string;
 }
 
+export const SPAM_REVIEW_MODES = ["off", "log", "delete", "ban"] as const;
+export type SpamReviewMode = (typeof SPAM_REVIEW_MODES)[number];
+
 export const KB_ANSWER_MODES = ["assist", "strict"] as const;
 export type KbAnswerMode = (typeof KB_ANSWER_MODES)[number];
 
@@ -72,6 +75,8 @@ export interface ChatConfig {
   verifyTimeoutSec: number;
   /** Inspect a newcomer's avatar and bio for spam before the join quiz (default false). */
   profileCheckEnabled: boolean;
+  spamReview: SpamReviewMode;
+  spamReviewRevision: number;
   wakeKeywords: string[];
   randomReplyProb: number;
   randomCooldownSec: number;
@@ -133,6 +138,7 @@ export interface ChatConfigPatch {
   verifyEnabled?: boolean;
   verifyTimeoutSec?: number;
   profileCheckEnabled?: boolean;
+  spamReview?: SpamReviewMode;
   wakeKeywords?: string[];
   randomReplyProb?: number;
   randomCooldownSec?: number;
@@ -191,6 +197,8 @@ interface VerifyConfig {
   timeoutSec: number;
   /** Absent in rows written before v0.4.3; read as false. */
   profileCheck?: boolean;
+  spamReview?: SpamReviewMode;
+  spamReviewRevision?: number;
 }
 
 interface WakeConfig {
@@ -235,6 +243,8 @@ function toChatConfig(row: ChatConfigRow): ChatConfig {
     verifyEnabled: typeof verify.enabled === "boolean" ? verify.enabled : DEFAULT_VERIFY.enabled,
     verifyTimeoutSec: typeof verify.timeoutSec === "number" ? verify.timeoutSec : DEFAULT_VERIFY.timeoutSec,
     profileCheckEnabled: verify.profileCheck === true,
+    spamReviewRevision: typeof verify.spamReviewRevision === "number" ? verify.spamReviewRevision : 0,
+    spamReview: scopeType === "chat" ? SPAM_REVIEW_MODES.find((m) => m === verify.spamReview) ?? "off" : "off",
     wakeKeywords: Array.isArray(wake.keywords) ? wake.keywords.filter((k): k is string => typeof k === "string") : [],
     randomReplyProb: typeof wake.randomReplyProb === "number" ? wake.randomReplyProb : DEFAULT_WAKE.randomReplyProb,
     randomCooldownSec: typeof wake.randomCooldownSec === "number" ? wake.randomCooldownSec : DEFAULT_WAKE.randomCooldownSec,
@@ -521,6 +531,23 @@ export class SettingsRepo {
     const current = this.getChat(scopeKey);
     if (!current) return null;
     const next = { ...current, ...patch };
+    // Snapshot retained posts on activation, before retention can expire them. Already counted IDs take priority.
+    if (current.chatType === "group" && current.spamReview === "off" && next.spamReview !== "off") {
+      this.db.query(`
+        WITH posts AS (
+          SELECT sender_id, message_id, 0 AS priority, 0 AS created_at FROM spam_review_messages WHERE scope_key = ?1
+          UNION ALL
+          SELECT m.sender_id, m.message_id, 1, m.created_at FROM messages m
+          WHERE m.scope_key = ?1 AND m.sender_id IS NOT NULL AND NOT EXISTS (
+            SELECT 1 FROM spam_review_messages s WHERE s.scope_key = ?1 AND s.sender_id = m.sender_id AND s.message_id = m.message_id
+          )
+        ), ranked AS (
+          SELECT *, ROW_NUMBER() OVER (PARTITION BY sender_id ORDER BY priority, created_at, message_id) AS position FROM posts
+        )
+        INSERT OR IGNORE INTO spam_review_messages (scope_key, sender_id, message_id)
+        SELECT ?1, sender_id, message_id FROM ranked WHERE position <= 3
+      `).run(scopeKey);
+    }
     if (next.engagement !== current.engagement) {
       this.engagementChanges.delete(scopeKey);
       this.engagementChanges.set(scopeKey, ++this.engagementCounter);
@@ -547,6 +574,8 @@ export class SettingsRepo {
           enabled: next.verifyEnabled,
           timeoutSec: next.verifyTimeoutSec,
           profileCheck: next.profileCheckEnabled,
+          spamReview: next.spamReview,
+          spamReviewRevision: current.spamReviewRevision + Number(current.spamReview !== next.spamReview),
         } satisfies VerifyConfig),
         wake: JSON.stringify({
           keywords: next.wakeKeywords,

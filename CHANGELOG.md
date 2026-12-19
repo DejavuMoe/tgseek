@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Optional per-group spam review of the first three posts per member. Includes a log-only mode and separate delete and permanent ban options. Schema `v15` keeps the message IDs across restarts and deletions.
+
 ## [v0.6.21] - 2026-12-19
 
 Four audited batches (W2-1 to W2-4), each with an independent review and regression tests, together with `@tgseek/sdk` and `create-tgseek-plugin` `2.6.0` and updated official channel plugins.

@@ -22,7 +22,7 @@ import { mayHavePosted } from "../scheduler/completion";
 import { MEMORY_CATEGORIES } from "../db/repo/memories";
 import { maskedModel, maskedUrl, ProviderUrlKeyError, MAX_EXTRA_API_KEYS, MAX_SLOT_FALLBACKS, MODEL_SLOTS, MULTIMODAL_SLOTS, PROTOCOLS, REASONING_EFFORTS, TEXT_MODEL_SLOTS, MODEL_KINDS, type ModelKind, type ModelMeta, type ModelSlotName, type Provider } from "../db/repo/providers";
 import { chatBudget, CONTEXT_BUDGET_PRESETS, DEFAULT_CONTEXT_BUDGET } from "../agent/context";
-import { ENGAGEMENT_MODES, FOLLOWUP_WINDOW_MAX_SEC, FOLLOWUP_WINDOW_MIN_SEC, SELF_DELETE_LIMIT_MIN, BUSY_MODES, SELF_MUTE_LIMIT_SEC, STREAMING_MODES, VOICE_REPLY_MODES, type ChatConfig } from "../db/repo/settings";
+import { SPAM_REVIEW_MODES, ENGAGEMENT_MODES, FOLLOWUP_WINDOW_MAX_SEC, FOLLOWUP_WINDOW_MIN_SEC, SELF_DELETE_LIMIT_MIN, BUSY_MODES, SELF_MUTE_LIMIT_SEC, STREAMING_MODES, VOICE_REPLY_MODES, type ChatConfig } from "../db/repo/settings";
 import type { BudgetService } from "../llm/budget";
 import { catalogStatus, kindMismatch, mediaKindOf, modelCapabilities, refreshModelCatalog, resetCatalogOverlay, slotKind } from "../llm/model-catalog";
 import type { ActionTokenStore } from "../format/action-tokens";
@@ -628,8 +628,8 @@ export function maskProxyPassword(url: string | null): string | null {
   return url === null ? null : url.replace(/^([a-z][a-z0-9+.-]*:\/\/[^:@/]*):[^@/]*@/i, "$1:***@");
 }
 
-function verificationView(scopeKey: string, chat: Pick<ChatConfig, "verifyEnabled" | "verifyTimeoutSec" | "profileCheckEnabled">) {
-  return { scopeKey, verifyEnabled: chat.verifyEnabled, verifyTimeoutSec: chat.verifyTimeoutSec, profileCheckEnabled: chat.profileCheckEnabled };
+function verificationView(scopeKey: string, chat: Pick<ChatConfig, "verifyEnabled" | "verifyTimeoutSec" | "profileCheckEnabled" | "spamReview">) {
+  return { scopeKey, verifyEnabled: chat.verifyEnabled, verifyTimeoutSec: chat.verifyTimeoutSec, profileCheckEnabled: chat.profileCheckEnabled, spamReview: chat.spamReview };
 }
 
 function settingsView(values: RuntimeSettingsValues): RuntimeSettingsValues {
@@ -1042,8 +1042,8 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       case "presets": return json({ presets: Object.values(PROVIDER_PRESETS), opencodeGoBaseUrls: OPENCODE_GO_BASE_URLS });
       case "health-hints": return json(collectHealthHints(healthDeps(deps)));
       case "chats": return json({
-        chats: repos.settings.listChats().map(({ scopeKey, instanceId, platform, chatId, chatType, title, username, isMember, lastMessageAt, verifyEnabled, verifyTimeoutSec, profileCheckEnabled }) => ({
-          scopeKey, instanceId, platform, chatId, chatType, title, username, isMember, lastMessageAt, verifyEnabled, verifyTimeoutSec, profileCheckEnabled,
+        chats: repos.settings.listChats().map(({ scopeKey, instanceId, platform, chatId, chatType, title, username, isMember, lastMessageAt, verifyEnabled, verifyTimeoutSec, profileCheckEnabled, spamReview }) => ({
+          scopeKey, instanceId, platform, chatId, chatType, title, username, isMember, lastMessageAt, verifyEnabled, verifyTimeoutSec, profileCheckEnabled, spamReview,
         })),
         acl: repos.acl.list(),
       });
@@ -1476,9 +1476,12 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         enabled: z.boolean().optional(),
         timeoutSec: z.number().int().min(10).max(3600).optional(),
         profileCheckEnabled: z.boolean().optional(),
+        spamReview: z.enum(SPAM_REVIEW_MODES).optional(),
       }),
     );
+    if (input.spamReview !== undefined && parseScopeKey(chatKey)?.type !== "chat") throw new ApiError(400, msg("api.rules.groupOnly"));
     const patch = {
+      ...(input.spamReview === undefined ? {} : { spamReview: input.spamReview }),
       ...(input.enabled === undefined ? {} : { verifyEnabled: input.enabled }),
       ...(input.timeoutSec === undefined ? {} : { verifyTimeoutSec: input.timeoutSec }),
       ...(input.profileCheckEnabled === undefined ? {} : { profileCheckEnabled: input.profileCheckEnabled }),
