@@ -12,6 +12,7 @@ import { KbRepo } from "./kb";
 import { LearningEventsRepo } from "./learning-events";
 import { LessonsRepo } from "./lessons";
 import { McpServersRepo } from "./mcp-servers";
+import { MediaSessionsRepo } from "./media-sessions";
 import { MemoriesRepo } from "./memories";
 import { MessagesRepo } from "./messages";
 import { ModerationRepo } from "./moderation";
@@ -47,6 +48,7 @@ export interface Repos {
   settings: SettingsRepo;
   /** `providers`, `provider_models` and `model_slots`. */
   providers: ProvidersRepo;
+  mediaSessions: MediaSessionsRepo;
   /** `acl_rules` and `known_users`. */
   acl: AclRepo;
   messages: MessagesRepo;
@@ -110,6 +112,7 @@ export function createRepos(db: Db): Repos {
     usage: new UsageRepo(db),
     settings: new SettingsRepo(db),
     providers: new ProvidersRepo(db),
+    mediaSessions: new MediaSessionsRepo(db),
     acl: new AclRepo(db),
     messages: new MessagesRepo(db),
     sessionEvents: new SessionEventsRepo(db),

@@ -21,7 +21,7 @@ const TABLES = [
   "acl_rules", "action_tokens", "admin_auth", "admin_sessions", "agent_traces", "channel_instances", "chat_configs", "chat_summaries",
   "consolidation_runs", "durable_tasks", "episode_cursors", "episode_embeddings", "episodes", "goal_runs", "goals", "installed_plugins", "kb_bindings", "kb_chunks", "kb_documents", "kb_embeddings",
   "kb_source_docs", "kb_sources",
-  "known_users", "kv_settings", "learning_events", "lesson_embeddings", "lessons", "mcp_servers", "memories", "memory_embeddings", "messages", "model_slots", "moderation_actions",
+  "known_users", "kv_settings", "learning_events", "lesson_embeddings", "lessons", "mcp_servers", "media_sessions", "memories", "memory_embeddings", "messages", "model_slots", "moderation_actions",
   "owner_identities", "pairing_codes", "pending_verifications", "plugin_kv", "plugin_scopes", "provider_models", "providers", "reminders", "sandbox_runs", "scheduled_deletions", "scheduled_jobs",
   "secrets", "session_events", "skill_drafts", "skill_revisions", "skills", "spam_review_messages", "task_runs", "task_states", "tool_audits", "turn_outcomes", "turn_replies", "usage_events",
 ];
@@ -32,15 +32,15 @@ const isFts = (name: string) => /_fts($|_)/.test(name);
 const columnsOf = (db: ReturnType<typeof openDatabase>, table: string) =>
   db.query<{ name: string }, []>(`PRAGMA table_info(${table})`).all().map((c) => c.name);
 
-describe("schema v15", () => {
+describe("schema v16", () => {
   test("fresh migrations create every table from an empty file", () => {
     const db = openDatabase(":memory:");
     using _db = db;
-    expect(LATEST_SCHEMA_VERSION).toBe(15);
-    expect(MIGRATIONS.map(({ version }) => version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+    expect(LATEST_SCHEMA_VERSION).toBe(16);
+    expect(MIGRATIONS.map(({ version }) => version)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
     expect(currentSchemaVersion(db)).toBe(0);
-    expect(migrate(db)).toEqual({ from: 0, to: 15 });
-    expect(currentSchemaVersion(db)).toBe(15);
+    expect(migrate(db)).toEqual({ from: 0, to: LATEST_SCHEMA_VERSION });
+    expect(currentSchemaVersion(db)).toBe(16);
     const names = (type: string) => db
       .query<{ name: string }, [string]>("SELECT name FROM sqlite_master WHERE type = ? AND name NOT LIKE 'sqlite_%' ORDER BY name")
       .all(type).map((row) => row.name);
@@ -50,7 +50,7 @@ describe("schema v15", () => {
     // Nothing of the Telegram-only v0.3.x schema is created.
     for (const legacy of ["stickers", "sticker_packs", "tg_users", "heartbeat", "schema_migrations"]) expect(tables).not.toContain(legacy);
     // Running it again changes nothing.
-    expect(migrate(db)).toEqual({ from: 15, to: 15 });
+    expect(migrate(db)).toEqual({ from: LATEST_SCHEMA_VERSION, to: LATEST_SCHEMA_VERSION });
     expect(names("table").filter((name) => !isFts(name))).toEqual(TABLES);
   });
 
@@ -66,7 +66,7 @@ describe("schema v15", () => {
       .get(GROUP_SCOPE, OWNER_ID)!.id;
     // Emulate an old database whose memories predate its populated FTS index.
     db.run("INSERT INTO memories_fts(memories_fts) VALUES ('delete-all')");
-    expect(migrate(db)).toEqual({ from: 1, to: 15 });
+    expect(migrate(db)).toEqual({ from: 1, to: LATEST_SCHEMA_VERSION });
     const { memories } = createRepos(db);
     const note = memories.get(GROUP_SCOPE, id)!;
     expect(note).toMatchObject({ fact: "部署指南", source: "tool", confidence: 1, supersededAt: null, visibility: "scope" });
@@ -79,7 +79,7 @@ describe("schema v15", () => {
     db.run("PRAGMA user_version = 5");
     db.run("INSERT INTO providers (id, protocol, base_url, api_key, updated_at) VALUES ('p', 'openai', 'https://example.com', 'k', 1)");
     db.run("INSERT INTO provider_models (provider_id, model_id, updated_at) VALUES ('p', 'm', 1)");
-    expect(migrate(db)).toEqual({ from: 5, to: 15 });
+    expect(migrate(db)).toEqual({ from: 5, to: LATEST_SCHEMA_VERSION });
     const columns = (table: string) => columnsOf(db, table);
     expect(columns("provider_models")).toEqual(expect.arrayContaining(["context_window", "max_output_tokens", "token_ratio"]));
     expect(columns("chat_configs")).toContain("agent_config_json");
@@ -87,7 +87,7 @@ describe("schema v15", () => {
     expect(db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM provider_models WHERE context_window IS NULL").get()?.n).toBe(1);
     // A crash between the statements and the version bump must not break the next start.
     db.run("PRAGMA user_version = 5");
-    expect(migrate(db)).toEqual({ from: 5, to: 15 });
+    expect(migrate(db)).toEqual({ from: 5, to: LATEST_SCHEMA_VERSION });
   });
 
   test("v6 upgrades through v7 on a populated database: rows kept, new columns defaulted, provenance backfilled, history indexed", () => {
@@ -114,7 +114,7 @@ describe("schema v15", () => {
       VALUES ('${groupScope("-100456")}', '1', '9', 'Eve', 'text', 'deployment elsewhere', 3000)`);
     db.run("INSERT INTO usage_events (created_at, slot, provider_id, model_id, input_tokens, output_tokens) VALUES (5000, 'chat', 'p', 'm', 10, 2)");
 
-    expect(migrate(db)).toEqual({ from: 6, to: 15 });
+    expect(migrate(db)).toEqual({ from: 6, to: LATEST_SCHEMA_VERSION });
     const columns = (table: string) => columnsOf(db, table);
     expect(columns("usage_events")).toEqual(expect.arrayContaining(["scope_key", "purpose"]));
     expect(columns("memories")).toEqual(expect.arrayContaining([
@@ -163,7 +163,7 @@ describe("schema v15", () => {
       })();
     }
     db.run("PRAGMA user_version = 6");
-    expect(migrate(db)).toEqual({ from: 6, to: 15 });
+    expect(migrate(db)).toEqual({ from: 6, to: LATEST_SCHEMA_VERSION });
     expect(repos.memories.get(GROUP_SCOPE, auto)).toMatchObject({ source: "auto", confidence: 0.95 });
     expect(db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM memories").get()?.n).toBe(3);
     expect(fts("deployment")).toEqual([`${GROUP_SCOPE}/1`, `${groupScope("-100456")}/1`]);
@@ -188,7 +188,7 @@ describe("schema v15", () => {
       `INSERT INTO skills (id, name, description, content_md, scopes_json, enabled, updated_at)
        VALUES ('deploy', 'deploy', 'how to deploy', '---\nname: deploy\ndescription: how to deploy\n---\n# Deploy', '["global"]', 1, 1000)`,
     );
-    expect(migrate(db)).toEqual({ from: 7, to: 15 });
+    expect(migrate(db)).toEqual({ from: 7, to: LATEST_SCHEMA_VERSION });
     expect(columnsOf(db, "agent_traces")).toEqual(expect.arrayContaining(["turn_id", "caller_id", "origin"]));
     expect(columnsOf(db, "skills")).toEqual(expect.arrayContaining(["use_count", "last_used_at", "recent_uses", "recent_fails", "tracked_since"]));
     const repos = createRepos(db);
@@ -231,7 +231,7 @@ describe("schema v15", () => {
       `INSERT INTO installed_plugins (id, version, kind, risk, sha256, manifest_json, permissions_json, enabled, installed_at, updated_at)
        VALUES ('feed-watch', '1.0.0', 'extension', 'standard', '${"a".repeat(64)}', '{}', '{}', 1, 1000, 1000)`,
     );
-    expect(migrate(db)).toEqual({ from: 8, to: 15 });
+    expect(migrate(db)).toEqual({ from: 8, to: LATEST_SCHEMA_VERSION });
     expect(columnsOf(db, "installed_plugins")).toContain("llm_daily_tokens");
     const repos = createRepos(db);
     // No budget was ever set: the plugin runs on the default one.
@@ -280,7 +280,7 @@ describe("schema v15", () => {
        VALUES (5000, 'chat', 'main', 'm-1', 100, 20, 10, '${GROUP_SCOPE}', 'chat')`,
     );
     db.run(`INSERT INTO acl_rules (scope_key, subject_type, subject_id, capabilities_json, granted_by, created_at) VALUES ('${GROUP_SCOPE}', 'role', 'everyone', '["chat"]', 'admin', 1000)`);
-    expect(migrate(db)).toEqual({ from: 9, to: 15 });
+    expect(migrate(db)).toEqual({ from: 9, to: LATEST_SCHEMA_VERSION });
 
     const repos = createRepos(db);
     expect(repos.providers.get("main")).toMatchObject({ apiKey: "sk-old-key-123456", apiKeys: [] });
@@ -331,7 +331,7 @@ describe("schema v15", () => {
       `INSERT INTO lessons (kind, scope_key, text, origin, created_at, updated_at)
        VALUES ('answer', '${GROUP_SCOPE}', 'Answer briefly.', 'member', 1, 1)`,
     );
-    expect(migrate(db)).toEqual({ from: 10, to: 15 });
+    expect(migrate(db)).toEqual({ from: 10, to: LATEST_SCHEMA_VERSION });
 
     expect(columnsOf(db, "skills")).toContain("files_json");
     expect(columnsOf(db, "skill_revisions")).toContain("files_json");
@@ -373,7 +373,7 @@ describe("schema v15", () => {
       `INSERT INTO goals (id, scope_key, owner_id, title, objective, created_at, updated_at)
        VALUES ('g-1', '${GROUP_SCOPE}', '42', 'Watch', 'Watch the feed', 1, 1)`,
     );
-    expect(migrate(db)).toEqual({ from: 11, to: 15 });
+    expect(migrate(db)).toEqual({ from: 11, to: LATEST_SCHEMA_VERSION });
     expect(columnsOf(db, "sandbox_runs")).toContain("changes_json");
     expect(columnsOf(db, "goals")).toContain("settings_json");
     expect(db.query<{ changes_json: string }, []>("SELECT changes_json FROM sandbox_runs").get()).toEqual({ changes_json: "{}" });
@@ -405,7 +405,7 @@ describe("schema v15", () => {
     db.run("INSERT INTO providers (id, protocol, base_url, api_key, updated_at) VALUES ('p', 'openai', 'https://x.example/v1', '', 1)");
     db.run("INSERT INTO provider_models (provider_id, model_id, updated_at) VALUES ('p', 'tts-1', 1)");
     db.run("INSERT INTO chat_configs (scope_key, channel_instance_id, platform, chat_id, chat_type, session_uuid, updated_at) VALUES ('tg:chat:-1', 'tg', 'telegram', '-1', 'group', 'u', 1)");
-    expect(migrate(db)).toEqual({ from: 12, to: 15 });
+    expect(migrate(db)).toEqual({ from: 12, to: LATEST_SCHEMA_VERSION });
     // DU-92: a group that had no rules has none switched on, and nothing was recorded or scheduled yet.
     expect(db.query<{ rules_json: string }, []>("SELECT rules_json FROM chat_configs").get()).toEqual({ rules_json: "{}" });
     expect(db.query<{ n: number }, []>("SELECT (SELECT COUNT(*) FROM moderation_actions) + (SELECT COUNT(*) FROM scheduled_deletions) AS n").get()?.n).toBe(0);
@@ -443,7 +443,7 @@ describe("schema v15", () => {
     db.run(`INSERT INTO scheduled_jobs (id, title, scope_key, channel_instance_id, job_kind, cron_expr, instruction_prompt, allowed_tools_json, params_json, state_json, created_by, created_at, enabled)
       VALUES ('j1', 'brief', 'tg:channel:-100', 'tg', 'agent', '20 7 * * *', 'post the brief', '["channel_publish","web_fetch_clean"]', '{}', '{}', '42', 1, 1)`);
     db.run("INSERT INTO task_runs (id, job_id, started_at, finished_at, status, summary, coverage_gaps_json) VALUES ('r1', 'j1', 1, 2, 'success', '', '[]')");
-    expect(migrate(db)).toEqual({ from: 13, to: 15 });
+    expect(migrate(db)).toEqual({ from: 13, to: LATEST_SCHEMA_VERSION });
     // DU-108: an existing job runs and posts where it did; nothing is widened, moved or declared for it.
     const job = db.query<Record<string, unknown>, []>("SELECT scope_key, delivery_scope_key, failure_scope_key, requires_json, allowed_tools_json FROM scheduled_jobs").get();
     expect(job).toEqual({
@@ -474,7 +474,7 @@ describe("schema v15", () => {
     db.run("PRAGMA user_version = 14");
     db.run(`INSERT INTO chat_configs (scope_key, channel_instance_id, platform, chat_id, chat_type, session_uuid, verify_config_json, updated_at)
       VALUES ('tg:chat:-1', 'tg', 'telegram', '-1', 'group', 'u', '{"enabled":true,"profileCheck":true}', 1)`);
-    expect(migrate(db)).toEqual({ from: 14, to: 15 });
+    expect(migrate(db)).toEqual({ from: 14, to: LATEST_SCHEMA_VERSION });
     const repos = createRepos(db);
     const key = "tg:chat:-1";
     expect(repos.settings.getChat(key)).toMatchObject({ spamReview: "off", profileCheckEnabled: true, verifyEnabled: true });
@@ -486,12 +486,38 @@ describe("schema v15", () => {
     expect(db.query("SELECT * FROM spam_review_messages").all()).toHaveLength(0);
   });
 
-  test("a v16 database is refused by this binary and left untouched", () => {
+  test("v15 providers and models survive v16 and replay of the additive step", () => {
+    using db = openDatabase(":memory:");
+    for (const m of MIGRATIONS.slice(0, 15)) {
+      db.run(m.sql);
+      m.apply?.(db);
+    }
+    db.run("PRAGMA user_version = 15");
+    db.run("INSERT INTO providers (id, protocol, base_url, api_key, updated_at) VALUES ('p', 'openai', 'https://example.org', 'k', 42)");
+    db.run(`INSERT INTO provider_models (provider_id, model_id, kind, supports_vision, updated_at)
+      VALUES ('p', 'm', 'chat', 1, 43), ('p', 'n', 'image', 0, 44)`);
+    const rows = (table: string) => db.query<Record<string, unknown>, []>(`SELECT * FROM ${table} ORDER BY rowid`).all();
+    const providers = rows("providers");
+    const models = rows("provider_models");
+    expect(migrate(db)).toEqual({ from: 15, to: LATEST_SCHEMA_VERSION });
+    expect(rows("providers")).toEqual(providers.map((row) => ({ ...row, endpoint_caps_json: "{}" })));
+    expect(rows("provider_models")).toEqual(models.map((row) => ({
+      ...row, capabilities_json: "{}", last_probed_at: null, last_probe_ok: null,
+    })));
+    const repos = createRepos(db);
+    repos.providers.updateEndpointCaps("p", { files: true });
+    repos.providers.recordModelProbe("p", "n", false, 45);
+    MIGRATIONS[15]!.apply!(db);
+    expect(repos.providers.get("p")?.endpointCaps).toEqual({ files: true });
+    expect(repos.providers.getModel("p", "n")).toMatchObject({ lastProbedAt: 45, lastProbeOk: false, capabilities: {} });
+  });
+
+  test("a future database is refused by this binary and left untouched", () => {
     using db = openDatabase(":memory:");
     migrate(db);
-    db.run("PRAGMA user_version = 16");
+    db.run(`PRAGMA user_version = ${LATEST_SCHEMA_VERSION + 1}`);
     expect(() => migrate(db)).toThrow("newer than this binary supports");
-    expect(currentSchemaVersion(db)).toBe(16);
+    expect(currentSchemaVersion(db)).toBe(LATEST_SCHEMA_VERSION + 1);
   });
 
   test("an external correction is included when the next local write refreshes a balance", () => {
@@ -553,7 +579,7 @@ describe("schema v15", () => {
     dirs.push(join(dataDir, "..", ".."));
     const config = { dataDir, dbPath: join(dataDir, DB_FILE_NAME) };
     const first = openStorage(config);
-    expect(first.schema).toEqual({ from: 0, to: 15 });
+    expect(first.schema).toEqual({ from: 0, to: LATEST_SCHEMA_VERSION });
     expect(existsSync(join(dataDir, "tgseek.sqlite"))).toBe(true);
     expect(existsSync(join(dataDir, "bot.sqlite"))).toBe(false);
     expect(first.db.query<{ journal_mode: string }, []>("PRAGMA journal_mode").get()?.journal_mode).toBe("wal");
@@ -564,7 +590,7 @@ describe("schema v15", () => {
     closeDatabase(first.db);
 
     const second = openStorage(config);
-    expect(second.schema).toEqual({ from: 15, to: 15 });
+    expect(second.schema).toEqual({ from: LATEST_SCHEMA_VERSION, to: LATEST_SCHEMA_VERSION });
     expect(second.repos.settings.get("marker")).toBe("kept");
     expect(second.repos.moderation.claimSpamReview(GROUP_SCOPE, "7", "4")).toBe(false);
     expect(second.repos.settings.get("guard_session_uuid")).toBe(session);

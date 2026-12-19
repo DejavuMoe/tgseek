@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { Db } from "../client";
 
 export const PROTOCOLS = ["openai", "anthropic", "gemini", "openai-responses"] as const;
@@ -39,6 +40,42 @@ export interface ModelRef {
   modelId: string;
 }
 
+const endpointFlag = z.boolean().nullable().optional();
+const endpointSchema = z.object({
+  chatCompletions: endpointFlag, responses: endpointFlag, decisions: endpointFlag,
+  interactions: endpointFlag, files: endpointFlag, audioSpeech: endpointFlag,
+  audioTranscriptions: endpointFlag, images: endpointFlag, embeddings: endpointFlag, models: endpointFlag,
+});
+export type ProviderEndpointCaps = z.infer<typeof endpointSchema>;
+
+const modelFlag = z.boolean().optional();
+const extendedSchema = z.object({
+  audioIn: modelFlag, videoIn: modelFlag, interactions: modelFlag,
+  thoughtSignature: modelFlag, videoRead: modelFlag, multiTurnImage: modelFlag,
+  resolutions: z.array(z.string().trim().min(1).max(64)).max(64).optional(),
+});
+export type ModelExtendedCaps = z.infer<typeof extendedSchema>;
+
+/** A malformed field must not discard the other flags or replace a saved override. */
+function sanitizeCaps<T extends z.ZodObject>(schema: T, value: unknown): z.infer<T> {
+  const clean: Record<string, unknown> = {};
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    for (const [key, field] of Object.entries(schema.shape)) {
+      const result = field.safeParse((value as Record<string, unknown>)[key]);
+      if (result.success && result.data !== undefined) clean[key] = result.data;
+    }
+  }
+  return clean as z.infer<T>;
+}
+
+function parseCaps(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return {};
+  }
+}
+
 export interface Provider {
   id: string;
   protocol: Protocol;
@@ -47,6 +84,8 @@ export interface Provider {
   /** Further keys of the same account or pool, used in turn when one is refused (schema v10). */
   apiKeys: string[];
   extraHeaders: Record<string, string>;
+  /** Always present on stored rows, optional for adapters building a transient provider. */
+  endpointCaps?: ProviderEndpointCaps;
   enabled: boolean;
   updatedAt: number;
 }
@@ -68,8 +107,9 @@ export function maskedModel<T extends { baseUrl: string | null }>(provider: Prov
   return { ...model, baseUrl: model.baseUrl ? maskedUrl(provider, model.baseUrl) : model.baseUrl };
 }
 
-/** A provider as callers write it: `apiKeys` left out keeps the stored ones. */
+/** A provider as callers write it: omitted keys and endpoint overrides keep their stored values. */
 export type ProviderInput = Omit<Provider, "updatedAt" | "apiKeys"> & { apiKeys?: string[] };
+type StoredProvider = Provider & { endpointCaps: ProviderEndpointCaps };
 
 export interface ModelSlot {
   slot: ModelSlotName;
@@ -119,6 +159,9 @@ export const EMPTY_MODEL_META: ModelMeta = {
 
 /** Optional per-model entry saved under a provider (for multi-model gateways & vision overrides). */
 export interface ProviderModel extends ModelMeta {
+  capabilities: ModelExtendedCaps;
+  lastProbedAt: number | null;
+  lastProbeOk: boolean | null;
   providerId: string;
   modelId: string;
   displayName: string;
@@ -137,7 +180,9 @@ export interface ProviderModel extends ModelMeta {
 }
 
 /** A model row as callers write it: the limits, capabilities and prices are optional and kept when left out. */
-export type ProviderModelInput = Omit<ProviderModel, "updatedAt" | "contextWindow" | "maxOutputTokens" | "tokenRatio" | "metaSource" | keyof ModelMeta> & {
+export type ProviderModelInput = Omit<ProviderModel, "updatedAt" | "contextWindow" | "maxOutputTokens" | "tokenRatio" |
+  "metaSource" | "capabilities" | "lastProbedAt" | "lastProbeOk" | keyof ModelMeta> & {
+  capabilities?: ModelExtendedCaps;
   contextWindow?: number | null;
   maxOutputTokens?: number | null;
   metaSource?: MetaSource;
@@ -150,6 +195,7 @@ interface ProviderRow {
   api_key: string;
   api_keys_json: string;
   extra_headers_json: string;
+  endpoint_caps_json: string;
   enabled: number;
   updated_at: number;
 }
@@ -167,6 +213,9 @@ interface SlotRow {
 }
 
 interface ProviderModelRow {
+  capabilities_json: string;
+  last_probed_at: number | null;
+  last_probe_ok: number | null;
   provider_id: string;
   model_id: string;
   display_name: string;
@@ -224,7 +273,7 @@ function parseRefs(raw: string): ModelRef[] {
   }
 }
 
-function toProvider(row: ProviderRow): Provider {
+function toProvider(row: ProviderRow): StoredProvider {
   let headers: Record<string, string> = {};
   try {
     const parsed: unknown = JSON.parse(row.extra_headers_json);
@@ -245,6 +294,7 @@ function toProvider(row: ProviderRow): Provider {
     apiKey: row.api_key,
     apiKeys: parseKeys(row.api_keys_json).filter((key) => key !== row.api_key),
     extraHeaders: headers,
+    endpointCaps: sanitizeCaps(endpointSchema, parseCaps(row.endpoint_caps_json)),
     enabled: row.enabled === 1,
     updatedAt: row.updated_at,
   };
@@ -266,6 +316,9 @@ function toSlot(row: SlotRow): ModelSlot {
 
 function toProviderModel(row: ProviderModelRow): ProviderModel {
   return {
+    capabilities: sanitizeCaps(extendedSchema, parseCaps(row.capabilities_json)),
+    lastProbedAt: row.last_probed_at,
+    lastProbeOk: flag(row.last_probe_ok),
     providerId: row.provider_id,
     modelId: row.model_id,
     displayName: row.display_name,
@@ -299,18 +352,18 @@ export class ProvidersRepo {
     return this.db.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM providers").get()?.n ?? 0;
   }
 
-  get(id: string): Provider | null {
+  get(id: string): StoredProvider | null {
     const row = this.db
       .query<ProviderRow, { id: string }>("SELECT * FROM providers WHERE id = $id")
       .get({ id });
     return row ? toProvider(row) : null;
   }
 
-  list(): Provider[] {
+  list(): StoredProvider[] {
     return this.db.query<ProviderRow, []>("SELECT * FROM providers ORDER BY id").all().map(toProvider);
   }
 
-  upsert(p: ProviderInput): Provider {
+  upsert(p: ProviderInput): StoredProvider {
     const existing = this.get(p.id);
     const keys = (p.apiKeys ?? existing?.apiKeys ?? []).filter((key) => key && key !== p.apiKey);
     const apiKeys = [...new Set(keys)].slice(0, MAX_EXTRA_API_KEYS);
@@ -328,14 +381,15 @@ export class ProvidersRepo {
     }
     this.db
       .query(
-        `INSERT INTO providers (id, protocol, base_url, api_key, api_keys_json, extra_headers_json, enabled, updated_at)
-         VALUES ($id, $protocol, $base_url, $api_key, $api_keys_json, $extra_headers_json, $enabled, $now)
+        `INSERT INTO providers (id, protocol, base_url, api_key, api_keys_json, extra_headers_json, endpoint_caps_json, enabled, updated_at)
+         VALUES ($id, $protocol, $base_url, $api_key, $api_keys_json, $extra_headers_json, $endpoint_caps_json, $enabled, $now)
          ON CONFLICT(id) DO UPDATE SET
            protocol = excluded.protocol,
            base_url = excluded.base_url,
            api_key = excluded.api_key,
            api_keys_json = excluded.api_keys_json,
            extra_headers_json = excluded.extra_headers_json,
+           endpoint_caps_json = excluded.endpoint_caps_json,
            enabled = excluded.enabled,
            updated_at = excluded.updated_at`,
       )
@@ -346,12 +400,26 @@ export class ProvidersRepo {
         api_key: p.apiKey,
         api_keys_json: JSON.stringify(apiKeys),
         extra_headers_json: JSON.stringify(p.extraHeaders),
+        endpoint_caps_json: JSON.stringify({ ...existing?.endpointCaps, ...sanitizeCaps(endpointSchema, p.endpointCaps) }),
         enabled: p.enabled ? 1 : 0,
         now: Date.now(),
       });
     const saved = this.get(p.id);
     if (!saved) throw new Error(`provider ${p.id} was not saved`);
     return saved;
+  }
+
+  updateEndpointCaps(providerId: string, patch: ProviderEndpointCaps): boolean {
+    const current = this.get(providerId);
+    if (!current) return false;
+    const caps = { ...current.endpointCaps, ...sanitizeCaps(endpointSchema, patch) };
+    return this.db.query("UPDATE providers SET endpoint_caps_json = ?, updated_at = ? WHERE id = ?")
+      .run(JSON.stringify(caps), Date.now(), providerId).changes > 0;
+  }
+
+  recordModelProbe(providerId: string, modelId: string, ok: boolean, at = Date.now()): boolean {
+    return this.db.query("UPDATE provider_models SET last_probed_at = ?, last_probe_ok = ? WHERE provider_id = ? AND model_id = ?")
+      .run(at, flagValue(ok), providerId, modelId).changes > 0;
   }
 
   getSlot(slot: ModelSlotName): ModelSlot | null {
@@ -445,10 +513,10 @@ export class ProvidersRepo {
         `INSERT INTO provider_models
            (provider_id, model_id, display_name, protocol, base_url, supports_vision, enabled, context_window, max_output_tokens,
             supports_tools, supports_streaming, supports_documents, supports_reasoning, supports_json_schema, native_search,
-            price_in, price_out, price_cached, kind, price_per_mchars, meta_source, updated_at)
+            price_in, price_out, price_cached, kind, price_per_mchars, meta_source, capabilities_json, updated_at)
          VALUES ($provider_id, $model_id, $display_name, $protocol, $base_url, $supports_vision, $enabled, $context_window, $max_output_tokens,
             $supports_tools, $supports_streaming, $supports_documents, $supports_reasoning, $supports_json_schema, $native_search,
-            $price_in, $price_out, $price_cached, $kind, $price_per_mchars, $meta_source, $now)
+            $price_in, $price_out, $price_cached, $kind, $price_per_mchars, $meta_source, $capabilities_json, $now)
          ON CONFLICT(provider_id, model_id) DO UPDATE SET
            display_name = excluded.display_name,
            protocol = excluded.protocol,
@@ -469,6 +537,7 @@ export class ProvidersRepo {
            kind = excluded.kind,
            price_per_mchars = excluded.price_per_mchars,
            meta_source = excluded.meta_source,
+           capabilities_json = excluded.capabilities_json,
            updated_at = excluded.updated_at`,
       )
       .run({
@@ -484,6 +553,7 @@ export class ProvidersRepo {
         kind: modelKind(kept("kind")),
         price_per_mchars: price(kept("pricePerMChars")),
         meta_source: m.metaSource ?? current?.metaSource ?? "manual",
+        capabilities_json: JSON.stringify({ ...current?.capabilities, ...sanitizeCaps(extendedSchema, m.capabilities) }),
         provider_id: m.providerId,
         model_id: m.modelId,
         display_name: m.displayName,
