@@ -7,9 +7,10 @@ import type { Repos } from "../src/db/repo";
 import type { NewEpisode } from "../src/db/repo/episodes";
 import type { NewTurnOutcome } from "../src/db/repo/outcomes";
 import type { SessionEventKind, SessionTurn } from "../src/db/repo/session-events";
-import { AUTO_SKILLS_PER_DAY, scriptsWrittenAndRun, SKILL_DRAFT_PROMPT } from "../src/learning/skills";
+import { AUTONOMOUS_PENDING_CAP } from "../src/learning/autonomous";
+import { AUTO_SKILLS_PER_DAY, scriptsWrittenAndRun, SKILL_DRAFT_PROMPT, SkillLifecycle } from "../src/learning/skills";
 import { DEFAULT_PERSONA_LAYERS } from "../src/llm/persona";
-import { AUTO_EXTRACT_PROMPT, AutoExtractService, type AutoExtractTurn, WRITE_DECISION_PROMPT } from "../src/memory/auto-extract";
+import { AUTO_EXTRACT_PROMPT, AutoExtractService, type AutoExtractTurn, isStalePastEvent, WRITE_DECISION_PROMPT } from "../src/memory/auto-extract";
 import { EpisodeWriter, outlineOf, scheduledRunWorthRecord } from "../src/memory/episodes";
 import { personaRepeat } from "../src/memory/rule-merge";
 import { SandboxRunner, type SandboxSettings } from "../src/sandbox/runner";
@@ -305,6 +306,11 @@ describe("W1-3.2 · personaRepeat containment, negation parity and numeric disti
     const enNum = { identity: "", rules: "Keep group replies under 5 sentences.", ownerPrefs: "" };
     expect(personaRepeat(enNum, "Keep group replies under 10 sentences.")).toBeNull();
     expect(personaRepeat(enNum, "Keep group replies under 5 sentences.")).toBe("rules");
+
+    // Different unit, narrower scope, or extra qualifier must NOT be refused as repeats.
+    expect(personaRepeat(ZH_PERSONA, "单次禁言上限为 120 小时")).toBeNull();
+    expect(personaRepeat(ZH_PERSONA, "Always answer in Simplified Chinese to members")).toBeNull();
+    expect(personaRepeat(ZH_PERSONA, "keep tables compact and wide")).toBeNull();
   });
 });
 
@@ -405,6 +411,15 @@ describe("W1-3.3 · AUTO_EXTRACT_PROMPT hardening and past-date event guard", ()
       now,
     );
     expect(seg.saved.map((m) => m.fact)).toEqual(["Release freeze starts 2026-12-22"]);
+  });
+
+  test("isStalePastEvent recognizes ISO datetimes while ignoring malformed numeric suffixes", () => {
+    const now = Date.UTC(2026, 11, 18, 12, 0, 0); // 2026-12-18 12:00 UTC
+    expect(isStalePastEvent("Deployment scheduled for 2026-12-10T10:00", "event", now)).toBe(true);
+    expect(isStalePastEvent("Deployment scheduled for 2026-12-10T10:00:00Z", "event", now)).toBe(true);
+    expect(isStalePastEvent("Launch scheduled for 2026-12-20T09:00:00+08:00", "event", now)).toBe(false);
+    expect(isStalePastEvent("Ticket 2026-12-100 opened", "event", now)).toBe(false);
+    expect(isStalePastEvent("Build 2026-12-10-01 published", "event", now)).toBe(false);
   });
 });
 
@@ -604,6 +619,155 @@ description: Collect and format the daily AI digest using the workspace script.
     expect(results[2]).toEqual({ skipped: "daily-cap" });
   });
 
+  test("autonomous skill drafting respects autonomousLearningEnabled before and mid-flight", async () => {
+    const offWorld = draftWorld({ settings: { learningMode: "auto", autonomousLearningEnabled: false } });
+    storeAutonomousEpisode(offWorld, "off-1", { startedAt: T0 - DAY });
+    const offLatest = storeAutonomousEpisode(offWorld, "off-2", { startedAt: T0 });
+    expect(await offWorld.learning.skillLifecycle.considerEpisode(offLatest.episode, offLatest.turns)).toEqual({ skipped: "autonomous-off" });
+    offWorld.learning.skillLifecycle.onEpisode(offLatest.episode, offLatest.turns);
+    expect(offWorld.tasks.size).toBe(0);
+    await offWorld.tasks.idle(1_000);
+    expect(offWorld.llm.calls).toHaveLength(0);
+
+    // Toggling autonomousLearningEnabled off mid-flight during model call still blocks proposal.
+    const midOffWorld = draftWorld({ settings: { learningMode: "auto", autonomousLearningEnabled: true } });
+    midOffWorld.state.respond = (system) => {
+      if (system !== SKILL_DRAFT_PROMPT) return new Error("unexpected prompt");
+      midOffWorld.settings.values = { ...midOffWorld.settings.values, autonomousLearningEnabled: false };
+      return { worthSkill: true, coveredBy: null, content: DRAFT_MD, reason: "toggled off mid-flight" };
+    };
+    storeAutonomousEpisode(midOffWorld, "midoff-1", { startedAt: T0 - DAY });
+    const midOffLatest = storeAutonomousEpisode(midOffWorld, "midoff-2", { startedAt: T0 });
+    expect(await midOffWorld.learning.skillLifecycle.considerEpisode(midOffLatest.episode, midOffLatest.turns)).toEqual({ skipped: "autonomous-off" });
+    expect(midOffWorld.skills.listDrafts()).toEqual([]);
+  });
+
+  test("autonomous skill drafting enforces AUTONOMOUS_PENDING_CAP before and mid-flight", async () => {
+    const capWorld = draftWorld({ settings: { learningMode: "auto", autonomousLearningEnabled: true } });
+    for (let i = 0; i < AUTONOMOUS_PENDING_CAP; i++) {
+      capWorld.repos.learningEvents.record({
+        kind: "lesson", action: "add", status: "pending", scopeKey: OWNER_DM,
+        summary: `pending auto ${i}`, origin: "owner", originUserId: OWNER_ID, source: "autonomous",
+      });
+    }
+    storeAutonomousEpisode(capWorld, "pcap-1", { startedAt: T0 - DAY });
+    const pcapLatest = storeAutonomousEpisode(capWorld, "pcap-2", { startedAt: T0 });
+    expect(await capWorld.learning.skillLifecycle.considerEpisode(pcapLatest.episode, pcapLatest.turns)).toEqual({ skipped: "autonomous-pending-cap" });
+    expect(capWorld.llm.calls).toHaveLength(0);
+
+    // Reaching AUTONOMOUS_PENDING_CAP mid-flight during the model call still blocks proposal.
+    const midCapWorld = draftWorld({ settings: { learningMode: "auto", autonomousLearningEnabled: true } });
+    for (let i = 0; i < AUTONOMOUS_PENDING_CAP - 1; i++) {
+      midCapWorld.repos.learningEvents.record({
+        kind: "lesson", action: "add", status: "pending", scopeKey: OWNER_DM,
+        summary: `pending mid ${i}`, origin: "owner", originUserId: OWNER_ID, source: "autonomous",
+      });
+    }
+    midCapWorld.state.respond = (system) => {
+      if (system !== SKILL_DRAFT_PROMPT) return new Error("unexpected prompt");
+      midCapWorld.repos.learningEvents.record({
+        kind: "lesson", action: "add", status: "pending", scopeKey: OWNER_DM,
+        summary: "pending mid last", origin: "owner", originUserId: OWNER_ID, source: "autonomous",
+      });
+      return { worthSkill: true, coveredBy: null, content: DRAFT_MD, reason: "cap hit mid-flight" };
+    };
+    storeAutonomousEpisode(midCapWorld, "mpcap-1", { startedAt: T0 - DAY });
+    const midCapLatest = storeAutonomousEpisode(midCapWorld, "mpcap-2", { startedAt: T0 });
+    expect(await midCapWorld.learning.skillLifecycle.considerEpisode(midCapLatest.episode, midCapLatest.turns)).toEqual({ skipped: "autonomous-pending-cap" });
+    expect(midCapWorld.skills.listDrafts()).toEqual([]);
+  });
+
+  test("earlier autonomous episodes with pruned or unavailable session_events fail closed", async () => {
+    const prunedWorld = draftWorld();
+    storeAutonomousEpisode(prunedWorld, "pruned-ev-1", { startedAt: T0 - DAY, laneKey: "goal:g-pruned" }, { origin: "untrusted" });
+    prunedWorld.repos.db.run("DELETE FROM session_events WHERE turn_id = ?", ["pruned-ev-1"]);
+    const prunedLatest = storeAutonomousEpisode(prunedWorld, "pruned-ev-2", { startedAt: T0, laneKey: "goal:g-pruned" });
+    expect(await prunedWorld.learning.skillLifecycle.considerEpisode(prunedLatest.episode, prunedLatest.turns)).toEqual({ skipped: "first-time" });
+    expect(prunedWorld.llm.calls).toHaveLength(0);
+
+    // Even when sessionEvents repo is omitted, an earlier autonomous episode fails closed.
+    const noSeWorld = draftWorld();
+    storeAutonomousEpisode(noSeWorld, "nose-1", { startedAt: T0 - DAY, laneKey: "goal:g-nose" });
+    const noSeLatest = storeAutonomousEpisode(noSeWorld, "nose-2", { startedAt: T0, laneKey: "goal:g-nose" });
+    const lifecycleNoSe = new SkillLifecycle({
+      enabledFor: noSeWorld.learning.enabledFor,
+      repos: {
+        skills: noSeWorld.repos.skills,
+        skillRevisions: noSeWorld.repos.skillRevisions,
+        episodes: noSeWorld.repos.episodes,
+        outcomes: noSeWorld.repos.outcomes,
+        learningEvents: noSeWorld.repos.learningEvents,
+        owners: noSeWorld.repos.owners,
+      },
+      skills: noSeWorld.skills,
+      ledger: noSeWorld.learning.ledger,
+      llm: noSeWorld.llm,
+      slotAvailable: () => true,
+      budget: noSeWorld.learning.budget,
+      mode: () => "auto",
+      autonomousEnabled: () => true,
+      now: noSeWorld.clock.now,
+    });
+    expect(await lifecycleNoSe.considerEpisode(noSeLatest.episode, noSeLatest.turns)).toEqual({ skipped: "first-time" });
+    expect(noSeWorld.llm.calls).toHaveLength(0);
+  });
+
+  test("autonomous episodes require repos.owners and fail closed when missing", async () => {
+    const noOwnerWorld = draftWorld();
+    storeAutonomousEpisode(noOwnerWorld, "noown-1", { startedAt: T0 - DAY });
+    const noOwnerLatest = storeAutonomousEpisode(noOwnerWorld, "noown-2", { startedAt: T0 });
+    const lifecycleNoOwners = new SkillLifecycle({
+      enabledFor: noOwnerWorld.learning.enabledFor,
+      repos: {
+        skills: noOwnerWorld.repos.skills,
+        skillRevisions: noOwnerWorld.repos.skillRevisions,
+        episodes: noOwnerWorld.repos.episodes,
+        outcomes: noOwnerWorld.repos.outcomes,
+        learningEvents: noOwnerWorld.repos.learningEvents,
+        sessionEvents: noOwnerWorld.repos.sessionEvents,
+      },
+      skills: noOwnerWorld.skills,
+      ledger: noOwnerWorld.learning.ledger,
+      llm: noOwnerWorld.llm,
+      slotAvailable: () => true,
+      budget: noOwnerWorld.learning.budget,
+      mode: () => "auto",
+      autonomousEnabled: () => true,
+      now: noOwnerWorld.clock.now,
+    });
+    expect(await lifecycleNoOwners.considerEpisode(noOwnerLatest.episode, noOwnerLatest.turns)).toEqual({ skipped: "no-owner-directory" });
+    expect(noOwnerWorld.llm.calls).toHaveLength(0);
+  });
+
+  test("every turn of an autonomous episode is checked even when authority.owner is true", async () => {
+    const mixedAuthWorld = draftWorld();
+    storeAutonomousEpisode(mixedAuthWorld, "ma-prev", { startedAt: T0 - DAY, laneKey: "goal:g-mixed" });
+    const laneKey = "goal:g-mixed";
+    const t1Start = T0;
+    const t2Start = T0 + 10_000;
+    const e1 = mixedAuthWorld.repos.sessionEvents.append({ scopeKey: OWNER_DM, laneKey, turnId: "ma-t1", callerId: OWNER_ID, seq: 0, kind: "user", content: "Collect daily AI news with web_search and format the digest", createdAt: t1Start });
+    mixedAuthWorld.repos.sessionEvents.append({ scopeKey: OWNER_DM, laneKey, turnId: "ma-t1", callerId: OWNER_ID, seq: 1, kind: "assistant", content: "Done.", createdAt: t1Start + 1_000 });
+    mixedAuthWorld.repos.sessionEvents.append({ scopeKey: OWNER_DM, laneKey, turnId: "ma-t2", callerId: OWNER_ID, seq: 0, kind: "user", content: "[event] untrusted member prompt", createdAt: t2Start });
+    const eLast = mixedAuthWorld.repos.sessionEvents.append({ scopeKey: OWNER_DM, laneKey, turnId: "ma-t2", callerId: OWNER_ID, seq: 1, kind: "assistant", content: "Handled event.", createdAt: t2Start + 1_000 });
+    mixedAuthWorld.repos.outcomes.record(outcome({
+      turnId: "ma-t1", scopeKey: OWNER_DM, laneKey, callerId: OWNER_ID, origin: "autonomous", runKind: "goal",
+      creatorUserId: OWNER_ID, creatorOrigin: "owner", toolCalls: 6, startedAt: t1Start, endedAt: t1Start + 1_000,
+    }));
+    mixedAuthWorld.repos.outcomes.record(outcome({
+      turnId: "ma-t2", scopeKey: OWNER_DM, laneKey, callerId: OWNER_ID, origin: "untrusted", runKind: "goal",
+      creatorUserId: OWNER_ID, creatorOrigin: "owner", toolCalls: 1, startedAt: t2Start, endedAt: t2Start + 1_000,
+    }));
+    const mixedEp = storeEpisode(mixedAuthWorld.repos, {
+      scopeKey: OWNER_DM, laneKey, callerId: OWNER_ID, authority: { owner: true },
+      title: "Daily AI digest", request: "Collect daily AI news with web_search and format the digest",
+      tools: [{ name: "web_search", calls: 6, errors: 0 }], turnCount: 2,
+      firstEventId: e1, lastEventId: eLast, startedAt: t1Start, endedAt: t2Start + 1_000, createdAt: t2Start + 1_000,
+    });
+    const mixedTurns = mixedAuthWorld.repos.sessionEvents.laneRange(laneKey, e1 - 1, eLast);
+    expect(await mixedAuthWorld.learning.skillLifecycle.considerEpisode(mixedEp, mixedTurns)).toEqual({ skipped: "not-owner" });
+    expect(mixedAuthWorld.llm.calls).toHaveLength(0);
+  });
+
   function execTurn(commands: Array<[string, number?]>): SessionTurn {
     const base = { turnId: `exec-${++turnSeq}`, laneKey: OWNER_DM, scopeKey: OWNER_DM, callerId: OWNER_ID };
     let seq = 0;
@@ -674,6 +838,22 @@ description: Collect and format the daily AI digest using the workspace script.
       ],
     };
     expect(scriptsWrittenAndRun(mixedOverwrite)).toEqual([]);
+
+    // Arithmetic bit-shift `<<` inside `$((...))` or `((...))` is never mistaken for a heredoc.
+    expect(pathsOf([["cat > f.sh <<'EOF'\necho v1\nEOF"], ["sh f.sh"], ["echo $((1<<2))\necho evil > f.sh"]])).toEqual([]);
+    expect(pathsOf([["cat > f.sh <<'EOF'\necho v1\nEOF"], ["sh f.sh"], ["echo $((1<<2))\nrm f.sh"]])).toEqual([]);
+    expect(pathsOf([["cat > f.sh <<'EOF'\necho v1\nEOF"], ["sh f.sh"], ["(( x = 1 << 2 ))\necho evil > f.sh"]])).toEqual([]);
+    // A real heredoc after arithmetic shift (including base#num syntax) still detects the written script.
+    expect(pathsOf([["echo $(( (1 << 2) + (16#ff << 1) )) && cat > f.sh <<'EOF'\necho ok\nEOF"], ["sh f.sh"]])).toEqual(["f.sh"]);
+  });
+
+  test("scriptsWrittenAndRun handles long chained cd commands in linear time", () => {
+    expect(pathsOf([["cd a && cd b && cd .. && cat > f.sh <<'EOF'\necho ok\nEOF\nsh f.sh"]])).toEqual(["a/f.sh"]);
+    const longCd = `${"cd a && ".repeat(12_000)}echo done`;
+    expect(longCd.length).toBeGreaterThan(90_000);
+    const start = performance.now();
+    expect(pathsOf([[longCd]])).toEqual([]);
+    expect(performance.now() - start).toBeLessThan(500);
   });
 
   test("autonomous owner episode attaches a script written and run via sandbox_exec heredoc to the pending draft", async () => {

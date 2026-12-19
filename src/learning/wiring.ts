@@ -153,6 +153,7 @@ export function createLearning(deps: LearningWiringDeps): Learning {
     slotAvailable: deps.slotAvailable,
     budget,
     mode: () => values().learningMode,
+    autonomousEnabled: () => values().autonomousLearningEnabled,
     tasks: deps.tasks,
     scrub: deps.scrub,
     ...(deps.scripts ? { scripts: deps.scripts } : {}),
