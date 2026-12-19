@@ -1980,7 +1980,10 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       return json({ id: saved.id, enabled: saved.enabled, ...(saved.scheduling ? { scheduling: saved.scheduling } : {}) });
     }
     if (action === "state" && method === "GET") return json({ state: repos.taskStates.getState(id) });
-    if (action === "state" && method === "DELETE") return json({ deleted: repos.taskStates.resetState(id) });
+    if (action === "state" && method === "DELETE") {
+      if (jobs.isRunning?.(id)) throw new ApiError(409, msg("api.jobs.runBusy"), "RUN_BUSY");
+      return json({ deleted: repos.taskStates.resetState(id) });
+    }
     // Every run with what its model calls used (DU-94); calls are matched by the job's id and the run's time.
     if (action === "runs" && method === "GET") {
       const runs = repos.taskStates.listRuns(id, limit());

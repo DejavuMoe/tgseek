@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import type { OwnerDirectory } from "../auth";
 import type { ActionPort } from "../channels/action-port";
 import type { ButtonRows, MessageButton } from "../channels/types";
@@ -6,7 +7,7 @@ import type { CoverageGap, ReadOnlyHttpClient } from "../connectors";
 import type { ScheduledJob } from "../db/repo/jobs";
 import type { TaskStatesRepo } from "../db/repo/task-states";
 import type { ActionTokenStore } from "../format/action-tokens";
-import { chatLocale, defaultLocale, errorParam, msg, t, type Locale, type Param } from "../i18n";
+import { chatLocale, defaultLocale, errorParam, LocalizedError, msg, t, type Locale, type Param } from "../i18n";
 import type { LlmClient } from "../llm/types";
 import type { Logger } from "../logger";
 import type { SecretsVault } from "../secrets/vault";
@@ -22,6 +23,54 @@ import { issuesParam, paramText } from "./util";
 
 /** Reports with more table rows than this fold their detail table (§12.2.2). */
 export const PLAYBOOK_COLLAPSE_AFTER_ROWS = 20;
+
+/** Strip undefined-valued own properties on plain objects so JSON round-tripping matches Zod optional fields. */
+function stripUndefined(value: unknown, active = new Set<object>()): unknown {
+  if (value === null || typeof value !== "object") return value;
+  if (active.has(value)) return value;
+  if (Array.isArray(value)) {
+    // Keep exotic arrays untouched so dropped extra properties still fail comparison.
+    if (Object.getOwnPropertySymbols(value).length > 0) return value;
+    for (const key of Object.keys(value)) {
+      const index = Number(key);
+      if (!Number.isInteger(index) || index < 0 || String(index) !== key || index >= value.length) return value;
+    }
+    active.add(value);
+    try {
+      return value.map((item) => stripUndefined(item, active));
+    } finally {
+      active.delete(value);
+    }
+  }
+  if (Object.getPrototypeOf(value) !== Object.prototype) return value;
+  if (Object.getOwnPropertySymbols(value).length > 0 || typeof (value as { toJSON?: unknown }).toJSON === "function") return value;
+  active.add(value);
+  try {
+    const out: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value)) {
+      if (entry === undefined) continue;
+      Object.defineProperty(out, key, {
+        value: stripUndefined(entry, active),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    return out;
+  } finally {
+    active.delete(value);
+  }
+}
+
+/** Detach the snapshot from plugin objects and require a stable read on the next run. */
+function checkedState(def: AnyPlaybookDefinition, value: unknown): unknown {
+  const next = def.stateSchema.parse(value);
+  const snapshot: unknown = JSON.parse(JSON.stringify(next));
+  if (!isDeepStrictEqual(snapshot, stripUndefined(next))) throw new Error("Lossy JSON state");
+  const restored = def.stateSchema.safeParse(structuredClone(snapshot));
+  if (!restored.success || !isDeepStrictEqual(stripUndefined(restored.data), snapshot)) throw new Error("Unstable state schema");
+  return snapshot;
+}
 
 export interface PlaybookRunnerDeps {
   /** The preview runner supplies isolated delivery and history sinks. */
@@ -78,7 +127,7 @@ export class PlaybookRunner {
     const lastSuccessfulRunAt = stored?.lastSuccessfulRunAt ?? null;
     const locale = this.deps.chats ? chatLocale(this.deps.chats, job.scopeKey) : defaultLocale();
     const fail = (reason: Param, gaps: CoverageGap[] = []) =>
-      this.fail(job, title, startedAt, lastSuccessfulRunAt, reason, gaps, locale);
+      this.fail(job, title, startedAt, lastSuccessfulRunAt, reason, gaps, locale, opts.signal);
 
     // A plugin acts only where it is switched on, a scheduled report included: nothing is fetched,
     // nothing is posted and the baseline stays where it is until the plugin is on again.
@@ -101,7 +150,7 @@ export class PlaybookRunner {
     const gaps: CoverageGap[] = [];
     let prevState: unknown = null;
     if (stored && stored.playbookId === def.id && stored.schemaVersion === def.schemaVersion) {
-      const parsed = def.stateSchema.safeParse(stored.state);
+      const parsed = def.stateSchema.safeParse(structuredClone(stored.state));
       if (parsed.success) prevState = parsed.data;
       else gaps.push({ area: "state", reason: t(locale, "jobs.playbook.stateInvalid") });
     } else if (stored) {
@@ -129,11 +178,14 @@ export class PlaybookRunner {
     let rendered;
     const stateGaps = gaps.length;
     try {
+      opts.signal?.throwIfAborted();
       const { collected, coverageGaps } = await def.collect(ctx, prevState);
       gaps.push(...coverageGaps);
+      opts.signal?.throwIfAborted();
       const analysis = def.analyze ? await def.analyze(ctx, collected, prevState) : undefined;
       opts.signal?.throwIfAborted();
       rendered = await def.render(ctx, { collected, analysis, prevState, coverageGaps: [...gaps] });
+      opts.signal?.throwIfAborted();
     } catch (err) {
       if (opts.signal?.aborted && !(err instanceof PlaybookAbortError)) {
         return fail(msg("jobs.playbook.abortedWith", { error: errorParam(opts.signal.reason ?? err) }), gaps);
@@ -150,20 +202,24 @@ export class PlaybookRunner {
       return { status: "skipped", summary: rendered.summary, coverageGaps: gaps, messageIds: [] };
     }
 
-    const next = def.stateSchema.safeParse(rendered.nextState);
-    if (!next.success) {
-      log.error("playbook produced an invalid state", { jobId: job.id, playbook: def.id, issues: next.error.issues.slice(0, 4) });
+    let nextState: unknown;
+    try {
+      nextState = checkedState(def, rendered.nextState);
+    } catch {
+      log.error("playbook produced an invalid state", { jobId: job.id, playbook: def.id });
       return fail(msg("jobs.playbook.stateRejected"), gaps);
     }
-    const markdown = rendered.markdown ?? rendered.summary;
+    const markdown = rendered.markdown?.trim() ? rendered.markdown : rendered.summary.trim();
 
     let messageIds: string[];
     try {
+      if (opts.signal?.aborted) return fail(msg("jobs.playbook.aborted"), gaps);
       messageIds = await this.deps.port.sendRichMarkdown(job.scopeKey, markdown, {
         collapseAfterRows: PLAYBOOK_COLLAPSE_AFTER_ROWS,
         ...(rendered.attachmentName ? { markdownAttachment: rendered.attachmentName, attachFullMarkdown: true } : {}),
         ...this.buttons(job, def, markdown, locale, rendered.attachmentName),
       });
+      if (!this.deps.dryRun && !messageIds.length) throw new LocalizedError(msg("connectors.gap.emptyResponse"));
     } catch (err) {
       this.requireJob(job.id);
       // The report never arrived: the baseline must not move.
@@ -175,7 +231,8 @@ export class PlaybookRunner {
     }
 
     this.requireJob(job.id);
-    if (incomplete || opts.signal?.aborted) {
+    // Delivery cannot be recalled. Keep its IDs even if a reset or cancellation prevents commit.
+    if (incomplete || opts.signal?.aborted || (!this.deps.dryRun && !isDeepStrictEqual(stored, taskStates.getState(job.id)))) {
       const gap = gaps[stateGaps]?.reason;
       const reason = gap ?? paramText(defaultLocale(), msg("jobs.playbook.aborted"));
       taskStates.recordFailure({ jobId: job.id, startedAt, finishedAt: this.now(), summary: rendered.summary, coverageGaps: gaps, error: reason });
@@ -188,7 +245,7 @@ export class PlaybookRunner {
       jobId: job.id,
       playbookId: def.id,
       schemaVersion: def.schemaVersion,
-      nextState: next.data as Record<string, unknown>,
+      nextState,
       lastSuccessfulRunAt: startedAt,
       run: { startedAt, finishedAt: this.now(), status: "success", summary: rendered.summary, coverageGaps: gaps },
     });
@@ -225,7 +282,7 @@ export class PlaybookRunner {
           requiredCaps: ["task"],
           payload: { jobId: job.id },
           handler: () => {
-            jobs.runNow(job.id);
+            if (!jobs.runNow(job.id)) throw new LocalizedError(msg("api.jobs.cannotRun"));
           },
         }),
       });
@@ -246,6 +303,7 @@ export class PlaybookRunner {
     reason: Param,
     gaps: CoverageGap[],
     locale: Locale,
+    signal?: AbortSignal,
   ): Promise<PlaybookRunResult> {
     this.requireJob(job.id);
     const messageIds: string[] = [];
@@ -256,7 +314,7 @@ export class PlaybookRunner {
       t(locale, "jobs.playbook.failedBaseline", { last: escapeHtml(last) }),
     ].join("\n");
     try {
-      messageIds.push(...(await this.deps.port.sendHtml(job.scopeKey, html)));
+      if (!signal?.aborted) messageIds.push(...(await this.deps.port.sendHtml(job.scopeKey, html)));
     } catch (err) {
       this.deps.log.warn("playbook failure notice could not be sent", { jobId: job.id, err });
     }

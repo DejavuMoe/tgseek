@@ -8,7 +8,7 @@ import { ActionTokenStore } from "../src/format/action-tokens";
 import { createKernel, PluginManager } from "../src/kernel";
 import type { LlmGenerateParams } from "../src/llm/types";
 import { PlaybookRegistry, PlaybookRunner } from "../src/playbooks";
-import { GithubWatchState, GITHUB_SECURITY_WATCH_ID } from "./fixtures/plugins/github-watch/template";
+import { GithubWatchParams, GithubWatchState, GITHUB_SECURITY_WATCH_ID } from "./fixtures/plugins/github-watch/template";
 import { HttpJsonWatchState, HTTP_JSON_WATCH_ID } from "./fixtures/plugins/http-json-watch/template";
 import { watchDefinitions, watchManager } from "./watch-fixture";
 import { JobScheduler } from "../src/scheduler/jobs";
@@ -460,7 +460,7 @@ describe("github-security-watch", () => {
     expect(mock.requests).toHaveLength(26);
     expect(mock.requests.every((r) => !r.auth && (r.path.startsWith("/users/") || r.path.includes("/issues?")))).toBe(true);
     const baseline = w.repos.taskStates.getState(job.id)!;
-    expect(baseline.state.coverageScope).toMatchObject({ checkedAreas: ["repos", "stars", "issues-prs"] });
+    expect(GithubWatchState.parse(baseline.state).coverageScope).toMatchObject({ checkedAreas: ["repos", "stars", "issues-prs"] });
 
     w.vault.set({ name: "github_ro", kind: "github_pat", value: "github_pat_fixture_only", allowedConsumers: ["plugin:github-watch"] });
     for (const { name } of mock.repos) {
@@ -856,14 +856,15 @@ describe("job_manage playbook jobs", () => {
     expect(created.isError).toBe(false);
     const job = w.repos.jobs.get(created.data.job.id)!;
     expect(job).toMatchObject({ jobKind: "playbook", playbookId: GITHUB_SECURITY_WATCH_ID, title: "GitHub 每日情报与安全巡检", cronExpr: "0 9 * * *" });
-    expect(job.params).toEqual({ owner: "DejavuMoe", secretName: "github_ro", excludeRepos: ["xjetry/weir"], timeZone: "Asia/Taipei", maxAnalysisIterations: 12 });
+    expect(job.params).toEqual({ owner: "DejavuMoe", secretName: "github_ro", excludeRepos: ["xjetry/weir"] });
+    expect(GithubWatchParams.parse(job.params)).toMatchObject({ timeZone: "Asia/Taipei", maxAnalysisIterations: 12 });
     expect(created.data.job.playbookId).toBe(GITHUB_SECURITY_WATCH_ID);
     expect(created.data.job.kind).toContain("Playbook");
 
     const updated = await w.manage(owner, { action: "update", jobId: job.id, playbookParams: { excludeRepos: ["xjetry/weir", "DejavuMoe/old"], timeZone: null } });
     expect(updated.isError).toBe(false);
     expect(updated.data.changed.join()).toContain("Playbook parameters updated");
-    expect(w.repos.jobs.get(job.id)!.params).toMatchObject({ excludeRepos: ["xjetry/weir", "DejavuMoe/old"], timeZone: "Asia/Taipei" });
+    expect(GithubWatchParams.parse(w.repos.jobs.get(job.id)!.params)).toMatchObject({ excludeRepos: ["xjetry/weir", "DejavuMoe/old"], timeZone: "Asia/Taipei" });
 
     expect((await w.manage(owner, { action: "update", jobId: job.id, playbookParams: { maxAnalysisIterations: 99 } })).content).toContain("Invalid parameters");
     expect((await w.manage(owner, { action: "update", jobId: job.id, playbookId: HTTP_JSON_WATCH_ID })).content).toContain("The Playbook cannot be changed");

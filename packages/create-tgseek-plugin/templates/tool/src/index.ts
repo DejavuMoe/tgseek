@@ -42,6 +42,10 @@ export default definePlugin({
         const notes = ctx.storage.get<Note[]>(KEY) ?? [];
         notes.push({ text, by: ctx.caller.name, at: Date.now() });
         const kept = notes.slice(-api.config.maxNotes);
+        // Leave room below the host's 64 KiB limit even for multi-byte text.
+        const encoder = new TextEncoder();
+        while (kept.length && encoder.encode(JSON.stringify(kept)).length > 56_000) kept.shift();
+        if (!kept.length) throw new PluginToolError("This note is too large to store.");
         ctx.storage.set(KEY, kept);
         return { saved: true, total: kept.length };
       },
