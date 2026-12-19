@@ -1,5 +1,5 @@
 import type { Provider } from "../../db/repo/providers";
-import { LlmError, uniqueCitations, userPartsOf, type AdapterRequest, type LlmCitation, type LlmGenerateResult, type LlmMessage, type LlmToolCall, type ProtocolAdapter } from "../types";
+import { mediaNote, LlmError, uniqueCitations, userPartsOf, type AdapterRequest, type LlmCitation, type LlmGenerateResult, type LlmMessage, type LlmToolCall, type ProtocolAdapter } from "../types";
 import { baseHeaders, cleanSchema, eventJson, joinUrl, parseArgs, requestJson, requestStream, strictJsonSchema, streamError } from "./http";
 import { openAiAdapter } from "./openai";
 
@@ -101,7 +101,7 @@ export function toAnthropicPayload(messages: LlmMessage[], cacheConversation = f
         break;
       case "user": {
         const blocks = userPartsOf(m.content || "(empty message)").map((part) =>
-          part.type === "text" ? { type: "text", text: part.text } : {
+          part.type === "audio" || part.type === "video" ? mediaNote(part) : part.type === "text" ? { type: "text", text: part.text } : {
             type: part.type,
             source: { type: "base64", media_type: part.mimeType, data: part.base64 },
           });

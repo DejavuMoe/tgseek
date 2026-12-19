@@ -101,6 +101,8 @@ export function refreshModelCatalog({ fetchText, settings, now = Date.now }: {
  * request and nothing else.
  */
 export interface ModelCapabilities {
+  audioIn: boolean;
+  videoIn: boolean;
   vision: boolean;
   documents: boolean;
   tools: boolean;
@@ -275,7 +277,14 @@ export function modelCapabilities(
     : kind === "decision" ? /(?:^|[-_/:])gpt-6-luna(?:$|[-_.:])/.test(classificationId(modelId))
     : (kind === "image" || kind === "video") && /nano-?banana|gemini-omni|gpt-image/.test(classificationId(modelId))
   );
+  const id = classificationId(modelId);
+  const nativeAv = kind === "chat" && (
+    (provider.protocol === "gemini" && /(?:^|\/)gemini-(?:(?:1\.5|[23](?:\.\d+)?)-(?:flash|pro)|4-(?:carbon|hydrogen|neon))(?:-|$)/.test(id))
+    || (provider.protocol === "openai-responses" && /(?:^|\/)gpt-6\.3-astra(?:-|$)/.test(id))
+  );
   return {
+    audioIn: nativeAv,
+    videoIn: nativeAv,
     vision,
     documents: row?.supportsDocuments ?? (kind === "chat" && (has(family, "d") ?? nameSaysDocuments(modelId))),
     tools: row?.supportsTools ?? (kind === "chat" && (has(family, "t") ?? true)),

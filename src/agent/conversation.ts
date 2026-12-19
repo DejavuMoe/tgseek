@@ -17,7 +17,7 @@ import { estimatePromptTokens } from "../llm/tokens";
 import { ACTION_TRUTHFULNESS_RULE, DEFAULT_PERSONA, FORMAT_RULES, GROUNDING_RULE, LANGUAGE_RULE, SECURITY_RULES } from "../llm/prompts";
 import { WITHHELD_LABELS, type WithheldKind } from "../tools/groups";
 import { selfRequest } from "../features/self-service";
-import type { LlmClient, LlmContentPart, LlmDocumentPart, LlmImagePart, LlmMessage } from "../llm/types";
+import type { LlmAudioPart, LlmVideoPart, LlmClient, LlmContentPart, LlmDocumentPart, LlmImagePart, LlmMessage } from "../llm/types";
 import { defaultLocale, t, type Locale } from "../i18n";
 import type { Logger } from "../logger";
 import { GLOBAL_SCOPE_KEY, parseScopeKey, type Capability, type Scope } from "../scope";
@@ -225,6 +225,8 @@ export interface PromptInput {
   runtimeSnapshot?: string | null;
   /** Validated user/replied images attached to the triggering turn only (§12.2.3). */
   images?: LlmImagePart[];
+  audio?: LlmAudioPart[];
+  video?: LlmVideoPart[];
   /** PDF files of the triggering turn, for a model that reads documents. */
   documents?: LlmDocumentPart[];
   /**
@@ -463,8 +465,8 @@ export function buildChatPrompt(p: PromptInput): LlmMessage[] {
     ...p.annotations,
   ].join("\n");
   pending.push(`\n${tail}`);
-  if (p.images?.length || p.documents?.length) {
-    const parts: LlmContentPart[] = [{ type: "text", text: pending.join("\n") }, ...(p.documents ?? []), ...(p.images ?? [])];
+  if (p.images?.length || p.documents?.length || p.audio?.length || p.video?.length) {
+    const parts: LlmContentPart[] = [{ type: "text", text: pending.join("\n") }, ...(p.documents ?? []), ...(p.images ?? []), ...(p.audio ?? []), ...(p.video ?? [])];
     messages.push({ role: "user", content: parts });
     pending = [];
   } else {

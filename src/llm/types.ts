@@ -22,7 +22,22 @@ export type LlmDocumentPart = {
   /** What a model that cannot read documents is given in its place (an excerpt); never sent beside the document. */
   fallbackText?: string;
 };
-export type LlmContentPart = LlmTextPart | LlmImagePart | LlmDocumentPart;
+export type LlmAudioMime = "audio/mpeg" | "audio/wav" | "audio/ogg" | "audio/mp4" | "audio/flac" | "audio/webm";
+export type LlmVideoMime = "video/mp4" | "video/webm" | "video/quicktime" | "video/x-matroska";
+export type LlmAudioPart = {
+  type: "audio"; mimeType: LlmAudioMime; base64: string; filename?: string; durationSec?: number;
+};
+export type LlmVideoPart = {
+  type: "video"; mimeType: LlmVideoMime; base64?: string; fileId?: string; fileUri?: string;
+  filename?: string; durationSec?: number; fallbackText?: string;
+  /** Lazy, authorized sandbox preview. Only attached to the model's copy for this turn. */
+  preview?: () => Promise<(LlmImagePart | LlmAudioPart)[]>;
+};
+export type LlmContentPart = LlmTextPart | LlmImagePart | LlmDocumentPart | LlmAudioPart | LlmVideoPart;
+
+export function mediaNote(part: LlmAudioPart | LlmVideoPart): LlmTextPart {
+  return { type: "text", text: (part.type === "video" && part.fallbackText) || `[note: the attached ${part.type} cannot be read directly by this model]` };
+}
 
 /** Safe `.pdf` file name for a provider request: no separators, control characters or quotes; at most 100 characters. */
 export function documentFilename(part: Pick<LlmDocumentPart, "filename">): string {
@@ -216,12 +231,20 @@ export interface ResolvedTarget {
 
 /** What the answering model takes, as the gateway knows it (`modelCapabilities`). */
 export interface AdapterCapabilities {
+  audioIn?: boolean;
+  videoIn?: boolean;
+  vision?: boolean;
   fixedSampling: boolean;
   reasoning: boolean;
   jsonSchema: boolean;
 }
 
 export interface AdapterRequest {
+  openaiVideoReadMode?: import("../settings").RuntimeSettingsValues["openaiVideoReadMode"];
+  strictLocalOnly?: boolean;
+  filesEndpointSupported?: boolean;
+  onFilesUnsupported?: () => void;
+  warn?: (message: string) => void;
   /** Absent for a bare probe: the adapter then sends what every model takes. */
   caps?: AdapterCapabilities;
   /** Set only when the model takes a reasoning effort. */
@@ -271,6 +294,8 @@ export interface LlmClient {
   generate(params: LlmGenerateParams): Promise<LlmGenerateResult>;
   /** Whether the model that would answer on `slot` (or the conversation's own model) can be shown a photo. */
   answersWithVision?(slot: ModelSlotName, model?: ModelRef | null): boolean;
+  answersWithAudio?(slot: ModelSlotName, model?: ModelRef | null, mime?: LlmAudioMime): boolean;
+  answersWithVideo?(slot: ModelSlotName, model?: ModelRef | null): boolean;
   /** Whether that model reads a PDF handed to it as a document. */
   answersWithDocuments?(slot: ModelSlotName, model?: ModelRef | null): boolean;
 }
