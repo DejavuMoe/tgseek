@@ -1152,8 +1152,7 @@ function modelProbe(repos: WebAdminDeps["repos"], provider: Provider, modelId: s
   const target = { ...provider, ...effectiveProvider(provider, row) };
   const { kind } = listedKind(target, modelId, row);
   const mode = modelTestMode(kind, target.protocol);
-  if (mode === "none") throw new ApiError(400, msg("llm.media.noProbe", { slot: kind }));
-  return { modelId, kind, mode, target };
+  return { modelId, kind, mode, target, saved: !!row };
 }
 
 async function probeListing(llm: WebAdminDeps["llm"], provider: Provider, signal: AbortSignal, locale: Locale) {
@@ -1171,10 +1170,10 @@ interface BatchProbeResult {
   kind: ModelKind;
   ok: boolean;
   /** `live` sends a real request. `presence` only checks the listing. */
-  mode: "live" | "presence";
+  mode: "live" | "presence" | "unsupported";
   latencyMs: number;
   skippedExpensive?: true;
-  reason?: "provider_disabled" | "not_listed" | "listing_failed" | "unverified" | "no_live_probe" | "timeout";
+  reason?: "provider_disabled" | "not_listed" | "listing_failed" | "unverified" | "no_live_probe" | "unsupported_kind" | "timeout";
   detail?: string;
 }
 
@@ -2034,6 +2033,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
         catch { throw new ApiError(400, msg("api.common.badId")); }
       } else modelId = (await read(req, z.object({ modelId: name }))).modelId;
       const { kind, mode, target } = modelProbe(repos, provider, modelId);
+      if (mode === "none") throw new ApiError(400, msg("llm.media.noProbe", { slot: kind }));
       if (mode === "presence") {
         const started = performance.now();
         const signal = AbortSignal.any([req.signal, AbortSignal.timeout(PROBE_LISTING_TIMEOUT_MS)]);
@@ -2160,8 +2160,10 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
       const deadlineSignal = AbortSignal.timeout(PROBE_BATCH_DEADLINE_MS);
       // Validate the whole batch before starting any billed calls. Share a listing only for the same effective route.
       const tests = modelIds.map((modelId) => modelProbe(repos, provider, modelId));
+      if (tests.some((test) => !test.saved)) throw new ApiError(400, msg("api.providers.modelNotFound"));
       const listings = new Map<string, ReturnType<typeof probeListing>>();
       const probeOne = async ({ modelId, kind, mode, target }: typeof tests[number]): Promise<BatchProbeResult> => {
+        if (mode === "none") return { modelId, kind, ok: false, mode: "unsupported", latencyMs: 0, reason: "unsupported_kind" };
         const started = performance.now();
         const took = () => Math.round(performance.now() - started);
         /** A test of this kind is billed for media, and the operator did not ask for it. */

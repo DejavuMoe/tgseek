@@ -894,7 +894,7 @@ export class MultimodalClient {
     const state = { accepted: false, geminiMedia: true };
     const primary = pinned ?? this.require(kind);
     const needsLyria4 = music && (!!session || request.input.some((item) => item.type === "audio"));
-    const singleTurn = (target: ResolvedTarget) => needsLyria4 && /(?:^|\/)lyria-(?!4(?:$|[-:@]))/i.test(target.modelId);
+    const singleTurn = (target: ResolvedTarget) => needsLyria4 && /(?:^|\/)lyria-(?!4(?:\.\d+)?(?:$|[-:@]))/i.test(target.modelId);
     return this.withBackups(kind, primary, opts.signal, async (target) => {
       const providerId = target.provider.id;
       const modelId = target.modelId;

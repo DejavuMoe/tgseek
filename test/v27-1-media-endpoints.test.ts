@@ -5,9 +5,12 @@ import { applicableEndpointCaps, detectedEndpointCaps, effectiveEndpointCaps, no
 import { modelCapabilities, modelTestMode } from "../src/llm/model-catalog";
 import { mediaFailureClass, MultimodalClient } from "../src/llm/multimodal";
 import { LlmRegistry } from "../src/llm/registry";
+import { PlaybookRegistry } from "../src/playbooks";
+import { SecretsVault } from "../src/secrets/vault";
 import { mediaGenerateVideo } from "../src/tools/media";
 import { ToolError } from "../src/tools/types";
-import { freshRepos, silentLog } from "./helpers";
+import { handleAdminApi } from "../src/web-admin/routes";
+import { freshRepos, silentLog, TEST_KEY } from "./helpers";
 
 const native = "https://generativelanguage.googleapis.com/v1beta";
 const gateway = { id: "v27", baseUrl: native, protocol: "gemini", apiKey: "dummy", enabled: true, extraHeaders: {} } as const;
@@ -43,6 +46,11 @@ test("native music leaves MP3 to Google, decodes by content and refuses single-t
     providerId: gateway.id, modelId: "lyria-3.5", transport: "interactions", interactionId: "turn" });
   await expect(client.generateMusic("Edit", { scopeKey: session.scopeKey, callerId: "1", sessionId: session.id })).rejects.toThrow("Lyria 4");
   expect(seen).toHaveLength(1);
+  repos.providers.assignSlot({ slot: "music", providerId: gateway.id, modelId: "lyria-4.1", ...SLOT_DEFAULTS.music });
+  const newer = repos.mediaSessions.create({ scopeKey: session.scopeKey, ownerUserId: "1", messageId: "4", mediaKind: "music",
+    providerId: gateway.id, modelId: "lyria-4.1", transport: "interactions", interactionId: "turn-2" });
+  await client.generateMusic("Edit", { scopeKey: newer.scopeKey, callerId: "1", sessionId: newer.id });
+  expect(seen[1]!.body).toMatchObject({ model: "lyria-4.1", previous_interaction_id: "turn-2" });
 });
 
 test("Omni rejects square output and excessive interpolation durations and sends lowercase 4k", async () => {
@@ -206,6 +214,40 @@ test("a Files refusal at a model override never disables the provider address", 
   expect(paths.filter((url) => url.endsWith("/files"))).toEqual(["https://override.test/v1/files"]);
   expect(detectedEndpointCaps(saved)).toEqual({});
   expect(detectedEndpointCaps(llm.effectiveProvider(saved, modelId))).toEqual({ files: false });
+});
+
+test("Gemini batch probes skip unsupported saved models without charging or marking them as tested", async () => {
+  const repos = freshRepos();
+  using db = repos.db;
+  repos.providers.upsert(gateway);
+  const healthy = "gemini-4-carbon";
+  const unsupported = ["gemini-4-live", "gemini-3.8-flash-tts", "gpt-6-luna", "omni-moderation-latest"];
+  for (const modelId of [healthy, ...unsupported]) {
+    repos.providers.upsertModel({ providerId: gateway.id, modelId, displayName: "", enabled: true,
+      baseUrl: null, protocol: null, supportsVision: null });
+  }
+  const calls: string[] = [];
+  const post = (path: string, body?: object) => {
+    const url = new URL("http://localhost/api/providers/v27/models/" + path);
+    return handleAdminApi(new Request(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }), url, {
+      repos, owners: { isOwner: () => false }, playbooks: new PlaybookRegistry(), secrets: new SecretsVault(repos.secrets, { key: TEST_KEY }),
+      jobs: { nextRun: () => null, setEnabled: async () => null, runNow: () => true },
+      llm: { clearCooldown: () => 0, cooldowns: () => [], probe: async (providerId, modelId) => {
+        calls.push(modelId);
+        return { providerId, modelId, ok: true, steps: [] };
+      } },
+    });
+  };
+  for (const id of unsupported) expect((await post(id + "/test")).status).toBe(400);
+  const response = await post("probe-batch", { modelIds: [...unsupported, healthy], includeExpensive: true });
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ results: [
+    ...unsupported.map((modelId) => ({ modelId, ok: false, mode: "unsupported", latencyMs: 0, reason: "unsupported_kind" })),
+    { modelId: healthy, ok: true, mode: "live" },
+  ] });
+  expect(calls).toEqual([healthy]);
+  for (const id of unsupported) expect(repos.providers.getModel(gateway.id, id)?.lastProbedAt).toBeNull();
+  expect(repos.usage.countPurpose("probe", 0).calls).toBe(0);
 });
 
 test("model inputs and testability follow the effective protocol", () => {

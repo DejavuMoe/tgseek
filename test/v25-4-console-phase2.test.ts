@@ -310,7 +310,11 @@ describe("console Phase 2: a model's last test and its multimodal abilities", ()
     ]));
     expect((await call(path + "/speech/test", "POST")).status).toBe(400);
     expect((await call("providers/p/test", "POST", { modelId: "speech" })).status).toBe(400);
-    expect((await call(path + "/probe-batch", "POST", { modelIds: ["speech"], includeExpensive: true })).status).toBe(400);
+    const batch = await call(path + "/probe-batch", "POST", { modelIds: ["speech"], includeExpensive: true });
+    expect(batch.status).toBe(200);
+    expect(await batch.json()).toEqual({ results: [
+      { modelId: "speech", kind: "tts", ok: false, mode: "unsupported", latencyMs: 0, reason: "unsupported_kind" },
+    ] });
     expect(await (await call(path + "/lyria-4/test", "POST")).json()).toMatchObject({ ok: true, mode: "presence" });
     expect(asked).toEqual(["GET /v1/models"]);
   });
