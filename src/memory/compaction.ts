@@ -300,10 +300,26 @@ export class ContextCompactor {
       } catch (err) {
         const truncated = err instanceof CompactionTruncatedError;
         const overflowed = !truncated && isContextOverflowError(err);
-        if ((!truncated && !overflowed) || segment.length <= 1 || inputTokens <= MIN_FOLD_INPUT_TOKENS) throw err;
+        if (!truncated && !overflowed) throw err;
         const actualTokens = historyTokens(segment, budget.ratio);
         const nextCap = Math.max(MIN_FOLD_INPUT_TOKENS, Math.floor(Math.min(inputTokens, actualTokens) / 2));
-        if (nextCap >= actualTokens) throw err;
+        if (segment.length <= 1 || inputTokens <= MIN_FOLD_INPUT_TOKENS || nextCap >= actualTokens) {
+          // Nothing smaller to try. Whatever the model wrote before it was cut off (a half summary) is dropped, not
+          // folded in as if it were whole: the watermark stays, and the same segment is tried again later.
+          if (truncated) {
+            this.deps.log.warn("compaction_truncated_at_floor", {
+              scopeKey,
+              threadId,
+              errorKind: err.reason,
+              partialSummaryDiscarded: err.reason === "length",
+              finishReason: err.finishReason ?? "unknown",
+              ...(err.outputTokens !== undefined ? { outputTokens: err.outputTokens } : {}),
+              segmentMessages: segment.length,
+              inputTokens,
+            });
+          }
+          throw err;
+        }
         inputCap = nextCap;
         if (truncated) {
           this.deps.log.warn("compaction output truncated; retrying with less input", {

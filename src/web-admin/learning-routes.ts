@@ -18,6 +18,8 @@ import { z } from "zod";
 import type { Repos } from "../db/repo";
 import { errorText, LocalizedError, msg, t, type Msg } from "../i18n";
 import { LEARNING_KINDS, LEARNING_STATUSES, type LearningEvent } from "../db/repo/learning-events";
+import type { LearningOrigin } from "../db/repo/outcomes";
+import { SIGNAL_TRACE_KINDS } from "../db/repo/traces";
 import { LESSON_CAPS, LESSON_KINDS, MAX_LESSON_CHARS, validReach, type Lesson } from "../db/repo/lessons";
 import { LedgerError } from "../learning/ledger";
 import type { Learning } from "../learning/wiring";
@@ -27,7 +29,7 @@ import type { RuntimeSettingsValues } from "../settings";
 import { requestLocale } from "./auth";
 
 export interface LearningApiDeps {
-  repos: Pick<Repos, "acl" | "channels" | "settings" | "usage"> & Partial<Pick<Repos, "learningEvents" | "lessons" | "outcomes" | "owners">>;
+  repos: Pick<Repos, "acl" | "channels" | "settings" | "usage"> & Partial<Pick<Repos, "learningEvents" | "lessons" | "outcomes" | "owners" | "traces" | "toolAudits">>;
   learning?: Pick<Learning, "ledger" | "lessons" | "budget">;
   settings?: () => RuntimeSettingsValues;
 }
@@ -68,6 +70,91 @@ async function body<T>(req: Request, schema: z.ZodType<T>): Promise<T> {
 function redactState(state: Record<string, unknown> | null): Record<string, unknown> | null {
   if (!state) return null;
   return Object.fromEntries(Object.entries(state).map(([key, value]) => [key, typeof value === "string" ? redact(value) : value]));
+}
+
+/** What the console shows of the records behind a ledger entry: bounded, and never what a member wrote. */
+export interface EventEvidenceView {
+  reason?: string;
+  turnId?: string;
+  turns?: string[];
+  traces?: number[];
+  episodes?: number[];
+  environment?: string;
+  origin: LearningOrigin;
+  toolNames?: string[];
+  errorClasses?: string[];
+  conflictsWith?: number[];
+  signalCount?: number;
+  confidence?: number;
+}
+
+const EVIDENCE_TURNS = 5;
+const EVIDENCE_IDS = 20;
+const EVIDENCE_TOOLS = 8;
+const EVIDENCE_CLASSES = 6;
+const EVIDENCE_CONFLICTS = 10;
+const EVIDENCE_NAME_CHARS = 64;
+const EVIDENCE_REASON_CHARS = 400;
+
+const clipText = (text: string, max: number): string => {
+  const chars = [...text.replace(/\s+/g, " ").trim()];
+  return chars.length > max ? `${chars.slice(0, max - 1).join("")}…` : chars.join("");
+};
+const ids = (value: unknown, max: number): number[] =>
+  Array.isArray(value) ? [...new Set(value.filter((v): v is number => typeof v === "number" && Number.isSafeInteger(v) && v > 0))].slice(0, max) : [];
+const names = (value: Iterable<string>, max: number): string[] => [...new Set([...value].filter(Boolean))].slice(0, max);
+
+/**
+ * The evidence of a ledger entry: what the entry itself recorded (the turns, traces and episodes behind it, why, which
+ * lessons it contradicts, the environment nightly care saw) plus what the linked records add: the names of the tools
+ * involved, how they failed (the status of a call, the kind of a signal) and how many signals there were. Only names,
+ * statuses, kinds and counts are taken from those records, never a summary or a message, and only from records of the
+ * entry's own conversation (a `global` entry may draw on the owner's turns anywhere). Strings are redacted and clipped.
+ */
+function evidenceView(event: LearningEvent, repos: LearningApiDeps["repos"]): EventEvidenceView {
+  const stored = event.evidence;
+  const inScope = (scopeKey: string) => scopeKey === event.scopeKey || event.scopeKey === GLOBAL_SCOPE_KEY;
+  const turnIds = names([stored.turnId, ...(Array.isArray(stored.turns) ? stored.turns : [])]
+    .filter((v): v is string => typeof v === "string").map((v) => clipText(v, EVIDENCE_NAME_CHARS)), EVIDENCE_TURNS);
+  const traceIds = ids(stored.traces, EVIDENCE_IDS);
+  const traces = repos.traces?.byIds(traceIds).filter((trace) => inScope(trace.scopeKey)) ?? [];
+  const audits = repos.toolAudits && turnIds.length ? [...repos.toolAudits.forTurns(turnIds).values()].filter((row) => inScope(row.scopeKey)) : [];
+  const calls = audits.flatMap((row) => row.audit?.calls ?? []);
+  const subject = event.kind === "lesson" && event.after?.kind === "tool" && typeof event.after.subject === "string" ? [event.after.subject] : [];
+  const toolNames = names(
+    [...subject, ...calls.map((call) => call.name), ...traces.flatMap((trace) => (trace.toolName ? [trace.toolName] : []))]
+      .filter((name) => name !== "<invalid>").map((name) => redact(clipText(name, EVIDENCE_NAME_CHARS))),
+    EVIDENCE_TOOLS,
+  );
+  const errorClasses = names(
+    [...calls.filter((call) => call.status !== "ok").map((call) => String(call.status)),
+      ...traces.filter((trace) => SIGNAL_TRACE_KINDS.includes(trace.kind)).map((trace) => trace.kind)],
+    EVIDENCE_CLASSES,
+  );
+  const failedCalls = calls.filter((call) => call.status !== "ok").length;
+  let signalCount = traces.length > 0 ? traces.length : failedCalls;
+  if (signalCount === 0 && turnIds[0] && repos.outcomes) {
+    const outcome = repos.outcomes.get(turnIds[0]);
+    if (outcome && inScope(outcome.scopeKey)) signalCount = outcome.toolErrors + (outcome.feedback < 0 ? 1 : 0) + (outcome.retried ? 1 : 0);
+  }
+  const conflictsWith = ids(stored.conflictsWith, EVIDENCE_CONFLICTS);
+  const confidence = typeof event.after?.confidence === "number" && Number.isFinite(event.after.confidence)
+    ? Math.round(Math.min(1, Math.max(0, event.after.confidence)) * 100) / 100 : undefined;
+  const episodes = ids(stored.episodes, EVIDENCE_IDS);
+  return {
+    ...(stored.reason ? { reason: redact(clipText(stored.reason, EVIDENCE_REASON_CHARS)) } : {}),
+    ...(turnIds[0] ? { turnId: turnIds[0] } : {}),
+    ...(turnIds.length ? { turns: turnIds } : {}),
+    ...(traceIds.length ? { traces: traceIds } : {}),
+    ...(episodes.length ? { episodes } : {}),
+    ...(typeof stored.environment === "string" && stored.environment ? { environment: clipText(stored.environment, 32) } : {}),
+    origin: event.origin,
+    ...(toolNames.length ? { toolNames } : {}),
+    ...(errorClasses.length ? { errorClasses } : {}),
+    ...(conflictsWith.length ? { conflictsWith } : {}),
+    ...(signalCount > 0 ? { signalCount: Math.min(signalCount, 999) } : {}),
+    ...(confidence !== undefined ? { confidence } : {}),
+  };
 }
 
 function lessonView(lesson: Lesson) {
@@ -144,7 +231,7 @@ async function dispatch(req: Request, url: URL, deps: LearningApiDeps): Promise<
     summary: redact(event.summary),
     before: redactState(event.before),
     after: redactState(event.after),
-    evidence: { ...event.evidence, ...(event.evidence.reason ? { reason: redact(event.evidence.reason) } : {}) },
+    evidence: evidenceView(event, repos),
     originName: nameOf(event.scopeKey, event.originUserId),
   });
 

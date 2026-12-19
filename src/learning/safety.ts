@@ -110,10 +110,27 @@ const GENERIC_NON_PACKAGE_WORDS = new Set([
   "token", "tokens", "usage", "web", "fetch", "search", "import", "export", "sync", "backup", "master",
 ]);
 
+/**
+ * tgseek's own modules. A lesson that names one of them next to "source" is about reading this service's own code, never
+ * about a third-party library, however much the name looks like a package.
+ */
+const INTERNAL_MODULE_NAMES: ReadonlySet<string> = new Set([
+  "model-catalog", "model_catalog", "gateway", "executor", "conversation", "inbound", "compaction", "consolidator",
+]);
+const INTERNAL_MODULE_ALT = [...INTERNAL_MODULE_NAMES].map((name) => name.replace(/[-_]/g, "[-_]")).join("|");
+const INTERNAL_MODULE_NAME = `(?<![A-Za-z0-9_./@-])(?:${INTERNAL_MODULE_ALT})(?:\\.(?:ts|js|mjs))?(?![A-Za-z0-9_-])`;
+
+/** Whether `raw` (a word or path as written) is one of tgseek's own module names, with or without its file extension. */
+function isInternalModuleToken(raw: string): boolean {
+  const name = raw.replace(/\.+$/, "").replace(/\.(?:ts|js|mjs)$/i, "").toLowerCase();
+  return INTERNAL_MODULE_NAMES.has(name) || INTERNAL_MODULE_NAMES.has(name.replace(/-/g, "_"));
+}
+
 /** Whether a token anchored to Chinese source-reading prose names a third-party package/library/repo rather than a local file, tool, or generic term. */
 function isExternalPackageToken(raw: string): boolean {
   const token = raw.replace(/\.+$/, "");
   if (token.length < 2) return false;
+  if (isInternalModuleToken(token)) return false;
   if (/tgseek/i.test(token)) return false;
   if (/^v\d+(?:\.\d+)*$/i.test(token)) return false;
   if (token.includes("_")) return false;
@@ -149,8 +166,24 @@ const LIB_BEFORE_SOURCE_ZH =
   /(?<![A-Za-z0-9_./@-])(@?[A-Za-z][A-Za-z0-9._-]*(?:\/[A-Za-z0-9._-]+)*)(?![A-Za-z0-9_./-])\s*(?:v?\d+(?:\.\d+)*\s*)?(?:的\s*)?(?:(?:官方)?文档(?:和|与|及)?|(?:库|包|框架|项目|仓库)\s*(?:的\s*)?)?(?:源码|源代码|代码仓库)/gu;
 const LIB_AFTER_SOURCE_ZH =
   /(?:源码|源代码|代码仓库)(?:里|中|内)?\s*(?:去|来)?\s*(?:确认|核对|查看|查找|查|找出|找|定位|了解|看|分析|读清|读)\s*(?:一下|下)?\s*(@?[A-Za-z][A-Za-z0-9._-]*(?:\/[A-Za-z0-9._-]+)*)(?![A-Za-z0-9_./-])(?=\s*(?:的|里|中|上|库|包|参数|字段|开关|配置|实现|调用|用法|行为|接口|方法|函数|选项|规则|API))/gu;
+/** Reading the source of one of the service's own modules by name ("read gateway's source", "look at model-catalog's source"). */
+const READ_OWN_MODULE_SOURCE_ZH = new RegExp(
+  `(?:读|阅读|查看|查|翻|看|搜索|检索|对照|按)[^。；\\n]{0,16}?${INTERNAL_MODULE_NAME}[^。；\\n]{0,16}?(?:源码|源代码|代码)`,
+  "iu",
+);
+/** The module first, then the verb ("inbound 的代码里查一下唤醒规则", "gateway 源码中看看重试"). */
+const MODULE_FIRST_READ_SOURCE_ZH = new RegExp(
+  `${INTERNAL_MODULE_NAME}\\s*(?:的\\s*)?(?:源码|源代码|代码)\\s*(?:里面?|中|内)?[^。；\\n]{0,8}?(?:读|阅读|查看|查|翻|看|搜索|检索|对照|核对|确认)`,
+  "iu",
+);
 // i18n-exempt-end
 
+/**
+ * Whether Chinese source-reading prose names a third-party library (so reading its source is a coding task, not a look
+ * into this service). One of tgseek's own modules (`INTERNAL_MODULE_NAMES`) is never a library, however much its name
+ * looks like a package, and "the repository's source" or "by the source" with no library named is not one either:
+ * only an explicit library noun or a token that is neither generic nor one of ours counts.
+ */
 function hasExternalLibraryReferenceZh(text: string): boolean {
   if (EXTERNAL_LIB_NOUN_ZH.test(text)) return true;
   for (const m of text.matchAll(LIB_BEFORE_SOURCE_ZH)) {
@@ -171,8 +204,11 @@ export function teachesSourceReading(text: string): boolean {
   const selfNamed = ITSELF.test(text) || ITSELF_ZH.test(text);
   const externalProject = OTHERS_CODE.test(text) || OTHERS_CODE_ZH.test(text);
   const externalLibrary = !selfNamed && !LOCAL_SOURCE_ZH.test(text) && hasExternalLibraryReferenceZh(text);
+  // Reading the source of one of the service's own modules by name is the same thing, whether or not it says "enabled".
+  const ownModule = (READ_OWN_MODULE_SOURCE_ZH.test(text) || MODULE_FIRST_READ_SOURCE_ZH.test(text)) && !externalProject && !EXTERNAL_LIB_NOUN_ZH.test(text);
   return (
     (READ_SOURCE.test(text) && (ITSELF.test(text) || (ABOUT_STATE.test(text) && !OTHERS_CODE.test(text))))
+    || ownModule
     || (READ_SOURCE_ZH.test(text) && (selfNamed || (ABOUT_STATE_ZH.test(text) && !externalProject && !externalLibrary)))
     || (DIRECT_SOURCE_ZH.test(text) && (selfNamed || (!externalProject && !externalLibrary)))
   );

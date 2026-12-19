@@ -597,7 +597,11 @@ export type LearningStatus = "pending" | "applied" | "rejected" | "undone";
 export type LearningSource = "turn" | "reflection" | "skill-lifecycle" | "tool" | "admin" | "plugin" | "autonomous" | "housekeeping";
 /** Whose evidence it is: `autonomous` is a goal, background or scheduled run, `untrusted` text from a tool result or a page. */
 export type LearningOrigin = "owner" | "moderator" | "member" | "autonomous" | "untrusted";
-export interface LearningEvidence { turnId?: string; turns?: string[]; traces?: number[]; episodes?: number[]; reason?: string }
+export interface LearningEvidence {
+  turnId?: string; turns?: string[]; traces?: number[]; episodes?: number[]; reason?: string;
+  /** Derived by the console API from the ledger entry and its linked records (W2-3); bounded, never member text. */
+  origin?: LearningOrigin; toolNames?: string[]; errorClasses?: string[]; conflictsWith?: number[]; signalCount?: number; confidence?: number;
+}
 /** One entry of the ledger (`GET /api/learning/events`). */
 export interface LearningEvent {
   id: number; kind: LearningKind; action: LearningAction; status: LearningStatus;
@@ -620,7 +624,7 @@ export interface LearningEventsResponse { events: LearningEvent[]; pending: numb
 /** How far a lesson reaches: the subject is a user id (`member`), a tool name (`tool`) or a skill id (`skill`). */
 export type LessonKind = "global" | "chat" | "member" | "tool" | "skill";
 export type LessonSource = "turn" | "reflection" | "admin" | "file";
-export type LessonRetireReason = "low-confidence" | "merged" | "replaced" | "evicted" | "removed" | "undone" | "forgotten" | "unused" | "corrected" | "tool-changed" | "contradicts" | "source-reading";
+export type LessonRetireReason = "low-confidence" | "merged" | "replaced" | "evicted" | "removed" | "undone" | "forgotten" | "unused" | "corrected" | "tool-changed" | "contradicts" | "source-reading" | "env-changed" | "superseded";
 export interface Lesson {
   id: number; kind: LessonKind; scopeKey: string; subject: string;
   /** For a `member` lesson: the member's name, when known. */

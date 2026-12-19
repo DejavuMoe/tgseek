@@ -19,12 +19,13 @@ import { redact, type Logger } from "../logger";
 import { AutoExtractService, type AutoExtractDeps } from "../memory/auto-extract";
 import type { KnowledgeBase } from "../memory/kb";
 import { GLOBAL_SCOPE_KEY, parseScopeKey } from "../scope";
-import type { RuntimeSettingsValues } from "../settings";
+import type { RuntimeSettingsValues, SearchSettings } from "../settings";
 import type { SkillManager } from "../skills/manager";
 import type { ToolExecutor } from "../tools/executor";
 import type { ToolContext } from "../tools/types";
 import type { TaskTracker } from "../util/tasks";
 import { AutonomousLearning } from "./autonomous";
+import type { EnvironmentCapabilities } from "./environment";
 import { LearningLedger } from "./ledger";
 import { LESSONS_FILE, LessonStore } from "./lessons";
 import { LearningPipeline } from "./pipeline";
@@ -52,7 +53,12 @@ export interface LearningWiringDeps {
   skills: SkillManager;
   /** The owner's sandbox workspace, where a skill draft reads the scripts the work wrote and ran (SK-3). */
   scripts?: SkillLifecycleDeps["scripts"];
-  executor: Pick<ToolExecutor, "has" | "visibleNames" | "onFailure" | "schemaVersion">;
+  executor: Pick<ToolExecutor, "has" | "visibleNames" | "onFailure" | "schemaVersion"> & Partial<Pick<ToolExecutor, "specs">>;
+  /**
+   * Whether a web search could run right now. Absent: judged from the search settings (a backend that is chosen and has
+   * what it needs); the provider's own search is not counted, so nothing is retired on a guess.
+   */
+  searchAvailable?: () => boolean;
   /** Lessons that mean nearly the same by the embedding index (DU-97); without it, word overlap alone. */
   lessonSimilarities?: (candidates: readonly Lesson[], text: string) => Promise<Map<number, number>>;
   recall?: AutoExtractDeps["recall"];
@@ -93,6 +99,20 @@ export interface Learning {
   start(): () => void;
 }
 
+/** Whether the search settings name a backend that has what it needs (an address, a key or a plugin). */
+function searchConfigured(search: SearchSettings | undefined): boolean {
+  if (!search) return false;
+  if (search.mode !== "auto" && search.mode !== "backend") return false;
+  if (search.backend === "searxng") return search.baseUrl !== null;
+  if (search.backend === "plugin") return search.plugin !== null;
+  return search.backend !== null && search.secret !== null;
+}
+
+/** An error that points at a bug in this service rather than at a provider that failed. */
+function isProgrammerError(err: unknown): boolean {
+  return err instanceof TypeError || err instanceof ReferenceError || err instanceof RangeError || err instanceof SyntaxError;
+}
+
 export function createLearning(deps: LearningWiringDeps): Learning {
   const { repos, llm, settings, skills, log } = deps;
   const now = deps.now ?? Date.now;
@@ -129,6 +149,12 @@ export function createLearning(deps: LearningWiringDeps): Learning {
     toolVersion: (name, scopeKey) => deps.executor.schemaVersion(name, scopeKey),
     similarities: deps.lessonSimilarities,
     skillExists: (id) => skills.get(id) !== null,
+    environmentCapabilities: (): EnvironmentCapabilities => ({
+      sandboxEnabled: values().sandboxEnabled === true,
+      sandboxMode: values().sandboxMode,
+      searchAvailable: deps.searchAvailable ? deps.searchAvailable() : searchConfigured(values().search),
+      activeTools: new Set(deps.executor.specs?.().map((spec) => spec.name) ?? []),
+    }),
     log: log.child({ mod: "lessons" }),
     now,
   });
@@ -239,7 +265,8 @@ export function createLearning(deps: LearningWiringDeps): Learning {
   const AUTONOMOUS_SEMANTIC_TTL_MS = 10 * 60_000;
   const AUTONOMOUS_SEMANTIC_CACHE_MAX = 64;
   const semanticCache = new Map<string, { at: number; scores: ReadonlyMap<number, number> }>();
-  const semanticInFlight = new Set<string>();
+  /** One lookup per key at a time: the warm-up of a synchronous run and an awaited run share it. */
+  const semanticInFlight = new Map<string, Promise<ReadonlyMap<number, number> | undefined>>();
   const cacheKeyOf = (scope: { scopeKey: string; callerId: string | null; includeGlobal: boolean }, candidates: readonly Lesson[], query: string) =>
     `${scope.scopeKey}\n${scope.callerId ?? ""}\n${scope.includeGlobal ? 1 : 0}\n${candidates.map((l) => `${l.id}:${l.updatedAt}`).join(",")}\n${query}`;
   const rememberSemantic = (key: string, scores: ReadonlyMap<number, number>) => {
@@ -248,26 +275,47 @@ export function createLearning(deps: LearningWiringDeps): Learning {
     if (semanticCache.size >= AUTONOMOUS_SEMANTIC_CACHE_MAX) semanticCache.delete(semanticCache.keys().next().value as string);
     semanticCache.set(key, { at, scores });
   };
+  const cachedScores = (key: string): ReadonlyMap<number, number> | undefined => {
+    const hit = semanticCache.get(key);
+    return hit && now() - hit.at < AUTONOMOUS_SEMANTIC_TTL_MS ? hit.scores : undefined;
+  };
+  /**
+   * Looks the candidates up by meaning, once per key at a time. A provider that fails leaves the words alone to decide
+   * (`undefined`); a failure that points at a bug here is logged as a warning, not hidden at debug level.
+   */
+  const lookupSemantic = (
+    scope: { scopeKey: string }, candidates: readonly Lesson[], query: string, key: string,
+  ): Promise<ReadonlyMap<number, number> | undefined> => {
+    const running = semanticInFlight.get(key);
+    if (running) return running;
+    const lookup = Promise.resolve().then(async () => {
+      try {
+        const scores = await deps.lessonSimilarities!(candidates, query);
+        if (!deps.signal?.aborted) rememberSemantic(key, scores);
+        return scores as ReadonlyMap<number, number>;
+      } catch (err) {
+        if (!deps.signal?.aborted) {
+          log[isProgrammerError(err) ? "warn" : "debug"]("autonomous semantic lesson lookup failed", { scopeKey: scope.scopeKey, err });
+        }
+        return undefined;
+      } finally {
+        semanticInFlight.delete(key);
+      }
+    });
+    semanticInFlight.set(key, lookup);
+    return lookup;
+  };
+  /** What a synchronous run can use now; the lookup it starts is for the next run of the same kind. */
   const cachedSemantic = (scope: { scopeKey: string; callerId: string | null; includeGlobal: boolean }, query: string): ReadonlyMap<number, number> | undefined => {
     if (!deps.lessonSimilarities || !query.trim()) return undefined;
     const candidates = lessons.candidatesFor(scope);
     if (candidates.length === 0) return undefined;
     const key = cacheKeyOf(scope, candidates, query);
-    const hit = semanticCache.get(key);
-    if (hit && now() - hit.at < AUTONOMOUS_SEMANTIC_TTL_MS) return hit.scores;
+    const hit = cachedScores(key);
+    if (hit) return hit;
     if (!semanticInFlight.has(key) && !deps.signal?.aborted) {
-      semanticInFlight.add(key);
-      const started = deps.tasks.spawn(async () => {
-        try {
-          const scores = await deps.lessonSimilarities!(candidates, query);
-          if (!deps.signal?.aborted) rememberSemantic(key, scores);
-        } catch (err) {
-          log.debug("autonomous semantic lesson lookup failed", { scopeKey: scope.scopeKey, err });
-        } finally {
-          semanticInFlight.delete(key);
-        }
-      });
-      if (!started) semanticInFlight.delete(key);
+      // Tracked, so a shutdown waits for it; a bug in the lookup is reported by `lookupSemantic`, not swallowed here.
+      deps.tasks.spawn(() => lookupSemantic(scope, candidates, query, key), (err) => log.warn("autonomous semantic lesson warm-up failed", { scopeKey: scope.scopeKey, err }));
     }
     return undefined;
   };
@@ -284,7 +332,7 @@ export function createLearning(deps: LearningWiringDeps): Learning {
       const clean = redact(picked.section);
       return deps.forModel ? deps.forModel(clean, ctx.isOwnerDm) : clean;
     } catch (err) {
-      log.debug("loading lessons for an autonomous run failed", { scopeKey: ctx.scope.key, err });
+      log.warn("loading lessons for an autonomous run failed", { scopeKey: ctx.scope.key, err });
       return null;
     }
   };
@@ -295,17 +343,7 @@ export function createLearning(deps: LearningWiringDeps): Learning {
       const candidates = lessons.candidatesFor(scope);
       if (candidates.length > 0) {
         const key = cacheKeyOf(scope, candidates, query);
-        const hit = semanticCache.get(key);
-        if (hit && now() - hit.at < AUTONOMOUS_SEMANTIC_TTL_MS) {
-          semantic = hit.scores;
-        } else {
-          try {
-            semantic = await deps.lessonSimilarities(candidates, query);
-            rememberSemantic(key, semantic);
-          } catch (err) {
-            log.debug("autonomous semantic lesson lookup failed", { scopeKey: scope.scopeKey, err });
-          }
-        }
+        semantic = cachedScores(key) ?? await lookupSemantic(scope, candidates, query, key);
       }
     }
     return autonomousLessons(ctx, query, semantic);

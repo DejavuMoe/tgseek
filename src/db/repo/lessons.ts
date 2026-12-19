@@ -22,6 +22,8 @@ export const LESSON_RETIRE_REASONS = [
   "low-confidence", "merged", "replaced", "evicted", "removed", "undone", "forgotten",
   // DU-97: the nightly care of lessons.
   "unused", "corrected", "tool-changed", "contradicts", "source-reading",
+  // W2-3: a capability the lesson says is missing is there now; a newer lesson says the opposite.
+  "env-changed", "superseded",
 ] as const;
 export type LessonRetireReason = (typeof LESSON_RETIRE_REASONS)[number];
 
