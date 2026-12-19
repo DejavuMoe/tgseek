@@ -6,6 +6,30 @@
 
 ## [Unreleased]
 
+## [v0.6.32] - 2026-12-20
+
+**运行健康诊断、沙盒审计可见性和控制台健康提示**已经完成。数据库结构保持 `v16` 不变，`@tgseek/sdk` 和 `create-tgseek-plugin` 保持 `2.8.0`。
+
+### 新增
+
+- **运行健康诊断。** 新增 `sandbox_tmp_unmanaged`、去重后的 `slot_provider_disabled`，以及在最近至少两次非瞬态失败且失败率为 100% 时产生的 `media_slot_failing`。这些诊断不暴露服务商原始文本，并接入 `healthHints`、`/api/overview`、`/api/onboarding`、`sys_status` 和带 `dismissedHints` 的忽略处理。
+- **控制台健康提示卡片。** 为三个诊断增加本地化卡片，槽位列表为空时安全显示，并提供直达沙盒文件（`#/system/sandbox?part=files`）和模型页面的操作链接。
+- **沙盒管理记录。** 在**系统 → 沙盒 → 文件**中加入可折叠的**管理记录**面板，使用脱敏的 `GET /api/sandbox/files/audit` API。
+
+### 修复
+
+- **默认批量探测。** 回归验证确认，除非明确请求 `includeExpensive`，默认批量探测会跳过昂贵的 Gemini TTS 模型。
+
+### 配置变更
+
+- `compose.yaml` 无变更。
+- `.env.example` 固定到新的镜像版本。
+
+```diff
+-TGSEEK_VERSION=v0.6.31
++TGSEEK_VERSION=v0.6.32
+```
+
 ## [v0.6.31] - 2026-12-20
 
 **统一自托管 Kubai 图标（`kubai-icons-static@0.28.2`，MIT）与触感悬停微动效**，以及**Gemini TTS 实时测试、多轮改图标签与任务取消状态真实反映**已经完成。数据库结构保持 `v16` 不变，`@tgseek/sdk` 和 `create-tgseek-plugin` 保持 `2.8.0`。

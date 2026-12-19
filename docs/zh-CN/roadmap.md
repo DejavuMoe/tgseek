@@ -2,7 +2,7 @@
 
 [English](../roadmap.md) | 简体中文
 
-> **当前基线**：`master` 已发布 **`v0.6.31`**，数据库结构 `v16`（`tgseek.sqlite`，服务商与模型能力、探测记录和媒体会话）。`@tgseek/sdk` 和 `create-tgseek-plugin` 为 `2.8.0`（§4.1）。官方插件在 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)，各插件的版本见那里的 `marketplace.json`。
+> **当前基线**：`master` 已发布 **`v0.6.32`**，数据库结构 `v16`（`tgseek.sqlite`，服务商与模型能力、探测记录和媒体会话）。`@tgseek/sdk` 和 `create-tgseek-plugin` 为 `2.8.0`（§4.1）。官方插件在 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)，各插件的版本见那里的 `marketplace.json`。
 >
 > **每次发版都要通过的检查**：`pnpm run build:ui` · `pnpm run typecheck` · `pnpm test` · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run release:check` · `plugins/` 下的 `bun test` 与 `build-plugins.ts --check`。
 >
@@ -503,7 +503,13 @@ DU-108 至 DU-112 和 DU-114 已经实现，并由真实进程加脚本模型和
 - [x] 本地托管采用 MIT 许可的 `kubai-icons-static` 图标。用纯 Svelte 模板渲染分层 SVG，沿用严格的 CSP，不使用 `{@html}`。
 - [x] 控制台所有页面使用一致、轻微的悬停动效。遵循 `prefers-reduced-motion`，关闭动效时仍能看清键盘焦点。
 
-### 2.11 `v0.7.0+` — 可恢复的对话、主动动态、例行任务和受审批保护的写入连接器
+### 2.11 `v0.6.32` — 运行健康诊断与沙盒审计可见性
+
+- [x] 增加 `sandbox_tmp_unmanaged`、去重后的 `slot_provider_disabled` 和 `media_slot_failing` 诊断，安全处理服务商失败信息，并接入健康提示、概览与引导 API、`sys_status` 及 `dismissedHints` 忽略处理。
+- [x] 增加带空槽位保护的本地化控制台健康提示卡片和直达沙盒文件、模型页面的链接，并在**系统 → 沙盒 → 文件**中加入由脱敏审计 API 支持的可折叠沙盒管理记录。
+- [x] 默认批量探测会跳过昂贵的 Gemini TTS 模型，只有明确请求 `includeExpensive` 时才执行探测。
+
+### 2.12 `v0.7.0+` — 可恢复的对话、主动动态、例行任务和受审批保护的写入连接器
 
 延续 §2.1 的长期方向。重启或审批后从中断处继续，让用户设置主动通知的紧急程度，把定时和事件触发的工作统一为例行任务。写入连接器须经明确审批并重新核验权限。在此之前，插件的 HTTP 访问保持只读。
 

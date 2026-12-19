@@ -2,7 +2,7 @@
 
 English | [简体中文](zh-CN/roadmap.md)
 
-> **Current baseline**: `v0.6.31` released on `master`, schema `v16` (`tgseek.sqlite`, provider and model capabilities, probe history and media sessions). `@tgseek/sdk` and `create-tgseek-plugin` are at `2.8.0` (§4.1). The official plugins live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins); its `marketplace.json` lists their versions.
+> **Current baseline**: `v0.6.32` released on `master`, schema `v16` (`tgseek.sqlite`, provider and model capabilities, probe history and media sessions). `@tgseek/sdk` and `create-tgseek-plugin` are at `2.8.0` (§4.1). The official plugins live in [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins); its `marketplace.json` lists their versions.
 >
 > **Checks every release passes**: `pnpm run build:ui` · `pnpm run typecheck` · `pnpm test` · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run release:check` · in `plugins/`: `bun test` and `build-plugins.ts --check`.
 >
@@ -503,7 +503,13 @@ Released on 2026-12-20 against `v0.6.29`. Schema `v16` stays unchanged.
 - [x] Self-host the MIT-licensed `kubai-icons-static` icons. Render the layered SVGs as Svelte templates under the existing strict CSP, without `{@html}`.
 - [x] Apply consistent, subtle hover animations across all console routes. Respect `prefers-reduced-motion` and keep keyboard focus visible without motion.
 
-### 2.11 `v0.7.0+` — Durable Turns, Proactive Feed, Routines & Guarded Write Connectors
+### 2.11 `v0.6.32` — Operational Health Diagnostics & Sandbox Audit Visibility
+
+- [x] Add `sandbox_tmp_unmanaged`, deduplicated `slot_provider_disabled`, and `media_slot_failing` diagnostics with privacy-safe provider failure handling, and wire them through health hints, overview and onboarding APIs, `sys_status`, and `dismissedHints` dismissal handling.
+- [x] Add localized Dashboard health-hint cards with empty-slot safeguards and direct links to Sandbox Files and Models, plus the collapsible Sandbox Management Log in **System → Sandbox → Files** backed by the redacted audit API.
+- [x] Keep default batch probes from testing expensive Gemini TTS models unless `includeExpensive` is explicitly requested.
+
+### 2.12 `v0.7.0+` — Durable Turns, Proactive Feed, Routines & Guarded Write Connectors
 
 The direction in §2.1 remains open. Resume suspended work after a restart or approval, let people set the urgency of proactive updates, and bring scheduled and event-driven work together as routines. Write connectors depend on explicit approval and a fresh permission check. Plugin HTTP access stays read-only until that work lands.
 

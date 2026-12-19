@@ -6,6 +6,30 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.6.32] - 2026-12-20
+
+Operational health diagnostics, sandbox audit visibility, and dashboard health hints are complete. Schema `v16` stays unchanged, and `@tgseek/sdk` and `create-tgseek-plugin` stay at `2.8.0`.
+
+### Added
+
+- **Operational health diagnostics.** Added `sandbox_tmp_unmanaged`, deduplicated `slot_provider_disabled`, and `media_slot_failing` when at least two recent non-transient failures have a 100% failure rate. Diagnostics expose zero raw provider text and are wired through `healthHints`, `/api/overview`, `/api/onboarding`, `sys_status`, and dismissal handling with `dismissedHints`.
+- **Dashboard health-hint cards.** Added localized cards for all three diagnostics, including slot lists that handle empty values safely and direct actions to Sandbox Files (`#/system/sandbox?part=files`) and Models.
+- **Sandbox Management Log.** Added a collapsible `管理记录` panel in **System → Sandbox → Files** backed by the redacted `GET /api/sandbox/files/audit` API.
+
+### Fixed
+
+- **Default batch probes.** Regression verification confirms that expensive Gemini TTS models are skipped unless `includeExpensive` is explicitly requested.
+
+### Configuration Changes
+
+- `compose.yaml` has no changes.
+- `.env.example` pins the new image.
+
+```diff
+-TGSEEK_VERSION=v0.6.31
++TGSEEK_VERSION=v0.6.32
+```
+
 ## [v0.6.31] - 2026-12-20
 
 Unified Self-Hosted Kubai Icons (`kubai-icons-static@0.28.2`, MIT) & Tactile Hover Micro-Animations, plus Gemini TTS Live Testability, Multi-Turn Image Tags & Task Cancel Truth, are complete. Schema `v16` stays unchanged, and `@tgseek/sdk` and `create-tgseek-plugin` stay at `2.8.0`.
