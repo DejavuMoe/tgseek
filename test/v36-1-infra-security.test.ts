@@ -73,6 +73,20 @@ describe("v0.6.36 infrastructure security", () => {
     expect(seen).toEqual([{ url: "https://[2001:4860:4860::8888]:8443/final", host: "v6.example:8443", serverName: "v6.example" }]);
   });
 
+  test("strips brackets from literal IPv6 TLS server names", async () => {
+    const seen: { host: string | null; serverName?: string }[] = [];
+    const http = new ReadOnlyHttpClient({
+      isAllowedIp: () => true,
+      pin: true,
+      fetchImpl: (async (_url: URL, init: TestFetchInit) => {
+        seen.push({ host: new Headers(init.headers).get("host"), serverName: init.tls?.serverName });
+        return Response.json({ ok: true });
+      }) as unknown as typeof fetch,
+    });
+    await http.requestJson({ url: "https://[2001:db8::1]:8443/path" });
+    expect(seen).toEqual([{ host: "[2001:db8::1]:8443", serverName: "2001:db8::1" }]);
+  });
+
   test("defaults pinning on for the real fetch and off for injected mocks", async () => {
     const logicalUrls: string[] = [];
     const mock = new ReadOnlyHttpClient({

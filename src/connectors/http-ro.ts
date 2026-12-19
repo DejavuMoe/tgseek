@@ -1,7 +1,7 @@
 import { isIP } from "node:net";
 import { USER_AGENT } from "../config";
 import { errorParam, LocalizedError, msg, type Msg, type Param } from "../i18n";
-import { pinCheckedAddress } from "../web/fetch";
+import { pinCheckedAddress, tlsServerName } from "../web/fetch";
 import { BRIDGE_ERROR_HEADER, proxyReason } from "../web/socks";
 import { assertPublicUrl, isPublicIp, type LookupFn, systemLookup } from "../web/ssrf";
 
@@ -623,7 +623,7 @@ export class ReadOnlyHttpClient {
           headers: pin && address ? { ...headers, host: url.host } : headers,
           ...(method === "POST" && req.body !== undefined ? { body: req.body } : {}),
           ...(egress.proxy ? { proxy: egress.proxy } : {}),
-          ...(pin && address ? { tls: { serverName: url.hostname } } : {}),
+          ...(pin && address ? { tls: { serverName: tlsServerName(url) } } : {}),
         });
       } catch (err) {
         if (abort.aborted) throw new ConnectorError(msg("net.request.canceledHost", { host: url.host }));

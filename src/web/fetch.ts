@@ -134,6 +134,10 @@ export function pinCheckedAddress(endpoint: URL, address: string): URL {
   return target;
 }
 
+export function tlsServerName(endpoint: URL): string {
+  return endpoint.hostname.replace(/^\[|\]$/g, "");
+}
+
 export interface WebFetcherOptions {
   lookup?: LookupFn;
   /** Address policy; tests may relax it to reach a local server. */
@@ -328,7 +332,7 @@ export class WebFetcher {
           redirect: "manual",
           signal: abort,
           ...(egress.proxy ? { proxy: egress.proxy } : {}),
-          ...(address ? { tls: { serverName: url.hostname } } : {}),
+          ...(address ? { tls: { serverName: tlsServerName(url) } } : {}),
           headers: {
             "user-agent": USER_AGENT,
             accept,
