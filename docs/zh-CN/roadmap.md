@@ -2,7 +2,7 @@
 
 [English](../roadmap.md) | 简体中文
 
-> **当前基线**：`master` 已发布 **`v0.6.18`**，数据库结构 `v14`（`tgseek.sqlite`；`v14` 加入定时运行的完整性，DU-108 至 DU-114）。`@tgseek/sdk` 和 `create-tgseek-plugin` 保持 `2.5.0`（§4.1）。官方插件在 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)，各插件的版本见那里的 `marketplace.json`。
+> **当前基线**：`master` 已发布 **`v0.6.19`**，数据库结构 `v14`（`tgseek.sqlite`；`v14` 加入定时运行的完整性，DU-108 至 DU-114）。`@tgseek/sdk` 和 `create-tgseek-plugin` 升级至 `2.5.1`（§4.1）。官方插件在 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)，各插件的版本见那里的 `marketplace.json`。
 >
 > **每次发版都要通过的检查**：`pnpm run build:ui` · `pnpm run typecheck` · `pnpm test` · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run release:check` · `plugins/` 下的 `bun test` 与 `build-plugins.ts --check`。
 >
@@ -376,7 +376,7 @@ tgseek 是一个自托管的个人助理，会从使用中学习和进化；会�
 
 **尚未排查**
 
-- [x] **DU-80 · 只读排查**（DU-8 和 DU-9 就是这样找出来的）。`v0.6.14` 插件引擎与 SDK 门面（`src/plugins/`、`src/sdk/`；DU80-01 至 DU80-15，保留句柄的两阶段撤销）以及控制台后端（WA-01 至 WA-20）的功能排查已完成，并用回归测试修复。安全渗透测试和真实平台检查另行进行。**2026-12-15 已完成**：记忆的其余部分、知识库、MCP 和控制台 API。当场修复：知识库转换与切分里的平方级匹配、存储的记忆在提示词里的换行、stdio MCP 服务器启动沙盒可写的工具箱里的 Python（已移除，见 DU-82）、通道状态未脱敏就保存、`allowPrivateNetwork` 让公网地址跳过代理、已批准的破坏性 MCP 工具在服务器去掉标注后失去防护。未解决的记为 DU-82 至 DU-86。`v0.6.18` 全部 14 个官方插件（`DejavuMoe/tgseek-plugins`）的功能排查已完成：修复 58 个缺陷并补上回归测试（插件测试共 518 个），同时完成核心的后续修复 CV-01 至 CV-07 和 OP-41。
+- [x] **DU-80 · 只读排查**（DU-8 和 DU-9 就是这样找出来的）。`v0.6.14` 插件引擎与 SDK 门面（`src/plugins/`、`src/sdk/`；DU80-01 至 DU80-15，保留句柄的两阶段撤销）以及控制台后端（WA-01 至 WA-20）的功能排查已完成，并用回归测试修复。安全渗透测试和真实平台检查另行进行。**2026-12-15 已完成**：记忆的其余部分、知识库、MCP 和控制台 API。当场修复：知识库转换与切分里的平方级匹配、存储的记忆在提示词里的换行、stdio MCP 服务器启动沙盒可写的工具箱里的 Python（已移除，见 DU-82）、通道状态未脱敏就保存、`allowPrivateNetwork` 让公网地址跳过代理、已批准的破坏性 MCP 工具在服务器去掉标注后失去防护。未解决的记为 DU-82 至 DU-86。`v0.6.18` 全部 14 个官方插件（`DejavuMoe/tgseek-plugins`）的功能排查已完成：修复 58 个缺陷并补上回归测试（插件测试共 518 个），同时完成核心的后续修复 CV-01 至 CV-07 和 OP-41。`v0.6.19` 格式化、连接器、密钥文件、Playbook 和 npm 包（FP-01 至 FP-28）以及调度器、目标、数据仓库和沙箱（SD-01 至 SD-32）的功能排查已完成：修复 60 个缺陷并补上回归测试。
 - [ ] **DU-82 · stdio MCP 服务器经沙盒启动器运行。** MCP 子进程以服务用户身份运行，没有任何隔离。让它经启动器运行（Landlock、自己的工作目录、代理转发器）；只有这样才能重新允许它使用工具箱里的 Python。
 - [x] **DU-83 · 知识库按会话配额。** 50,000 个分块的上限是全实例共用的，一个会话就能把它用完；而一次会超出上限的编辑会清掉该文档原有的分块（`src/kb/index.ts`）。给每个作用域一个份额，新分块放不下时保留旧的。**已完成：** 一个会话最多占上限的五分之一（上限在 1 000 以内时可以占满），`global` 只受总上限约束；放不下的新版本不会替换已建立索引的旧版本，旧版本仍可搜索。
 - [x] **DU-84 · `global` 向量只存一份。** 知识库向量缓存会为每个搜索过的会话复制一遍全部 `global` 向量（`src/kb/index.ts`）。改为共享。**已完成：** 向量按作用域缓存，`global` 只存一份；写入只清掉自己作用域的缓存。
