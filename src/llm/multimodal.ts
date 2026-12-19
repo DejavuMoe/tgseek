@@ -97,16 +97,24 @@ export function audioFormatOf(bytes: Uint8Array): "mp3" | "opus" | "wav" | undef
 function wavDuration(bytes: Buffer): number | undefined {
   const end = bytes.readUInt32LE(4) + 8;
   if (end > bytes.length) return;
-  let byteRate = 0;
+  let bytesPerSecond: number | undefined;
   let dataSize: number | undefined;
   for (let offset = 12; offset + 8 <= end;) {
     const id = bytes.toString("latin1", offset, offset + 4);
     const size = bytes.readUInt32LE(offset + 4);
     offset += 8;
     if (offset + size > end) return;
-    if (id === "fmt " && size >= 16) byteRate = bytes.readUInt32LE(offset + 8);
-    if (id === "data") dataSize = size;
-    if (byteRate && dataSize !== undefined) return dataSize / byteRate;
+    if (id === "fmt " && bytesPerSecond === undefined) {
+      if (size < 16) return;
+      const channels = bytes.readUInt16LE(offset + 2);
+      const sampleRate = bytes.readUInt32LE(offset + 4);
+      const byteRate = bytes.readUInt32LE(offset + 8);
+      const blockAlign = bytes.readUInt16LE(offset + 12);
+      if (!channels || !sampleRate || !blockAlign || byteRate !== sampleRate * blockAlign) return;
+      bytesPerSecond = sampleRate * blockAlign;
+    }
+    if (id === "data" && dataSize === undefined) dataSize = size;
+    if (bytesPerSecond !== undefined && dataSize !== undefined) return dataSize / bytesPerSecond;
     offset += size + (size & 1); // RIFF pads odd-sized chunks to a word boundary.
   }
 }
@@ -754,7 +762,7 @@ export class MultimodalClient {
         throw new ToolError("Provide instrumental MP3 or WAV audio up to 10 MiB.");
       }
       const measured = mime === "audio/wav" ? wavDuration(bytes) : mp3Duration(bytes);
-      if (measured === undefined && audio.durationSec === undefined) {
+      if (measured === undefined) {
         throw new ToolError("Could not determine the instrumental reference duration. Attach a complete MP3 or WAV file.");
       }
       for (const seconds of [measured, audio.durationSec]) {
