@@ -23,7 +23,7 @@
   import { documentVisibility, navigate, toast } from "../lib/ui.svelte";
   import GroupAccessDrawer from "./agent/GroupAccessDrawer.svelte";
   import LearningWeekCard from "./agent/LearningWeekCard.svelte";
-  import { CHANNEL_TONE, channelError, channelStateLabel, jobStatusLabel, searchProblemLabel, usageErrorClassLabel, usagePurposeLabel } from "./labels";
+  import { CHANNEL_TONE, channelError, channelStateLabel, jobStatusLabel, modelKindLabel, searchProblemLabel, slotLabel, usageErrorClassLabel, usagePurposeLabel } from "./labels";
 
   type Range = "24h" | "7d";
   type Metric = "tokens" | "calls" | "cost";
@@ -274,6 +274,7 @@
         const parts = [
           ...(hint.failed ? [t("dash.hint.jobs_failed", { n: hint.failed })] : []),
           ...(hint.uncertain ? [t("dash.hint.jobs_uncertain", { n: hint.uncertain })] : []),
+          ...(hint.pausedFailed ? [t("dash.hint.jobs_pausedFailed", { n: hint.pausedFailed })] : []),
         ];
         return { text: parts.join(" "), cta: t("dash.hint.jobs_attentionCta"), go: () => navigate("automation") };
       }
@@ -288,9 +289,37 @@
           text: t("dash.hint.channel_problem", { name: instanceName(hint.instanceId), message: hint.message }),
           cta: t("dash.hint.channel_problemCta"), go: () => navigate("channels"),
         };
+      case "model_cooling":
+        return {
+          text: t("dash.hint.model_cooling", { model: hint.providerId + "/" + hint.modelId, n: hint.minutesLeft }),
+          cta: t("dash.hint.cooldownCta"), go: () => navigate("models"),
+        };
+      case "stale_override":
+        return {
+          text: t("dash.hint.stale_override", { title: hint.title || hint.scopeKey, model: hint.providerId + "/" + hint.modelId }),
+          cta: t("dash.hint.stale_overrideCta"), go: () => navigate("agent", "rbac?scope=" + enc(hint.scopeKey)),
+        };
+      case "slot_kind_mismatch":
+        return {
+          text: t("dash.hint.slot_kind_mismatch", { slot: slotLabel(hint.slot), model: hint.providerId + "/" + hint.modelId, kind: modelKindLabel(hint.kind) }),
+          cta: t("dash.hint.cooldownCta"), go: () => navigate("models"),
+        };
+      case "plugin_hooks_degraded":
+        return {
+          text: t("dash.hint.plugin_hooks_degraded", { plugin: hint.pluginId, dropped: hint.dropped, timedOut: hint.timedOut, failed: hint.failed }),
+          cta: t("dash.hint.plugin_hooks_degradedCta"), go: () => navigate("extensions"),
+        };
+      case "vault_consumers_issue":
+        return {
+          text: t("dash.hint.vault_consumers_issue", { n: hint.count }),
+          cta: t("dash.hint.vault_consumers_issueCta"), go: () => navigate("system", "vault"),
+        };
     }
   }
-  const cooling = $derived((overview?.cooldowns ?? []).filter((c) => c.until > now));
+  const coolingHintTargets = $derived(
+    new Set((onboarding?.hints ?? []).filter((h): h is Extract<HealthHint, { code: "model_cooling" }> => h.code === "model_cooling").map((h) => h.providerId + "/" + h.modelId)),
+  );
+  const cooling = $derived((overview?.cooldowns ?? []).filter((c) => c.until > now && !coolingHintTargets.has(c.target)));
   /** The service's health hints, then every model that is cooling down (the fallback chain itself lives under Models). */
   const attention = $derived<Attention[]>([
     ...(onboarding?.hints ?? []).map((hint) => ({ ...hintView(hint), id: hint.id })),

@@ -30,6 +30,7 @@ export interface HookEvents {
   member: PluginMemberEvent;
   reaction: PluginReactionEvent;
 }
+export const HOOK_KINDS = ["message", "member", "reaction"] as const;
 export type HookKind = keyof HookEvents;
 
 /** Runs one handler of a plugin; `signal` aborts when its time is up. */
@@ -283,6 +284,11 @@ export class PluginHooks {
 
   stats(pluginId: string): HookStats {
     return { ...(this.diagnostics.get(pluginId) ?? { delivered: 0, failed: 0, timedOut: 0, dropped: 0 }) };
+  }
+
+  /** Event kinds this plugin currently has at least one active subscriber for. */
+  subscribedKinds(pluginId: string): HookKind[] {
+    return HOOK_KINDS.filter((kind) => (this.subscribers[kind].get(pluginId)?.size ?? 0) > 0);
   }
 
   // ---------------------------------------------------------------- commands

@@ -2294,9 +2294,10 @@ test("plugin and marketplace REST contract: review, approval, install, hot upgra
   expect((await api.call("channels/nope", "PATCH", { enabled: true })).status).toBe(404);
 
   // ---- removal ------------------------------------------------------------------------
-  // A secret granted to what is about to be removed, beside consumers that stay (DU-100).
+  // A secret granted to what is about to be removed, beside consumers that stay (DU-100);
+  // seeded directly via the vault so legacy refused consumers can also be exercised by prune (OPS-03).
   const granted = ["channel:echo-a", "plugin:echo-channel", "plugin:from-url", "plugin:demo", "tool:demo_version", "template:missing-template", "*"];
-  await json("secrets", "POST", { name: "shared-key", kind: "api_key", value: "sk-du100-value", allowedConsumers: granted, description: "kept", headerHint: "X-Key" });
+  (deps.secrets as SecretsVault).set({ name: "shared-key", kind: "api_key", value: "sk-du100-value", allowedConsumers: granted, description: "kept", headerHint: "X-Key" });
   const missingOf = async () => (await json<{ secrets: Array<{ name: string; missingConsumers: string[] }> }>("secrets")).secrets.find((secret) => secret.name === "shared-key")!.missingConsumers;
   expect(await missingOf()).toEqual(["template:missing-template"]);
   expect(await refused("plugins/echo-channel", "DELETE")).toEqual([409, "PLUGIN_HAS_CHANNELS"]);
