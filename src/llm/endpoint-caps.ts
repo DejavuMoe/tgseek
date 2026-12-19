@@ -53,22 +53,31 @@ export async function probeProviderEndpoints(
 ): Promise<EndpointProbeReport> {
   const report: EndpointProbeReport = { caps: {}, errors: {} };
   const base = URL.parse(provider.baseUrl);
-  if (!base || base.search || base.hash) throw new Error("Invalid provider address");
-  let target;
+  if (!base || !["http:", "https:"].includes(base.protocol) || base.username || base.password || base.search || base.hash) {
+    throw new Error("Invalid provider address");
+  }
+  let root = base.href;
+  let options: BunFetchRequestInit;
   try {
-    target = await pinPublicDestination(base, signal);
+    const route = llmFetchOptions(provider.id);
+    signal.throwIfAborted();
+    const headers = baseHeaders(provider, null, authHeaders(provider));
+    options = { ...route, headers, signal, redirect: "error" };
+    // A proxy resolves the original hostname itself. Pin only direct connections.
+    if (!route.proxy) {
+      const target = await pinPublicDestination(base, signal);
+      root = target.url.href;
+      headers.host = target.host;
+      options.tls = { serverName: target.serverName };
+    }
   } catch {
     throw new Error(signal.aborted ? "Endpoint probe aborted" : "Provider address blocked or unreachable");
   }
-  const headers = { ...baseHeaders(provider, null, authHeaders(provider)), host: target.host };
   const prefix = provider.protocol === "anthropic" ? "v1/" : "";
   const probe = async (key: Probe) => {
     const list = key === "models" || key === "files";
     try {
-      const response = await fetchFn(joinUrl(target.url.href, prefix + key), {
-        ...llmFetchOptions(provider.id), headers, signal, redirect: "error", tls: { serverName: target.serverName },
-        method: list ? "GET" : "POST",
-      });
+      const response = await fetchFn(joinUrl(root, prefix + key), { ...options, method: list ? "GET" : "POST" });
       const { status } = response;
       await response.body?.cancel().catch(() => {});
       if (response.ok || status === 400 || status === 422) report.caps[key] = true;
