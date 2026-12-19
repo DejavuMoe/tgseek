@@ -290,6 +290,29 @@ describe("DU-113: only what the reply denies decides the groups, never a word of
       expect(w.deferredTools("memory").some((tool) => notice.includes(tool))).toBe(false);
     });
 
+    // A second denial in its own sentence (a full stop, a line break or a Chinese one) is kept too.
+    for (const reply of [
+      "I don't have memory tools. I can't change settings.",
+      "I don't have memory tools.\nI can't change settings.",
+      "我没有记忆工具。我也无法修改设置。",
+    ]) {
+      test(`${shape} runner: a second denial in its own sentence is kept: ${JSON.stringify(reply)}`, async () => {
+        const w = ownerWorld();
+        const { res, notice } = await w.turn(shape, REQUEST, ["memory_search"], reply);
+        expect(res.denialCorrected).toBe(true);
+        expect(res.llmCalls).toBe(3);
+        expect(w.deferredTools("admin").some((tool) => notice.includes(tool))).toBe(true);
+        expect(w.deferredTools("memory").some((tool) => notice.includes(tool))).toBe(false);
+      });
+    }
+
+    test(`${shape} runner: a sentence that only reports a result never revives a group`, async () => {
+      const w = ownerWorld();
+      const { res } = await w.turn(shape, REQUEST, ["memory_search"], "I searched and found nothing about settings. I don't have memory tools.");
+      expect(res.denialCorrected).toBeUndefined();
+      expect(res.llmCalls).toBe(2);
+    });
+
     test(`${shape} runner: a generic denial still falls back to what the request is about`, async () => {
       const w = ownerWorld();
       const { res, notice } = await w.turn(shape, "change my settings", [], "Sorry, I don't have tools for that.");

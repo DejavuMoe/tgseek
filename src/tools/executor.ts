@@ -52,6 +52,8 @@ const EXCLUDED_NAMES_MAX = 60;
 // i18n-exempt-begin: patterns matching what models write about their own tools, in each language
 const NEG = "(?:cannot|can't|can not|am unable to|'m unable to|am not able to|'m not able to|unable to|don't|do not|didn't|did not|have no|lack|there(?: is|'s) no|without)";
 const ZH_NEG = "(?:无法|不能|没法|没办法|没有办法|不具备|不支持|没有权限|无权|没有|无)";
+/** A sentence that says something is missing or cannot be done, whether or not `looksLikeToolDenial` knows its wording. */
+const NEGATIVE_SENTENCE = new RegExp(`\\b${NEG}\\b|${ZH_NEG}`, "iu");
 const NOT_A_DENIAL = /\b(?:found|returned|nothing|no (?:results?|matches))\b|找到|搜到|搜索到|检索到|查到|结果/i;
 
 /**
@@ -147,11 +149,16 @@ function coreDenialTools(reply: string, offered: ReadonlySet<string>, called: Re
 
 /** The core kinds whose absence the reply claims, whatever the caller is offered or the turn has used. */
 function claimedCoreKinds(reply: string): Array<(typeof CORE_DENIALS)[number]> {
+  const sentences = replySentences(reply);
+  return CORE_DENIALS.filter((kind) => sentences.some((sentence) => kind.claims.some((pattern) => pattern.test(sentence))));
+}
+
+/** The sentences of a reply (its start and end when long), without those that only report a result. */
+function replySentences(reply: string): string[] {
   const text = reply.replace(/[\u2018\u2019\u02bc]/g, "'").trim();
   if (!text) return [];
   const sample = text.length > 4_000 ? `${text.slice(0, 2_000)}\n${text.slice(-2_000)}` : text;
-  const sentences = sample.split(/(?<=[.!?\u3002\uff01\uff1f])\s*|\n+/).filter((sentence) => !NOT_A_DENIAL.test(sentence));
-  return CORE_DENIALS.filter((kind) => sentences.some((sentence) => kind.claims.some((pattern) => pattern.test(sentence))));
+  return sample.split(/(?<=[.!?\u3002\uff01\uff1f])\s*|\n+/).filter((sentence) => !NOT_A_DENIAL.test(sentence));
 }
 
 /**
@@ -162,7 +169,10 @@ function claimedCoreKinds(reply: string): Array<(typeof CORE_DENIALS)[number]> {
  */
 function deniedGroups(reply: string, request: string, known: readonly string[]): string[] {
   if (!looksLikeToolDenial(reply)) return [];
-  const named = groupsForTopic(denialSentences(reply), known);
+  // The sentences the guard knows as denials, and any other sentence of the reply that says something is missing:
+  // "I don't have memory tools. I can't change settings." denies two things, though only the first is a known wording.
+  const denied = [denialSentences(reply), ...replySentences(reply).filter((sentence) => NEGATIVE_SENTENCE.test(sentence))].join("\n");
+  const named = groupsForTopic(denied, known);
   return named.length || claimedCoreKinds(reply).length ? named : groupsForTopic(request, known);
 }
 
