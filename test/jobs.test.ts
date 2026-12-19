@@ -533,7 +533,8 @@ describe("JobRunner", () => {
     const j = r.job({ jobKind: "agent", cronExpr: "0 9 * * *", instructionPrompt: "发早安", allowedTools: ["web_fetch_clean"] });
     expect((await r.runner.run(j)).status).toBe("done");
     expect(r.llm.calls[0]?.slot).toBe("agent");
-    expect(r.llm.calls[0]?.tools?.map((t) => t.name)).toEqual(["web_fetch_clean"]);
+    // The frozen tools, plus the run's own `job_finish`.
+    expect(r.llm.calls[0]?.tools?.map((t) => t.name)).toEqual(["web_fetch_clean", "job_finish"]);
     expect(r.llm.calls[0]?.messages[1]?.content).toContain("## Scheduled job");
     expect(r.llm.calls[1]?.messages.at(-1)?.content).toContain("is not allowed in this task");
     expect(r.fake.callsOf("mute").length).toBe(0);
