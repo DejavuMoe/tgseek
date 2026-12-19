@@ -4,7 +4,7 @@ English | [简体中文](../zh-CN/guide/automation.md)
 
 Most of what tgseek does starts with a message. Automation is everything that starts without one: a **goal** that keeps working toward an objective, a **scheduled job** that runs at fixed times, a **background task** that carries slow work off the conversation, and a **long-running sandbox job** for a big download or a build. This page explains each, what it is allowed to do, what happens after a restart, and how it counts against budgets and learning.
 
-Open **Automation** in the console. It has three sections: **Scheduled jobs**, **Goals** and **Background tasks**. Long-running sandbox jobs are under **System & Security → General → Sandbox activity** ([Assistant sandbox and toolbox](sandbox.md)).
+Open **Automation** in the console. It has three sections: **Scheduled jobs**, **Goals** and **Background tasks**. Long-running sandbox jobs are under **System & Security → Sandbox → Records & jobs** ([Assistant sandbox and toolbox](sandbox.md)).
 
 ## One rule for all of them: authority never grows
 

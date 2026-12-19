@@ -125,13 +125,13 @@ stdio MCP 服务自己的网络流量不在这些规则的范围内。
 
 ## 沙盒拒绝运行
 
-助手沙盒（[说明](sandbox.md)）默认关闭，在 **系统与安全 → 通用** 的 **助手沙盒** 里开启（**开放范围**）。如果命令被拒绝，提示“Sandbox execution on Linux requires the Landlock launcher, which is not installed”（或“Member sandbox execution requires the Linux Landlock launcher”），说明 tgseek 是在没有启动器程序的情况下运行的。官方镜像里带有它。在镜像之外直接运行程序包，或者使用自己构建的镜像，就会出现这种情况。请使用官方镜像，或者保持沙盒关闭。tgseek 绝不会在没有隔离的情况下运行成员的命令。
+助手沙盒（[说明](sandbox.md)）默认关闭，在 **系统与安全 → 沙盒** 的 **配置与限额** 里开启（**开放范围**）。如果命令被拒绝，提示“Sandbox execution on Linux requires the Landlock launcher, which is not installed”（或“Member sandbox execution requires the Linux Landlock launcher”），说明 tgseek 是在没有启动器程序的情况下运行的。官方镜像里带有它。在镜像之外直接运行程序包，或者使用自己构建的镜像，就会出现这种情况。请使用官方镜像，或者保持沙盒关闭。tgseek 绝不会在没有隔离的情况下运行成员的命令。
 
 同时检查这个人有没有权限：所有者取决于 **开放范围** 的设置（仅私聊，还是任意会话），其他成员需要所有者授予的 **代码** 权限。
 
-- **命令停止并提示“The command was stopped: …”**：它超过了 **助手沙盒** 里设置的某项每条命令上限（进程数、CPU 时间、内存），或者成员的程序想写超过 50 MiB 的文件。确属正常工作的话，在那里调高上限。
+- **命令停止并提示“The command was stopped: …”**：它超过了 **配置与限额** 里设置的某项每条命令上限（进程数、CPU 时间、内存），或者成员的程序想写超过 50 MiB 的文件。确属正常工作的话，在那里调高上限。
 - **配置了代理后，沙盒里下载失败**：沙盒命令按 **系统与安全 → 网络出口 → 助手沙盒** 的方式联网。走代理时，程序必须使用沙盒设置的 `HTTP_PROXY` / `HTTPS_PROXY` 变量；忽略这些变量或使用 UDP 的程序连不上。路由要求必须走代理而代理不可用时，命令在代理恢复前都没有网络。
-- **程序读不了 `/proc` 或 `/dev/shm`**：成员永远没有。所有者只有在服务进程能被设为不可转储时才能读 `/proc`；**助手沙盒** 卡片会显示这个内核允许什么。
+- **程序读不了 `/proc` 或 `/dev/shm`**：成员永远没有。所有者只有在服务进程能被设为不可转储时才能读 `/proc`；沙盒概要栏会显示这个内核允许什么。
 
 ## 机器人不记事，或者记错了
 

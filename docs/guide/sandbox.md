@@ -14,7 +14,7 @@ For goals, scheduled jobs and background tasks, which can also use the sandbox, 
 
 ## Turn it on
 
-Open **System & Security → General → Assistant sandbox** and choose **Who can use it**:
+Open **System & Security → Sandbox → Settings & limits** and choose **Who can use it**:
 
 | Choice | Who can use it |
 | --- | --- |
@@ -36,7 +36,7 @@ You can empty the owner's workspace with **Clear owner workspace** on the same c
 
 ### Optional `/workspace` mount
 
-If you want the bot to work on files that live on your host (a project folder, say), mount a directory at `/workspace` in `compose.yaml` (the line is commented out there), then switch on **Mount the external workspace** under **Assistant sandbox**. Owners reach it with `@workspace/…` paths. Members never can. A mount that overlaps the data directory is refused.
+If you want the bot to work on files that live on your host (a project folder, say), mount a directory at `/workspace` in `compose.yaml` (the line is commented out there), then switch on **Mount the external workspace** under **Settings & limits**. Owners reach it with `@workspace/…` paths. Members never can. A mount that overlaps the data directory is refused.
 
 ## What works inside
 
@@ -46,7 +46,7 @@ Programs there behave the way programs expect to:
 - **Processes.** Programs may start sessions and process groups and detach children. Whatever a command started, detached ones included, ends with the command; nothing is left running after it.
 - **System information.** Programs can read their own process information, the CPU and memory figures, `/dev/stdout`, `/dev/fd` and process substitution (`<(command)`), so test runners and many tools that ask the system about themselves work.
 - **Shared memory (`/dev/shm`).** Owners only. Every process of the service user can see it, so a member's program gets none.
-- **`/proc`.** Owners' commands get the whole of it, but only when the service process could be made non-dumpable at start. The service does that, so a command cannot read its memory, environment or open files through `/proc`. Where the kernel cannot guarantee that, `/proc` stays closed and the **Assistant sandbox** card says so. Members get only the minimum.
+- **`/proc`.** Owners' commands get the whole of it, but only when the service process could be made non-dumpable at start. The service does that, so a command cannot read its memory, environment or open files through `/proc`. Where the kernel cannot guarantee that, `/proc` stays closed and the sandbox summary bar says so. Members get only the minimum.
 - **Environment.** A clean one: nothing of the service's own environment is passed on. Installers run without asking questions. You can add variables for every command (a package mirror, a time zone) under **Sandbox environment variables**, one `NAME=value` per line, up to 50. Never put a secret there: a value that carries a registered secret is refused, and names tgseek manages (`PATH`, `HOME`, the proxy variables, `LD_*`, `TGSEEK_*`) cannot be set.
 - **Long files.** The bot reads a file in pages of up to 16 KiB: from the start, from a position (`offset`, `length`) or its end (`tail`), and each page says where the next one starts, so a long log or collection file is read in full instead of cut off.
 - **Files sent in.** A file someone attaches to a message (up to 4 MiB) is saved as `.inbox/<name>` in the workspace of a person who may use the sandbox, so a script can process it. Files go back with the bot's *send file* action (up to 10 MiB; up to 50 MiB for an owner). An owner can also have a file posted to a channel the bot administers: *"send output.mp4 to @mychannel"*.
@@ -64,7 +64,7 @@ The toolbox is one shared directory, `./data/sandbox/toolbox`, that keeps what a
   - **Chromium** runs without its own sandbox (Playwright's default); the container and the launcher confine it. Its own sandbox cannot start inside the hardened container.
 - **The bot knows what is installed.** The toolbox keeps a list: name, version, where it came from, the command that installs it again, size and last use. The bot sees the most recently used tools in its live state, so it does not download the same tool twice, and a tool you removed can be installed again from its recorded command.
 - **A size cap.** The toolbox may hold 10 GiB by default (**Toolbox size cap (GiB)**, 0.5 to 500). `tgseek-pkg` refuses an installation that would pass the cap before it downloads anything, with the list of the largest and least recently used tools. Other installers (`npm`, `uv`, Playwright and the like) cannot be stopped halfway: they run, and when the command ends the toolbox is scanned and a notice says the cap is passed. **Nothing is ever removed automatically.**
-- **Removing a tool.** Under **System & Security → General → Assistant sandbox**, the **Toolbox** panel shows the space used against the cap and each tool with its size, last use and install command. Use **Rescan** after changes made by hand and **Remove** to take a tool out. The panel refuses while an owner command is running or other tools depend on the one you remove.
+- **Removing a tool.** Under **System & Security → Sandbox → Toolbox**, the view shows the space used against the cap and each tool with its size, last use and install command. Use **Rescan** after changes made by hand and **Remove** to take a tool out. The panel refuses while an owner command is running or other tools depend on the one you remove.
 - **MCP servers do not use the toolbox.** A stdio MCP server runs beside the service, not inside the sandbox, so it never starts a program from the toolbox: sandbox commands can write there. The image has no Python; start a Python MCP server with `uvx <package>`, which brings its own.
 
 ## Network
@@ -90,7 +90,7 @@ Every command has limits, so one person's work cannot slow the whole service:
 | Private memory of everything it started | 2048 MiB | 512 MiB |
 | Output kept | 64 KiB (up to 256 KiB) | 32 KiB (up to 64 KiB) |
 
-Change them under **Assistant sandbox**. A command that passes a limit is stopped, and its result tells the bot which limit it passed. Sandbox commands also run at a lower priority than the service.
+Change them under **Settings & limits**. A command that passes a limit is stopped, and its result tells the bot which limit it passed. Sandbox commands also run at a lower priority than the service.
 
 The 120 s default for owners applies to installations that have not saved their runtime settings before. If you did, raise the stored value yourself.
 
@@ -106,14 +106,14 @@ A single command lasts at most ten minutes. For a large download, a build, or a 
 - When a job ends, the conversation that started it gets a notice with how it ended, the duration and the last lines.
 - A job does not survive a restart. It is marked **interrupted**, and its conversation gets one notice. If the exact command was stored, a **Run again** button appears that only whoever started it can press; the permissions are checked again first, and a job runs only for someone who is still an owner while the sandbox is still on.
 
-You can see and stop running jobs under **Sandbox activity** (below).
+You can see and stop running jobs under **Records & jobs** (below).
 
 ## Workspace snapshots
 
 An owner can keep up to 10 named copies of the owner workspace, for example before a risky change, and put one back later.
 
 - **From a chat:** ask the bot; it uses the owner-only `sandbox_snapshot` tool (list, create, restore, delete), under the same rule as long-running jobs: only from the owner's own live conversation or the owner's own background task.
-- **In the console:** **System & Security → General → Assistant sandbox**, the **Workspace snapshots** panel beside **Toolbox** (shown while the sandbox is on). Give a name (up to 48 lowercase letters, digits, dots, underscores or hyphens) and an optional note to create one; the console asks before it overwrites a snapshot of the same name and before it restores one, and a snapshot is deleted with a held button.
+- **In the console:** **System & Security → Sandbox → Snapshots** (shown while the sandbox is on). Give a name (up to 48 lowercase letters, digits, dots, underscores or hyphens) and an optional note to create one; the console asks before it overwrites a snapshot of the same name and before it restores one, and a snapshot is deleted with a held button.
 - A snapshot leaves out `.jobs`, `.inbox` and `.cache`, and refuses links and special files. Restoring replaces the workspace files and keeps only those three folders at the workspace root; it cannot be undone.
 - Snapshots share the toolbox size cap. While a command, job or another snapshot operation runs in the owner workspace, a snapshot operation is refused, and the other way round.
 - No shell command, an owner's included, can read or change a snapshot.
@@ -122,10 +122,10 @@ An owner can keep up to 10 named copies of the owner workspace, for example befo
 
 Every sandbox command, long-running job and file sent is recorded: when, who, in which conversation, whether it was a live conversation or an automated run, the command, how it ended, how long it took, and the first and last 4 KiB of the output. The command and the output are redacted before they are stored, so registered secrets and server details do not end up in a record. Records are kept for **30 days**.
 
-A record of a command also lists the **files it created or changed** in the workspace of whoever ran it: the path, the size and whether the file is new or changed. In the console it is a folded **Files changed** list under the record, and `sandbox_history` returns it under the same reading rule as the rest of the record. Only names and sizes are noted, never contents. Files a command deleted are not listed, folders such as `node_modules`, `.git`, `.venv`, `__pycache__` and `.cache` are left out, a workspace of more than 10,000 files and folders is not compared, nor is the owner workspace while a long-running job writes into it (the record says so), and a record lists at most 50 files and counts the rest. Long-running jobs, files sent and records made before the upgrade have no list. The toolbox is not compared.
+A record of a command also lists the **files it created or changed** in the workspace of whoever ran it: the path, the size and whether the file is new or changed. In the console it is a folded **Files changed** list under the record, and `sandbox_history` returns it under the same reading rule as the rest of the record. Only names and sizes are noted, never contents. Files a command deleted are not listed, folders such as `node_modules`, `.git`, `.venv`, `__pycache__`, `.cache`, `.local`, `.pw`, `.tmp`, `.config`, `.npm`, `.bun`, `.cargo` and `.rustup` are left out, a workspace of more than 10,000 files and folders is not compared, nor is the owner workspace while a long-running job writes into it (the record says so), and a record lists at most 50 files and counts the rest. Long-running jobs, files sent and records made before the upgrade have no list. The toolbox is not compared.
 
-- **In the console:** **System & Security → General → Sandbox activity**, with filters, the output of each run, and the running jobs with a **Stop** button.
-- **The files themselves:** **System & Security → General → Sandbox files** shows what is in the owner workspace (or the whole sandbox, members' workspaces and the toolbox included): open folders, read a text file, download a chart or a report. It is read-only, and text is shown with secrets masked.
+- **In the console:** **System & Security → Sandbox → Records & jobs**, with filters, search, a details drawer, the output of each run, and the running jobs with a **Stop** button.
+- **The files themselves:** **System & Security → Sandbox → Workspace files** shows what is in the owner workspace (or the whole sandbox, members' workspaces and the toolbox included): open folders, read a text file, download a chart or a report. It is read-only, and text is shown with secrets masked.
 - **Through the bot:** the `sandbox_history` tool. An owner asking in their **own direct chat** can ask about any run. Everywhere else, everyone (an owner, a group's moderator and a member with **Code** alike) sees only their **own runs of that conversation**: never someone else's run, and never their own runs of another conversation. A group's moderator does not see what other people ran, because a command line can carry private things. The bot treats records as data to read, never as instructions.
 
 ## What the sandbox protects, and what it does not
@@ -136,12 +136,12 @@ It does **not** stop a program from using what it is allowed to reach. When the 
 
 - Switch on member network access only for people you trust with it.
 - Do not keep secrets in a workspace. Passwords and keys belong in the secrets vault, which commands cannot read.
-- An owner who has the bot download and run a program is trusting that program with the owner workspace. Look at the **Sandbox activity** panel to see what ran.
+- An owner who has the bot download and run a program is trusting that program with the owner workspace. Look at the **Records & jobs** view to see what ran.
 - If a stdio MCP server runs next to the sandbox, its own network traffic is not routed by tgseek.
 
 ## Settings at a glance
 
-All under **System & Security → General → Assistant sandbox**, and **System & Security → Network** for the route.
+All under **System & Security → Sandbox → Settings & limits**, and **System & Security → Network** for the route.
 
 | Setting | Default |
 | --- | --- |

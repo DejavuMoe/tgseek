@@ -80,7 +80,7 @@ A zero-CDN Svelte 5 console embedded in the bundle, always on, in English and Ch
 - **Agent & RBAC** — persona layers and per-chat overrides, skills, memory (per conversation, per person, retired memories with restore, work records), the knowledge base (import, passages, search test, sharing, strict mode), grant matrix, join verification.
 - **Extensions** — marketplace with permission review, installed plugins, MCP servers, and a notice on plugins and skills that are no longer maintained.
 - **Automation** — scheduled jobs (run now, dry run, history with each run's outcome and tools, a check with reviewed fixes, template wizard), persistent **Goals** (create, edit notes and triggers, run now, pause, run history) and a live **Background Tasks** monitor with cancel.
-- **System & Security** — account and authenticator, write-only credential vault, network egress and self-check, web search (with a test search), default notice language, rate limits, log level, privacy redaction, model playground.
+- **System & Security** — account and authenticator, write-only credential vault, network egress and self-check, web search (with a test search), default notice language, rate limits, log level, privacy redaction, and the **Sandbox** workbench (settings and limits, records and jobs, workspace files, toolbox, snapshots).
 
 ---
 
@@ -138,7 +138,7 @@ Open `http://127.0.0.1:8787`, sign in with the token and follow the setup: choos
 5. **Dashboard** → choose who may talk to the bot in each group it is in (owners only, group admins or everyone), and send the test message. Until a group is open, the bot answers only owners there. See [Who may talk to the bot](docs/guide/access.md).
 6. Talk to the bot. In your private chat you can also manage it in plain language: *"show system status and 7-day token usage"*, *"grant chat and mod to the admins of this group"*, *"send a digest of this group every day at 22:00"*.
 
-Optional: set up web search (**System & Security → Web search**), add skills (**Agent & RBAC → Skills**), MCP servers (**Extensions → MCP servers**) and try models in **System & Security → Playground**.
+Optional: set up web search (**System & Security → Web search**), add skills (**Agent & RBAC → Skills**), MCP servers (**Extensions → MCP servers**) and test each model with **Test** under **Models**.
 
 ---
 
@@ -152,7 +152,7 @@ Five settings, all with working defaults; an empty environment is a complete con
 | `ADMIN_WEB_BIND` | `0.0.0.0` | Address the console listens on inside the container. |
 | `ADMIN_WEB_PORT` | `8787` | Port of the console (and of the channel webhook / WebSocket ingress). |
 | `ADMIN_WEB_TRUST_PROXY_BIND` | `true` | Acknowledges that a non-loopback bind sits behind a host-loopback port mapping or a reverse proxy. With `false`, a non-loopback bind stops the start. |
-| `TGSEEK_VERSION` | `v0.6.19` | Image tag picked by `compose.yaml` (not read by the service). |
+| `TGSEEK_VERSION` | `v0.6.20` | Image tag picked by `compose.yaml` (not read by the service). |
 
 `DATA_DIR` (`/data`) is set by the image; change it only when running the bundle outside Docker. Everything else — model providers, channels, rate limits, web proxy and routing, direct web access, sensitive values, log level, secrets — lives in the database and is edited in the console. Legacy pre-v0.4 environment variables are ignored.
 
