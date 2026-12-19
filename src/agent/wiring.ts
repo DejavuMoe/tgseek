@@ -183,7 +183,7 @@ export function createSnapshotFor(deps: SnapshotDeps): (actor: SnapshotActor) =>
       chatMaxIterations: s.chatMaxIterations,
       bgMaxIterations: s.bgMaxIterations,
       canSpawnBackground: isOwner || actor.caller.caps.has("task") || actor.caller.caps.has("code"),
-      multimodalSlots: MULTIMODAL_SLOTS.filter((slot) => deps.multimodal.configured(slot)),
+      multimodalSlots: MULTIMODAL_SLOTS.filter((slot) => deps.multimodal.configured(slot, actor.scope.key)),
       vaultConfigured: deps.vault.configured,
       playbookCount: deps.playbooks.list().length,
       activePlugins: deps.activePlugins(),
