@@ -6,6 +6,25 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [v0.6.31] - 2026-12-20
+
+Unified Self-Hosted Kubai Icons (`kubai-icons-static@0.28.2`, MIT) & Tactile Hover Micro-Animations, plus Gemini TTS Live Testability, Multi-Turn Image Tags & Task Cancel Truth, are complete. Schema `v16` stays unchanged, and `@tgseek/sdk` and `create-tgseek-plugin` stay at `2.8.0`.
+
+### Changed
+
+- **Unified Self-Hosted Kubai Icons & Tactile Hover Micro-Animations.** Replaced all 66 Web Admin Console icon slots with 65 self-hosted MIT-licensed `svg-line/` icons from `icons.kubai.design` (`web-admin/src/lib/icons/kubai/` plus reproducible `web-admin/scripts/gen-icons.ts --check`). Icons render through static allowlisted Svelte branches (`path`, `rect`, `circle`, `g`, `mask`) with `$props.id()` per-instance mask ID scoping, zero `{@html}`, zero inline `.style`, zero external CDN requests, and full Light/Dark/forced-colors contrast through `currentColor`. Added semantic CSS hover and keyboard-focus micro-animations (spin, tilt, nudge, wiggle, lift, pop) gated by `@media (prefers-reduced-motion: no-preference)` and `@media (hover: hover)`, respecting `:disabled` controls and continuous `.spin` loaders.
+- **Gemini TTS Live Testability, Multi-Turn Image Tags & Task Cancel Truth.** Enabled `modelTestMode("tts", "gemini") = "live"` across the backend (`src/llm/model-catalog.ts`) and Console (`capabilities.ts`), removing obsolete `Not wired` tags and `SlotDrawer` warnings now that native Gemini TTS is wired. Surfaced default `Multi-turn edit` (`多轮改图`) capability tags on `gemini-3-pro-image` and `gemini-nano-banana-3`. Gated Cancel buttons in `BackgroundTasksTab` and `BackgroundTaskDrawer` strictly on `task.cancellable !== false`.
+
+### Configuration Changes
+
+- `compose.yaml` has no changes.
+- `.env.example` pins the new image.
+
+```diff
+-TGSEEK_VERSION=v0.6.30
++TGSEEK_VERSION=v0.6.31
+```
+
 ## [v0.6.30] - 2026-12-20
 
 Deep Security & Reliability Hardening (`v0.6.24`–`v0.6.29` 3-Domain Audit Fixes) is complete. Schema `v16` stays unchanged, and `@tgseek/sdk` and `create-tgseek-plugin` stay at `2.8.0`.

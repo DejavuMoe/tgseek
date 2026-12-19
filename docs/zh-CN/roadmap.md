@@ -2,7 +2,7 @@
 
 [English](../roadmap.md) | 简体中文
 
-> **当前基线**：`master` 已发布 **`v0.6.30`**，数据库结构 `v16`（`tgseek.sqlite`，服务商与模型能力、探测记录和媒体会话）。`@tgseek/sdk` 和 `create-tgseek-plugin` 为 `2.8.0`（§4.1）。官方插件在 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)，各插件的版本见那里的 `marketplace.json`。
+> **当前基线**：`master` 已发布 **`v0.6.31`**，数据库结构 `v16`（`tgseek.sqlite`，服务商与模型能力、探测记录和媒体会话）。`@tgseek/sdk` 和 `create-tgseek-plugin` 为 `2.8.0`（§4.1）。官方插件在 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)，各插件的版本见那里的 `marketplace.json`。
 >
 > **每次发版都要通过的检查**：`pnpm run build:ui` · `pnpm run typecheck` · `pnpm test` · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run release:check` · `plugins/` 下的 `bun test` 与 `build-plugins.ts --check`。
 >
@@ -500,8 +500,8 @@ DU-108 至 DU-112 和 DU-114 已经实现，并由真实进程加脚本模型和
 
 ### 2.10 `v0.6.31` — 统一控制台图标，打磨动效
 
-- [ ] 本地托管采用 MIT 许可的 `kubai-icons-static` 图标。用纯 Svelte 模板渲染分层 SVG，沿用严格的 CSP，不使用 `{@html}`。
-- [ ] 控制台所有页面使用一致、轻微的悬停动效。遵循 `prefers-reduced-motion`，关闭动效时仍能看清键盘焦点。
+- [x] 本地托管采用 MIT 许可的 `kubai-icons-static` 图标。用纯 Svelte 模板渲染分层 SVG，沿用严格的 CSP，不使用 `{@html}`。
+- [x] 控制台所有页面使用一致、轻微的悬停动效。遵循 `prefers-reduced-motion`，关闭动效时仍能看清键盘焦点。
 
 ### 2.11 `v0.7.0+` — 可恢复的对话、主动动态、例行任务和受审批保护的写入连接器
 

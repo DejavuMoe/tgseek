@@ -6,6 +6,25 @@
 
 ## [Unreleased]
 
+## [v0.6.31] - 2026-12-20
+
+**统一自托管 Kubai 图标（`kubai-icons-static@0.28.2`，MIT）与触感悬停微动效**，以及**Gemini TTS 实时测试、多轮改图标签与任务取消状态真实反映**已经完成。数据库结构保持 `v16` 不变，`@tgseek/sdk` 和 `create-tgseek-plugin` 保持 `2.8.0`。
+
+### 变更
+
+- **统一自托管 Kubai 图标与触感悬停微动效。** 将 Web 管理控制台的 66 个图标槽位全部替换为来自 `icons.kubai.design` 的 65 个自托管 MIT 许可 `svg-line/` 图标（`web-admin/src/lib/icons/kubai/`，并提供可复现的 `web-admin/scripts/gen-icons.ts --check`）。图标通过静态允许列表的 Svelte 分支（`path`、`rect`、`circle`、`g`、`mask`）渲染，每个实例使用 `$props.id()` 隔离 mask ID，不使用 `{@html}`、内联 `.style` 或外部 CDN 请求，并通过 `currentColor` 支持浅色、深色和强制颜色模式下的完整对比度。新增语义化 CSS 悬停和键盘焦点微动效（旋转、倾斜、轻推、摆动、抬升、弹出），仅在 `@media (prefers-reduced-motion: no-preference)` 和 `@media (hover: hover)` 下启用，同时尊重 `:disabled` 控件和持续旋转的 `.spin` 加载器。
+- **Gemini TTS 实时测试、多轮改图标签与任务取消状态真实反映。** 在后端（`src/llm/model-catalog.ts`）和控制台（`capabilities.ts`）启用 `modelTestMode("tts", "gemini") = "live"`，原生 Gemini TTS 已接通，因此移除过时的 `Not wired` 标签和 `SlotDrawer` 警告。为 `gemini-3-pro-image` 和 `gemini-nano-banana-3` 显示默认的 `Multi-turn edit`（`多轮改图`）能力标签。`BackgroundTasksTab` 和 `BackgroundTaskDrawer` 仅在 `task.cancellable !== false` 时显示取消按钮。
+
+### 配置变更
+
+- `compose.yaml` 无变更。
+- `.env.example` 固定到新的镜像版本。
+
+```diff
+-TGSEEK_VERSION=v0.6.30
++TGSEEK_VERSION=v0.6.31
+```
+
 ## [v0.6.30] - 2026-12-20
 
 **深度安全与可靠性加固（`v0.6.24`–`v0.6.29` 三域审计修复）**已经完成。数据库结构保持 `v16` 不变，`@tgseek/sdk` 和 `create-tgseek-plugin` 保持 `2.8.0`。
