@@ -14,7 +14,7 @@ import { mediaGenerateImage } from "../src/tools/media";
 import { ToolError } from "../src/tools/types";
 import { freshRepos, GROUP_SCOPE, makePort, makeServices, OWNER_DM, OWNER_ID, silentLog, toolCtx } from "./helpers";
 
-const image = { mimeType: "image/png", base64: "iVBORw0KGgo=" };
+const image = { mimeType: "image/png", base64: "iVBORw0KGgo=" } as const;
 const modelId = "gemini-nano-banana-3";
 const cleanup: (() => unknown)[] = [];
 afterEach(async () => {
@@ -114,9 +114,9 @@ for (const status of [404, 405, 501]) {
     const session = repos.mediaSessions.getByMessage(GROUP_SCOPE, "701")!;
     expect(session).toMatchObject({ transport: "generateContent", thoughtSignature: "signed" });
     expect(repos.providers.get("google")?.endpointCaps.interactions).toBe(false);
-    const extra = { mimeType: "image/jpeg", base64: "/9j/" };
+    const extra = { mimeType: "image/jpeg", base64: "/9j/" } as const;
     const references = status === 405 ? [] : status === 404 ? [extra] : [image, extra];
-    ctx.turn = { triggerMessageId: "9", ...{ images: references } };
+    ctx.turn = { triggerMessageId: "9", images: references.map((ref) => ({ type: "image", ...ref })) };
     await mediaGenerateImage.execute({ prompt: "edit", session_id: session.id, resolution: "1K" }, ctx);
     expect(seen.map((s) => s.path)).toEqual(["/v1beta/interactions", ...Array(2).fill(`/v1beta/models/${modelId}:generateContent`)]);
     expect(seen[2]!.body).toMatchObject({

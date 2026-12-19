@@ -5,6 +5,7 @@ import { GoalEngine } from "./goals/engine";
 import { CommandRouter } from "./agent/commands";
 import { startFreshContext } from "./agent/fresh-context";
 import { InboundPipeline } from "./agent/inbound";
+import { mediaJobsFor, mediaLimitKeys } from "./agent/media-jobs";
 import { createApprovals, createSnapshotFor, registerCoreTools } from "./agent/wiring";
 import { AdminCache, AuthService, OwnerDirectory } from "./auth";
 import { OwnerPairing } from "./auth/pairing";
@@ -27,6 +28,7 @@ import { createKernel } from "./kernel";
 import { FallbackManager } from "./llm/fallback";
 import { loadCatalogOverlay, MAX_CATALOG_RESPONSE_BYTES } from "./llm/model-catalog";
 import { setLlmEgress } from "./llm/adapters/http";
+import { effectiveEndpointCaps, noteEndpointUnsupported } from "./llm/endpoint-caps";
 import { MultimodalClient } from "./llm/multimodal";
 import { PluginMediaProviders } from "./llm/plugin-media";
 import { rememberChatSearchDialect } from "./llm/search-dialects";
@@ -167,6 +169,11 @@ async function main(): Promise<void> {
   const channels = new ChannelRegistry(log.child({ mod: "channels" }));
   const port = new ActionPort(channels, repos, log.child({ mod: "port" }), privacy);
   const llm = new LlmRegistry(repos, log.child({ mod: "llm" }));
+  llm.filesEndpointSupported = (providerId) => {
+    const provider = repos.providers.get(providerId);
+    return provider ? effectiveEndpointCaps(provider).files ?? undefined : undefined;
+  };
+  llm.onFilesUnsupported = (providerId) => noteEndpointUnsupported(repos, providerId, "files");
   // Daily model budgets: the registry refuses a request once one is used up, and the entry points ask first.
   const budget = new BudgetService({ usage: repos.usage, settings: () => settings.values, timeZone: config.timeZone });
   llm.budget = budget;
@@ -486,6 +493,10 @@ async function main(): Promise<void> {
   const jobReview = new JobReviewer({ repos, auth, owners, tools: executor, services: () => services, log: log.child({ mod: "job-review" }) });
   services.jobReview = jobReview;
   const actions = new ActionTokenStore({ repo: repos.actionTokens });
+  mediaJobsFor(repos, {
+    concurrency: () => settings.values.mediaConcurrency,
+    dailyLimit: (kind) => settings.values[mediaLimitKeys[kind]],
+  }).register(actions);
   const ruleProposals: RuleProposalDeps = { repos, actions, port, log: log.child({ mod: "memory" }) };
   registerRuleProposalActions(ruleProposals);
   // A group that is not open to its members: one notice there, and the owners are asked who may talk.

@@ -1198,6 +1198,7 @@ describe("web admin management API", () => {
       search: { mode: "off", backend: null, baseUrl: null, allowPrivateNetwork: false, secret: null, plugin: null, maxResults: 5, access: "all" },
       nativeSearchProviders: {},
       openaiVideoReadMode: "auto",
+      mediaConcurrency: 2, mediaDailyLimitImage: 20, mediaDailyLimitMusic: 2, mediaDailyLimitVideo: 2,
       mediaPlugins: { tts: null, stt: null, image: null },
       pluginDevMode: false,
     } });

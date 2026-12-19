@@ -41,7 +41,7 @@ export interface ModelRef {
 }
 
 const endpointFlag = z.boolean().nullable().optional();
-const endpointSchema = z.object({
+export const endpointSchema = z.object({
   chatCompletions: endpointFlag, responses: endpointFlag, decisions: endpointFlag,
   interactions: endpointFlag, files: endpointFlag, audioSpeech: endpointFlag,
   audioTranscriptions: endpointFlag, images: endpointFlag, embeddings: endpointFlag, models: endpointFlag,
@@ -49,7 +49,7 @@ const endpointSchema = z.object({
 export type ProviderEndpointCaps = z.infer<typeof endpointSchema>;
 
 const modelFlag = z.boolean().optional();
-const extendedSchema = z.object({
+export const extendedSchema = z.object({
   audioIn: modelFlag, videoIn: modelFlag, interactions: modelFlag,
   thoughtSignature: modelFlag, videoRead: modelFlag, multiTurnImage: modelFlag,
   resolutions: z.array(z.string().trim().min(1).max(64)).max(64).optional(),

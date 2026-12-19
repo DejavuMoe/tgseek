@@ -79,6 +79,7 @@ import { TOOL_LOAD } from "../tools/groups";
 import { intersectAccess, type Caller, type ToolContext, type ToolServices } from "../tools/types";
 import type { ChatRateLimiter } from "../util/ratelimit";
 import { AccessGuide } from "./access-guide";
+import { mediaSessionReplyAnnotation } from "./media-jobs";
 import type { CommandRouter } from "./commands";
 import { FollowupTracker, mentionsSomeoneElse } from "./engagement";
 import { ReplyStream, type ReplyStreamMode, type ReplyStreamOptions } from "./reply-stream";
@@ -1173,6 +1174,8 @@ export class InboundPipeline {
     const persona = personaFor(repos.settings, scope.key);
     // Notes that do not depend on which history is shown; the reply notes are added per assembly.
     const annotations: string[] = [];
+    const mediaReply = mediaSessionReplyAnnotation(repos, scope.key, msg.replyTo?.messageId);
+    if (mediaReply) annotations.push(mediaReply);
     if (t.retryTurnId) annotations.push(`${RETRY_NOTE} ${indentBody(msg.text)}`);
     // A skill named in the transcript can be switched off while this turn waits in the queue.
     if (t.retryTurnId && t.skillId && !deps.skills?.activeFor?.(scope.key).some(skill => skill.id === t.skillId)) {

@@ -5,11 +5,10 @@ import { ANONYMOUS_ADMIN_ACTOR, toolBudget, ToolError, type ToolContext } from "
 import { localDate } from "../util/time";
 
 export const MEDIA_CANCEL_ACTION = "media_job:cancel";
-const limitKeys = { image: "mediaDailyLimitImage", music: "mediaDailyLimitMusic", video: "mediaDailyLimitVideo" } as const;
-type MediaKind = keyof typeof limitKeys;
-type Limits = Partial<Record<(typeof limitKeys)[MediaKind] | "mediaConcurrency", number>>;
+export const mediaLimitKeys = { image: "mediaDailyLimitImage", music: "mediaDailyLimitMusic", video: "mediaDailyLimitVideo" } as const;
+type MediaKind = keyof typeof mediaLimitKeys;
 interface MediaJobOptions {
-  concurrency?: number;
+  concurrency?: number | (() => number);
   dailyLimit?: (kind: MediaKind) => number;
   ownersExempt?: boolean;
 }
@@ -24,9 +23,9 @@ export function mediaSessionReplyAnnotation(repos: Pick<Repos, "mediaSessions">,
 const managers = new WeakMap<Repos, MediaJobManager>();
 
 /** Share limits across conversations and tool contexts. Register the inbound ActionTokenStore once on startup. */
-export function mediaJobsFor(repos: Repos): MediaJobManager {
+export function mediaJobsFor(repos: Repos, options?: MediaJobOptions): MediaJobManager {
   let manager = managers.get(repos);
-  if (!manager) managers.set(repos, manager = new MediaJobManager());
+  if (!manager) managers.set(repos, manager = new MediaJobManager(options));
   return manager;
 }
 
@@ -58,15 +57,16 @@ export class MediaJobManager {
     const { scope, caller, services } = ctx;
     const { repos, port, llm } = services;
     const settings = services.runtimeSettings?.values;
-    const limits: (typeof settings & Limits) | undefined = settings;
+    const { concurrency } = this.options;
+    const maxActive = typeof concurrency === "function" ? concurrency() : concurrency ?? settings?.mediaConcurrency ?? 2;
     const key = JSON.stringify([scope.key, caller.id, kind]);
     if (this.active.has(key)) throw new ToolError("You already have a media job of this kind running here. Do not retry.");
-    if (this.active.size >= (this.options.concurrency ?? limits?.mediaConcurrency ?? 2)) throw new ToolError("All media slots are busy. Try later.");
+    if (this.active.size >= maxActive) throw new ToolError("All media slots are busy. Try later.");
     ctx.limits?.signal?.throwIfAborted();
     const subject = toolBudget(ctx);
     llm.budget?.assert(subject);
     const day = localDate(Date.now(), services.timeZone);
-    const limit = this.options.dailyLimit?.(kind) ?? limits?.[limitKeys[kind]] ?? 0;
+    const limit = this.options.dailyLimit?.(kind) ?? settings?.[mediaLimitKeys[kind]] ?? 0;
     const exempt = subject.exempt && (this.options.ownersExempt ?? settings?.budgetOwnersExempt ?? true);
     if (!exempt && limit > 0) {
       // Reserve pending calls across chats. Failed delivery still consumes the upstream generation.

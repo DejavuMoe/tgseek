@@ -113,7 +113,7 @@ export const mediaGenerateImage = defineTool({
     const scopeKey = ctx.scope.key;
     const kind = args.send_original || !port.supports(scopeKey, "sendMedia", "photo") ? "document" : "photo";
     if (!port.supports(scopeKey, "sendMedia", kind)) throw new ToolError("This channel cannot deliver the requested image format.");
-    const referenceImages = (ctx.turn as { images?: readonly { mimeType: string; base64: string }[] } | undefined)?.images;
+    const referenceImages = ctx.turn?.images;
     const { repos } = ctx.services;
     return mediaJobsFor(repos).run(ctx, "image", (signal) => multimodal.generateImage(privacy.forModel(args.prompt, false), {
       signal, subject: toolBudget(ctx), scopeKey, sessionId: args.session_id, referenceImages,
