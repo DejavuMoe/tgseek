@@ -19,6 +19,7 @@ import { SANDBOX_TIMEOUT_MAX_SEC, type RuntimeSettings } from "../settings";
 import type { SkillManager } from "../skills/manager";
 import type { ToolExecutor } from "../tools/executor";
 import { createSandboxTools } from "../tools/sandbox";
+import { createContextInspectTool } from "../tools/inspect";
 import { createSecretManageTool } from "../tools/secrets";
 import { createSkillTools } from "../tools/skills";
 import type { BackgroundTaskManager } from "./background";
@@ -50,6 +51,12 @@ export function registerCoreTools(executor: ToolExecutor, deps: CoreToolDeps): v
   // With skill learning `off` the agent proposes nothing by itself; a skill the owner asks for still waits for approval.
   const learningMode = () => (deps.settings.values.learningMode === "auto" ? "auto" as const : "confirm" as const);
   for (const tool of createSkillTools({ skills: deps.skills, learningMode, actions: deps.actions })) executor.register(tool);
+  // Read-only self-inspection: the conversation, the caller, the tools, the runtime (and, for an owner's direct chat, the system).
+  executor.register(createContextInspectTool({
+    executor,
+    skills: deps.skills,
+    sandbox: (ctx) => sandboxSnapshot({ settings: deps.settings, sandbox: deps.sandbox }, ctx),
+  }));
 }
 
 /** Who a snapshot is for: the caller of a chat turn, a background task or a goal wakeup. */
@@ -76,7 +83,7 @@ export interface SnapshotDeps {
 }
 
 /** The sandbox part of the runtime state; the kernel's caveats and the limits only where the sandbox is on. */
-function sandboxSnapshot(deps: SnapshotDeps, actor: SnapshotActor): RuntimeSandboxSnapshot {
+function sandboxSnapshot(deps: Pick<SnapshotDeps, "settings" | "sandbox">, actor: SnapshotActor): RuntimeSandboxSnapshot {
   const s = deps.settings.values;
   const isOwner = actor.caller.isOwner;
   const available = deps.sandbox.canUse(actor);

@@ -1,4 +1,4 @@
-import type { Protocol } from "../db/repo/providers";
+import type { Protocol, Provider, ProviderModel } from "../db/repo/providers";
 
 interface ProviderPreset {
   id: string;
@@ -35,6 +35,21 @@ export const OPENCODE_GO_BASE_URLS: Record<Protocol, string> = {
   anthropic: "https://opencode.ai/inference/go/anthropic",
   gemini: "https://opencode.ai/inference/go/google/v1beta",
 };
+
+/**
+ * The protocol and address a model is actually called with: its own row's, else the provider's (OpenCode Go
+ * picks the official address of an overridden protocol). One rule for the console's model lists and the
+ * knowledge-base index key, so they cannot drift apart.
+ */
+export function effectiveProvider(
+  provider: Pick<Provider, "id" | "protocol" | "baseUrl">,
+  model?: Pick<ProviderModel, "protocol" | "baseUrl"> | null,
+): { protocol: Protocol; baseUrl: string } {
+  return {
+    protocol: model?.protocol ?? provider.protocol,
+    baseUrl: model?.baseUrl ?? (model?.protocol && provider.id === "opencode-go" ? OPENCODE_GO_BASE_URLS[model.protocol] : provider.baseUrl),
+  };
+}
 
 // The capability heuristics moved to `model-catalog.ts`; these names stay for their callers.
 export { modelSupportsDocuments, modelSupportsVision } from "./model-catalog";

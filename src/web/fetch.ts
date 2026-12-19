@@ -33,6 +33,19 @@ function isJsonMime(mime: string): boolean {
   return mime === "application/json" || mime.endsWith("+json");
 }
 
+/**
+ * A JSON page as indented text, so it pages and reads line by line. Text that is
+ * cut off by the byte cap or does not parse stays exactly as received.
+ */
+function prettyJson(body: string, truncated: boolean): string {
+  if (truncated) return body;
+  try {
+    return JSON.stringify(JSON.parse(body), null, 2) ?? body;
+  } catch {
+    return body;
+  }
+}
+
 export class FetchError extends LocalizedError {
   override name = "FetchError";
   constructor(message?: string | Msg, options?: ErrorOptions) {
@@ -366,9 +379,10 @@ export class WebFetcher {
     const doc = await this.fetchText(rawUrl, signal, req, "page");
     if (isJsonMime(doc.contentType.split(";")[0]?.trim() ?? "")) {
       if (mode === "rss") throw new FetchError(msg("net.fetch.notFeed"));
+      const text = prettyJson(doc.body, doc.truncated);
       return {
-        url: doc.url, kind: "article", title: "", description: "", text: doc.body.slice(0, maxChars),
-        items: [], images: [], truncated: doc.truncated || doc.body.length > maxChars,
+        url: doc.url, kind: "article", title: "", description: "", text: text.slice(0, maxChars),
+        items: [], images: [], truncated: doc.truncated || text.length > maxChars,
       };
     }
     if (mode !== "article") {
