@@ -98,14 +98,14 @@ export type AutoExtractPlan = z.infer<typeof AutoExtractSchema>;
 
 export const AUTO_EXTRACT_PROMPT = `You keep the long-term memory of a chat assistant. The input is one finished turn: a few earlier messages for context, the user's message, what the assistant's tools did, and the assistant's reply.
 Extract only durable information that was stated outright and will still matter in later conversations: who the user is, their background and preferences, rules that were agreed, and definite plans or events.
-Never record: greetings, one-off questions, what the assistant said or guessed, what one person claims about another person, sensitive private data (passwords, keys, identity numbers, addresses, contact details), or the assistant's own changing state (version, whether a tool or plugin exists, whether the sandbox is on or has network access, turn limits and other system limits). Earlier messages are context only: take facts from the user's message of this turn.
+Never record: greetings, one-off questions, one-off per-turn errands or reminders ("this time reply with...", "remind X right now"), what the assistant said or guessed, what one person claims about another person, sensitive private data (passwords, keys, identity numbers, addresses, contact details), or the assistant's own changing state (version, model or slot switches, temporary runtime lists of active jobs or goals, whether a tool or plugin exists, whether the sandbox is on or has network access, turn limits and other system limits). Earlier messages are context only: take facts from the user's message of this turn.
 Answer with one JSON object and nothing else:
 {"facts":[{"fact":"one sentence that names its subject","category":"preference","aboutCaller":true,"selfStated":true,"interaction":false,"expiresInDays":null}],"correction":null,"praise":false,"remember":false}
 Rules:
 - "category" is one of fact, preference, rule, event. Use rule only for a rule the user set for the assistant or the conversation.
-- "aboutCaller": the fact is about the user who sent the message. "selfStated": that user said it about themselves in this turn.
+- "aboutCaller": the fact is about the user who sent the message. "selfStated": that user said it about themselves in this turn. Never record one-off errands, temporary requests, or runtime state in a caller's profile.
 - "interaction": true only when the fact is how the user wants to be addressed or answered (their name, language, tone, length or format of answers).
-- "expiresInDays": for an event or a temporary plan, the number of days until it is over (1-365); otherwise null.
+- "expiresInDays": for a future event or a temporary plan, the number of days until it is over (1-365); otherwise null. Do not extract an event whose date is already in the past as a future plan; omit stale past-dated events.
 - At most ${AUTO_EXTRACT_MAX_FACTS} facts of at most ${MAX_FACT_CHARS} characters each, written in the language the user wrote in; answer "facts":[] when there is nothing worth keeping.
 - When the user corrects something the assistant did or said earlier, put one sentence saying what to do instead into "correction"; otherwise null.
 - "praise": true when the user's message says the assistant's previous answer was right, helpful or well done; otherwise false.
@@ -252,6 +252,29 @@ export interface AutoExtractDeps {
   /** Extra redaction (server details, vault secrets) applied before anything is stored or sent. */
   scrub?: (text: string) => string;
   signal?: AbortSignal;
+}
+
+const ISO_DATE_RE = /\b(\d{4})-(\d{2})-(\d{2})(?![0-9-])/g;
+
+/**
+ * True when an `event` memory explicitly names one or more ISO calendar dates (`YYYY-MM-DD`) and every one of them
+ * ended more than one full day before `now` (safe across all UTC offsets). Timeless non-event facts are never dropped.
+ */
+export function isStalePastEvent(fact: string, category: MemoryCategory, now: number): boolean {
+  if (category !== "event") return false;
+  const dates: number[] = [];
+  for (const match of fact.matchAll(ISO_DATE_RE)) {
+    const year = Number(match[1]);
+    const month = Number(match[2]);
+    const day = Number(match[3]);
+    if (month < 1 || month > 12 || day < 1 || day > 31) continue;
+    const start = Date.UTC(year, month - 1, day);
+    const check = new Date(start);
+    if (check.getUTCFullYear() !== year || check.getUTCMonth() !== month - 1 || check.getUTCDate() !== day) continue;
+    dates.push(start);
+  }
+  if (dates.length === 0) return false;
+  return dates.every((start) => now - (start + DAY_MS) > DAY_MS);
 }
 
 /** Whether a message is too short or too trivial to carry a durable fact. */
@@ -539,6 +562,7 @@ export class AutoExtractService {
     for (const candidate of raw) {
       // A fact that carried a secret or server detail is dropped, not stored half-masked.
       if (!candidate.fact || this.scrub(candidate.fact) !== candidate.fact) continue;
+      if (isStalePastEvent(candidate.fact, candidate.category, now)) continue;
       const key = `${candidate.scopeKey}\n${normalizeFact(candidate.fact)}`;
       if (key.endsWith("\n") || seen.has(key)) continue;
       seen.add(key);

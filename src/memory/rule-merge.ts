@@ -26,8 +26,6 @@ import { GLOBAL_SCOPE_KEY } from "../scope";
 export const GLOBAL_RULE_CAP = 10;
 /** The longest a memory may be, a merged rule included. */
 export const RULE_MAX_CHARS = 300;
-/** A rule this much like a persona sentence (and saying "no" where it does) repeats it. */
-const PERSONA_SAME = 0.75;
 /** Two rules this alike are about the same thing. */
 const RELATED = 0.25;
 /** A merged text keeps at least this share of each rule's terms, else the plain join is used. */
@@ -77,19 +75,90 @@ export type RuleWrite =
   | { status: "full" };
 
 // i18n-exempt-begin: CJK punctuation and negation characters, matched against stored rules and the persona
+const NUMBERS = /\d+(?:\.\d+)?/g;
+
+function numbersOf(text: string): Set<string> {
+  return new Set(text.normalize("NFKC").match(NUMBERS) ?? []);
+}
+
+function hasNewNumber(ruleNumbers: ReadonlySet<string>, piece: string): boolean {
+  if (ruleNumbers.size === 0) return false;
+  const pieceNumbers = numbersOf(piece);
+  for (const num of ruleNumbers) if (!pieceNumbers.has(num)) return true;
+  return false;
+}
+
+function allContained(terms: ReadonlySet<string>, other: ReadonlySet<string>): boolean {
+  if (terms.size === 0 || other.size < terms.size) return false;
+  for (const term of terms) if (!other.has(term)) return false;
+  return true;
+}
+
 /**
- * The persona layer that already says a rule, or null. Only a nearly identical sentence counts, and only when both
- * say "no" alike: "mention tool names" does not repeat "do not mention tool names". Lexical only: no model, no index.
+ * Candidate pieces of one persona sentence paired with their effective negation polarity:
+ * - the full sentence;
+ * - major clauses split on Chinese comma / semicolons (`，`, `；`, `;`) plus contiguous same-polarity clause runs;
+ * - ASCII comma parts (inheriting an earlier negation in the same major clause so "Do not mention A, B or C" keeps
+ *   its negation on "B or C");
+ * - Chinese enumeration (`、`) sub-items inheriting their enclosing clause's polarity.
+ */
+function clausePieces(sentence: string): Array<{ text: string; negated: boolean }> {
+  const out: Array<{ text: string; negated: boolean }> = [{ text: sentence, negated: negations(sentence) > 0 }];
+  const major = sentence.split(/[，；;]+/u).map((c) => c.trim()).filter(Boolean);
+  if (major.length > 1) {
+    let runText: string[] = [];
+    let runNeg: boolean | null = null;
+    const flushRun = () => {
+      if (runText.length > 1 && runNeg !== null) out.push({ text: runText.join("，"), negated: runNeg });
+      runText = [];
+      runNeg = null;
+    };
+    for (const clause of major) {
+      const clauseNeg = negations(clause) > 0;
+      if (runNeg !== null && runNeg !== clauseNeg) flushRun();
+      runNeg = clauseNeg;
+      runText.push(clause);
+    }
+    flushRun();
+  }
+  for (const clause of major) {
+    const clauseNeg = negations(clause) > 0;
+    if (major.length > 1) out.push({ text: clause, negated: clauseNeg });
+    const commaParts = clause.split(/,+/u).map((p) => p.trim()).filter(Boolean);
+    let seenNeg = false;
+    for (const part of commaParts) {
+      const ownNeg = negations(part) > 0;
+      const partNeg = ownNeg || seenNeg;
+      if (ownNeg) seenNeg = true;
+      if (commaParts.length > 1) out.push({ text: part, negated: partNeg });
+      const enumItems = part.split(/、+/u).map((e) => e.trim()).filter(Boolean);
+      if (enumItems.length > 1) {
+        for (const item of enumItems) out.push({ text: item, negated: partNeg });
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * The persona layer that already says a rule, or null. Requires full term containment inside a persona sentence or
+ * clause (no new qualifying CJK or English terms beyond what the persona already states), while preserving negation
+ * parity and refusing rules that introduce distinct numbers absent from the persona piece.
+ * Lexical only: no model, no index.
  */
 export function personaRepeat(layers: Record<PersonaLayer, string>, text: string): PersonaLayer | null {
   const terms = termsOf(text);
   if (terms.size < MIN_TERMS) return null;
   const no = negations(text) > 0;
+  const ruleNumbers = numbersOf(text);
   for (const layer of PERSONA_LAYERS) {
-    for (const piece of sentences(layers[layer])) {
-      const other = termsOf(piece);
-      if (other.size < MIN_TERMS || (negations(piece) > 0) !== no) continue;
-      if (jaccard(terms, other) >= PERSONA_SAME) return layer;
+    for (const sentence of sentences(layers[layer])) {
+      for (const { text: piece, negated } of clausePieces(sentence)) {
+        if (negated !== no || hasNewNumber(ruleNumbers, piece)) continue;
+        const other = termsOf(piece);
+        if (other.size < MIN_TERMS) continue;
+        if (allContained(terms, other)) return layer;
+      }
     }
   }
   return null;
