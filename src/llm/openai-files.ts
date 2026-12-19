@@ -2,8 +2,6 @@ import { baseHeaders, joinUrl, llmFetchOptions } from "./adapters/http";
 import { MAX_IMAGES_PER_TURN, MAX_VIDEO_BYTES, videoMime } from "./media";
 import { mediaNote, type AdapterRequest, type LlmContentPart, type LlmGenerateResult, type LlmVideoPart } from "./types";
 
-const extensions = { "video/mp4": "mp4", "video/webm": "webm", "video/quicktime": "mov", "video/x-matroska": "mkv" };
-
 async function upload(req: AdapterRequest, part: LlmVideoPart): Promise<string | undefined> {
   const { provider } = req.target;
   if (!part.base64 || part.base64.length > 4 * Math.ceil(MAX_VIDEO_BYTES / 3)) return;
@@ -17,19 +15,49 @@ async function upload(req: AdapterRequest, part: LlmVideoPart): Promise<string |
     body.set("expires_after[anchor]", "created_at");
     body.set("expires_after[seconds]", "3600");
   }
-  body.set("file", new Blob([bytes], { type: part.mimeType }), `video.${extensions[part.mimeType]}`);
-  // Keep reading the id after a turn cancellation so finally can delete a completed upload.
-  const response = await fetch(joinUrl(provider.baseUrl, "files"), {
-    method: "POST", headers, body, signal: AbortSignal.timeout(45_000), redirect: "error", ...llmFetchOptions(provider.id),
-  });
-  if (!response.ok) {
-    await response.body?.cancel();
-    if (response.status === 404 || response.status === 405 || response.status === 501) req.onFilesUnsupported?.();
-    return;
+  const filename = `tgseek-vid-${crypto.randomUUID()}.mp4`;
+  body.set("file", new Blob([bytes], { type: part.mimeType }), filename);
+  const recover = async () => {
+    try {
+      const response = await fetch(`${joinUrl(provider.baseUrl, "files")}?purpose=user_data&limit=20`, {
+        method: "GET", headers, signal: AbortSignal.timeout(10_000), redirect: "error", ...llmFetchOptions(provider.id),
+      });
+      if (!response.ok) { await response.body?.cancel(); return; }
+      const raw = await response.json() as { data?: unknown };
+      const now = Date.now() / 1000;
+      if (!Array.isArray(raw.data)) return;
+      for (const item of raw.data) {
+        if (!item || typeof item !== "object") continue;
+        const entry = item as { id?: unknown; filename?: unknown; created_at?: unknown };
+        const createdAt = typeof entry.created_at === "number" ? entry.created_at : NaN;
+        const seconds = createdAt > 1e12 ? createdAt / 1000 : createdAt;
+        if (entry.filename === filename && Number.isFinite(seconds) && seconds >= now - 5 * 60 && seconds <= now + 60
+          && typeof entry.id === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(entry.id)) {
+          await removeUpload(req, entry.id);
+        }
+      }
+    } catch {
+      // Orphan recovery is best effort and must preserve the upload failure.
+    }
+  };
+  try {
+    // Keep reading the id after a turn cancellation so finally can delete a completed upload.
+    const response = await fetch(joinUrl(provider.baseUrl, "files"), {
+      method: "POST", headers, body, signal: AbortSignal.timeout(45_000), redirect: "error", ...llmFetchOptions(provider.id),
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      if (response.status === 404 || response.status === 405 || response.status === 501) req.onFilesUnsupported?.();
+      return;
+    }
+    const { id } = await response.json() as { id?: unknown };
+    if (typeof id === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(id)) return id;
+    await recover();
+    (req.warn ?? console.warn)("Video upload returned no usable id for cleanup");
+  } catch (err) {
+    await recover();
+    throw err;
   }
-  const { id } = await response.json() as { id?: unknown };
-  if (typeof id === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(id)) return id;
-  (req.warn ?? console.warn)("Video upload returned no usable id for cleanup");
 }
 
 async function removeUpload(req: AdapterRequest, id: string) {

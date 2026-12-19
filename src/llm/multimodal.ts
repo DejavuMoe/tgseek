@@ -39,6 +39,7 @@ export const PLUGIN_MEDIA_TIMEOUT_MS = 60_000;
 /** Longest transcript and rewritten image prompt a plugin backend may hand back. */
 const PLUGIN_TRANSCRIPT_CHARS = 20_000;
 const PLUGIN_REVISED_PROMPT_CHARS = 4_000;
+const MAX_PLUGIN_INFLIGHT = 256;
 /**
  * Set only by `probe` (the operator's connection test behind the console session) on a call to a plugin backend that
  * has no conversation: not exported, so nothing else can ask for it.
@@ -288,6 +289,7 @@ function waiting(err: ToolError, retryAfterMs: number | undefined): ToolError {
 
 /** The class of the failure behind a timeout or a generic media error, kept beside the error that reports it (DU-33). */
 const failureClasses = new WeakMap<ToolError, UsageErrorClass>();
+const nonRetryable = new WeakSet<ToolError>();
 function classed(err: ToolError, failure: UsageErrorClass): ToolError {
   failureClasses.set(err, failure);
   return err;
@@ -403,6 +405,7 @@ export class MultimodalClient {
   /** When each embedding model's failure was last logged: one line a minute says why, without flooding the log. */
   private readonly embedFailureLoggedAt = new Map<string, number>();
   private readonly batchUnsupported = new Set<string>();
+  private readonly pluginInflight = new Map<string, Promise<unknown>>();
 
   constructor(
     private readonly llm: LlmRegistry,
@@ -615,6 +618,7 @@ export class MultimodalClient {
       return await operation(primary);
     } catch (err) {
       let last = err;
+      if (err instanceof ToolError && nonRetryable.has(err)) throw err;
       // A model that was named (a connection test) is the only one asked.
       for (const target of only ? [] : this.backups(slot)) {
         if (signal?.aborted || accepted?.() || !(last instanceof ToolError)) break;
@@ -1179,6 +1183,17 @@ export class MultimodalClient {
     const started = performance.now();
     const timeout = AbortSignal.timeout(PLUGIN_MEDIA_TIMEOUT_MS);
     const deadline = signal ? AbortSignal.any([timeout, signal]) : timeout;
+    const inflightKey = JSON.stringify([kind, subject.scopeKey ?? "", subject.callerKey ?? ""]);
+    if (this.pluginInflight.has(inflightKey)) {
+      const duplicate = classed(new ToolError(msg("llm.media.timeout")), "timeout");
+      nonRetryable.add(duplicate);
+      throw duplicate;
+    }
+    if (this.pluginInflight.size >= MAX_PLUGIN_INFLIGHT) {
+      const saturated = classed(new ToolError(msg("llm.media.timeout")), "timeout");
+      nonRetryable.add(saturated);
+      throw saturated;
+    }
     let ok = false;
     let failure: UsageErrorClass = "other";
     try {
@@ -1186,15 +1201,23 @@ export class MultimodalClient {
       let onAbort: (() => void) | undefined;
       try {
         deadline.throwIfAborted();
+        const operation = Promise.resolve().then(() => call(deadline));
+        this.pluginInflight.set(inflightKey, operation);
+        void operation.then(() => this.pluginInflight.get(inflightKey) === operation && this.pluginInflight.delete(inflightKey),
+          () => this.pluginInflight.get(inflightKey) === operation && this.pluginInflight.delete(inflightKey));
         raw = await new Promise<unknown>((resolve, reject) => {
           onAbort = () => reject(deadline.reason);
           deadline.addEventListener("abort", onAbort, { once: true });
-          Promise.resolve().then(() => call(deadline)).then(resolve, reject);
+          operation.then(resolve, reject);
         });
         deadline.throwIfAborted();
       } catch {
         failure = signal?.aborted ? "cancelled" : timeout.aborted ? "timeout" : "other";
-        if (deadline.aborted) throw classed(new ToolError(msg("llm.media.timeout")), failure);
+        if (deadline.aborted) {
+          const timeoutError = classed(new ToolError(msg("llm.media.timeout")), failure);
+          if (failure === "timeout") nonRetryable.add(timeoutError);
+          throw timeoutError;
+        }
         // A plugin's own words (an error it threw) are not passed on.
         throw classed(new ToolError(msg("llm.media.failed", { slot: kind })), failure);
       } finally {
