@@ -44,7 +44,12 @@ test("FP-03 a peer publishing at the last instant wins both initializations", ()
 function mockHttp(reply: (req: RequestJsonInput) => unknown) {
   return {
     async requestJson<T>(req: RequestJsonInput) {
-      return { data: await reply(req) as T, status: 200, ok: true, url: req.url, headers: new Headers(), rawText: "" };
+      const value = await reply(req);
+      if (value && typeof value === "object" && "__status" in value) {
+        const { __status: status, data = null } = value as { __status: number; data?: unknown };
+        return { data: data as T, status, ok: status >= 200 && status < 300, url: req.url, headers: new Headers(), rawText: "" };
+      }
+      return { data: value as T, status: 200, ok: true, url: req.url, headers: new Headers(), rawText: "" };
     },
     async paginateRest(): Promise<never> { throw new Error("unexpected pagination"); },
   };
@@ -53,32 +58,49 @@ function mockHttp(reply: (req: RequestJsonInput) => unknown) {
 const ids = Array.from({ length: 6 }, (_, i) => "CVE-2025-100" + i);
 const ghsa = "GHSA-2345-6789-cfgh";
 
-function advisory(aliases: string[], hits: string[]) {
+function advisory(aliases: string[], hits: string[], opts: { nvdStatus?: number; kevStatus?: number } = {}) {
   const queries: string[] = [];
   const client = new AdvisoryLookupClient(mockHttp(({ url }) => {
     if (url.includes("/v1/vulns/")) return { aliases };
     if (url.includes("/advisories/")) return { ghsa_id: ghsa, cve_id: ids[5] };
     const id = new URL(url).searchParams.get("cveId");
-    if (!id) return { vulnerabilities: hits.map((cveID) => ({ cveID })) };
+    if (!id) {
+      if (opts.kevStatus) return { __status: opts.kevStatus, data: { message: "unavailable" } };
+      return { vulnerabilities: hits.map((cveID) => ({ cveID })) };
+    }
     queries.push(id);
+    if (opts.nvdStatus) return { __status: opts.nvdStatus, data: { message: "rate limited" } };
     return { vulnerabilities: [{ cve: { id } }] };
   }));
   return { client, queries };
 }
 
-test("FP-04 the NVD cap never hides a sixth KEV match", async () => {
+test("FP-04 the NVD cap never hides a sixth KEV match and inKev reflects KEV availability alone", async () => {
   for (const hits of [ids.slice(5), []]) {
     const { client, queries } = advisory([ids[0]!.toLowerCase(), ...ids], hits);
     const result = await client.lookupAdvisory("GO-123");
     expect(result.cveIds).toEqual(ids);
     expect(result.aliases).toEqual(ids);
     expect(queries).toEqual(ids.slice(0, 5));
+    expect(result.sources.nvd).toBe("error");
     expect(result.sources.kev).toBe("ok");
-    expect(result.inKev).toBe(hits.length ? true : null);
+    expect(result.inKev).toBe(hits.length > 0);
     expect(result.kevEntries.map((entry) => entry.cveId)).toEqual(hits);
     expect(result.gaps.some((gap) => gap.area === "nvd" && gap.reason.includes(ids[5]!))).toBe(true);
     expect(result.gaps[0]?.coverage).toEqual([{ check: "nvd", checked: 5, requested: 6 }]);
   }
+
+  // NVD failing while KEV succeeds with no hits still reports inKev: false.
+  const nvdFailed = await advisory(ids.slice(0, 2), [], { nvdStatus: 503 }).client.lookupAdvisory("GO-123");
+  expect(nvdFailed.sources.nvd).toBe("error");
+  expect(nvdFailed.sources.kev).toBe("ok");
+  expect(nvdFailed.inKev).toBe(false);
+
+  // Only an unavailable KEV catalog makes inKev null.
+  const kevDown = await advisory(ids.slice(0, 2), [], { kevStatus: 502 }).client.lookupAdvisory("GO-123");
+  expect(kevDown.sources.kev).toBe("error");
+  expect(kevDown.inKev).toBeNull();
+  expect(kevDown.gaps.some((gap) => gap.area === "cisa-kev" && gap.status === 502)).toBe(true);
 });
 
 test("FP-13 secondary GHSA contributes CVEs to both checks", async () => {
@@ -219,7 +241,9 @@ test("FP-23 failed issues and recoverable tokens preserve inline actions and the
 
 test("FP-24 raw pre blocks are silent and inline code remains spoken", () => {
   const text = spokenText("Start <pre>hidden</pre> next\n<pre><code>hidden\n\nhidden</code></pre>\nend <code>inline</code>");
+  expect(text).not.toContain("  ");
   expect(text.replace(/\s+/g, " ")).toBe("Start next end inline");
+  expect(spokenText("Intro <pre>hidden</pre> outro")).toBe("Intro outro");
   expect(spokenText("`<pre>literal</pre>`")).toBe("<pre>literal</pre>");
 });
 

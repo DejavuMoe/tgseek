@@ -1,6 +1,6 @@
 import { LocalizedError, msg, td } from "../i18n";
 import { type CoverageGap, GITHUB_API_BASE, GITHUB_API_VERSION, gapFromError } from "./github";
-import { CONNECTOR_TIMEOUT_MS, httpError, type ReadOnlyHttpClient, waitForConnector } from "./http-ro";
+import { httpError, type ReadOnlyHttpClient, waitForConnector } from "./http-ro";
 import type {
   AdvisoryLookupResult,
   AffectedPackage,
@@ -233,7 +233,6 @@ export class AdvisoryLookupClient {
       this.#kevInflight = (async () => {
         const res = await this.#http.requestJson<Obj>({
           url: this.#kevUrl,
-          signal: AbortSignal.timeout(CONNECTOR_TIMEOUT_MS),
           ...(this.#byOwner !== undefined ? { byOwner: this.#byOwner } : {}),
           maxBytes: KEV_MAX_BYTES,
         });
@@ -353,7 +352,7 @@ export class AdvisoryLookupClient {
       note(kev);
       if (kev.ok) {
         kevEntries = kev.data;
-        inKev = kevEntries.length ? true : incomplete ? null : false;
+        inKev = kevEntries.length > 0;
       }
     }
 
