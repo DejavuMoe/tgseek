@@ -179,6 +179,8 @@ export interface AdminAuthDeps {
   /** `kv_settings`: persists the last accepted TOTP step. */
   settings: TotpStepStore;
   keys: Pick<MasterKeys, "session" | "totp">;
+  /** Clock used for TOTP verification. */
+  now?: () => number;
   /**
    * Stores the language the operator used during the first-run setup as the
    * installation's default locale. Without it the setup stores none.
@@ -226,7 +228,10 @@ export class AdminAuth {
   private readonly logins = new KeyedSerialQueue(MAX_FAILURES);
   /** TOTP secrets offered by `totp/init` and not yet confirmed, by session nonce. */
   private readonly pendingTotp = new Map<string, { secret: string; exp: number }>();
-  constructor(private readonly deps: AdminAuthDeps) {}
+  private readonly now: () => number;
+  constructor(private readonly deps: AdminAuthDeps) {
+    this.now = deps.now ?? Date.now;
+  }
 
   /**
    * Step of the last accepted TOTP code: a code is good for one sign-in only,
@@ -378,7 +383,7 @@ export class AdminAuth {
     if (/^\s*\d{3}\s?\d{3}\s*$/.test(code)) {
       const secret = openValue(this.deps.keys.totp, account.totpSecretEnc, TOTP_AAD);
       if (!secret) return false;
-      const step = verifyTotp(secret, code);
+      const step = verifyTotp(secret, code, this.now());
       if (step === null || step <= this.lastTotpStep) return false;
       this.lastTotpStep = step;
       return true;
@@ -468,7 +473,7 @@ export class AdminAuth {
     if (!pending || pending.exp <= Date.now()) {
       return fail(400, t(locale, "api.auth.totpExpired"), "TOTP_NOT_INITIALISED");
     }
-    const step = code ? verifyTotp(pending.secret, code) : null;
+    const step = code ? verifyTotp(pending.secret, code, this.now()) : null;
     if (step === null) return fail(400, t(locale, "api.auth.totpCodeInvalid"), "INVALID_TOTP");
     return { secret: pending.secret, step };
   }
