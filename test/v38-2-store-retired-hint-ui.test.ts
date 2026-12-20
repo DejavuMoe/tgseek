@@ -172,6 +172,31 @@ describe("a Select anchor in a fixed drawer is clipped only by what contains it"
     expect(clipChainShows(rect(118.5, 150.5), VIEW, [contents])).toBe(true);
   });
 
+  test("a clip-path clips on both axes; clip-path: none clips nothing", () => {
+    const clipped = step({ clipPath: "inset(0px)" }, rect(300, 400, 0, 1440));
+    expect(clipChainShows(rect(118.5, 150.5), VIEW, [clipped])).toBe(false);
+    const sideways = step({ clipPath: "circle(50%)" }, rect(0, 900, 1500, 1600));
+    expect(clipChainShows(rect(118.5, 150.5, 0, 200), VIEW, [sideways])).toBe(false);
+    const around = step({ clipPath: "inset(0px)" }, rect(100, 200, 0, 1440));
+    expect(clipChainShows(rect(118.5, 150.5), VIEW, [around])).toBe(true);
+    const off = step({ clipPath: "none" }, rect(300, 400));
+    expect(clipChainShows(rect(118.5, 150.5), VIEW, [off])).toBe(true);
+  });
+
+  test("a rectangle that is not finite never shows", () => {
+    const ok = rect(118.5, 150.5);
+    expect(clipChainShows({ ...ok, top: Number.NaN }, VIEW, [])).toBe(false);
+    expect(clipChainShows({ ...ok, right: Number.POSITIVE_INFINITY }, VIEW, [])).toBe(false);
+    expect(clipChainShows(ok, { ...VIEW, bottom: Number.NaN }, [])).toBe(false);
+    expect(clipChainShows(ok, { ...VIEW, left: Number.NEGATIVE_INFINITY }, [])).toBe(false);
+    const nanClip = step({ overflowX: "hidden", overflowY: "hidden" }, { ...rect(0, 900), top: Number.NaN });
+    expect(clipChainShows(ok, VIEW, [nanClip])).toBe(false);
+    const infClip = step({ overflowY: "auto" }, { ...rect(0, 900), bottom: Number.POSITIVE_INFINITY });
+    expect(clipChainShows(ok, VIEW, [infClip])).toBe(false);
+    // An ancestor that clips nothing is never measured, so its rectangle does not matter.
+    expect(clipChainShows(ok, VIEW, [step({}, { ...rect(0, 900), top: Number.NaN })])).toBe(true);
+  });
+
   test("an absolute box skips static clipping wrappers up to its positioned containing block", () => {
     const absolute = step({ position: "absolute" }, rect(100, 200));
     const wrapper = step({ overflowX: "hidden", overflowY: "hidden" }, rect(500, 600));

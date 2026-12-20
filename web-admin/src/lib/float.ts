@@ -54,7 +54,7 @@ export function visibleViewport(): FloatBox {
 export interface ClipStyle {
   position: string; overflowX: string; overflowY: string; display: string;
   transform: string; perspective: string; filter: string;
-  backdropFilter?: string; contain?: string; willChange?: string;
+  backdropFilter?: string; contain?: string; willChange?: string; clipPath?: string;
 }
 /** One ancestor of the anchor, nearest first: its style, and its rectangle (read only when it is needed). */
 export interface ClipStep { style: ClipStyle; rect: () => FloatBox }
@@ -67,14 +67,19 @@ export function trapsFixed(cs: ClipStyle): boolean {
     || (!!cs.willChange && /\b(?:transform|perspective|filter|backdrop-filter)\b/.test(cs.willChange));
 }
 
+/** Every edge of a rectangle is a finite number: a NaN or an infinite edge never counts as showing. */
+const finiteBox = (b: FloatBox) => [b.top, b.left, b.right, b.bottom].every(Number.isFinite);
+
 /**
  * Whether any part of `box` shows inside `viewport` and inside every ancestor that clips it. An ancestor clips only
  * what it contains: a `position: fixed` box (a drawer, a dialog) escapes every ancestor above it unless one of them
  * traps fixed descendants (a transform, a filter, `contain`), and a `position: absolute` box escapes the static
  * ancestors between it and its positioned containing block. Each overflow axis clips on its own; an element with
- * `display: contents` has no box and clips nothing.
+ * `display: contents` has no box and clips nothing. A `clip-path` clips on both axes (to the element's box, which is
+ * the most it can show). A rectangle with an edge that is not a finite number never shows.
  */
 export function clipChainShows(box: FloatBox, viewport: FloatBox, ancestors: readonly ClipStep[], nodePosition = "static"): boolean {
+  if (!finiteBox(box) || !finiteBox(viewport)) return false;
   if (box.bottom <= viewport.top || box.top >= viewport.bottom || box.right <= viewport.left || box.left >= viewport.right) return false;
   let inFixed = nodePosition === "fixed";
   let inAbsolute = nodePosition === "absolute";
@@ -87,10 +92,12 @@ export function clipChainShows(box: FloatBox, viewport: FloatBox, ancestors: rea
       inAbsolute = false;
     }
     if (cs.display !== "contents") {
-      const clipX = cs.overflowX !== "visible";
-      const clipY = cs.overflowY !== "visible";
+      const hasClipPath = !!cs.clipPath && cs.clipPath !== "none";
+      const clipX = cs.overflowX !== "visible" || hasClipPath;
+      const clipY = cs.overflowY !== "visible" || hasClipPath;
       if (clipX || clipY) {
         const clip = rect();
+        if (!finiteBox(clip)) return false;
         if ((clipY && (box.bottom <= clip.top || box.top >= clip.bottom)) || (clipX && (box.right <= clip.left || box.left >= clip.right))) return false;
       }
     }
