@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { BlockedUrlError } from "../src/web/ssrf";
 import { ReadOnlyHttpClient } from "../src/connectors/http-ro";
 import { DEFAULT_RUNTIME_SETTINGS, RUNTIME_SETTINGS_KEY, RuntimeSettings } from "../src/settings";
+import { WebFetcher } from "../src/web/fetch";
 import { ProxyRouter } from "../src/web/proxy-router";
 import { freshRepos, silentLog } from "./helpers";
 
@@ -85,6 +86,31 @@ describe("v0.6.36 infrastructure security", () => {
     });
     await http.requestJson({ url: "https://[2001:db8::1]:8443/path" });
     expect(seen).toEqual([{ host: "[2001:db8::1]:8443", serverName: "2001:db8::1" }]);
+  });
+
+  test("WebFetcher preserves literal IPv6 URLs and pins IPv6 hostnames without bracketed SNI", async () => {
+    const seen: { url: string; host: string | null; serverName?: string }[] = [];
+    const fetchImpl = (async (url: URL, init: TestFetchInit) => {
+      seen.push({ url: url.toString(), host: new Headers(init.headers).get("host"), serverName: init.tls?.serverName });
+      return new Response("<html><body>ok</body></html>", { headers: { "content-type": "text/html" } });
+    }) as never;
+    const literal = new WebFetcher({
+      isAllowedIp: () => true,
+      pin: true,
+      fetchImpl,
+    });
+    await literal.fetchDocument("https://[2001:db8::1]:8443/path");
+    expect(seen).toEqual([{ url: "https://[2001:db8::1]:8443/path", host: null, serverName: undefined }]);
+
+    seen.length = 0;
+    const hostname = new WebFetcher({
+      lookup: async () => ["2001:db8::1"],
+      isAllowedIp: () => true,
+      pin: true,
+      fetchImpl,
+    });
+    await hostname.fetchDocument("https://ipv6.example:8443/path");
+    expect(seen).toEqual([{ url: "https://[2001:db8::1]:8443/path", host: "ipv6.example:8443", serverName: "ipv6.example" }]);
   });
 
   test("defaults pinning on for the real fetch and off for injected mocks", async () => {
