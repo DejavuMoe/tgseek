@@ -148,6 +148,53 @@ describe("deletes on their way are refused", () => {
     expect(VAULT.match(/disabled=\{!configured \|\| inFlight\(secret\)\}/g)?.length).toBe(2);
   });
 
+  test("the key is held from the confirmation on, so a second click never opens a second dialog", async () => {
+    const keys = new Set<string>();
+    let dialogs = 0;
+    let answer!: (ok: boolean) => void;
+    let sent = 0;
+    // The handlers' shape: ask inside `exclusive`, act only on yes.
+    const handler = () => exclusive(keys, "provider:a", async () => {
+      dialogs++;
+      if (!(await new Promise<boolean>((resolve) => { answer = resolve; }))) return;
+      sent++;
+    });
+    const first = handler();
+    expect(await handler()).toBe(false);
+    expect(dialogs).toBe(1);
+    answer(false);
+    expect(await first).toBe(true);
+    expect(sent).toBe(0);
+    expect(keys.has("provider:a")).toBe(false);
+    // Declined, the key is back: the next click asks again and can go through.
+    const again = handler();
+    expect(dialogs).toBe(2);
+    answer(true);
+    await again;
+    expect(sent).toBe(1);
+    expect(keys.size).toBe(0);
+  });
+
+  test("every handler asks inside its guard, never before it", () => {
+    const inside = (source: string, guard: string, confirm: string) => {
+      const at = source.indexOf(guard);
+      expect(at).toBeGreaterThan(-1);
+      expect(source.slice(at + guard.length).trimStart().startsWith(confirm)).toBe(true);
+    };
+    inside(MODELS, "await exclusive(deleting, key, async () => {", 'if (!(await confirmAction({ title: t("providers.deleteTitle"');
+    expect(MODELS.split("await exclusive(deleting, key, async () => {")[2]!.trimStart().startsWith('if (!(await confirmAction({ title: t("catalog.removeTitle"')).toBe(true);
+    inside(VAULT, "await exclusive(requests, pruneKey(secret), async () => {", 'if (!(await confirmAction({ title: t("vault.pruneTitle"');
+    inside(VAULT, "await exclusive(requests, deleteKey(secret), async () => {", 'if (!(await confirmAction({ title: t("vault.deleteTitle"');
+    // No dialog is opened outside a guard in either file.
+    for (const source of [MODELS, VAULT]) {
+      for (const title of ["providers.deleteTitle", "catalog.removeTitle", "vault.pruneTitle", "vault.deleteTitle"]) {
+        const at = source.indexOf('confirmAction({ title: t("' + title + '"');
+        if (at === -1) continue;
+        expect(source.slice(Math.max(0, at - 120), at)).toContain("async () => {");
+      }
+    }
+  });
+
   test("the list is reloaded before the key is given back", () => {
     for (const source of [MODELS, VAULT]) {
       expect(source).toContain("      await load();\n    });");

@@ -403,8 +403,9 @@
     const users = slotsUsing(provider.id);
     if (users.length) { toast(t("providers.inUse", { id: provider.id, slots: list(users) }), "danger"); return; }
     const body = provider.models.length ? t("providers.deleteBody", { n: provider.models.length }) : t("providers.deleteBodyEmpty");
-    if (!(await confirmAction({ title: t("providers.deleteTitle", { id: provider.id }), body, confirmLabel: t("providers.deleteConfirm"), danger: true }))) return;
+    // The key is held from the question on: a second click never opens a second dialog; a "no" gives it back.
     await exclusive(deleting, key, async () => {
+      if (!(await confirmAction({ title: t("providers.deleteTitle", { id: provider.id }), body, confirmLabel: t("providers.deleteConfirm"), danger: true }))) return;
       try {
         await api("providers/" + enc(provider.id), "DELETE");
         toast(t("providers.deleted", { id: provider.id }));
@@ -419,8 +420,8 @@
   async function deleteModel(provider: Provider, model: ProviderModel) {
     const key = modelKey(provider, model);
     if (deleting.has(key)) return;
-    if (!(await confirmAction({ title: t("catalog.removeTitle", { id: model.modelId }), body: t("catalog.removeBody"), confirmLabel: t("catalog.removeConfirm"), danger: true }))) return;
     await exclusive(deleting, key, async () => {
+      if (!(await confirmAction({ title: t("catalog.removeTitle", { id: model.modelId }), body: t("catalog.removeBody"), confirmLabel: t("catalog.removeConfirm"), danger: true }))) return;
       try {
         await api("providers/" + enc(provider.id) + "/models", "DELETE", { modelId: model.modelId });
         toast(t("catalog.removed", { id: model.modelId }));

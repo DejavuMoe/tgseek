@@ -145,9 +145,9 @@
       refused.length ? t("vault.pruneBodyRefused", { names: codeList(refused.map(label)) }) : "",
       t("vault.pruneBodyKept"),
     );
-    if (!(await confirmAction({ title: t("vault.pruneTitle", { name: secret.name }), body, confirmLabel: t("vault.pruneConfirm") }))) return;
-    if (inFlight(secret)) return;
+    // The key is held from the question on: a second click never opens a second dialog; a "no" gives it back.
     await exclusive(requests, pruneKey(secret), async () => {
+      if (!(await confirmAction({ title: t("vault.pruneTitle", { name: secret.name }), body, confirmLabel: t("vault.pruneConfirm") }))) return;
       try {
         const result = await api<{ removed: string[] }>("secrets/" + enc(secret.name) + "/prune", "POST", refused.length ? { refused } : undefined);
         toast(t("vault.pruned", { name: secret.name, n: result.removed.length }));
@@ -164,9 +164,8 @@
     // Name who loses access, so the operator sees what the deletion breaks.
     const users = secret.allowedConsumers.map((raw) => consumerView(raw, secret).label);
     const body = users.length ? t("vault.deleteBodyUsed", { names: codeList(users) }) : t("vault.deleteBody");
-    if (!(await confirmAction({ title: t("vault.deleteTitle", { name: secret.name }), body, confirmLabel: t("vault.deleteConfirm"), danger: true }))) return;
-    if (inFlight(secret)) return;
     await exclusive(requests, deleteKey(secret), async () => {
+      if (!(await confirmAction({ title: t("vault.deleteTitle", { name: secret.name }), body, confirmLabel: t("vault.deleteConfirm"), danger: true }))) return;
       try {
         await api("secrets/" + enc(secret.name), "DELETE");
         toast(t("vault.deleted", { name: secret.name }));
