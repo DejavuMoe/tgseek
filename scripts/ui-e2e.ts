@@ -267,7 +267,8 @@ async function verifyViewport(page: Page, width: number, height: number, browser
 
   // v0.6.32 hints, in the service's own shapes: each worded with its slots, each linking where it is fixed. The service
   // may already send some of them (the fixture's tmp/ starts unmanaged): those are replaced, so each shows exactly once.
-  const v032Hints = new Set(["sandbox_tmp_unmanaged", "slot_provider_disabled", "media_slot_failing"]);
+  // v0.6.38: installed plugins with an update, linking to the Installed tab.
+  const v032Hints = new Set(["sandbox_tmp_unmanaged", "slot_provider_disabled", "media_slot_failing", "plugin_updates"]);
   const unhint = await rewrite<{ hints: Array<Record<string, unknown>> }>("/api/onboarding", (body) => ({
     ...body,
     hints: [
@@ -275,6 +276,7 @@ async function verifyViewport(page: Page, width: number, height: number, browser
       { id: "sandbox_tmp_unmanaged", code: "sandbox_tmp_unmanaged" },
       { id: "slot_provider_disabled", code: "slot_provider_disabled", slots: ["chat", "tts"] },
       { id: "media_slot_failing", code: "media_slot_failing", slots: [{ slot: "tts", providerId: "e2e-speech", modelId: "voice-1" }, { slot: "image", providerId: "e2e-art", modelId: "paint-2" }] },
+      { id: "plugin_updates", code: "plugin_updates", count: 2, pluginIds: ["channel-telegram", "feed-watch"] },
     ],
   }));
   await page.reload();
@@ -286,6 +288,8 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await hintsCard.getByText(say(zh, "dash.hint.media_slot_failing", {
     slots: zh["slot.tts"] + " (e2e-speech/voice-1)" + sep + zh["slot.image"] + " (e2e-art/paint-2)", n: 2,
   }), { exact: true }).waitFor();
+  const updatesText = say(zh, "dash.hint.plugin_updates", { n: 2, plugins: "channel-telegram" + sep + "feed-watch" });
+  await hintsCard.getByText(updatesText, { exact: true }).waitFor();
   assert.ok(!(await hintsCard.innerText()).includes(String.fromCharCode(0xb7)), "no middle dot in the hints");
   await check("Dashboard v0.6.32 hints");
   const sandboxHint = hintsCard.locator(".list-item").filter({ hasText: zh["dash.hint.sandbox_tmp_unmanaged"] });
@@ -295,6 +299,14 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await main.getByRole("tablist", { name: zh["sbw.parts"], exact: true }).getByRole("tab", { name: zh["sbw.part.files"], exact: true, selected: true }).waitFor();
   await heading(zh["sfiles.title"]).waitFor();
   await check("Sandbox files from the dashboard hint");
+  // The update hint opens the Installed tab of Extensions.
+  await page.evaluate(() => { location.hash = "#/dashboard"; });
+  await heading(zh["dash.title"]).waitFor();
+  const updatesHint = hintsCard.locator(".list-item").filter({ hasText: updatesText });
+  await updatesHint.getByRole("button", { name: zh["dash.hint.plugin_updatesCta"], exact: true }).click();
+  await page.waitForFunction(() => location.hash === "#/extensions/installed");
+  await main.getByRole("tablist", { name: zh["ext.tabs"], exact: true }).getByRole("tab", { name: zh["ext.tab.installed"], exact: true, selected: true }).waitFor();
+  await check("Installed extensions from the dashboard hint");
   await unhint();
   await page.evaluate(() => { location.hash = "#/dashboard"; });
   await page.reload();
@@ -303,6 +315,7 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   // The fixture's own hints are gone; the service may still report its real tmp/ hint, so that one is not asserted.
   await hintsCard.getByText(say(zh, "dash.hint.slot_provider_disabled", { slots: zh["slot.chat"] + sep + zh["slot.tts"] }), { exact: true }).waitFor({ state: "detached" });
   assert.ok(!(await hintsCard.innerText()).includes("e2e-speech/voice-1"), "the injected media hint is gone");
+  assert.ok(!(await hintsCard.innerText()).includes("channel-telegram"), "the injected update hint is gone");
 
   if (narrow) {
     const bar = page.locator("header.mobile-bar");
@@ -1807,6 +1820,48 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   // One retired skill and one retired plugin are installed.
   await main.locator(".retired-banner").getByText(zh["retired.banner"].replace("{n}", "2"), { exact: true }).waitFor();
   await check("Extensions / Marketplace");
+  {
+    // v0.6.38: a search for a retired official plugin says where it went, with one click to its replacement. Every
+    // source is off in the fixture, so the answer is given one enabled source, the replacement and the retired list.
+    type Store = { sources: Array<Record<string, unknown> & { id: string }>; items: Array<Record<string, unknown>>; retired?: Array<Record<string, unknown>> };
+    const withRetired = await rewrite<Store>("/api/marketplace", (body) => {
+      const sourceId = body.sources[0]?.id ?? "official";
+      const hasFeed = body.items.some((item) => item.id === "feed-watch" && item.kind === "plugin");
+      return {
+        ...body,
+        sources: body.sources.map((source, index) => (index === 0 ? { ...source, enabled: true, error: undefined } : source)),
+        items: hasFeed ? body.items : [...body.items, {
+          sourceId, schemaVersion: 2, kind: "plugin", id: "feed-watch", name: "Feed watch", description: "Watches feeds and releases.",
+          version: "1.0.0", minCoreVersion: "0.6.0", risk: "safe", category: "utility", author: "tgseek",
+          permissions: { channel: [], tools: [], storage: [], network: [], secrets: [], automation: [] },
+          installedVersion: null, updateAvailable: false, compatible: true, installable: true, manifestUrl: "", sha256: "", bundleUrl: "", bundleSha256: "",
+        }],
+        retired: [
+          ...(body.retired ?? []).filter((entry) => entry.id !== "release-watch"),
+          { id: "release-watch", kind: "plugin", reason: "merged", replacedBy: "feed-watch" },
+        ],
+      };
+    });
+    await page.reload();
+    await main.getByRole("tablist", { name: zh["ext.tabs"], exact: true }).getByRole("tab", { name: zh["ext.tab.market"], exact: true, selected: true }).waitFor();
+    const storeSearch = main.getByRole("searchbox", { name: zh["market.search"], exact: true });
+    await storeSearch.fill("release-watch");
+    const retiredHint = main.locator(".retired-hint");
+    await retiredHint.getByText(zh["market.retiredTitle"], { exact: true }).waitFor();
+    await retiredHint.locator("code", { hasText: "release-watch" }).waitFor();
+    await retiredHint.getByText(say(zh, "retired.merged", { id: "feed-watch" }), { exact: true }).waitFor();
+    assert.ok(!(await retiredHint.innerText()).includes(String.fromCharCode(0xb7)), "no middle dot in the retired hint");
+    await check("Extensions / Market retired hint");
+    await retiredHint.getByRole("button", { name: say(zh, "market.retiredView", { id: "feed-watch" }), exact: true }).click();
+    assert.equal(await storeSearch.inputValue(), "feed-watch", "the search names the replacement");
+    await main.locator(".store-card").filter({ hasText: "feed-watch" }).first().waitFor();
+    await retiredHint.waitFor({ state: "detached" });
+    await check("Extensions / Market replacement");
+    await storeSearch.fill("");
+    await withRetired();
+    await page.reload();
+    await visibleText(zh["market.allOff"]).waitFor();
+  }
   // v0.6.22: a newer version in the marketplace index shows in the plugin's drawer too. Every source is off in the
   // fixture, so the index is given one entry for the installed plugin here.
   type Catalog = { sources: Array<{ id: string; name: string }>; items: Array<Record<string, unknown>> };

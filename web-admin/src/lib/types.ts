@@ -609,6 +609,8 @@ export type HealthHint = { id: string } & (
   | { code: "slot_provider_disabled"; slots: SlotName[] }
   /** v0.6.32: media slots whose recent calls fail, each with the model it uses. */
   | { code: "media_slot_failing"; slots: Array<{ slot: MultimodalSlotName; providerId: string; modelId: string }> }
+  /** v0.6.38: installed plugins with a newer version in the marketplace. */
+  | { code: "plugin_updates"; count: number; pluginIds: string[] }
 );
 export interface OnboardingView {
   access: OnboardingGroup[];
@@ -1160,7 +1162,14 @@ export interface MarketplaceSkillItem extends MarketplaceItemBase {
   skillUrl: string; skillSha256: string;
 }
 export type MarketplaceItem = MarketplacePluginItem | MarketplaceSkillItem;
-export interface MarketplaceResponse { sources: MarketplaceSource[]; items: MarketplaceItem[] }
+/** v0.6.38: an official item that is no longer offered, and what replaces it (absent on older services). */
+export interface MarketplaceRetiredItem {
+  id: string;
+  kind: "plugin" | "skill";
+  reason: "discontinued" | "merged" | "builtin";
+  replacedBy?: string;
+}
+export interface MarketplaceResponse { sources: MarketplaceSource[]; items: MarketplaceItem[]; retired?: MarketplaceRetiredItem[] }
 
 export interface SecretBinding { consumer: string; origin: string; header?: string }
 export interface Secret {
