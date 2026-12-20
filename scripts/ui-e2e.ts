@@ -1374,6 +1374,49 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await check("Knowledge source drawer with the built-in MCP importer");
   await addSourceDrawer.locator(".drawer-header").getByRole("button", { name: zh["common.close"], exact: true }).click();
   await addSourceDrawer.waitFor({ state: "detached" });
+  {
+    // v0.6.38 P1: the drawer is position: fixed inside the clipping split and workspace panes. Its two top Selects sit
+    // above those panes, and their menus once closed on the frame they opened. A second importer leaves the first
+    // Select empty, so choosing one changes what it shows.
+    type Sources = { importers: Array<Record<string, unknown>> } & Record<string, unknown>;
+    const withTwoImporters = await rewrite<Sources>("/api/kb-sources", (body) => ({
+      ...body,
+      importers: [...body.importers, { ...body.importers[0], pluginId: "e2e-kb", id: "faq-pages", name: "E2E FAQ pages", description: "Fixture importer" }],
+    }));
+    await tab(zh["kb.tabs"], zh["kb.tab.sharing"]);
+    await tab(zh["kb.tabs"], zh["kb.tab.sources"]);
+    await sourcesPanel.getByRole("button", { name: zh["kbsrc.add"], exact: true }).click();
+    await addSourceDrawer.waitFor();
+    const importerSelect = addSourceDrawer.getByRole("combobox", { name: zh["kbsrc.f.importer"], exact: true });
+    await importerSelect.getByText(zh["kbsrc.f.importerPick"], { exact: true }).waitFor();
+    await importerSelect.click();
+    const importerMenu = page.locator(".select-menu.shown").filter({ has: page.getByRole("option", { name: /E2E FAQ pages/ }) });
+    await importerMenu.waitFor();
+    assert.equal(await importerSelect.getAttribute("aria-expanded"), "true", "the importer menu stays open");
+    await page.waitForTimeout(150);
+    assert.equal(await importerSelect.getAttribute("aria-expanded"), "true", "the importer menu is still open a few frames later");
+    assert.ok(await importerMenu.getByRole("option").first().isVisible(), "the importer menu shows its options");
+    await check("Knowledge source drawer, importer menu open");
+    await importerMenu.getByRole("option", { name: /E2E FAQ pages/ }).click();
+    await importerSelect.getByText("E2E FAQ pages", { exact: true }).waitFor();
+    assert.equal(await importerSelect.getAttribute("aria-expanded"), "false", "choosing an importer closes the menu");
+    const collectionSelect = addSourceDrawer.getByRole("combobox", { name: zh["kbsrc.f.collection"], exact: true });
+    await collectionSelect.click();
+    const collectionMenu = page.locator(".select-menu.shown");
+    await collectionMenu.waitFor();
+    await page.waitForTimeout(150);
+    assert.equal(await collectionSelect.getAttribute("aria-expanded"), "true", "the knowledge base menu stays open");
+    assert.ok(await collectionMenu.getByRole("option").first().isVisible(), "the knowledge base menu shows its options");
+    await check("Knowledge source drawer, knowledge base menu open");
+    await page.keyboard.press("Escape");
+    await collectionMenu.waitFor({ state: "detached" }).catch(() => undefined);
+    assert.equal(await collectionSelect.getAttribute("aria-expanded"), "false", "Escape closes the knowledge base menu");
+    await addSourceDrawer.locator(".drawer-header").getByRole("button", { name: zh["common.close"], exact: true }).click();
+    // The form changed, so closing asks first; the change is thrown away.
+    await page.getByRole("alertdialog").getByRole("button", { name: zh["common.discard"], exact: true }).click();
+    await addSourceDrawer.waitFor({ state: "detached" });
+    await withTwoImporters();
+  }
   // Keep exercising the empty catalogue returned by hosts without importers.
   await tab(zh["kb.tabs"], zh["kb.tab.sharing"]);
   await page.route("**/api/kb-sources", async (route) => {

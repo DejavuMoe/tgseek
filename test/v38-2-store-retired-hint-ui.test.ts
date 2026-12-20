@@ -9,6 +9,7 @@ import { resolve } from "node:path";
 import { EN as EN_TABLE, ZH as ZH_TABLE } from "../web-admin/src/lib/i18n";
 import type { MarketplaceItem, MarketplaceRetiredItem } from "../web-admin/src/lib/types";
 import { matchingRetired, offersItem } from "../web-admin/src/views/extensions/retired-search";
+import { clipChainShows, trapsFixed, type ClipStep, type ClipStyle, type FloatBox } from "../web-admin/src/lib/float";
 
 const ROOT = resolve(import.meta.dir, "..");
 const read = (path: string) => readFileSync(resolve(ROOT, path), "utf8");
@@ -129,5 +130,57 @@ describe("i18n files", () => {
       expect(ZH[key]).not.toContain(MIDDLE_DOT);
       expect(EN[key]).not.toContain(MIDDLE_DOT);
     }
+  });
+});
+
+describe("a Select anchor in a fixed drawer is clipped only by what contains it", () => {
+  const rect = (top: number, bottom: number, left = 0, right = 1440): FloatBox => ({ top, bottom, left, right, width: right - left, height: bottom - top });
+  const VIEW = rect(0, 900);
+  const plain: ClipStyle = { position: "static", overflowX: "visible", overflowY: "visible", display: "block", transform: "none", perspective: "none", filter: "none" };
+  const step = (style: Partial<ClipStyle>, box: FloatBox): ClipStep => ({ style: { ...plain, ...style }, rect: () => box });
+  // KbSourceDrawer: the trigger sits in .drawer-body (scrolls) in .drawer (fixed), mounted in .workspace-body and .split.
+  const drawerBody = step({ overflowX: "auto", overflowY: "auto" }, rect(60, 820, 1000, 1432));
+  const drawer = step({ position: "fixed", overflowX: "hidden", overflowY: "hidden" }, rect(8, 892, 1000, 1432));
+  const workspaceBody = step({ overflowX: "auto", overflowY: "auto" }, rect(243.5, 900, 300, 1440));
+  const split = step({ overflowX: "hidden", overflowY: "hidden" }, rect(152.5, 900, 240, 1440));
+  const chain = [drawerBody, step({}, rect(60, 400, 1000, 1432)), drawer, workspaceBody, split];
+
+  test("a trigger above the panels the drawer is mounted in still shows", () => {
+    expect(clipChainShows(rect(118.5, 150.5, 1020, 1400), VIEW, chain)).toBe(true);
+    expect(clipChainShows(rect(196.5, 228.5, 1020, 1400), VIEW, chain)).toBe(true);
+  });
+
+  test("a trigger scrolled out of the drawer body is hidden", () => {
+    expect(clipChainShows(rect(20, 52, 1020, 1400), VIEW, chain)).toBe(false);
+    expect(clipChainShows(rect(830, 862, 1020, 1400), VIEW, chain)).toBe(false);
+    expect(clipChainShows(rect(118.5, 150.5, 1020, 1400), rect(200, 900), chain)).toBe(false);
+  });
+
+  test("an ancestor that traps fixed descendants clips them again", () => {
+    const trap = step({ transform: "matrix(1, 0, 0, 1, 10, 0)", overflowX: "hidden", overflowY: "hidden" }, rect(300, 900));
+    expect(clipChainShows(rect(118.5, 150.5), VIEW, [drawerBody, drawer, trap])).toBe(false);
+    expect(trapsFixed({ ...plain, contain: "paint" })).toBe(true);
+    expect(trapsFixed({ ...plain, willChange: "transform" })).toBe(true);
+    expect(trapsFixed({ ...plain, backdropFilter: "blur(4px)" })).toBe(true);
+    expect(trapsFixed({ ...plain, willChange: "opacity", contain: "none", backdropFilter: "none" })).toBe(false);
+    // A fixed trigger of its own escapes an ordinary clipping parent too.
+    expect(clipChainShows(rect(118.5, 150.5), VIEW, [workspaceBody], "fixed")).toBe(true);
+  });
+
+  test("an element with display: contents clips nothing", () => {
+    const contents = step({ display: "contents", overflowX: "hidden", overflowY: "hidden" }, rect(0, 0, 0, 0));
+    expect(clipChainShows(rect(118.5, 150.5), VIEW, [contents])).toBe(true);
+  });
+
+  test("an absolute box skips static clipping wrappers up to its positioned containing block", () => {
+    const absolute = step({ position: "absolute" }, rect(100, 200));
+    const wrapper = step({ overflowX: "hidden", overflowY: "hidden" }, rect(500, 600));
+    const positioned = step({ position: "relative", overflowX: "hidden", overflowY: "hidden" }, rect(100, 400));
+    expect(clipChainShows(rect(118.5, 150.5), VIEW, [absolute, wrapper, positioned])).toBe(true);
+    const tight = step({ position: "relative", overflowX: "hidden", overflowY: "hidden" }, rect(300, 400));
+    expect(clipChainShows(rect(118.5, 150.5), VIEW, [absolute, wrapper, tight])).toBe(false);
+    // Only the axis that clips counts.
+    const yOnly = step({ overflowY: "auto" }, rect(100, 200, 2000, 2100));
+    expect(clipChainShows(rect(118.5, 150.5), VIEW, [yOnly])).toBe(true);
   });
 });
