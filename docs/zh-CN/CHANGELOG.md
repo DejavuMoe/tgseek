@@ -4,6 +4,37 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)，统一写作 `vX.Y.Z`。
 
+## [v0.6.37] - 2026-12-20
+
+Web 管理控制台的无障碍支持、模态框焦点、异步竞态加固和确定性的 TOTP 重放测试计时已经完成。数据库结构保持 `v16` 不变，`@tgseek/sdk` 和 `create-tgseek-plugin` 保持 `2.8.0`。
+
+### Web 管理控制台无障碍与模态框焦点
+
+- **长按删除的确认回退。** `HoldButton`（`web-admin/src/components/HoldButton.svelte`、`lib/hold.ts`）通过 `confirmAction({ danger: true })` 为所有 18 个长按删除控件增加单击确认对话框回退，支持屏幕阅读器、语音控制和开关访问，同时保持指针和键盘长按行为不变。
+- **移动端导航抽屉焦点隔离。** `web-admin/src/App.svelte` 在抽屉打开时将背景工作区、顶栏和跳过链接标记为 `inert`，应用模态对话框语义，并在关闭时干净地恢复焦点。
+- **抽屉焦点陷阱覆盖。** `Drawer`（`web-admin/src/components/Drawer.svelte`）将 `summary`、`select` 和 `[contenteditable='true']` 加入焦点陷阱选择器。
+- **沙盒文件响应式细节。** `SandboxFilesPanel` 为被截断的文件名和文件夹名增加 `title` 工具提示，并在 `1180px` 处让工具栏换行，避免中等桌面宽度下控件拥挤。
+
+### Web 管理控制台异步竞态与状态加固
+
+- **MCP 变更锁。** `McpTab` 使用 `locked(id)` 统一服务器级和工具级变更锁，覆盖同步、编辑、删除、启用、`askTools` 以及每个工具的写入/破坏性开关，避免慢响应覆盖安全策略。
+- **独占式破坏性操作。** `Models`（`deleteProvider`、`deleteModel`）和 `VaultTab`（`prune`、`removeSecret`）在打开 `confirmAction` 之前获取 `exclusive()` 进行中的操作锁，并在拒绝、成功或错误时于 `finally` 中干净释放，避免重复确认和虚假的 404 提示。
+- **记忆分类与分页状态。** `MemoryPanel` 跟踪 `loadedCategory`，消除分类切换时的过期行，并在变更后重新加载至当前已加载页数，最多不超过后端上限 200。
+- **最新异步状态。** `ConsolidationCard` 使用 `latest()` 保护 `loadStats` 并在卸载时取消，`PluginDetailDrawer` 则将会话列表加载计数器与并发运行时更新隔离。
+
+### CI 可靠性
+
+- **确定性的 TOTP 重放测试。** `AdminAuth`（`src/web-admin/auth.ts`）接受可选的可注入时钟（默认使用 `Date.now`），使 `test/admin-auth.test.ts` 中的 TOTP 重放保护测试不会在 30 秒墙上时钟步长边界处产生随机失败。
+
+### 配置变更
+
+- `compose.yaml`：无变更。
+- `.env.example`：
+
+```diff
+-TGSEEK_VERSION=v0.6.36
++TGSEEK_VERSION=v0.6.37
+```
 ## [v0.6.36] - 2026-12-20
 
 **直接 HTTP 出口 IP 固定以及损坏运行时设置的失败关闭处理**已经完成。数据库结构保持 `v16` 不变，`@tgseek/sdk` 和 `create-tgseek-plugin` 保持 `2.8.0`。

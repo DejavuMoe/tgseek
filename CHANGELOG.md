@@ -4,6 +4,37 @@ English | [简体中文](docs/zh-CN/CHANGELOG.md)
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/) using `vX.Y.Z` tags.
 
+## [v0.6.37] - 2026-12-20
+
+Web Admin Console accessibility, modal focus, asynchronous race hardening and deterministic TOTP replay-test timing are complete. Schema `v16` stays unchanged, and `@tgseek/sdk` and `create-tgseek-plugin` stay at `2.8.0`.
+
+### Web Admin Console Accessibility & Modal Focus
+
+- **Hold-to-delete confirmation fallback.** `HoldButton` (`web-admin/src/components/HoldButton.svelte`, `lib/hold.ts`) adds a bare-click confirmation dialog fallback through `confirmAction({ danger: true })` for screen readers, voice control and switch access across all 18 hold-to-delete controls, while press-and-hold behavior remains unchanged for pointer and keyboard holds.
+- **Mobile navigation drawer focus isolation.** `web-admin/src/App.svelte` marks the background workbench, top bar and skip link `inert` while the drawer is open, applies modal dialog semantics and restores focus cleanly on close.
+- **Drawer focus trap coverage.** `Drawer` (`web-admin/src/components/Drawer.svelte`) extends its focus-trap selector with `summary`, `select` and `[contenteditable='true']`.
+- **Sandbox Files responsive details.** `SandboxFilesPanel` adds `title` tooltips to truncated file and folder names and wraps its toolbar at `1180px` so intermediate desktop widths do not cramp controls.
+
+### Web Admin Console Async Race & State Hardening
+
+- **MCP mutation locks.** `McpTab` unifies server-level and per-tool mutation locks with `locked(id)` across sync, edit, delete, enable, `askTools` and per-tool write/destructive switches, preventing slow responses from overwriting security policies.
+- **Exclusive destructive actions.** `Models` (`deleteProvider`, `deleteModel`) and `VaultTab` (`prune`, `removeSecret`) acquire `exclusive()` in-flight guards before opening `confirmAction` and release cleanly in `finally` on decline, success or error, preventing duplicate confirmations and false 404 toasts.
+- **Memory category and page state.** `MemoryPanel` tracks `loadedCategory` to eliminate stale rows during category switches and reloads up to the current loaded page count, capped at the backend maximum of 200, after mutations.
+- **Latest async state.** `ConsolidationCard` guards `loadStats` with `latest()` and cancels it on unmount, while `PluginDetailDrawer` isolates its conversation-list load counter from concurrent runtime updates.
+
+### CI Reliability
+
+- **Deterministic TOTP replay tests.** `AdminAuth` (`src/web-admin/auth.ts`) accepts an optional injectable clock (`now`, defaulting to `Date.now`) so TOTP replay-protection tests in `test/admin-auth.test.ts` do not flake across 30-second wall-clock step boundaries.
+
+### Configuration Changes
+
+- `compose.yaml`: No changes.
+- `.env.example`:
+
+```diff
+-TGSEEK_VERSION=v0.6.36
++TGSEEK_VERSION=v0.6.37
+```
 ## [v0.6.36] - 2026-12-20
 
 Direct HTTP egress pinning and fail-closed handling for corrupt runtime settings are complete. Schema `v16` stays unchanged, and `@tgseek/sdk` and `create-tgseek-plugin` stay at `2.8.0`.
