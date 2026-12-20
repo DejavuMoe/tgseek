@@ -43,17 +43,25 @@
   const runtime = $derived(dataOf(runtimeState));
   const loadError = $derived(errorOf(runtimeState));
 
+  /**
+   * v0.6.37: the conversation list has its own counter. A switch applied while a reload is on its way bumps the
+   * runtime's counter and drops that reload's runtime, but never the list of conversations it brought.
+   */
+  let chatsCounter = 0;
+
   async function load() {
     const mine = ++counter;
+    const mineChats = ++chatsCounter;
     runtimeState = loading(runtimeState, mine);
     try {
       const [view, listed] = await Promise.all([
         pluginRuntimeApi.runtime(plugin.id),
-        api<{ chats: Chat[] }>("chats").catch(() => ({ chats: [] as Chat[] })),
+        api<{ chats: Chat[] }>("chats").catch(() => null),
       ]);
+      // A failed list keeps the one on screen.
+      if (listed && mineChats === chatsCounter) chats = listed.chats.sort((a, b) => b.lastMessageAt - a.lastMessageAt);
       if (mine !== counter) return;
       apply(view.runtime, mine);
-      chats = listed.chats.sort((a, b) => b.lastMessageAt - a.lastMessageAt);
     } catch (err) {
       // The runtime on screen stays; a first failure leaves nothing, so the drawer shows the error and a retry.
       runtimeState = fail(runtimeState, mine, errorText(err));

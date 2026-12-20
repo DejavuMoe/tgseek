@@ -446,9 +446,9 @@
                   {#if entry.masked}
                     <span class="muted">{entry.name} ({t("sfiles.masked")})</span>
                   {:else if entry.type === "dir"}
-                    <button class="btn ghost sm sfiles-name" type="button" onclick={() => open(join(entry.name))}><span class="truncate">{entry.name}/</span></button>
+                    <button class="btn ghost sm sfiles-name" type="button" title={entry.name + "/"} onclick={() => open(join(entry.name))}><span class="truncate">{entry.name}/</span></button>
                   {:else if entry.type === "file"}
-                    <button class="btn ghost sm sfiles-name" type="button" onclick={() => show(entry.name)}><span class="truncate">{entry.name}</span></button>
+                    <button class="btn ghost sm sfiles-name" type="button" title={entry.name} onclick={() => show(entry.name)}><span class="truncate">{entry.name}</span></button>
                   {:else}
                     <span class="muted">{entry.name} ({t(`sfiles.type.${entry.type}`)})</span>
                   {/if}
@@ -597,7 +597,11 @@
   .sfiles-audit-when { flex: 0 0 auto; min-width: 72px; font-size: var(--text-sm); }
   .sfiles-audit-summary { display: inline-flex; flex-wrap: wrap; gap: 2px 10px; flex: 1 1 160px; font-size: var(--text-sm); }
   .sfiles-audit-outcome { margin-left: auto; }
-  @media (max-width: 860px) {
+  /*
+   * v0.6.37: one row only where the main column has room for it. Beside the 240px sidebar that is above about
+   * 1180px; below, the path takes its own line instead of squeezing the controls.
+   */
+  @media (max-width: 1180px) {
     .sfiles-bar { flex-wrap: wrap; }
     .sfiles-trail { flex-basis: 100%; order: 1; }
   }

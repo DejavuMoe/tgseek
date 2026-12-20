@@ -288,7 +288,8 @@
   function closeMenu() {
     if (!menuOpen) return;
     overlay = closeOverlay();
-    menuButton?.focus();
+    // The menu button sits in the bar that is inert while the drawer is open: focus waits for the page to be live again.
+    void tick().then(() => menuButton?.focus());
   }
 
   /** True when typing goes into a field (where "/" is a character, not a shortcut). */
@@ -333,8 +334,9 @@
   <Setup initialUsername={session.username} ondone={enter} oncancel={logout} />
 {:else if phase === "app"}
   <div class="app" class:menu-open={menuOpen}>
-    <a class="skip-link" href="#main" onclick={(event) => { event.preventDefault(); main?.focus(); }}>{t("app.skipToContent")}</a>
-    <header class="mobile-bar">
+    <!-- v0.6.37: the open navigation drawer is modal; everything outside it is inert, so Tab and a screen reader stay in it. -->
+    <a class="skip-link" href="#main" inert={menuOpen} onclick={(event) => { event.preventDefault(); main?.focus(); }}>{t("app.skipToContent")}</a>
+    <header class="mobile-bar" inert={menuOpen}>
       <a class="mobile-brand" href="#/dashboard" onclick={(event) => go(event, HOME)} aria-label={"tgseek " + t("brand.console")}>
         <Mark size={24} /><span class="brand-name">tgseek</span>
       </a>
@@ -346,7 +348,8 @@
       </button>
     </header>
     {#if menuOpen}<div class="backdrop nav-backdrop" role="presentation" onclick={closeMenu}></div>{/if}
-    <aside class="sidebar" id="app-sidebar">
+    <aside class="sidebar" id="app-sidebar" role={menuOpen ? "dialog" : undefined} aria-modal={menuOpen ? "true" : undefined}
+      aria-label={menuOpen ? t("nav.main") : undefined}>
       <div class="sidebar-head">
         <a class="brand" href="#/dashboard" onclick={(event) => go(event, HOME)} aria-label={"tgseek " + t("brand.console")}>
           <Mark size={24} />
@@ -383,7 +386,7 @@
         </div>
       </div>
     </aside>
-    <div class="workbench">
+    <div class="workbench" inert={menuOpen}>
       {#if devMode.on}
         <div class="dev-banner" role="status">
           <Icon name="alert" />

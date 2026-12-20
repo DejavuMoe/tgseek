@@ -43,7 +43,16 @@
    * same server: a second one would be built from a list the first has not updated yet and undo it, and an answer
    * that arrives late would put an older list back on screen.
    */
-  const askLocked = (id: string) => Boolean(askBusy[id] || busy[id] || toolSaves[id]);
+  const askLocked = (id: string) => locked(id);
+  /**
+   * v0.6.37: one lock for every control of a server. Each change answers with the whole server and replaces it on
+   * screen, so while any change of a server is on its way (a sync, the enable switch, a delete, the ask list or a
+   * tool switch) nothing else of that server can start: a later answer built before it can never put an older
+   * write or destructive policy back on screen.
+   */
+  function locked(id: string): boolean {
+    return Boolean(busy[id] || askBusy[id] || toolSaves[id]);
+  }
 
   async function load() {
     const mine = ++counter;
@@ -88,6 +97,7 @@
       body: t("mcp.disableBody", { n: server.tools.filter((tool) => tool.registered).length }),
       confirmLabel: t("common.disable"),
     }))) return;
+    if (locked(server.id)) return;
     busy[server.id] = true;
     try {
       const res = await api<{ server: McpServerView }>("mcp/servers/" + enc(server.id), "PATCH", { enabled });
@@ -103,6 +113,7 @@
   }
 
   async function sync(server: McpServerView) {
+    if (locked(server.id)) return;
     busy[server.id] = true;
     syncing[server.id] = true;
     try {
@@ -118,7 +129,15 @@
     }
   }
 
-  const remove = (server: McpServerView) => api("mcp/servers/" + enc(server.id), "DELETE");
+  /** A delete holds the server's lock too: no switch of the server starts while it is on its way. */
+  async function remove(server: McpServerView) {
+    busy[server.id] = true;
+    try {
+      await api("mcp/servers/" + enc(server.id), "DELETE");
+    } finally {
+      busy[server.id] = false;
+    }
+  }
 
   async function setTool(server: McpServerView, tool: McpToolView, patch: { enabled?: boolean; read?: boolean; write?: boolean; destructive?: boolean }) {
     if (patch.destructive && !(await confirmAction({
@@ -127,8 +146,8 @@
       confirmLabel: t("mcp.tool.destructive.allow"),
       danger: true,
     }))) return;
-    if (askBusy[server.id]) return;
     const key = server.id + "/" + tool.name;
+    if (busy[key] || locked(server.id)) return;
     busy[key] = true;
     toolSaves[server.id] = (toolSaves[server.id] ?? 0) + 1;
     try {
@@ -251,13 +270,13 @@
               {#if server.lastError}<span class="plugin-note danger"><Icon name="alert" size={14} /><span>{t("mcp.failed", { error: server.lastError })}</span></span>{/if}
             </div>
             <div class="mcp-actions">
-              <button class="btn sm" type="button" disabled={busy[server.id] || askBusy[server.id] || !server.enabled} title={server.enabled ? t("mcp.syncTip") : t("mcp.syncOff")} onclick={() => sync(server)}>
+              <button class="btn sm" type="button" disabled={locked(server.id) || !server.enabled} title={server.enabled ? t("mcp.syncTip") : t("mcp.syncOff")} onclick={() => sync(server)}>
                 <span class:spin={syncing[server.id]}><Icon name="refresh" size={14} /></span>{syncing[server.id] ? t("mcp.syncing") : t("mcp.sync")}
               </button>
-              <button class="btn sm" type="button" disabled={busy[server.id] || askBusy[server.id]} onclick={() => (overlay = { kind: "edit", server })}>{t("common.configure")}</button>
-              <HoldButton class="btn ghost icon sm danger" icon="trash" iconOnly label={t("common.deleteNamed", { name: server.name })} hint={t("mcp.deleteBody", { n: server.tools.length })} disabled={busy[server.id] || askBusy[server.id]}
+              <button class="btn sm" type="button" disabled={locked(server.id)} onclick={() => (overlay = { kind: "edit", server })}>{t("common.configure")}</button>
+              <HoldButton class="btn ghost icon sm danger" icon="trash" iconOnly label={t("common.deleteNamed", { name: server.name })} hint={t("mcp.deleteBody", { n: server.tools.length })} disabled={locked(server.id)}
                 action={() => remove(server)} ondone={() => change((current) => current.filter((s) => s.id !== server.id))} />
-              <Switch checked={server.enabled} disabled={busy[server.id] || askBusy[server.id]} label={t(server.enabled ? "inst.disableLabel" : "inst.enableLabel", { name: server.name })} onchange={(v) => toggle(server, v)} />
+              <Switch checked={server.enabled} disabled={locked(server.id)} label={t(server.enabled ? "inst.disableLabel" : "inst.enableLabel", { name: server.name })} onchange={(v) => toggle(server, v)} />
             </div>
           </div>
           <button class="mcp-toggle" type="button" aria-expanded={open[server.id] ?? false} onclick={() => (open[server.id] = !(open[server.id] ?? false))}>
@@ -270,7 +289,7 @@
               {#each server.tools as tool (tool.name)}
                 {@const key = server.id + "/" + tool.name}
                 {@const ask = asks(server, tool)}
-                {@const saving = busy[key] || askBusy[server.id]}
+                {@const saving = busy[key] || locked(server.id)}
                 <div class="setting nested">
                   <div class="setting-text">
                     <span class="setting-title">
