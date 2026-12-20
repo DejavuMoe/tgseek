@@ -1,3 +1,14 @@
+<script lang="ts" module>
+  /**
+   * What Tab can reach inside a sheet. v0.6.37: also a <details> heading, a select and an editable region, so a
+   * drawer that ends in one of them still keeps focus inside.
+   */
+  export const FOCUSABLE = [
+    "a[href]", "button:not(:disabled)", "input:not(:disabled)", "select:not(:disabled)", "textarea:not(:disabled)",
+    "summary", "[contenteditable='true']", "[tabindex]:not([tabindex='-1'])",
+  ].join(", ");
+</script>
+
 <script lang="ts">
   import { t } from "../lib/i18n.svelte";
   import { confirmAction, markUnsaved } from "../lib/ui.svelte";
@@ -77,8 +88,8 @@
   /** Tab and Shift+Tab cycle inside the sheet instead of reaching the page behind it. */
   function trap(event: KeyboardEvent) {
     if (event.key !== "Tab" || !sheet) return;
-    const focusable = [...sheet.querySelectorAll<HTMLElement>("a[href], button:not(:disabled), input:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex='-1'])")]
-      .filter((element) => element.getClientRects().length > 0);
+    // Hidden ones (a closed <details>, display: none) have no box and are left out.
+    const focusable = [...sheet.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((element) => element.getClientRects().length > 0);
     const first = focusable[0];
     const last = focusable[focusable.length - 1];
     if (!first || !last) return;

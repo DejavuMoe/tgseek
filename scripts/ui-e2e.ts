@@ -134,7 +134,8 @@ async function verifyViewport(page: Page, width: number, height: number, browser
     violations.push(...layout.errors.map((problem) => label + ": " + problem));
     violations.push(...browserErrors.splice(0).map((problem) => label + ": " + problem));
   }
-  const menuButton = page.getByRole("button", { name: zh["app.openMenu"], exact: true });
+  // A CSS locator: while the drawer is open the bar that holds this button is inert (v0.6.37).
+  const menuButton = page.locator("header.mobile-bar button.mobile-menu");
   const sidebar = page.locator("aside.sidebar");
   async function assertMenuClosed(how: string) {
     await sidebar.waitFor({ state: "hidden" });
@@ -317,8 +318,29 @@ async function verifyViewport(page: Page, width: number, height: number, browser
     const drawer = await sidebar.evaluate((element) => ({ scroll: element.scrollWidth, client: element.clientWidth, right: element.getBoundingClientRect().right }));
     assert.ok(drawer.scroll <= drawer.client + 1 && drawer.right <= width, "Navigation drawer must not overflow: " + JSON.stringify(drawer));
     await check("Navigation drawer", 1);
+    // v0.6.37: the open drawer is modal. The page behind it and the top bar are inert, the drawer is a modal dialog,
+    // and Tab from its last control never reaches the page.
+    const modal = await page.evaluate(() => ({
+      workbench: document.querySelector(".workbench")?.hasAttribute("inert") ?? false,
+      bar: document.querySelector("header.mobile-bar")?.hasAttribute("inert") ?? false,
+      role: document.querySelector("aside.sidebar")?.getAttribute("role") ?? null,
+      modal: document.querySelector("aside.sidebar")?.getAttribute("aria-modal") ?? null,
+    }));
+    assert.deepEqual(modal, { workbench: true, bar: true, role: "dialog", modal: "true" }, "The open navigation drawer is modal");
+    await sidebar.locator(".sidebar-footer button").last().focus();
+    for (let i = 0; i < 3; i++) {
+      await page.keyboard.press("Tab");
+      const inPage = await page.evaluate(() => Boolean(document.activeElement?.closest(".workbench, header.mobile-bar")));
+      assert.equal(inPage, false, "Tab from the drawer never reaches the page behind it");
+    }
     await page.keyboard.press("Escape");
     await assertMenuClosed("Escape");
+    await page.waitForFunction(() => document.activeElement?.classList.contains("mobile-menu") ?? false);
+    const after = await page.evaluate(() => ({
+      workbench: document.querySelector(".workbench")?.hasAttribute("inert") ?? true,
+      role: document.querySelector("aside.sidebar")?.getAttribute("role") ?? null,
+    }));
+    assert.deepEqual(after, { workbench: false, role: null }, "A closed drawer leaves the page live, focus back on the menu button");
     await openMenu();
     await page.locator(".nav-backdrop").click({ position: { x: width - 12, y: height / 2 } });
     await assertMenuClosed("backdrop click");
@@ -2200,6 +2222,42 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await check("Goal delete hint", 1);
   await deleteGoal.getByText(zh["common.delete"], { exact: true }).waitFor();
   await goalRow.waitFor();
+  // v0.6.37: a screen reader, voice control or switch access sends a bare click (no press before it). That click
+  // asks in a confirmation dialog: Cancel does nothing; Confirm deletes once. The DELETE is answered here, so the
+  // goal stays for the hold test at the last size.
+  {
+    const goalDelete = (url: URL) => /^\/api\/goals\/[^/]+$/.test(url.pathname);
+    let deletes = 0;
+    const answer = async (route: Route) => {
+      if (route.request().method() !== "DELETE") return route.continue();
+      deletes++;
+      await route.fulfill({ status: 200, json: { ok: true } });
+    };
+    await page.route(goalDelete, answer);
+    try {
+      const confirmTitle = say(zh, "hold.confirmTitle", { action: zh["common.deleteNamed"].replace("{name}", GOAL_TITLE) });
+      await deleteGoal.evaluate((button) => (button as HTMLButtonElement).click());
+      await confirmDialog.getByText(confirmTitle, { exact: true }).waitFor();
+      await confirmDialog.getByText(zh["hold.confirmBody"], { exact: true }).waitFor();
+      await check("Goal delete, assistive click asks first", 1);
+      await confirmDialog.getByRole("button", { name: zh["common.cancel"], exact: true }).click();
+      await confirmDialog.waitFor({ state: "detached" });
+      assert.equal(deletes, 0, "Cancel deletes nothing");
+      // A second bare click while the dialog is open opens no second one.
+      await deleteGoal.evaluate((button) => { (button as HTMLButtonElement).click(); (button as HTMLButtonElement).click(); });
+      await confirmDialog.getByText(confirmTitle, { exact: true }).waitFor();
+      assert.equal(await confirmDialog.count(), 1, "One dialog for two bare clicks");
+      await confirmDialog.getByRole("button", { name: zh["common.delete"], exact: true }).click();
+      await confirmDialog.waitFor({ state: "detached" });
+      // The button acts (busy), shows that it went through (done), then reads Delete again: a hold starts only from there.
+      await page.waitForFunction(() => document.querySelector("main .hold.held, main .hold.ok-fg") === null);
+      assert.equal(deletes, 1, "Confirm deletes exactly once");
+    } finally {
+      await page.unroute(goalDelete, answer);
+    }
+    await goalRow.waitFor();
+    await closeToasts();
+  }
   // A drawer with unsaved edits asks before closing: keep editing, then discard.
   await goalRow.getByRole("button", { name: zh["goal.inspect"], exact: true }).click();
   const goalDrawer = page.getByRole("dialog", { name: zh["goal.editTitle"], exact: true });
@@ -2391,6 +2449,9 @@ async function verifyViewport(page: Page, width: number, height: number, browser
     writeFileSync(join(ownerDir, "." + prefix + "notes"), "dot\n");
     await refresh();
     await row(prefix + "keep.txt").getByText(zh["sfiles.tier.persistent"], { exact: true }).waitFor();
+    // v0.6.37: a name cut off by its column can always be read in full, a file's and a folder's.
+    assert.equal(await nameButton(prefix + "keep.txt").getAttribute("title"), prefix + "keep.txt", "a file name carries its full text as a tooltip");
+    assert.equal(await nameButton(prefix + "scratch/").getAttribute("title"), prefix + "scratch/", "a folder name carries its full text as a tooltip");
 
     // One dotfile toggle with aria-pressed; system dotfiles are read-only and carry no checkbox.
     const dots = (await listingOf()).entries.filter((entry) => entry.isDot).length;
@@ -2736,6 +2797,31 @@ async function verifyViewport(page: Page, width: number, height: number, browser
   await main.locator(".sfiles-bar").getByRole("button", { name: zh["sfiles.sort.modified"], exact: true }).click();
   await main.locator(".card").filter({ hasText: new RegExp(zh["sfiles.empty"] + "|" + zh["sfiles.noMatch"] + "|" + zh["sfiles.col.name"]) }).first().waitFor();
   await check("System / Sandbox files");
+  // v0.6.37: beside the sidebar, at 960 and 1024px, the toolbar wraps instead of squeezing its controls.
+  if (width === 1440) {
+    for (const narrowDesk of [960, 1024]) {
+      await page.setViewportSize({ width: narrowDesk, height });
+      const fit = await main.locator(".sfiles-bar").evaluate((bar) => {
+        const box = bar.getBoundingClientRect();
+        const kids = [...bar.children] as HTMLElement[];
+        const segmented = bar.querySelector(".segmented");
+        return {
+          scroll: bar.scrollWidth, client: bar.clientWidth,
+          outside: kids.filter((kid) => { const r = kid.getBoundingClientRect(); return r.right > box.right + 1 || r.left < box.left - 1; }).map((kid) => kid.className),
+          clipped: [...bar.querySelectorAll<HTMLElement>(":scope > button, .segmented button, .sfiles-dots")].filter((el) => el.scrollWidth > el.clientWidth + 1).map((el) => el.textContent),
+          segmentedRows: segmented ? new Set([...segmented.querySelectorAll("button")].map((b) => Math.round(b.getBoundingClientRect().top))).size : 1,
+          trail: bar.querySelector(".sfiles-trail")?.getBoundingClientRect().width ?? 0,
+          search: bar.querySelector(".search")?.getBoundingClientRect().width ?? 0,
+        };
+      });
+      assert.ok(fit.scroll <= fit.client + 1 && fit.outside.length === 0, "the files toolbar fits at " + narrowDesk + "px: " + JSON.stringify(fit));
+      assert.deepEqual(fit.clipped, [], "no toolbar label is cut off at " + narrowDesk + "px");
+      assert.equal(fit.segmentedRows, 1, "the sort switcher stays one row at " + narrowDesk + "px");
+      assert.ok(fit.trail >= 96 && fit.search >= 120, "the path and the search keep their room at " + narrowDesk + "px: " + JSON.stringify(fit));
+      await check("System / Sandbox files at " + narrowDesk + "px");
+    }
+    await page.setViewportSize({ width, height });
+  }
   await tab(zh["sbw.parts"], zh["sbw.part.toolbox"]);
   await heading(zh["tbx.title"]).waitFor();
   const bar = main.locator("progress.share-bar.wide");

@@ -13,6 +13,8 @@
   import { kindRefused } from "../../lib/secrets";
   import type { ChannelInstance, DriverInfo, McpServerView, Playbook, Secret, SecretConsumers } from "../../lib/types";
   import { confirmAction, toast } from "../../lib/ui.svelte";
+  import { exclusive } from "../../lib/inflight";
+  import { SvelteSet } from "svelte/reactivity";
   import { secretKindLabel } from "../labels";
   import SecretDrawer from "./SecretDrawer.svelte";
 
@@ -122,7 +124,18 @@
    * Removes the consumers that cannot use the secret: those the service reports gone and those that refuse its kind.
    * The value and every other consumer stay as they are.
    */
+  /**
+   * v0.6.37: a prune or a delete on its way, by key, held until the list is back: a second click on the same secret
+   * never sends a second request that answers "not found".
+   */
+  const requests = new SvelteSet<string>();
+  const pruneKey = (secret: Secret) => "prune:" + secret.name;
+  const deleteKey = (secret: Secret) => "delete:" + secret.name;
+  /** Whether a prune or a delete of `secret` is on its way: both of its buttons wait. */
+  const inFlight = (secret: Secret) => requests.has(pruneKey(secret)) || requests.has(deleteKey(secret));
+
   async function prune(secret: Secret) {
+    if (inFlight(secret)) return;
     const label = (raw: string) => consumerView(raw, secret).label;
     const gone = (secret.missingConsumers ?? []).map(label);
     const refused = refusedOf(secret);
@@ -133,27 +146,36 @@
       t("vault.pruneBodyKept"),
     );
     if (!(await confirmAction({ title: t("vault.pruneTitle", { name: secret.name }), body, confirmLabel: t("vault.pruneConfirm") }))) return;
-    try {
-      const result = await api<{ removed: string[] }>("secrets/" + enc(secret.name) + "/prune", "POST", refused.length ? { refused } : undefined);
-      toast(t("vault.pruned", { name: secret.name, n: result.removed.length }));
-      void load();
-    } catch (err) {
-      toast(errorText(err), "danger");
-    }
+    if (inFlight(secret)) return;
+    await exclusive(requests, pruneKey(secret), async () => {
+      try {
+        const result = await api<{ removed: string[] }>("secrets/" + enc(secret.name) + "/prune", "POST", refused.length ? { refused } : undefined);
+        toast(t("vault.pruned", { name: secret.name, n: result.removed.length }));
+      } catch (err) {
+        toast(errorText(err), "danger");
+        return;
+      }
+      await load();
+    });
   }
 
   async function removeSecret(secret: Secret) {
+    if (inFlight(secret)) return;
     // Name who loses access, so the operator sees what the deletion breaks.
     const users = secret.allowedConsumers.map((raw) => consumerView(raw, secret).label);
     const body = users.length ? t("vault.deleteBodyUsed", { names: codeList(users) }) : t("vault.deleteBody");
     if (!(await confirmAction({ title: t("vault.deleteTitle", { name: secret.name }), body, confirmLabel: t("vault.deleteConfirm"), danger: true }))) return;
-    try {
-      await api("secrets/" + enc(secret.name), "DELETE");
-      toast(t("vault.deleted", { name: secret.name }));
-      void load();
-    } catch (err) {
-      toast(errorText(err), "danger");
-    }
+    if (inFlight(secret)) return;
+    await exclusive(requests, deleteKey(secret), async () => {
+      try {
+        await api("secrets/" + enc(secret.name), "DELETE");
+        toast(t("vault.deleted", { name: secret.name }));
+      } catch (err) {
+        toast(errorText(err), "danger");
+        return;
+      }
+      await load();
+    });
   }
 </script>
 
@@ -227,10 +249,10 @@
               <td class="cell-actions">
                 <div class="row-actions">
                   {#if prunable(secret)}
-                    <button class="btn ghost" type="button" disabled={!configured} title={t("vault.pruneTip")} aria-label={t("vault.pruneNamed", { name: secret.name })} onclick={() => prune(secret)}>{t("vault.prune")}</button>
+                    <button class="btn ghost" type="button" disabled={!configured || inFlight(secret)} title={t("vault.pruneTip")} aria-label={t("vault.pruneNamed", { name: secret.name })} onclick={() => prune(secret)}>{t("vault.prune")}</button>
                   {/if}
                   <button class="btn ghost" type="button" disabled={!configured} aria-label={t("common.editNamed", { name: secret.name })} onclick={() => (editing = { secret })}>{t("common.edit")}</button>
-                  <button class="btn ghost danger" type="button" disabled={!configured} aria-label={t("common.deleteNamed", { name: secret.name })} onclick={() => removeSecret(secret)}>{t("common.delete")}</button>
+                  <button class="btn ghost danger" type="button" disabled={!configured || inFlight(secret)} aria-label={t("common.deleteNamed", { name: secret.name })} onclick={() => removeSecret(secret)}>{t("common.delete")}</button>
                 </div>
               </td>
             </tr>

@@ -18,6 +18,7 @@
   import { compact } from "../../lib/format";
   import { t } from "../../lib/i18n.svelte";
   import type { ConsolidationMode, ConsolidationRun, ScopeStats } from "../../lib/types";
+  import { latest } from "../../lib/request-guard";
   import { toast } from "../../lib/ui.svelte";
 
   /**
@@ -40,7 +41,9 @@
 
   let alive = true;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  $effect(() => () => { alive = false; clearTimeout(timer); });
+  /** v0.6.37: only the newest statistics request writes the tiles (a revision right after the end of a run). */
+  const statsGuard = latest();
+  $effect(() => () => { alive = false; clearTimeout(timer); statsGuard.cancel(); });
 
   function send(event: ConsolidationEvent) {
     cons = consolidationReducer(cons, event);
@@ -49,13 +52,14 @@
   }
 
   async function loadStats() {
+    const ticket = statsGuard.begin();
     try {
-      const scopes = (await api<{ scopes: ScopeStats[] }>("memories/scopes")).scopes;
-      if (!alive) return;
+      const scopes = (await api<{ scopes: ScopeStats[] }>("memories/scopes", "GET", undefined, ticket.signal)).scopes;
+      if (!alive || !ticket.current()) return;
       stats = scopes;
       statsError = "";
     } catch (err) {
-      if (alive) statsError = errorText(err);
+      if (alive && ticket.current()) statsError = errorText(err);
     }
   }
   $effect(() => { void revision; void loadStats(); });

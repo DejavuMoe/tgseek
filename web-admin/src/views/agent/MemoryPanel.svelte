@@ -16,6 +16,7 @@
   import MemoryDrawer from "./MemoryDrawer.svelte";
   import RetiredDrawer from "./RetiredDrawer.svelte";
   import { PINNED_IN_PROMPT } from "./scopes";
+  import { reloadLimit, rowsFor } from "./memory-list";
 
   /** `scopeLabel`: how the drawer names the scope ("Global rules" or the chat's name). */
   let { scope, scopeLabel }: { scope: string; scopeLabel: string } = $props();
@@ -27,6 +28,13 @@
   let hasMore = $state(false);
   let error = $state("");
   let category = $state("");
+  /**
+   * v0.6.37: the category the rows in `memories` were loaded for (null before the first answer). While it differs
+   * from `category` (just switched) the list shows that it is loading, never the previous category's rows.
+   */
+  let loadedCategory = $state<string | null>(null);
+  const current = $derived(loadedCategory === category);
+  const rows = $derived(rowsFor(memories, loadedCategory, category));
   let query = $state("");
   type Drawers = { edit: { memory: Memory | null }; retired: object };
   let drawer = $state<Overlay<Drawers>>(none);
@@ -40,19 +48,24 @@
   const retiredGuard = latest();
   $effect(() => () => { guard.cancel(); retiredGuard.cancel(); });
 
-  /** First page, or the next one (`more`); the service lists newest first. */
-  async function load(more = false) {
+  /**
+   * First page, or the next one (`more`); the service lists newest first. `limit` asks for more than a page from the
+   * start (a reload after a change keeps the pages already loaded).
+   */
+  async function load(more = false, limit = PAGE) {
     const ticket = guard.begin();
     loading = true;
+    const wanted = category;
     const offset = more ? memories.length : 0;
     try {
-      const batch = (await api<{ memories: Memory[] }>("memories?scope=" + enc(scope) + "&limit=" + PAGE + "&offset=" + offset + (category ? "&category=" + enc(category) : ""), "GET", undefined, ticket.signal)).memories;
+      const batch = (await api<{ memories: Memory[] }>("memories?scope=" + enc(scope) + "&limit=" + limit + "&offset=" + offset + (wanted ? "&category=" + enc(wanted) : ""), "GET", undefined, ticket.signal)).memories;
       if (!ticket.current()) return;
       if (more) {
         const known = new Set(memories.map((m) => m.id));
         memories = [...memories, ...batch.filter((m) => !known.has(m.id))];
       } else memories = batch;
-      hasMore = batch.length === PAGE;
+      loadedCategory = wanted;
+      hasMore = batch.length === limit;
       error = "";
     } catch (err) {
       if (ticket.current()) error = errorText(err);
@@ -79,9 +92,10 @@
   }
   $effect(() => { void revision; void loadRetiredCount(); });
 
+  /** After a pin, an edit, a delete or a restore: the same number of rows comes back, so the operator keeps their place. */
   function changed() {
     revision++;
-    void load();
+    void load(false, current ? reloadLimit(memories.length, PAGE) : PAGE);
   }
 
   const isGlobal = $derived(scope === "global");
@@ -97,7 +111,7 @@
   const pinRank = $derived.by(() => {
     const rank = new Map<number, number>();
     if (category) return rank;
-    for (const memory of [...memories].sort((a, b) => b.id - a.id)) if (memory.pinned && !isExpired(memory)) rank.set(memory.id, rank.size + 1);
+    for (const memory of [...rows].sort((a, b) => b.id - a.id)) if (memory.pinned && !isExpired(memory)) rank.set(memory.id, rank.size + 1);
     return rank;
   });
 
@@ -105,9 +119,9 @@
   const key = (memory: Memory) => "memory:" + memory.id;
   // Removed entries leave at once (their delete waits out the Undo window); search ignores case and extra spaces.
   const needle = $derived(query.trim().toLowerCase().replace(/\s+/g, " "));
-  const visible = $derived(memories.filter((m) => !removed.has(key(m)) && (!needle || m.fact.toLowerCase().replace(/\s+/g, " ").includes(needle)))
+  const visible = $derived(rows.filter((m) => !removed.has(key(m)) && (!needle || m.fact.toLowerCase().replace(/\s+/g, " ").includes(needle)))
     .sort((a, b) => Number(b.pinned) - Number(a.pinned)));
-  const tidied = $derived(memories.filter((m) => m.consolidatedAt || m.supersedesId).length);
+  const tidied = $derived(rows.filter((m) => m.consolidatedAt || m.supersedesId).length);
 
   /** Optimistic: the pin flips at once and flips back when the service refuses. */
   async function togglePin(memory: Memory) {
@@ -147,7 +161,7 @@
 
 <p class="panel-note"><Icon name="pin" size={14} />{isGlobal ? t("mem.pinNoteGlobal", { max: pinLimit }) : t("mem.pinNoteChat", { max: pinLimit })}</p>
 {#if tidied}<p class="panel-note"><Icon name="layers" size={14} />{t("mem.tidied", { count: t(isGlobal ? "mem.count.rule" : "mem.count.memory", { n: count(tidied) }) })}</p>{/if}
-{#if query.trim() && hasMore}<p class="panel-note"><Icon name="search" size={14} />{t("mem.searchLoaded", { n: count(memories.length) })}</p>{/if}
+{#if query.trim() && hasMore && current}<p class="panel-note"><Icon name="search" size={14} />{t("mem.searchLoaded", { n: count(memories.length) })}</p>{/if}
 {#if error}
   <Notice tone="danger">
     <div class="notice-row">
@@ -196,7 +210,7 @@
           </div>
         {/each}
       </div>
-    {:else if loaded}
+    {:else if loaded && current}
       <Empty icon="inbox" title={query.trim() || category ? t("mem.emptyFiltered", { noun: nouns }) : t("mem.empty", { noun: nouns })}
         hint={query.trim() || category ? t("mem.emptyHintFilter") : isGlobal ? t("mem.emptyHintGlobal") : ""}>
         {#snippet action()}
@@ -209,7 +223,7 @@
     {/if}
   </div>
 {/if}
-{#if hasMore}
+{#if hasMore && current}
   <div class="load-more">
     <button class="btn sm" type="button" disabled={loading} onclick={() => load(true)}>{loading ? t("common.loading") : t("mem.loadMore")}</button>
   </div>

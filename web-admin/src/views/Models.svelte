@@ -36,6 +36,8 @@
   import FallbackDrawer from "./models/FallbackDrawer.svelte";
   import SlotDrawer from "./models/SlotDrawer.svelte";
   import UpstreamPicker from "./models/UpstreamPicker.svelte";
+  import { exclusive } from "../lib/inflight";
+  import { SvelteSet } from "svelte/reactivity";
 
   let providers = $state<Provider[]>([]);
   let slots = $state<Slot[]>([]);
@@ -386,30 +388,48 @@
     }
   }
 
+  /**
+   * v0.6.37: deletes on their way, by key, held until the list without the row is back: a second click on the same
+   * row never sends a second DELETE that answers "not found".
+   */
+  const deleting = new SvelteSet<string>();
+  const providerKey = (provider: Provider) => "provider:" + provider.id;
+  const modelKey = (provider: Provider, model: ProviderModel) => "model:" + provider.id + "/" + model.modelId;
+
   async function deleteProvider(provider: Provider) {
+    const key = providerKey(provider);
+    if (deleting.has(key)) return;
     // The service refuses to delete a provider a slot still uses; say so before asking to confirm.
     const users = slotsUsing(provider.id);
     if (users.length) { toast(t("providers.inUse", { id: provider.id, slots: list(users) }), "danger"); return; }
     const body = provider.models.length ? t("providers.deleteBody", { n: provider.models.length }) : t("providers.deleteBodyEmpty");
     if (!(await confirmAction({ title: t("providers.deleteTitle", { id: provider.id }), body, confirmLabel: t("providers.deleteConfirm"), danger: true }))) return;
-    try {
-      await api("providers/" + enc(provider.id), "DELETE");
-      toast(t("providers.deleted", { id: provider.id }));
-      void load();
-    } catch (err) {
-      toast(errorText(err), "danger");
-    }
+    await exclusive(deleting, key, async () => {
+      try {
+        await api("providers/" + enc(provider.id), "DELETE");
+        toast(t("providers.deleted", { id: provider.id }));
+      } catch (err) {
+        toast(errorText(err), "danger");
+        return;
+      }
+      await load();
+    });
   }
 
   async function deleteModel(provider: Provider, model: ProviderModel) {
+    const key = modelKey(provider, model);
+    if (deleting.has(key)) return;
     if (!(await confirmAction({ title: t("catalog.removeTitle", { id: model.modelId }), body: t("catalog.removeBody"), confirmLabel: t("catalog.removeConfirm"), danger: true }))) return;
-    try {
-      await api("providers/" + enc(provider.id) + "/models", "DELETE", { modelId: model.modelId });
-      toast(t("catalog.removed", { id: model.modelId }));
-      void load();
-    } catch (err) {
-      toast(errorText(err), "danger");
-    }
+    await exclusive(deleting, key, async () => {
+      try {
+        await api("providers/" + enc(provider.id) + "/models", "DELETE", { modelId: model.modelId });
+        toast(t("catalog.removed", { id: model.modelId }));
+      } catch (err) {
+        toast(errorText(err), "danger");
+        return;
+      }
+      await load();
+    });
   }
 
   // ---- A provider's saved models: search, kind filter, selection, batch removal and the batch health check ----
@@ -908,7 +928,7 @@
           <div class="row-actions">
             <Switch checked={provider.enabled} disabled={toggling === provider.id} label={t("providers.enableLabel", { id: provider.id })} onchange={(v) => toggleProvider(provider, v)} />
             <button class="btn ghost sm" type="button" aria-label={t("common.editNamed", { name: provider.id })} onclick={() => (overlay = openOverlay("provider", { provider }))}>{t("common.edit")}</button>
-            <button class="btn ghost sm danger" type="button" aria-label={t("common.deleteNamed", { name: provider.id })} onclick={() => deleteProvider(provider)}>{t("common.delete")}</button>
+            <button class="btn ghost sm danger" type="button" aria-label={t("common.deleteNamed", { name: provider.id })} disabled={deleting.has(providerKey(provider))} onclick={() => deleteProvider(provider)}>{t("common.delete")}</button>
           </div>
         </div>
         <div class="card-band">
@@ -1012,7 +1032,7 @@
                           <button class="btn ghost sm" type="button" disabled={running(key)} aria-label={t("probe.testNamed", { name: model.modelId })} onclick={() => runTest(key, provider.id, model.modelId)}>{t("probe.test")}</button>
                         {/if}
                         <button class="btn ghost sm" type="button" aria-label={t("common.editNamed", { name: model.modelId })} onclick={() => (overlay = openOverlay("model", { provider, model }))}>{t("common.edit")}</button>
-                        <button class="btn ghost sm danger" type="button" aria-label={t("common.deleteNamed", { name: model.modelId })} onclick={() => deleteModel(provider, model)}>{t("common.delete")}</button>
+                        <button class="btn ghost sm danger" type="button" aria-label={t("common.deleteNamed", { name: model.modelId })} disabled={deleting.has(modelKey(provider, model))} onclick={() => deleteModel(provider, model)}>{t("common.delete")}</button>
                       </div>
                     </td>
                   </tr>

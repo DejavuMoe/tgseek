@@ -1,7 +1,8 @@
 <script lang="ts">
   import { t } from "../lib/i18n.svelte";
   import { errorText } from "../lib/api";
-  import { holdReducer, type HoldEvent, type HoldPhase } from "../lib/hold";
+  import { clickFallback, holdReducer, type HoldEvent, type HoldPhase } from "../lib/hold";
+  import { confirmAction } from "../lib/ui.svelte";
   import { untrack } from "svelte";
   import Icon from "./Icon.svelte";
   import type { IconName } from "./icons.generated";
@@ -34,6 +35,14 @@
   let phase = $state<HoldPhase>("idle");
   let error = $state("");
   let timer: ReturnType<typeof setTimeout> | undefined;
+  /**
+   * A real pointer or key press was seen and its click has not arrived yet: that click belongs to the hold. Cleared
+   * after the task that let go, since the browser sends the click in that same task.
+   */
+  let pressed = false;
+  let pressedTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The click path's confirmation dialog is open. */
+  let confirming = $state(false);
 
   function send(event: HoldEvent) {
     const { next, effects } = holdReducer(phase, event);
@@ -48,14 +57,35 @@
   }
 
   function start() {
-    if (disabled || phase === "busy" || phase === "done" || phase === "holding") return;
+    clearTimeout(pressedTimer);
+    pressed = true;
+    if (confirming || disabled || phase === "busy" || phase === "done" || phase === "holding") return;
     error = "";
     send({ type: "press", disabled });
   }
 
   /** Let go before it was full: nothing happens, and the button says what it wants. */
   function release() {
+    if (pressed) { clearTimeout(pressedTimer); pressedTimer = setTimeout(() => (pressed = false), 0); }
     send({ type: "release" });
+  }
+
+  /**
+   * v0.6.37: the way in for assistive technology. A screen reader, voice control or switch access sends a bare click
+   * with no press before it; that click asks in a confirmation dialog and acts once the operator agrees.
+   */
+  async function click(event: MouseEvent) {
+    if (clickFallback({ detail: event.detail, pressed, phase, confirming, disabled }) !== "confirm") return;
+    confirming = true;
+    error = "";
+    let ok = false;
+    try {
+      ok = await confirmAction({ danger: true, title: t("hold.confirmTitle", { action: name ?? label }), body: t("hold.confirmBody"), confirmLabel: label });
+    } finally {
+      confirming = false;
+    }
+    // The dialog was open for a while: the button may have gone, turned disabled or started acting meanwhile.
+    if (ok && (phase === "idle" || phase === "hint")) send({ type: "confirmed", disabled });
   }
 
   async function fire() {
@@ -74,7 +104,7 @@
     if (disabled) untrack(() => send({ type: "disabled" }));
   });
 
-  $effect(() => () => send({ type: "unmount" }));
+  $effect(() => () => { clearTimeout(pressedTimer); send({ type: "unmount" }); });
 
   function keydown(event: KeyboardEvent) {
     if (event.key !== " " && event.key !== "Enter") return;
@@ -94,7 +124,7 @@
     disabled={disabled || phase === "busy"} aria-label={name ?? (iconOnly ? label : undefined)}
     title={hint ?? (iconOnly ? t("common.paren", { a: label, b: t("hold.hint") }) : t("hold.hint"))}
     onpointerdown={(event) => { if (event.isPrimary && event.button === 0) start(); }} onpointerup={release} onpointerleave={release} onpointercancel={release}
-    onkeydown={keydown} onkeyup={keyup} onblur={release} oncontextmenu={(event) => { if (phase === "holding") event.preventDefault(); }}>
+    onclick={click} onkeydown={keydown} onkeyup={keyup} onblur={release} oncontextmenu={(event) => { if (phase === "holding") event.preventDefault(); }}>
     {#if iconOnly}
       <Icon name={phase === "done" ? "check" : (icon ?? "check")} size={14} />
     {:else}
