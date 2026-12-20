@@ -871,6 +871,7 @@ function healthDeps(deps: WebAdminDeps): HealthDeps {
   return {
     repos: deps.repos,
     search: deps.search,
+    ...(deps.marketplace ? { pluginUpdates: () => deps.marketplace!.cachedPluginUpdates().map((u) => u.id) } : {}),
     cooldowns: () => cooldownEntries(activeCooldowns(deps)),
     ...(deps.channelDrivers ? { channelRunning: (instanceId: string) => deps.channelDrivers!.isRunning(instanceId) } : {}),
     ...(deps.runtimeSettings && deps.sandbox?.files?.tmpState ? {
@@ -1225,6 +1226,7 @@ async function dispatch(req: Request, url: URL, deps: WebAdminDeps): Promise<Res
     cooldowns: hintsDeps.cooldowns,
     hookStats: hintsDeps.hookStats,
     vaultIssues: hintsDeps.vaultIssues,
+    pluginUpdates: hintsDeps.pluginUpdates,
     channelRunning: hintsDeps.channelRunning,
     sandbox: hintsDeps.sandbox,
     // A minimal runtime (some tests) has no owner directory at all.

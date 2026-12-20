@@ -92,6 +92,19 @@ export class RetirementRegistry {
     return hit ? { reason: hit.reason, ...(hit.replacedBy ? { replacedBy: hit.replacedBy } : {}) } : null;
   }
 
+  /** All retirements, with online entries taking precedence over built-ins. */
+  list(): Retirement[] {
+    const out: Retirement[] = [];
+    const seen = new Set<string>();
+    for (const entry of [...this.online, ...this.builtin]) {
+      const key = `${entry.kind}:${entry.id}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ id: entry.id, kind: entry.kind, reason: entry.reason, ...(entry.replacedBy ? { replacedBy: entry.replacedBy } : {}) });
+    }
+    return out;
+  }
+
   /**
    * A retired plugin that was installed from the official marketplace. A copy from an operator-added source
    * (someone else's plugin under the same id) or one uploaded by hand (the operator's own build, such as the

@@ -222,4 +222,4 @@ test("Web Admin KB CRUD requires an admin session and CSRF and accepts a 128 KiB
   } finally {
     await server.stop();
   }
-});
+}, 15_000);

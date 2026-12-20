@@ -124,6 +124,7 @@ export const sysStatus = defineTool({
       hints: collectHealthHints({
         repos,
         search: ctx.services.search,
+        pluginUpdates: ctx.services.pluginUpdates,
         ...(ctx.services.runtimeSettings && ctx.services.sandbox ? {
           sandbox: {
             enabled: ctx.services.runtimeSettings.values.sandboxMode !== "off",

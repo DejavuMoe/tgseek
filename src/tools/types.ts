@@ -105,6 +105,7 @@ export interface ToolServices {
   multimodal?: Pick<MultimodalClient, "configured" | "transcribe" | "synthesize" | "generateImage" | "generateMusic" | "generateVideo">;
   runtimeSettings?: Pick<RuntimeSettings, "values" | "update">;
   sandbox?: Pick<SandboxRunner, "files">;
+  pluginUpdates?: () => readonly string[];
   /**
    * The ids of the active plugins switched on in a conversation (`context_inspect`), answered by the plugin host
    * (installed and enabled, then `PluginScopes.isEnabled`); absent in minimal setups, where the scope table is read.

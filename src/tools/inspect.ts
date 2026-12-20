@@ -195,6 +195,7 @@ function systemOf(ctx: ToolContext) {
     activeCooldowns: resting.length,
     healthHintCount: collectHealthHints({
       repos, search, cooldowns: () => cooldownEntries(resting),
+      pluginUpdates: ctx.services.pluginUpdates,
       ...(runtimeInfo ? { channelRunning: (id: string) => runtimeInfo.channels().channels.some((c) => c.instanceId === id) } : {}),
     }).hints.length,
   };
