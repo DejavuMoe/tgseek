@@ -2,7 +2,7 @@ import { z } from "zod";
 import { CONTEXT_BUDGET_PRESETS, DEFAULT_CONTEXT_BUDGET } from "./agent/context";
 import type { SettingsRepo } from "./db/repo/settings";
 import { FALLBACK_LOCALE, LocalizedError, LOCALES } from "./i18n";
-import { containsRegisteredSecret, registerSecret, type LogLevel } from "./logger";
+import { containsRegisteredSecret, log, registerSecret, type LogLevel } from "./logger";
 import { parseProxyUrl, ProxyConfigError, type ProxySetting } from "./web/socks";
 import { isSandboxHostname } from "./web/sandbox-proxy";
 
@@ -336,6 +336,12 @@ export type RuntimeSettingsValues = ReturnType<typeof normalizeRuntimeSettings>;
 export type RuntimeSettingsPatch = Partial<RuntimeSettingsValues>;
 
 export const DEFAULT_RUNTIME_SETTINGS: RuntimeSettingsValues = normalizeRuntimeSettings(runtimeSettingsSchema.parse({}));
+const FAIL_CLOSED_RUNTIME_SETTINGS: RuntimeSettingsValues = {
+  ...DEFAULT_RUNTIME_SETTINGS,
+  webDirectAccess: "none",
+  webProxy: null,
+  proxyRouting: { ...DEFAULT_RUNTIME_SETTINGS.proxyRouting, webAndPlugins: "proxy", sandbox: "proxy", llm: "proxy", channelsDefault: "proxy" },
+};
 
 export class RuntimeSettingsError extends LocalizedError {
   override name = "RuntimeSettingsError";
@@ -357,9 +363,11 @@ export class RuntimeSettings {
     if (raw === null) return { ...DEFAULT_RUNTIME_SETTINGS };
     try {
       return normalizeRuntimeSettings(runtimeSettingsSchema.parse(JSON.parse(raw)));
-    } catch {
-      // A damaged document must not keep the process from starting.
-      return { ...DEFAULT_RUNTIME_SETTINGS };
+    } catch (error) {
+      log.error("corrupt persisted runtime settings, failing closed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return { ...FAIL_CLOSED_RUNTIME_SETTINGS, proxyRouting: { ...FAIL_CLOSED_RUNTIME_SETTINGS.proxyRouting } };
     }
   }
 

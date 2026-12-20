@@ -127,6 +127,17 @@ export interface CleanResult {
 export type DirectAccess = "owner" | "all" | "none";
 type FetchImpl = (url: URL, init: RequestInit & { proxy?: Bun.FetchProxyOption; tls?: { serverName: string } }) => Promise<Response>;
 
+/** Replaces a checked endpoint address while retaining its original host for HTTP and TLS. */
+export function pinCheckedAddress(endpoint: URL, address: string): URL {
+  const target = new URL(endpoint);
+  target.hostname = isIP(address) === 6 ? `[${address}]` : address;
+  return target;
+}
+
+export function tlsServerName(endpoint: URL): string {
+  return endpoint.hostname.replace(/^\[|\]$/g, "");
+}
+
 export interface WebFetcherOptions {
   lookup?: LookupFn;
   /** Address policy; tests may relax it to reach a local server. */
@@ -314,15 +325,14 @@ export class WebFetcher {
       // The address that was checked is the one connected to: a name that resolves elsewhere a moment
       // later leads nowhere new. A proxy that resolves names itself gives nothing to pin.
       const address = this.pin ? (resolved.find((ip) => isIP(ip) === 4) ?? resolved[0]) : undefined;
-      const target = new URL(url);
-      if (address) target.hostname = isIP(address) === 6 ? `[${address}]` : address;
+      const target = address ? pinCheckedAddress(url, address) : new URL(url);
       let res: Response;
       try {
         res = await this.fetchImpl(target, {
           redirect: "manual",
           signal: abort,
           ...(egress.proxy ? { proxy: egress.proxy } : {}),
-          ...(address ? { tls: { serverName: url.hostname } } : {}),
+          ...(address ? { tls: { serverName: tlsServerName(url) } } : {}),
           headers: {
             "user-agent": USER_AGENT,
             accept,

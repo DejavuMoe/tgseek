@@ -1,5 +1,7 @@
+import { isIP } from "node:net";
 import { USER_AGENT } from "../config";
 import { errorParam, LocalizedError, msg, type Msg, type Param } from "../i18n";
+import { pinCheckedAddress, tlsServerName } from "../web/fetch";
 import { BRIDGE_ERROR_HEADER, proxyReason } from "../web/socks";
 import { assertPublicUrl, isPublicIp, type LookupFn, systemLookup } from "../web/ssrf";
 
@@ -254,6 +256,8 @@ export interface ReadOnlyHttpClientOptions {
   lookup?: LookupFn;
   /** Address policy; tests may relax it to reach a local server. */
   isAllowedIp?: (ip: string) => boolean;
+  /** Connect to the checked address while retaining the original host. Defaults on with the real fetch implementation. */
+  pin?: boolean;
   fetchImpl?: typeof fetch;
   timeoutMs?: number;
   /** Default response cap in bytes (4 MB). */
@@ -377,6 +381,7 @@ export async function waitForConnector<T>(signal: AbortSignal, start: () => Prom
 export class ReadOnlyHttpClient {
   readonly #lookup: LookupFn;
   readonly #isAllowedIp: (ip: string) => boolean;
+  readonly #pin: boolean;
   readonly #fetchImpl: typeof fetch;
   readonly #timeoutMs: number;
   readonly #maxBytes: number;
@@ -390,6 +395,7 @@ export class ReadOnlyHttpClient {
   constructor(opts: ReadOnlyHttpClientOptions = {}) {
     this.#lookup = opts.lookup ?? systemLookup;
     this.#isAllowedIp = opts.isAllowedIp ?? isPublicIp;
+    this.#pin = opts.pin ?? opts.fetchImpl === undefined;
     this.#fetchImpl = opts.fetchImpl ?? fetch;
     this.#timeoutMs = opts.timeoutMs ?? CONNECTOR_TIMEOUT_MS;
     this.#maxBytes = opts.maxBytes ?? CONNECTOR_MAX_BYTES;
@@ -592,21 +598,32 @@ export class ReadOnlyHttpClient {
     let method = req.method;
     for (let hop = 0; ; hop++) {
       if (req.httpsOnly && url.protocol !== "https:") throw new ReadOnlyViolationError("HTTPS is required");
+      const direct = !egress.proxy && !egress.remoteDns;
+      let checkedAddress: string | undefined;
       try {
-        await waitForConnector(abort, () => assertPublicUrl(url, this.#lookup, this.#isAllowedIp, !egress.remoteDns));
+        await waitForConnector(abort, () => assertPublicUrl(url, async (host) => {
+          const addresses = await this.#lookup(host);
+          checkedAddress = addresses.find((address) => isIP(address) === 4) ?? addresses[0];
+          return addresses;
+        }, this.#isAllowedIp, !egress.remoteDns));
       } catch (err) {
         if (abort.aborted) throw new ConnectorError(msg("net.request.canceledHost", { host: url.host }));
         throw err;
       }
+      const literal = url.hostname.replace(/^\[|\]$/g, "");
+      const address = checkedAddress ?? (isIP(literal) ? literal : undefined);
+      const pin = direct && this.#pin;
+      const target = pin && address ? pinCheckedAddress(url, address) : url;
       let res: Response;
       try {
-        res = await this.#fetchImpl(url, {
+        res = await this.#fetchImpl(target, {
           method,
           redirect: "manual",
           signal: abort,
-          headers,
+          headers: pin && address ? { ...headers, host: url.host } : headers,
           ...(method === "POST" && req.body !== undefined ? { body: req.body } : {}),
           ...(egress.proxy ? { proxy: egress.proxy } : {}),
+          ...(pin && address ? { tls: { serverName: tlsServerName(url) } } : {}),
         });
       } catch (err) {
         if (abort.aborted) throw new ConnectorError(msg("net.request.canceledHost", { host: url.host }));
