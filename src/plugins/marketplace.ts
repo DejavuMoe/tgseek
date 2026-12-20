@@ -176,6 +176,7 @@ interface CatalogStatus {
 export interface Catalog {
   sources: Array<MarketplaceSource & { fetchedAt?: number; error?: string; legacy: number; skipped: number }>;
   items: CatalogItem[];
+  retired: Retirement[];
 }
 
 export interface UrlPackage {
@@ -284,6 +285,31 @@ export class MarketplaceService {
       .flatMap((source) => (this.cache.get(source.id)?.result.items ?? []).filter((item) => !this.retired(source.id, item)));
   }
 
+  /** Installed plugin updates from cached, enabled marketplace indexes only. */
+  cachedPluginUpdates(): Array<{ id: string; installedVersion: string; latestVersion: string }> {
+    const installed = new Map(this.engine.list()
+      .filter((plugin) => plugin.installed && typeof plugin.version === "string" && plugin.version.length > 0)
+      .map((plugin) => [plugin.id, plugin.version!]));
+    const updates = new Map<string, { id: string; installedVersion: string; latestVersion: string }>();
+    for (const source of this.listSources().filter((entry) => entry.enabled)) {
+      for (const item of this.cache.get(source.id)?.result.items ?? []) {
+        if (item.kind !== "plugin" || this.retired(source.id, item) || !isCoreCompatible(item.minCoreVersion, this.coreVersion)) continue;
+        const installedVersion = installed.get(item.id);
+        if (!installedVersion) continue;
+        try {
+          if (compareVersions(item.version, installedVersion) <= 0) continue;
+          const current = updates.get(item.id);
+          if (!current || compareVersions(item.version, current.latestVersion) > 0) {
+            updates.set(item.id, { id: item.id, installedVersion, latestVersion: item.version });
+          }
+        } catch {
+          // An unexpected installed version must not make health checks fail.
+        }
+      }
+    }
+    return [...updates.values()].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+  }
+
   async fetchCatalog({ force = false } = {}): Promise<Catalog> {
     const sources = this.listSources();
     const empty: SourceResult = { items: [], legacy: 0, skipped: 0 };
@@ -295,6 +321,7 @@ export class MarketplaceService {
         const { fetchedAt, error, legacy, skipped } = results[i]!;
         return { ...source, legacy, skipped, ...(fetchedAt ? { fetchedAt } : {}), ...(error ? { error } : {}) };
       }),
+      retired: this.retirements.list(),
       items: sources.flatMap((source, i) => results[i]!.items.filter((item) => !this.retired(source.id, item)).map((item) =>
         this.catalogItem(source.id, item, (item.kind === "skill" ? skills : installed).get(item.id) ?? null))),
     };

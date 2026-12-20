@@ -792,6 +792,7 @@ async function main(): Promise<void> {
       }),
   }));
   const marketplace = new MarketplaceService(repos.settings, http, pluginEngine, log.child({ mod: "marketplace" }), { skills });
+  services.pluginUpdates = () => marketplace.cachedPluginUpdates().map((u) => u.id);
   // The command menu a platform shows follows the plugins: the core's own commands, and those of plugins that are on
   // by default or switched on in a conversation of that channel instance. Sent only when it changed.
   const publishedMenus = new Map<string, string>();

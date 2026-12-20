@@ -76,7 +76,9 @@ export type HealthHint =
   /** A running plugin's event hooks are dropping, timing out, or repeatedly failing. */
   | { code: "plugin_hooks_degraded"; pluginId: string; dropped: number; timedOut: number; failed: number }
   /** Secrets in the vault still list consumers that are missing or refuse that secret's kind. */
-  | { code: "vault_consumers_issue"; count: number };
+  | { code: "vault_consumers_issue"; count: number }
+  /** Installed plugins have compatible updates available in the cached marketplace catalog. */
+  | { code: "plugin_updates"; count: number; pluginIds: string[] };
 
 export type HealthHintCode = HealthHint["code"];
 
@@ -90,6 +92,7 @@ export interface HealthDeps {
   channelRunning?: (instanceId: string) => boolean;
   now?: () => number;
   sandbox?: { enabled: boolean; tmpState: () => string };
+  pluginUpdates?: () => readonly string[];
 }
 
 export const RULES_FAILING_WINDOW_MS = 24 * 3_600_000;
@@ -267,6 +270,11 @@ export function healthHints(deps: HealthDeps): HealthHint[] {
       }
     }
   }
+  if (deps.pluginUpdates) {
+    const pluginIds = [...new Set(deps.pluginUpdates().map((id) => id.trim()).filter(Boolean))]
+      .sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+    if (pluginIds.length) hints.push({ code: "plugin_updates", count: pluginIds.length, pluginIds });
+  }
   const vaultIssueCount = deps.vaultIssues?.() ?? 0;
   if (vaultIssueCount > 0) hints.push({ code: "vault_consumers_issue", count: vaultIssueCount });
   return hints;
@@ -328,6 +336,7 @@ const HINT_ID_SHAPES: Readonly<Record<HealthHintCode, RegExp>> = {
   digest_unset: /^digest_unset$/,
   jobs_attention: /^jobs_attention$/,
   vault_consumers_issue: /^vault_consumers_issue$/,
+  plugin_updates: /^plugin_updates$/,
   search_off: new RegExp(`^search_off:(?:${SEARCH_OFF_PROBLEMS.join("|")})$`),
   channel_problem: new RegExp(`^channel_problem:${SEGMENT}:[a-z][a-z0-9_]{0,63}$`),
   plugin_hooks_degraded: new RegExp(`^plugin_hooks_degraded:${SEGMENT}$`),
@@ -388,6 +397,7 @@ export function hintId(hint: HealthHint): string {
     case "digest_unset":
     case "jobs_attention":
     case "vault_consumers_issue":
+    case "plugin_updates":
       return hint.code;
     case "search_off":
       return `search_off:${hint.problem ?? "off"}`;
@@ -531,6 +541,8 @@ export function describeHint(hint: HealthHint): string {
       return `Configured media slot(s) ${hint.slots.map((item) => `${item.slot} (${item.providerId}/${item.modelId})`).join(", ")} have had only recent bad-request, authentication, or not-found failures. Check Models in the console.`;
     case "plugin_hooks_degraded":
       return `Plugin ${hint.pluginId} event hooks are degraded (dropped=${hint.dropped}, timedOut=${hint.timedOut}, failed=${hint.failed}). Inspect the plugin under Extensions in the console.`;
+    case "plugin_updates":
+      return `${hint.count} installed plugin(s) have updates available (${hint.pluginIds.join(", ")}). Review and upgrade them under Extensions → Installed in the console.`;
     case "vault_consumers_issue":
       return `${hint.count} secret(s) in the vault still grant access to missing or kind-refused consumers. Review and prune them under System → Secrets in the console.`;
   }
