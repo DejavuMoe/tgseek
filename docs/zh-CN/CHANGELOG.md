@@ -4,6 +4,38 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)，统一写作 `vX.Y.Z`。
 
+## [Unreleased]
+
+## [v0.6.38] - 2026-12-20
+
+市场下架指引和缓存插件更新提示已经完成。数据库结构保持 `v16` 不变，`@tgseek/sdk` 和 `create-tgseek-plugin` 保持 `2.8.0`。
+
+### 修复
+
+- **固定抽屉和对话框中的 Select 菜单。** 挂载在可滚动或被裁剪容器内的 `<Select>` 下拉菜单，例如知识库 → 同步来源 → 添加同步来源，不会再因为 `anchorShows()` 越过固定定位包含块进入背景容器而在点击时立即关闭。`web-admin/src/lib/float.ts` 现在会处理 `clip-path` 并拒绝非有限坐标。
+
+### 新增
+
+- **市场下架条目。** `GET /api/marketplace` 现在会返回 `RetirementRegistry.list()` 合并后的下架条目。市场商店搜索会显示下架提示，并提供一键跳转到替代插件，例如 `release-watch` / `rss-watch` → `feed-watch`。
+- **缓存插件更新提示。** `MarketplaceService.cachedPluginUpdates()` 无需联网即可检测插件更新。可关闭的 `plugin_updates` 健康提示已覆盖 `/api/onboarding`、`/api/overview`、`/api/health-hints`、`sys_status`、`context_inspect` 和控制台首页，并直接链接到扩展 → 已安装。
+
+### 测试
+
+- Web 管理控制台知识库 CRUD 集成测试中的慢速 `argon2id` 测试已在 `test/memory-v4.test.ts` 设置明确的 15 秒超时。
+- 在 `test/v38-1-marketplace-hints.test.ts`、`test/v38-2-store-retired-hint-ui.test.ts` 和 `scripts/ui-e2e.ts` 中增加了单元测试及三个视口的 E2E 回归测试。
+
+### 配置变更
+
+- `compose.yaml`：无变更。
+- `.env.example`：
+
+```diff
+-TGSEEK_VERSION=v0.6.37
++TGSEEK_VERSION=v0.6.38
+```
+- SQLite 数据库结构：保持 `v16`。
+- `@tgseek/sdk`：保持 `2.8.0`。
+
 ## [v0.6.37] - 2026-12-20
 
 Web 管理控制台的无障碍支持、模态框焦点、异步竞态加固和确定性的 TOTP 重放测试计时已经完成。数据库结构保持 `v16` 不变，`@tgseek/sdk` 和 `create-tgseek-plugin` 保持 `2.8.0`。

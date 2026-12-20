@@ -4,6 +4,38 @@ English | [简体中文](docs/zh-CN/CHANGELOG.md)
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/) using `vX.Y.Z` tags.
 
+## [Unreleased]
+
+## [v0.6.38] - 2026-12-20
+
+Marketplace retirement guidance and cached plugin update hints are complete. Schema `v16` stays unchanged, and `@tgseek/sdk` and `create-tgseek-plugin` stay at `2.8.0`.
+
+### Fixed
+
+- **Select menus in fixed drawers and dialogs.** `<Select>` dropdowns mounted within scrollable or clipped containers, such as Knowledge Base → Sync sources → Add a sync source, no longer close immediately on click because `anchorShows()` walked past the fixed containing block into background containers. `web-admin/src/lib/float.ts` now accounts for `clip-path` and rejects non-finite coordinates.
+
+### Added
+
+- **Retired marketplace entries.** `GET /api/marketplace` now returns merged retired entries from `RetirementRegistry.list()`. Marketplace Store search surfaces retired-item notices with one-click replacement jumps, such as `release-watch` / `rss-watch` → `feed-watch`.
+- **Cached plugin update hints.** `MarketplaceService.cachedPluginUpdates()` detects plugin updates without network access. The dismissible `plugin_updates` health hint is available across `/api/onboarding`, `/api/overview`, `/api/health-hints`, `sys_status`, `context_inspect` and the Dashboard, with a direct link to Extensions → Installed.
+
+### Testing
+
+- The slow `argon2id` Web Admin KB CRUD integration test has an explicit 15 s timeout in `test/memory-v4.test.ts`.
+- Added unit and three-viewport E2E regressions in `test/v38-1-marketplace-hints.test.ts`, `test/v38-2-store-retired-hint-ui.test.ts` and `scripts/ui-e2e.ts`.
+
+### Configuration Changes
+
+- `compose.yaml`: No changes.
+- `.env.example`:
+
+```diff
+-TGSEEK_VERSION=v0.6.37
++TGSEEK_VERSION=v0.6.38
+```
+- SQLite schema: stays `v16`.
+- `@tgseek/sdk`: stays `2.8.0`.
+
 ## [v0.6.37] - 2026-12-20
 
 Web Admin Console accessibility, modal focus, asynchronous race hardening and deterministic TOTP replay-test timing are complete. Schema `v16` stays unchanged, and `@tgseek/sdk` and `create-tgseek-plugin` stay at `2.8.0`.
