@@ -2,7 +2,7 @@
 
 [English](../roadmap.md) | 简体中文
 
-> **当前基线**：`master` 已发布 **`v0.6.35`**，数据库结构 `v16`（`tgseek.sqlite`，服务商与模型能力、探测记录和媒体会话）。`@tgseek/sdk` 和 `create-tgseek-plugin` 为 `2.8.0`（§4.1）。官方插件在 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)，各插件的版本见那里的 `marketplace.json`。
+> **当前基线**：`master` 已发布 **`v0.6.36`**，数据库结构 `v16`（`tgseek.sqlite`，服务商与模型能力、探测记录和媒体会话）。`@tgseek/sdk` 和 `create-tgseek-plugin` 为 `2.8.0`（§4.1）。官方插件在 [`DejavuMoe/tgseek-plugins`](https://github.com/DejavuMoe/tgseek-plugins)，各插件的版本见那里的 `marketplace.json`。
 >
 > **每次发版都要通过的检查**：`pnpm run build:ui` · `pnpm run typecheck` · `pnpm test` · `pnpm run build` · `pnpm run test:ui-e2e` · `pnpm run smoke` · `pnpm run docs:check` · `pnpm run release:check` · `plugins/` 下的 `bun test` 与 `build-plugins.ts --check`。
 >
@@ -532,7 +532,14 @@ DU-108 至 DU-112 和 DU-114 已经实现，并由真实进程加脚本模型和
 - [x] 在读取前解析 `sandbox_send_file` 的目标位置，按 UTF-8、UTF-16LE 和 UTF-16BE 扫描二进制工件中的已注册密钥和配置敏感字面量，并仅允许向 owner 自己的私聊发送服务器详情。
 - [x] 将过期 `AdminCache` 管理员回退限制为 15 分钟宽限期，对每个 `memory_save` 规则要求 `canManage(ctx)`，并隔离知识库回滚中的文件与跟踪行清理。
 
-### 2.15 `v0.7.0+` — 可恢复的对话、主动动态、例行任务和受审批保护的写入连接器
+### 2.15 `v0.6.36` — 直接 HTTP 出口 IP 固定与运行时设置失败关闭
+
+已于 2026-12-20 基于 `v0.6.35` 发布，数据库结构保持 `v16` 不变。
+
+- [x] 为每次直接 `ReadOnlyHttpClient` 请求和重定向跳转固定解析出的公共 IPv4/IPv6 地址，保留 `Host`，与 `WebFetcher` 共享去除方括号的 TLS `serverName` 处理，并保持 `socks5h://` 远程 DNS 和代理路由不变。
+- [x] 当已有 `runtime_settings` 行损坏时失败关闭，将四个路由域全部通过代理且禁止直连 Web，同时保留全新安装默认值，并在合法更新后正常恢复。
+
+### 2.16 `v0.7.0+` — 可恢复的对话、主动动态、例行任务和受审批保护的写入连接器
 
 
 延续 §2.1 的长期方向。重启或审批后从中断处继续，让用户设置主动通知的紧急程度，把定时和事件触发的工作统一为例行任务。写入连接器须经明确审批并重新核验权限。在此之前，插件的 HTTP 访问保持只读。

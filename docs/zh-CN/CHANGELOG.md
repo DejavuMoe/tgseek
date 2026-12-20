@@ -4,6 +4,25 @@
 
 格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循[语义化版本](https://semver.org/lang/zh-CN/)，统一写作 `vX.Y.Z`。
 
+## [v0.6.36] - 2026-12-20
+
+**直接 HTTP 出口 IP 固定以及损坏运行时设置的失败关闭处理**已经完成。数据库结构保持 `v16` 不变，`@tgseek/sdk` 和 `create-tgseek-plugin` 保持 `2.8.0`。
+
+### 修复
+
+- **直接 HTTP 连接器 IP 固定（`INFRA-01`）。** `ReadOnlyHttpClient`（`src/connectors/http-ro.ts`）在每次直连请求和重定向跳转中固定解析出的公共 IPv4/IPv6 地址，保留 `Host` 请求头，并与 `src/web/fetch.ts` 中的 `WebFetcher` 共享去除方括号的 TLS `serverName` 处理。真实网络请求默认启用固定（`pin = opts.pin ?? opts.fetchImpl === undefined`），同时保持 `socks5h://` 远程 DNS 和代理路由不变。
+- **损坏运行时设置失败关闭（`INFRA-03`）。** 当已有持久化 `runtime_settings` 行无法通过 JSON 或 schema 解析时，`RuntimeSettings`（`src/settings.ts`）记录错误，并在四个代理路由域中失败关闭（`webAndPlugins`、`sandbox`、`llm`、`channelsDefault` 均设为 `"proxy"`，`webProxy: null`、`webDirectAccess: "none"`），避免静默回退到直连服务器出口。缺少该键的全新安装仍使用原有默认值，合法更新后可以正常恢复。
+
+### 配置变更
+
+- `compose.yaml`：无变更。
+- `.env.example`：
+
+```diff
+-TGSEEK_VERSION=v0.6.35
++TGSEEK_VERSION=v0.6.36
+```
+
 ## [v0.6.35] - 2026-12-20
 
 **沙盒提取、工件隐私、授权、记忆与知识库加固**已经完成。数据库结构保持 `v16` 不变，`@tgseek/sdk` 和 `create-tgseek-plugin` 保持 `2.8.0`。

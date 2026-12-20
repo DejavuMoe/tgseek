@@ -4,6 +4,25 @@ English | [简体中文](docs/zh-CN/CHANGELOG.md)
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/) using `vX.Y.Z` tags.
 
+## [v0.6.36] - 2026-12-20
+
+Direct HTTP egress pinning and fail-closed handling for corrupt runtime settings are complete. Schema `v16` stays unchanged, and `@tgseek/sdk` and `create-tgseek-plugin` stay at `2.8.0`.
+
+### Fixed
+
+- **Direct HTTP Connector IP Pinning (`INFRA-01`).** `ReadOnlyHttpClient` (`src/connectors/http-ro.ts`) pins resolved public IPv4/IPv6 addresses on every direct request and redirect hop, preserving the `Host` header and sharing bracket-stripped TLS `serverName` handling with `WebFetcher` in `src/web/fetch.ts`. Pinning defaults to enabled for real network fetches (`pin = opts.pin ?? opts.fetchImpl === undefined`), while `socks5h://` remote DNS and proxy routes remain intact.
+- **Fail-Closed Corrupt Runtime Settings (`INFRA-03`).** `RuntimeSettings` (`src/settings.ts`) logs an error and fails closed across all four proxy routing domains (`webAndPlugins`, `sandbox`, `llm`, `channelsDefault` set to `"proxy"`, with `webProxy: null` and `webDirectAccess: "none"`) when an existing persisted `runtime_settings` row fails JSON or schema parsing. Fresh-install defaults remain unchanged when the key is absent, and valid updates recover cleanly.
+
+### Configuration Changes
+
+- `compose.yaml`: No changes.
+- `.env.example`:
+
+```diff
+-TGSEEK_VERSION=v0.6.35
++TGSEEK_VERSION=v0.6.36
+```
+
 ## [v0.6.35] - 2026-12-20
 
 Sandbox extraction, artifact privacy, authorization, memory and knowledge-base hardening are complete. Schema `v16` stays unchanged, and `@tgseek/sdk` and `create-tgseek-plugin` stay at `2.8.0`.
