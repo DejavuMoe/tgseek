@@ -50,17 +50,75 @@ export function visibleViewport(): FloatBox {
   return { top, left, width, height, right: left + width, bottom: top + height };
 }
 
-/** Whether any part of `box` shows: inside the visible viewport and inside every ancestor of `node` that clips. */
-export function anchorShows(node: Element, box: FloatBox): boolean {
-  const view = visibleViewport();
-  if (box.bottom <= view.top || box.top >= view.bottom || box.right <= view.left || box.left >= view.right) return false;
-  for (let parent = node.parentElement; parent && parent !== document.body && parent !== document.documentElement; parent = parent.parentElement) {
-    const { overflowX, overflowY } = getComputedStyle(parent);
-    if (overflowX === "visible" && overflowY === "visible") continue;
-    const clip = parent.getBoundingClientRect();
-    if (box.bottom <= clip.top || box.top >= clip.bottom || box.right <= clip.left || box.left >= clip.right) return false;
+/** The computed style properties that decide whether an element clips its descendants and what contains them. */
+export interface ClipStyle {
+  position: string; overflowX: string; overflowY: string; display: string;
+  transform: string; perspective: string; filter: string;
+  backdropFilter?: string; contain?: string; willChange?: string; clipPath?: string;
+}
+/** One ancestor of the anchor, nearest first: its style, and its rectangle (read only when it is needed). */
+export interface ClipStep { style: ClipStyle; rect: () => FloatBox }
+
+/** Whether an element is the containing block of its `position: fixed` descendants (instead of the viewport). */
+export function trapsFixed(cs: ClipStyle): boolean {
+  return cs.transform !== "none" || cs.perspective !== "none" || cs.filter !== "none"
+    || (!!cs.backdropFilter && cs.backdropFilter !== "none")
+    || (!!cs.contain && /\b(?:paint|layout|strict|content)\b/.test(cs.contain))
+    || (!!cs.willChange && /\b(?:transform|perspective|filter|backdrop-filter)\b/.test(cs.willChange));
+}
+
+/** Every edge of a rectangle is a finite number: a NaN or an infinite edge never counts as showing. */
+const finiteBox = (b: FloatBox) => [b.top, b.left, b.right, b.bottom].every(Number.isFinite);
+
+/**
+ * Whether any part of `box` shows inside `viewport` and inside every ancestor that clips it. An ancestor clips only
+ * what it contains: a `position: fixed` box (a drawer, a dialog) escapes every ancestor above it unless one of them
+ * traps fixed descendants (a transform, a filter, `contain`), and a `position: absolute` box escapes the static
+ * ancestors between it and its positioned containing block. Each overflow axis clips on its own; an element with
+ * `display: contents` has no box and clips nothing. A `clip-path` clips on both axes (to the element's box, which is
+ * the most it can show). A rectangle with an edge that is not a finite number never shows.
+ */
+export function clipChainShows(box: FloatBox, viewport: FloatBox, ancestors: readonly ClipStep[], nodePosition = "static"): boolean {
+  if (!finiteBox(box) || !finiteBox(viewport)) return false;
+  if (box.bottom <= viewport.top || box.top >= viewport.bottom || box.right <= viewport.left || box.left >= viewport.right) return false;
+  let inFixed = nodePosition === "fixed";
+  let inAbsolute = nodePosition === "absolute";
+  for (const { style: cs, rect } of ancestors) {
+    if (inFixed) {
+      if (!trapsFixed(cs)) continue;
+      inFixed = false;
+    } else if (inAbsolute) {
+      if (cs.position === "static" && !trapsFixed(cs)) continue;
+      inAbsolute = false;
+    }
+    if (cs.display !== "contents") {
+      const hasClipPath = !!cs.clipPath && cs.clipPath !== "none";
+      const clipX = cs.overflowX !== "visible" || hasClipPath;
+      const clipY = cs.overflowY !== "visible" || hasClipPath;
+      if (clipX || clipY) {
+        const clip = rect();
+        if (!finiteBox(clip)) return false;
+        if ((clipY && (box.bottom <= clip.top || box.top >= clip.bottom)) || (clipX && (box.right <= clip.left || box.left >= clip.right))) return false;
+      }
+    }
+    if (cs.position === "fixed") {
+      inFixed = true;
+      inAbsolute = false;
+    } else if (cs.position === "absolute") {
+      inAbsolute = true;
+    }
   }
   return true;
+}
+
+/** Whether any part of `box` shows: inside the visible viewport and inside every ancestor of `node` that clips it. */
+export function anchorShows(node: Element, box: FloatBox): boolean {
+  const ancestors: ClipStep[] = [];
+  for (let parent = node.parentElement; parent && parent !== document.body && parent !== document.documentElement; parent = parent.parentElement) {
+    const element = parent;
+    ancestors.push({ style: getComputedStyle(element), rect: () => element.getBoundingClientRect() });
+  }
+  return clipChainShows(box, visibleViewport(), ancestors, getComputedStyle(node).position);
 }
 
 const rules = new Map<string, string>();

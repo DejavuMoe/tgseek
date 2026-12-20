@@ -331,6 +331,11 @@
           }),
           cta: t("dash.hint.media_slot_failingCta"), go: () => navigate("models"),
         };
+      case "plugin_updates":
+        return {
+          text: t("dash.hint.plugin_updates", { n: hint.count, plugins: hint.pluginIds.join(t("common.listSep")) }),
+          cta: t("dash.hint.plugin_updatesCta"), go: () => navigate("extensions", "installed"),
+        };
       default: {
         // A hint from a newer service: its code is shown rather than nothing.
         const unknown = hint as { code?: unknown; message?: unknown };
@@ -345,8 +350,10 @@
   const cooling = $derived((overview?.cooldowns ?? []).filter((c) => c.until > now && !coolingHintTargets.has(c.target)));
   /** The service's health hints, then every model that is cooling down (the fallback chain itself lives under Models). */
   const attention = $derived<Attention[]>([
-    // A slot hint that names no slot has nothing to say.
-    ...(onboarding?.hints ?? []).filter((hint) => !("slots" in hint) || hint.slots.length > 0).map((hint) => ({ ...hintView(hint), id: hint.id })),
+    // A slot hint that names no slot, or an update hint that names no plugin, has nothing to say.
+    ...(onboarding?.hints ?? [])
+      .filter((hint) => !("slots" in hint) || hint.slots.length > 0)
+      .filter((hint) => hint.code !== "plugin_updates" || (hint.pluginIds.length > 0 && hint.count > 0)).map((hint) => ({ ...hintView(hint), id: hint.id })),
     ...cooling.map((c) => ({
       reason: c.reason && usageErrorClassLabel(c.reason),
       text: t("dash.hint.cooldown", { model: c.target, when: relative(c.until, now) }),

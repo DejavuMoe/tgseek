@@ -14,8 +14,9 @@
   import type { MarketplaceItem, MarketplaceResponse, MarketplaceSkillItem, PluginView } from "../../lib/types";
   import { toast } from "../../lib/ui.svelte";
   import InstallConfirmDrawer from "./InstallConfirmDrawer.svelte";
-  import { deprecationText, pluginDesc, pluginName } from "../labels";
+  import { deprecationText, pluginDesc, pluginName, retirementText } from "../labels";
   import { CATEGORY_IDS, categoryName, type Category, kindLabel, matchesCategory, riskMeta } from "./meta";
+  import { matchingRetired, offersItem } from "./retired-search";
   import SourcesDrawer from "./SourcesDrawer.svelte";
 
   /** `refreshKey` changes when the page header asks for a fresh fetch. */
@@ -70,6 +71,9 @@
   });
   const legacy = $derived((store?.sources ?? []).reduce((n, s) => n + (s.enabled ? (s.legacy ?? 0) : 0), 0));
   const filtered = $derived(query !== "" || category !== "all");
+  /** Retired official items the search names (older services send no list); a replacement offered here gets a link. */
+  const retiredMatches = $derived(matchingRetired(store?.retired, store?.items ?? [], query));
+  const hasItem = (id: string, kind: "plugin" | "skill") => offersItem(store?.items ?? [], id, kind);
 
   /** A skill grants nothing, so it installs with one click and starts disabled. */
   async function installSkill(item: MarketplaceSkillItem) {
@@ -108,6 +112,25 @@
     <Tabs pills label={t("market.category")} value={category} onchange={(next) => (category = next)}
       options={CATEGORY_IDS.map((option) => ({ value: option, label: categoryName(option) }))} />
   </div>
+
+  {#if store && retiredMatches.length > 0}
+    <div class="retired-hint">
+      <Notice tone="info">
+        <span>{t("market.retiredTitle")}</span>
+        <ul class="retired-list">
+          {#each retiredMatches as entry (entry.kind + ":" + entry.id)}
+            <li class="retired-entry">
+              <span class="retired-text"><code class="mono">{entry.id}</code> <span class="break-anywhere">{retirementText(entry)}</span></span>
+              {#if entry.replacedBy && hasItem(entry.replacedBy, entry.kind)}
+                {@const target = entry.replacedBy}
+                <button class="btn sm" type="button" onclick={() => { query = target; category = "all"; }}><Icon name="search" size={14} />{t("market.retiredView", { id: target })}</button>
+              {/if}
+            </li>
+          {/each}
+        </ul>
+      </Notice>
+    </div>
+  {/if}
 
   {#if !store && loading}
     <div class="card card-body"><div class="skeleton"><span></span><span></span><span></span></div></div>
@@ -186,3 +209,11 @@
 
 {#if overlay.kind === "install"}<InstallConfirmDrawer item={overlay.item} sourceName={sourceName(overlay.item.sourceId)} onclose={() => (overlay = closeIf<OverMap>(overlay, "install"))} oninstalled={installed} />{/if}
 {#if overlay.kind === "sources" && store}<SourcesDrawer sources={store.sources} onclose={() => (overlay = closeIf<OverMap>(overlay, "sources"))} onchange={(sources) => { if (store) storeState = settle(storeState, ++counter, { ...store, sources }, Date.now()); void load(); }} />{/if}
+
+<style>
+  .retired-hint { margin-bottom: 16px; }
+  .retired-list { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; min-width: 0; }
+  .retired-entry { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; min-width: 0; }
+  .retired-text { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
+  .retired-entry .btn { flex-shrink: 0; }
+</style>
