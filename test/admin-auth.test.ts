@@ -21,6 +21,7 @@ import { freshRepos, TEST_KEY, TEST_KEYS } from "./helpers";
 
 const IP = "203.0.113.7";
 const PASSWORD = "a long first password";
+const FIXED_NOW = 1_700_000_010_000;
 const TOKEN_LINE = /ADMIN_AUTH_TOKEN: ([A-Za-z0-9_-]{43})\n/;
 
 const disposers: Array<() => void | Promise<void>> = [];
@@ -38,14 +39,14 @@ function depsFor(repos: Repos): WebAdminDeps {
 }
 
 /** A freshly migrated database on its very first boot, driven through `WebAdminServer.respond` (no socket). */
-function firstBoot(keys = TEST_KEYS) {
+function firstBoot(keys = TEST_KEYS, now: () => number = Date.now) {
   const repos = freshRepos({ owner: false });
   disposers.push(() => repos.db.close());
   const printed: string[] = [];
   const announced = announceFirstBoot(repos, 8787, (text) => { printed.push(text); });
   const token = TOKEN_LINE.exec(printed.join(""))?.[1] ?? "";
   const serverFor = () => new WebAdminServer({ bind: "127.0.0.1", port: 0, trustProxyBind: false }, depsFor(repos), {
-    adminAuth: repos.adminAuth, adminSessions: repos.adminSessions, settings: repos.settings, keys,
+    adminAuth: repos.adminAuth, adminSessions: repos.adminSessions, settings: repos.settings, keys, now,
   });
   return { repos, printed, announced, token, server: serverFor(), serverFor };
 }
@@ -358,6 +359,7 @@ describe("forced setup", () => {
   });
 
   test("setup with an authenticator: password + TOTP, replay protection and one-time recovery codes", async () => {
+    setSystemTime(new Date(FIXED_NOW));
     const keys = deriveMasterKeys("0a".repeat(32));
     const { server, serverFor, token, repos } = firstBoot(keys);
     const b = browser(server);
@@ -391,7 +393,7 @@ describe("forced setup", () => {
     expect(await second.login({ ...credentials, totp: "12345" })).toMatchObject({ status: 401, body: { code: "INVALID_TOTP" } });
     // The code that confirmed the setup cannot be replayed to sign in.
     expect(await second.login({ ...credentials, totp: setupCode })).toMatchObject({ status: 401, body: { code: "INVALID_TOTP" } });
-    const nextCode = totpCode(init.secret, Date.now() + 30_000);
+    const nextCode = totpCode(init.secret, FIXED_NOW + 30_000);
     expect(await second.login({ ...credentials, totp: nextCode })).toMatchObject({ status: 200, body: { scope: "admin" } });
     expect((await second.json("overview")).status).toBe(200);
     expect(await browser(server).login({ ...credentials, totp: nextCode })).toMatchObject({ status: 401, body: { code: "INVALID_TOTP" } });
@@ -410,8 +412,8 @@ describe("forced setup", () => {
     // A restarted process with the same key file still accepts the authenticator (once the next step comes); another key file cannot.
     const restarted = browser(serverFor(), "203.0.113.11");
     expect(await restarted.login({ ...credentials, totp: nextCode })).toMatchObject({ status: 401, body: { code: "INVALID_TOTP" } });
-    setSystemTime(new Date(Date.now() + 60_000));
-    expect(await restarted.login({ ...credentials, totp: totpCode(init.secret) })).toMatchObject({ status: 200 });
+    setSystemTime(new Date(FIXED_NOW + 60_000));
+    expect(await restarted.login({ ...credentials, totp: totpCode(init.secret, FIXED_NOW + 60_000) })).toMatchObject({ status: 200 });
     const foreign = new WebAdminServer({ bind: "127.0.0.1", port: 0, trustProxyBind: false }, depsFor(repos), {
       adminAuth: repos.adminAuth, adminSessions: repos.adminSessions, settings: repos.settings, keys: deriveMasterKeys("0b".repeat(32)),
     });
@@ -421,39 +423,40 @@ describe("forced setup", () => {
 
 describe("TOTP replay protection across restarts", () => {
   test("a code accepted before a restart is still rejected by a new AdminAuth on the same database", async () => {
-    const { server, serverFor, token, repos } = firstBoot();
+    const now = () => FIXED_NOW;
+    const { server, serverFor, token, repos } = firstBoot(TEST_KEYS, now);
     const b = browser(server);
     await b.login({ token });
     const { secret } = (await b.json("auth/totp/init", "POST", {})).body as { secret: string };
-    const setupCode = totpCode(secret);
+    const setupCode = totpCode(secret, FIXED_NOW);
     expect(await b.json("auth/complete-setup", "POST", { username: "ops", password: PASSWORD, totpCode: setupCode })).toMatchObject({ status: 200 });
     // The confirming code's step is persisted in kv_settings, not just in memory.
     const confirmedStep = Number(repos.settings.get(TOTP_LAST_STEP_KEY));
-    expect(confirmedStep).toBe(verifyTotp(secret, setupCode)!);
+    expect(confirmedStep).toBe(verifyTotp(secret, setupCode, FIXED_NOW)!);
     const credentials = { username: "ops", password: PASSWORD };
-    const code = totpCode(secret, Date.now() + 30_000);
-    expect(await browser(server, "203.0.113.40").login({ ...credentials, totp: code })).toMatchObject({ status: 200 });
-    expect(Number(repos.settings.get(TOTP_LAST_STEP_KEY))).toBe(confirmedStep + 1);
-
     // "Restart": a brand new AdminAuth (inside a new server) over the same SQLite database.
     const restarted = serverFor();
-    expect(await browser(restarted, "203.0.113.41").login({ ...credentials, totp: code })).toMatchObject({ status: 401, body: { code: "INVALID_TOTP" } });
+    expect(await browser(restarted, "203.0.113.41").login({ ...credentials, totp: setupCode })).toMatchObject({ status: 401, body: { code: "INVALID_TOTP" } });
     expect(await browser(restarted, "203.0.113.42").login({ ...credentials, totp: setupCode })).toMatchObject({ status: 401, body: { code: "INVALID_TOTP" } });
-    const direct = new AdminAuth({ adminAuth: repos.adminAuth, adminSessions: repos.adminSessions, settings: repos.settings, keys: TEST_KEYS });
+    const nextCode = totpCode(secret, FIXED_NOW + 30_000);
+    expect(await browser(restarted, "203.0.113.43").login({ ...credentials, totp: nextCode })).toMatchObject({ status: 200 });
+    expect(Number(repos.settings.get(TOTP_LAST_STEP_KEY))).toBe(confirmedStep + 1);
+    const direct = new AdminAuth({ adminAuth: repos.adminAuth, adminSessions: repos.adminSessions, settings: repos.settings, keys: TEST_KEYS, now });
     const req = new Request("http://admin.test/api/auth/login", {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...credentials, totp: code }),
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...credentials, totp: nextCode }),
     });
     expect((await direct.login(req, "203.0.113.43")).status).toBe(401);
   });
 
   test("disabling the authenticator and --reset-admin clear the persisted step", async () => {
+    setSystemTime(new Date(FIXED_NOW));
     const { server, token, repos } = firstBoot();
     const b = browser(server);
     await b.login({ token });
     const { secret } = (await b.json("auth/totp/init", "POST", {})).body as { secret: string };
     await b.json("auth/complete-setup", "POST", { username: "ops", password: PASSWORD, totpCode: totpCode(secret) });
     expect(repos.settings.get(TOTP_LAST_STEP_KEY)).not.toBeNull();
-    expect(await b.json("auth/totp/disable", "POST", { password: PASSWORD, code: totpCode(secret, Date.now() + 30_000) })).toMatchObject({ status: 200 });
+    expect(await b.json("auth/totp/disable", "POST", { password: PASSWORD, code: totpCode(secret, FIXED_NOW + 30_000) })).toMatchObject({ status: 200 });
     expect(repos.settings.get(TOTP_LAST_STEP_KEY)).toBeNull();
 
     // Enabling a new secret records the step of the code that confirmed it.
