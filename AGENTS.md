@@ -154,6 +154,7 @@ Toolchain versions are pinned in `mise.toml` (Bun `1.4.5`, pnpm `12.26.0`, Node 
 ```bash
 mise trust && mise install
 pnpm install --frozen-lockfile
+git config core.hooksPath .githooks   # enable repo commit-msg hook (strips AI co-author trailers)
 
 # Required checks before committing any code change:
 pnpm run typecheck          # tsc --noEmit (0 errors required)
@@ -202,7 +203,8 @@ These apply to every coding agent (Claude Code, Codex, others) and every hand-ov
 
 1. **Git**
    - Work on a feature branch; never commit to `master`. Stage files by name after reading `git status`; never `git add .`.
-   - Commits and tags are signed through the maintainer's own Git configuration. Do not pass `--no-gpg-sign`, do not override the SSH command or the GPG program for a command, and do not edit the Git configuration.
+   - Commits and tags are signed through the maintainer's own Git configuration. Do not pass `--no-gpg-sign`, do not override the SSH command or the GPG program for a command, and do not edit the Git configuration (other than enabling the repo hooks path below when setting up a clone).
+   - **No AI/agent co-authors or attribution trailers**: never add AI or coding-agent `Co-Authored-By:` trailers (Claude, Codex, Copilot, Gemini, Cursor, or any other model/agent) or `Generated with ...` footers to commit messages, tag messages, or pull request descriptions. Keep only real human collaborators when applicable. Enable the repository hook once per clone with `git config core.hooksPath .githooks` (`.githooks/commit-msg` strips AI/agent trailers automatically while preserving human `Co-Authored-By:` lines).
    - No force-push, no rewriting of pushed history, no deleting of branches or tags, unless the maintainer asks for exactly that.
    - Git commands that change the repository run on the canonical checkout only, never inside a build mirror or a container copy of it.
 2. **Pull requests and releases**

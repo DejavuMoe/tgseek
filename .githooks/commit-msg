@@ -1,0 +1,51 @@
+#!/usr/bin/env sh
+# Strip AI/coding-agent attribution trailers from commit messages while
+# preserving real human Co-Authored-By trailers.
+#
+# Activate once per clone:
+#   git config core.hooksPath .githooks
+
+set -eu
+
+msg_file="${1:-}"
+[ -n "$msg_file" ] && [ -f "$msg_file" ] || exit 0
+
+tmp_file="${msg_file}.tmp.$$"
+trap 'rm -f "$tmp_file"' EXIT HUP INT TERM
+
+awk '
+function is_agent_coauthor(line, low) {
+  low = tolower(line)
+  if (low !~ /^[[:space:]]*co-authored-by:[[:space:]]*/) return 0
+  if (low ~ /noreply@anthropic\.com|@anthropic\.com>|codex@openai\.com|noreply@openai\.com|@openai\.com>|copilot@github\.com|cursoragent@cursor\.com|gemini@google\.com|aider@aider\.chat|devin-ai-integration|orca@users\.noreply\.github\.com|\[bot\]@/) return 1
+  if (low ~ /(^|[^a-z0-9])(claude([[:space:]]+(code|opus|sonnet|haiku|fable|[0-9]))?|codex|copilot|cursoragent|cursor[[:space:]]+agent|antigravity|gemini([[:space:]]+(pro|flash|ultra|code|[0-9]))?|aider|windsurf|opencode|qwen-?coder)([^a-z0-9]|$)/) return 1
+  return 0
+}
+function is_generated_footer(line, low) {
+  low = tolower(line)
+  if (low ~ /^[[:space:]]*([^a-z0-9[:space:]]+[[:space:]]*)?generated[[:space:]]+(with|by)[[:space:]]+.*(claude|codex|copilot|cursor|anthropic|openai|gemini|antigravity|ai)/) return 1
+  return 0
+}
+{
+  sub(/\r$/, "")
+  if (is_agent_coauthor($0) || is_generated_footer($0)) {
+    removed++
+    next
+  }
+  lines[++n] = $0
+}
+END {
+  while (n > 0 && lines[n] ~ /^[[:space:]]*$/) {
+    n--
+  }
+  prev_blank = 0
+  for (i = 1; i <= n; i++) {
+    is_blank = (lines[i] ~ /^[[:space:]]*$/)
+    if (removed > 0 && is_blank && prev_blank) continue
+    print lines[i]
+    prev_blank = is_blank
+  }
+}
+' "$msg_file" > "$tmp_file"
+
+mv "$tmp_file" "$msg_file"
